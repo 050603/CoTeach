@@ -406,7 +406,8 @@ describe("FastCourseGenerator knowledge references", () => {
     }));
     render(<FastCourseGenerator course={{ id: "test-scope-course" } as Course} onOpenDetailed={vi.fn()} simplified />);
     fireEvent.click(await screen.findByText("生成设置", { exact: false, selector: "summary" }));
-    const testToggle = await screen.findByRole("button", { name: "开启单节测试模式" });
+    const testToggle = await screen.findByRole("button", { name: "开启首小节测试模式" });
+    expect(screen.getByText("规划整课结构与时长，仅生成首小节大纲、讲稿、页面和资源；满意后保留首节，继续补齐全课。")).toBeTruthy();
     fireEvent.click(testToggle);
     fireEvent.click(screen.getByRole("button", { name: /互动白板：/ }));
     expect(screen.getByRole("button", { name: "关闭测试模式，生成完整课程" }).getAttribute("aria-pressed")).toBe("true");

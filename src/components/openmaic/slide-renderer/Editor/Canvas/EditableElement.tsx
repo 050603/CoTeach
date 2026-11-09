@@ -219,6 +219,7 @@ export function EditableElement({
       <div
         id={`editable-element-${elementInfo.id}`}
         data-slide-element-id={elementInfo.id}
+        data-slide-element-type={elementInfo.type}
         className="editable-element absolute"
         style={{
           zIndex: elementIndex,
@@ -238,6 +239,7 @@ export function EditableElement({
     <div
       id={`editable-element-${elementInfo.id}`}
       data-slide-element-id={elementInfo.id}
+      data-slide-element-type={elementInfo.type}
       className="editable-element absolute"
       style={{
         zIndex: elementIndex,

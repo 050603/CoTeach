@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({ measure: vi.fn(), replan: vi.fn() }));
 vi.mock('./semantic-page-capacity', () => ({ evaluateSemanticPageCapacity: mocks.measure }));
 vi.mock('./section-capacity-replanner', () => ({ replanMeasuredTeachingSection: mocks.replan }));
 import { prepareTeachingPageCapacity } from './teaching-page-preflight';
+import { OBSERVATION_LED_LECTURE_TYPOGRAPHY } from './slide-presentation-typography';
 const page: SceneOutline = { id: 'p', order: 0, type: 'slide', title: '概念', description: '解释概念',
   keyPoints: ['完整定义'], generationPurpose: 'knowledge-teaching', lectureSectionId: 's' };
 const assessment = (outlineId: string, decision = 'fits') => ({ outlineId, decision, reason: decision });
@@ -13,6 +14,21 @@ beforeEach(() => {
   mocks.replan.mockResolvedValue({ status: 'infeasible' });
 });
 describe('shared pre-confirmation and production capacity preflight', () => {
+  it('passes runtime typography only to eligible native pages and leaves locked and completed contracts unchanged', async () => {
+    const locked = { ...page, id: 'locked', order: 1 }, completed = { ...page, id: 'completed', order: 2 };
+    const sources = [page, locked, completed], original = structuredClone(sources);
+    const result = await prepareTeachingPageCapacity(sources, { nativeLectureAuthoring: true,
+      referenceLectureTypography: OBSERVATION_LED_LECTURE_TYPOGRAPHY,
+      lockedOutlineIds: [locked.id], completedOutlineIds: [completed.id] });
+    expect(mocks.measure.mock.calls.map(call => call[0].id)).toEqual([page.id, locked.id]);
+    const options = mocks.measure.mock.calls[0][1];
+    expect(options.referenceLectureTypography).toBe(OBSERVATION_LED_LECTURE_TYPOGRAPHY);
+    expect(options.useReferenceLectureTypography(page)).toBe(true);
+    expect(options.useReferenceLectureTypography(locked)).toBe(false);
+    expect(result.outlines).toEqual(original);
+    expect(sources).toEqual(original);
+    expect(mocks.replan).not.toHaveBeenCalled();
+  });
   const jointPage = (): SceneOutline => ({ ...page, teachingBrief: {
     schemaVersion: 1, pptPlanningVersion: 'joint-native-pages-4615-v1',
     explanation: '', examples: [], conditions: [], evidence: [], assessmentFocus: '',

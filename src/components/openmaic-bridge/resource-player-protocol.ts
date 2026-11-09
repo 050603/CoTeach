@@ -10,6 +10,8 @@ export interface ResourcePlayerConfiguration {
   experience: "teacher-resource" | "projected-readonly";
   playbackState?: PlaybackSyncState;
   interactionState?: Record<string, unknown> | null;
+  /** Parent display interruption; it must reach this isolated document too. */
+  learningDisplayBlocked?: boolean;
 }
 
 export function isResourceConfiguration(value: unknown): value is ResourcePlayerConfiguration {
@@ -21,6 +23,7 @@ export function isResourceConfiguration(value: unknown): value is ResourcePlayer
     && (!config.classroomPreview || config.experience === "teacher-resource")
     && (config.experience === "teacher-resource" || config.experience === "projected-readonly")
     && (config.playbackState === undefined || (isResourcePlayback(config.playbackState) && Number.isFinite(config.playbackState.version)))
+    && (config.learningDisplayBlocked === undefined || typeof config.learningDisplayBlocked === "boolean")
     && (config.interactionState == null || (typeof config.interactionState === "object" && !Array.isArray(config.interactionState)));
 }
 

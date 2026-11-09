@@ -41,6 +41,32 @@ afterEach(() => {
 });
 
 describe('resolveVisualTargetGeometry', () => {
+  it.each([0.5, 1, 2])('locates an image region inside the displayed cropped viewport at scale %s', (scale) => {
+    document.body.innerHTML = `<div id="canvas"><div data-slide-element-id="figure" data-slide-element-type="image">
+      <div class="element-content"><div data-slide-image-viewport><img src="/cropped.png" /></div></div></div>
+      <div data-slide-element-id="caption" data-slide-element-type="text"><div class="element-content">图下文字</div></div></div>`;
+    const root = document.querySelector<HTMLElement>('#canvas')!;
+    const viewport = root.querySelector<HTMLElement>('[data-slide-image-viewport]')!;
+    const image = viewport.querySelector('img')!;
+    setRect(root, rect(100, 50, 1000 * scale, 500 * scale));
+    setRect(viewport, rect(100 + 200 * scale, 50 + 100 * scale, 400 * scale, 200 * scale));
+    // Cropping leaves source pixels outside the visible viewport. They do not
+    // participate in the normalized region's coordinate system.
+    setRect(image, rect(100, 50, 800 * scale, 400 * scale));
+    const selector = { imageRegion: { x: 0.25, y: 0.5, width: 0.1, height: 0.2 } };
+    expect(resolveVisualTargetGeometry(root, { elementId: 'figure', selector })).toEqual({
+      x: 30, y: 40, w: 4, h: 8, centerX: 32, centerY: 44,
+    });
+    expect(resolveVisualTargetGeometry(root, { elementId: 'figure' })).toMatchObject({ x: 20, y: 20, w: 40, h: 40 });
+    expect(resolveVisualTarget(root, { elementId: 'figure', selector })?.observeElements).toEqual([viewport]);
+    expect(resolveVisualTargetGeometry(root, { elementId: 'caption', selector })).toBeNull();
+    expect(resolveVisualTargetGeometry(root, { elementId: 'figure', selector: {
+      imageRegion: { x: 0.9, y: 0, width: 0.2, height: 0.1 },
+    } })).toBeNull();
+    const other = { imageRegion: { ...selector.imageRegion, x: 0.6 } };
+    expect(visualTargetKey({ elementId: 'figure', selector })).not.toBe(visualTargetKey({ elementId: 'figure', selector: other }));
+  });
+
   it('resolves an element only within the supplied canvas root', () => {
     document.body.innerHTML = `
       <div id="other"><div data-slide-element-id="shared"><div class="element-content"></div></div></div>

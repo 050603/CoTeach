@@ -1600,6 +1600,27 @@ describe('independent first-pass teaching narration', () => {
     expect(missing.actions).toEqual([{ id: 'page-a:speech-1', type: 'speech', text: '中国的首都是北京。' }]);
   });
 
+  it('preserves valid image selectors and drops malformed regions without semantic text fallback', () => {
+    const page = outline();
+    const slide = content();
+    slide.elements.push({ id: 'figure', type: 'image', left: 50, top: 60, width: 500, height: 300,
+      rotate: 0, fixedRatio: true, src: '/figure.png' });
+    const selector = { imageRegion: { x: 0.1, y: 0.2, width: 0.2, height: 0.3 } };
+    const normalize = (target: unknown) => normalizeTeachingNarration({ segments: [{ text: '语气肯定。观察图片左侧入口。',
+      semanticIds: ['page-a:visible-1'], anchors: [{ semanticId: 'page-a:visible-1', quote: '观察图片左侧入口',
+        visualCue: { type: 'laser', target } }] }] }, page);
+    const narration = normalize({ elementId: 'figure', selector });
+    expect(narration.segments[0].anchors?.[0].visualCue?.target).toEqual({ elementId: 'figure', selector });
+    expect(compileTeachingNarrationActions({ outline: page, content: slide, narration }).actions[0])
+      .toMatchObject({ type: 'laser', elementId: 'figure', selector });
+    for (const target of [{ elementId: 'rendered-text', selector },
+      { elementId: 'figure', selector: { imageRegion: { x: 0.9, y: 0.2, width: 0.2, height: 0.3 } } },
+      { elementId: 'figure', selector: { ...selector, rowIndex: 0 } }]) {
+      const compiled = compileTeachingNarrationActions({ outline: page, content: slide, narration: normalize(target) });
+      expect(compiled.actions).toEqual([{ id: 'page-a:speech-1', type: 'speech', text: '语气肯定。观察图片左侧入口。' }]);
+    }
+  });
+
   it.each([
     { targetElementIds: ['rendered-text'] }, { targetElementIds: ['rendered-text', 'rendered-text'] },
     { targetElementIds: ['rendered-text', 'other'], selector: { quote: '语气很肯定' } },

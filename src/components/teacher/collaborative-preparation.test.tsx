@@ -174,11 +174,11 @@ describe("CollaborativePreparation", () => {
     const input = props();
     render(<CollaborativePreparation {...input} generationSettings={<fieldset><legend>生成范围</legend>
       <label><input type="radio" name="test-generation-scope" value="full-course" defaultChecked />完整课程</label>
-      <label><input type="radio" name="test-generation-scope" value="test-lesson" />单节测试</label>
+      <label><input type="radio" name="test-generation-scope" value="test-lesson" />测试首小节</label>
     </fieldset>} />);
     fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
     const fullCourse = screen.getByRole("radio", { name: "完整课程" });
-    const testLesson = screen.getByRole("radio", { name: "单节测试" });
+    const testLesson = screen.getByRole("radio", { name: "测试首小节" });
     expect(testLesson).toBeEnabled();
     fireEvent.click(testLesson);
     expect(testLesson).toBeChecked();
@@ -439,26 +439,26 @@ describe("FastCourseGenerator collaborative entry", () => {
     expect(within(settings).getByRole("combobox", { name: "学生机动时间" })).toHaveValue("15");
     fireEvent.change(within(settings).getByRole("combobox", { name: "学生机动时间" }), { target: { value: "10" } });
     fireEvent.click(within(settings).getByRole("radio", { name: "深度交互" }));
-    fireEvent.click(within(settings).getByRole("radio", { name: "单节测试" }));
+    fireEvent.click(within(settings).getByRole("radio", { name: "测试首小节" }));
     fireEvent.click(screen.getByRole("button", { name: /语音：/ }));
     fireEvent.click(screen.getByRole("button", { name: "导入交接包" }));
     await screen.findByRole("button", { name: "开始生成课程" });
     fireEvent.click(screen.getByText("生成设置", { selector: "summary", exact: false }));
     expect(screen.getByRole("button", { name: "开启深度交互模式" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "开启单节测试模式" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "开启首小节测试模式" })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue("15");
     fireEvent.change(screen.getByRole("combobox", { name: "学生机动时间" }), { target: { value: "0" } });
     fireEvent.click(screen.getByRole("button", { name: "开启深度作答模式" }));
     fireEvent.click(screen.getByRole("button", { name: "AI 协同备课" }));
     fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
-    expect(screen.getByRole("region", { name: "生成设置" })).toHaveTextContent("测试一节 · 普通检测 · 深度交互");
+    expect(screen.getByRole("region", { name: "生成设置" })).toHaveTextContent("测试首小节 · 普通检测 · 深度交互");
     expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue("10");
     first.unmount();
     window.sessionStorage.clear();
     render(<FastCourseGenerator {...input} />);
     fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
-    expect(screen.getByRole("region", { name: "生成设置" })).toHaveTextContent("测试一节 · 普通检测 · 深度交互");
-    expect(screen.getByRole("radio", { name: "单节测试" })).toBeChecked();
+    expect(screen.getByRole("region", { name: "生成设置" })).toHaveTextContent("测试首小节 · 普通检测 · 深度交互");
+    expect(screen.getByRole("radio", { name: "测试首小节" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "深度交互" })).toBeChecked();
     expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue("10");
     expect(screen.getByRole("button", { name: /语音：/ })).toHaveAttribute("aria-pressed", "false");
@@ -531,7 +531,7 @@ describe("FastCourseGenerator collaborative entry", () => {
     expect(screen.getByLabelText("备课想法")).toHaveValue("从校园生活开始讨论");
     expect(requests.some((request) => request.url.endsWith("/collaborative-preparation") && request.method === "POST")).toBe(false);
     fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
-    fireEvent.click(screen.getByRole("radio", { name: "单节测试" }));
+    fireEvent.click(screen.getByRole("radio", { name: "测试首小节" }));
     fireEvent.click(screen.getByRole("radio", { name: "综合简答" }));
     fireEvent.click(screen.getByRole("radio", { name: "深度交互" }));
     fireEvent.click(screen.getByRole("button", { name: /语音：/ }));

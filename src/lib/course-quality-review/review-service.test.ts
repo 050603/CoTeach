@@ -1,3 +1,4 @@
+import { signCourseWordingPublication, wordingPublicationSnapshotFingerprint } from './wording-publication';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Course } from '@/lib/session/types';
 import type { PersistedClassroomData } from '@/lib/openmaic/server/classroom-storage';
@@ -126,6 +127,27 @@ describe('teacher confirmation of an exact teaching draft', () => {
     expect(freshQualityReport(course, currentSignature)).toBeUndefined();
     expect(course.content.qualityReview!.signature).toBe(review.signature);
     expect(mocks.audit).toHaveBeenCalledWith(course.id, { course, classroom });
+  });
+  it('accepts an exact wording operation while preserving the genuine previous review, and rejects a tampered receipt', async () => {
+    const review = await publishAudioReceiptForTest();
+    classroom.scenes[0]!.title = '修订后的措辞';
+    const state = course.content.teachingRevisionState!;
+    state.changeType = 'mixed';
+    state.wordingPublication = signCourseWordingPublication({
+      schemaVersion: 1, kind: 'course-wording-publication', courseId: course.id, teacherId: review.teacherId,
+      teacherReviewSeal: review.seal, sourceVersionId: 'audio-version', sourceClassroomId: 'previous-classroom',
+      sourceSnapshotFingerprint: 'source-snapshot', sourceClassroomFingerprint: 'source-classroom',
+      classroomId: classroom.id, classroomFingerprint: hashJson(classroom), snapshotFingerprint: wordingPublicationSnapshotFingerprint(course),
+      signature: computeCourseQualitySignature({ ...course, id: review.courseId }, classroom),
+      authorization: '仅修改已明确指定的措辞', sourceRevisionIds: [], regeneratedSpeechIds: [],
+      patches: [{ target: 'classroom', path: ['scenes', 0, 'title'], oldText: '核心内容', newText: '修订后的措辞' }],
+      publishedAt: new Date().toISOString(),
+    });
+    await expect(assertCourseTeacherReview(course, 'teacher')).resolves.toBeUndefined();
+    expect(course.content.teacherReview).toEqual(review);
+    expect(freshQualityReport(course, computeCourseQualitySignature(course, classroom))).toBeUndefined();
+    state.wordingPublication.authorization = '篡改授权';
+    await expect(assertCourseTeacherReview(course, 'teacher')).rejects.toMatchObject({ code: 'REVIEW_STALE' });
   });
   it.each(['receipt', 'course', 'classroom', 'owner', 'review', 'reused'] as const)(
     'rejects an audio receipt after changing its %s binding', async (change) => {

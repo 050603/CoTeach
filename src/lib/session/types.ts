@@ -1718,6 +1718,8 @@ export type CourseContent = {
     updatedAt: string;
     /** Server-issued receipt for an authorized audio-only publication; not a new teacher review. */
     audioPublication?: import("@/lib/course-quality-review/audio-publication").CourseAudioPublication;
+    /** Scoped operational wording correction; preserves the original teacher review. */
+    wordingPublication?: import("@/lib/course-quality-review/wording-publication").CourseWordingPublication;
   };
   /** Teacher-private dependency state for the post-generation design workspace. */
   designWorkspaceRevision?: CourseDesignWorkspaceRevision;

@@ -61,7 +61,7 @@ function failureCategoryFromCode(code: unknown): GenerationFailureCategory | und
   if (typeof code !== 'string') return;
   if (DATABASE_FAILURE_CODE.test(code)) return 'infrastructure';
   if (code === 'COURSE_REQUIRED_RESOURCES_INCOMPLETE') return 'finalization';
-  if (/^(?:PREPARATION_SOURCE_CHANGED|SOURCE_CHANGED|GENERATION_JOB_EXECUTION_LOST|ANIMATION_REPAIR_SOURCE_CHANGED)$/u.test(code)) return 'source-conflict';
+  if (/^(?:PREPARATION_SOURCE_CHANGED|SOURCE_CHANGED|GENERATION_JOB_EXECUTION_LOST|ANIMATION_REPAIR_SOURCE_CHANGED|TEST_LESSON_PLANNING_CONFLICT|TEST_LESSON_REUSE_IDENTITY_CHANGED)$/u.test(code)) return 'source-conflict';
   if (/^(?:IMAGE_PROVIDER_NOT_CONFIGURED|VIDEO_PROVIDER_NOT_CONFIGURED|INVALID_API_KEY|INSUFFICIENT_BALANCE|UNAUTHORIZED|FORBIDDEN)$/u.test(code)) return 'configuration';
   if (/^diagram-(?:allocation|geometry)$/u.test(code)) return 'capacity';
   if (/^diagram-(?:topology|node-identity|edge-endpoint|edge-identity|group-membership|contract)$/u.test(code)) return 'diagram';

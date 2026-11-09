@@ -137,6 +137,9 @@ export async function restoreOrGenerateClassroomTts(input: {
   audioDir: string;
   identity: Record<string, unknown>;
   request: Record<string, unknown>;
+  /** A previous request may be replayed, but a retired delivery contract must
+   * never silently enter a new provider call. */
+  currentDelivery?: TeachingTtsDelivery;
   retryRequestId?: string;
   wasProviderInvoked: () => boolean;
   beforeProvider?: () => Promise<void>;
@@ -287,6 +290,11 @@ export async function restoreOrGenerateClassroomTts(input: {
         mediaDir: input.audioDir, fingerprint, retryRequestId: input.retryRequestId,
         wasProviderInvoked: () => enteredProvider && input.wasProviderInvoked(),
         generate: async () => {
+          const currentDelivery = input.currentDelivery;
+          if (currentDelivery && (['instruction', 'ssml'] as const).some(
+            key => input.request[key] !== currentDelivery[key],
+          )) throw failure('CLASSROOM_TTS_REQUEST_CHANGED',
+            '该段语音保留旧的表达要求，不能继续按已移除的动态语速合成；请使用独立音频更新任务，原请求与结果继续保留。');
           // The generic helper has durably created started before entering
           // here. Verify/rotation/reservation therefore share one short lock.
           await verifyIdentity(false, false);

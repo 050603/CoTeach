@@ -6,6 +6,7 @@ import { OpenMaicResourceRuntime } from "@/components/openmaic-bridge/openmaic-r
 import { StudentStageHost } from "@/components/openmaic-bridge/student-stage-host";
 import { useInteractionSyncStore } from "@openmaic/lib/store/interaction-sync";
 import { isResourceConfiguration, RESOURCE_PLAYER_CHANNEL, resourceIdentity, type ResourcePlayerConfiguration } from "@/components/openmaic-bridge/resource-player-protocol";
+import { dispatchPlaybackModalBlock, readPlaybackModalBlock } from "@openmaic/lib/playback/activity-events";
 
 export default function ResourcePlayerFrame() {
   const [configuration, setConfiguration] = useState<ResourcePlayerConfiguration>();
@@ -13,8 +14,14 @@ export default function ResourcePlayerFrame() {
     if (window.parent === window) return;
     const receive = (event: MessageEvent) => {
       if (event.source !== window.parent || event.origin !== window.location.origin) return;
-      if (event.data?.channel === RESOURCE_PLAYER_CHANNEL && event.data.type === "configure" && isResourceConfiguration(event.data.configuration)) {
-        setConfiguration(event.data.configuration);
+      if (event.data?.channel === RESOURCE_PLAYER_CHANNEL && event.data.type === "configure" && isResourceConfiguration(event.data.configuration)
+        // v1 parents already open during deployment did not send identity.
+        && (event.data.identity === undefined || event.data.identity === resourceIdentity(event.data.configuration))) {
+        const next = event.data.configuration as ResourcePlayerConfiguration;
+        // Publish before mounting/updating the runtime so a new player can read
+        // the interruption synchronously, including on the first ready reply.
+        dispatchPlaybackModalBlock({ source: "learning-display", blocked: Boolean(next.learningDisplayBlocked), restorePlayback: false });
+        setConfiguration(next);
       }
     };
     window.addEventListener("message", receive);
@@ -25,7 +32,11 @@ export default function ResourcePlayerFrame() {
     };
     window.addEventListener("keydown", keydown);
     window.parent.postMessage({ channel: RESOURCE_PLAYER_CHANNEL, type: "ready" }, window.location.origin);
-    return () => { window.removeEventListener("message", receive); window.removeEventListener("keydown", keydown); };
+    return () => {
+      window.removeEventListener("message", receive);
+      window.removeEventListener("keydown", keydown);
+      dispatchPlaybackModalBlock({ source: "learning-display", blocked: false, restorePlayback: false });
+    };
   }, []);
   const identity = configuration ? resourceIdentity(configuration) : undefined;
   useEffect(() => {
@@ -38,8 +49,9 @@ export default function ResourcePlayerFrame() {
     });
   }, [configuration, identity]);
   const onPlaybackStateChange = useCallback((state: Omit<PlaybackSyncState, "version">) => {
+    if (configuration?.experience !== "teacher-resource" || readPlaybackModalBlock("learning-display")?.blocked) return;
     window.parent.postMessage({ channel: RESOURCE_PLAYER_CHANNEL, type: "playback", identity, state }, window.location.origin);
-  }, [identity]);
+  }, [configuration?.experience, identity]);
   return <main className="fixed inset-0 flex min-h-0 flex-col overflow-hidden">
     {configuration ? configuration.classroomPreview
       ? <StudentStageHost classroomId={configuration.classroomId} initialSceneId={configuration.sceneId} backHref="#"

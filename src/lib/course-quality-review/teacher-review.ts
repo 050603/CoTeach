@@ -50,6 +50,18 @@ export function hasCourseAudioPublicationIdentity(course: Pick<Course, 'id' | 'c
     && /^[a-f0-9]{64}$/.test(publication.seal));
 }
 
+/** Browser-safe identity hint only; HMAC and current snapshot/classroom are verified on the server. */
+export function hasCourseWordingPublicationIdentity(course: Pick<Course, 'id' | 'content' | 'aiLearningClassroomId' | 'platformContext'>): boolean {
+  const publication = course.content.teachingRevisionState?.wordingPublication;
+  const review = course.content.teacherReview;
+  const templateId = course.platformContext?.templateId ?? course.id;
+  return Boolean(publication && review && publication.schemaVersion === 1
+    && publication.kind === 'course-wording-publication' && publication.courseId === templateId
+    && publication.classroomId === (course.aiLearningClassroomId || course.content._openmaicClassroomId)
+    && publication.teacherId === review.teacherId && publication.teacherReviewSeal === review.seal
+    && /^[a-f0-9]{64}$/.test(publication.seal));
+}
+
 export function unresolvedHardIssues(issues: readonly CourseQualityIssue[]): CourseQualityIssue[] {
   return issues.filter((issue) => issue.severity === 'error'
     && issue.status !== 'resolved'

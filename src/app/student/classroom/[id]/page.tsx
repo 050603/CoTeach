@@ -196,7 +196,7 @@ function StudentClassroomContent() {
                 />
               ) : null}
               {uploadedProjection || teacherPlayerOpen ? null : <section className={activeStageKey === "ai-learning"
-                ? "min-h-0 flex-1 overflow-hidden rounded-[var(--radius-lg)] border border-blue-100 bg-[var(--pbl-bg)] shadow-[0_16px_42px_rgba(30,64,175,0.08)]"
+                ? "min-h-0 flex-1 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--pbl-border)] bg-[var(--pbl-bg)] shadow-[0_16px_42px_rgba(30,64,175,0.08)]"
                 : "min-w-0 rounded-[var(--radius-lg)]"}>
                 <StudentStageView
                   course={course}

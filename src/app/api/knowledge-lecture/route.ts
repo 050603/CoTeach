@@ -1,5 +1,6 @@
 import { isTeacherRole } from "@/lib/auth/roles";
 import { authoredQuestionFingerprint, knowledgeTutorEvidence, tutorEvidencePrompt } from "@/lib/courses/knowledge-tutor-evidence";
+import { resolveUpdatedLectureChatEvidence } from "@/lib/courses/lecture-chat-context";
 import { createHash, randomUUID } from "node:crypto";
 import { isDatabaseConfigured, prisma } from "@/lib/db/client";
 import { loadKnowledgeLectureContext, persistKnowledgeLectureAttempt, QuizAlreadySubmittedError, sameSubmittedAnswers, withGradeSummary } from "@/lib/courses/knowledge-lecture-attempts";
@@ -575,9 +576,16 @@ export async function POST(request: NextRequest) {
     }
   const resolvedModel = await resolveKnowledgeTutorModel();
   const resultSource = "personalized" as const;
+    const updatedEvidence = await resolveUpdatedLectureChatEvidence({ courseId,
+      classroomId: progress!.classroomId, sceneId: attempt.runtimeSceneId, content: course.content,
+      knowledgePointIds: question.knowledgePointIds, teachingUnitIds: question.teachingUnitIds ?? [],
+      pageTitle: question.prompt, knowledgePointNames, currentSpeech: '',
+    }, message, tutorSignal);
+    const tutorSources = updatedEvidence?.prompt ?? tutorEvidencePrompt(sourceMatches ? sourceEvidence : undefined);
     const result = await withClassroomAiUsage({ courseId, studentId, requestId: tutorRequest.requestId, feature: "knowledge-tutor" }, () => callLLM({
-      model: resolvedModel.model, abortSignal: tutorSignal, maxRetries: 0, system: TUTOR_SYSTEM,
-      prompt: `知识点：${knowledgePointNames.join("、")}\n题目：${question.prompt}${choices ? `\n${choices}` : ""}\n学生答案：${question.answer || "未作答"}\n批阅状态：${question.gradingStatus || "历史记录未核验"}\n批阅反馈：${question.feedback}\n参考讲解：${question.referenceAnswer || "未提供"}\n统一讲解：${sharedExplanation?.text || question.authoredAnalysis || (sourceMatches ? sourceQuestion?.analysis : undefined) || "未提供"}\n已有对话：\n${recentConversation || "无"}\n学生追问：${message}\n${tutorEvidencePrompt(sourceMatches ? sourceEvidence : undefined)}`,
+      model: resolvedModel.model, abortSignal: tutorSignal, maxRetries: 0,
+      system: updatedEvidence ? `${TUTOR_SYSTEM}\n教师已单独更新本课问答教材。当前提供的新版原文优先于旧题目解析和历史回答；冲突时解释修订后的理解。原题、标准答案与既有评分保持其历史身份，不将它们冒充新版教材。` : TUTOR_SYSTEM,
+      prompt: `知识点：${knowledgePointNames.join("、")}\n题目：${question.prompt}${choices ? `\n${choices}` : ""}\n学生答案：${question.answer || "未作答"}\n批阅状态：${question.gradingStatus || "历史记录未核验"}\n批阅反馈：${question.feedback}\n参考讲解：${question.referenceAnswer || "未提供"}\n统一讲解：${sharedExplanation?.text || question.authoredAnalysis || (sourceMatches ? sourceQuestion?.analysis : undefined) || "未提供"}\n已有对话：\n${recentConversation || "无"}\n学生追问：${message}\n${tutorSources}`,
     }, "quiz-grade", undefined, resolvedModel.thinkingConfig));
     rawModelOutput = result.text;
   tutorSignal.throwIfAborted();

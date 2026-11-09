@@ -132,6 +132,7 @@ export function ImageElement({ elementInfo, selectElement }: ImageElementProps) 
             <ImageOutline elementInfo={elementInfo} />
 
             <div
+              data-slide-image-viewport=""
               className="image-content w-full h-full overflow-hidden relative"
               style={{ clipPath: clipShape.style }}
             >

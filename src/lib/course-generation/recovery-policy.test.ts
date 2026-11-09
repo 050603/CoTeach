@@ -123,6 +123,8 @@ describe('durable generation recovery policy', () => {
     ['diagram-edge-endpoint', 'diagram'],
     ['LLM_STREAM_TRUNCATED', 'invalid-output'],
     ['SOURCE_CHANGED', 'source-conflict'],
+    ['TEST_LESSON_PLANNING_CONFLICT', 'source-conflict'],
+    ['TEST_LESSON_REUSE_IDENTITY_CHANGED', 'source-conflict'],
   ])('selects the %s strategy from machine identity despite misleading display text', (code, category) => {
     expect(planGenerationRecovery('content', job({ error: '流程图容量不足；API key 相关信息见原始资料' }), saved({
       failureMetadata: { code, artifactId: 'page-5', stage: 'content' },

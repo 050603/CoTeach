@@ -82,11 +82,18 @@ export function resolveAlignedSpeechCueBoundary(
  * its start anchor. Newlines and semicolons are intentional teaching pauses.
  */
 export function speechCueSentenceEnd(text: string, anchorEnd: number): number {
-  for (let index = Math.max(0, anchorEnd); index < text.length; index += 1) {
-    if ('。！？!?；;\n'.includes(text[index]!)) return index + 1;
-    if (text[index] === '.' && (!text[index + 1] || /\s/.test(text[index + 1]!))) {
-      return index + 1;
-    }
+  const end = Math.max(0, Math.min(text.length, anchorEnd));
+  const endsSentence = (index: number) => index >= 0 && ('。！？!?；;\n'.includes(text[index]!)
+    || text[index] === '.' && (!text[index + 1] || /[\s”’"'」』）)\]]/u.test(text[index + 1]!)));
+  // Anchor ranges are end-exclusive. A complete sentence (optionally inside
+  // closing quotation marks) already owns its boundary; do not scan into the
+  // following explanation merely because the author included the punctuation.
+  for (let index = end - 1; index >= 0; index -= 1) {
+    if (endsSentence(index)) return end;
+    if (!/[\s”’"'」』）)\]]/u.test(text[index]!)) break;
+  }
+  for (let index = end; index < text.length; index += 1) {
+    if (endsSentence(index)) return index + 1;
   }
   return text.length;
 }

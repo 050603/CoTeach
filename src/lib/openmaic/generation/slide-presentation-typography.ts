@@ -10,6 +10,15 @@ export const REFERENCE_LECTURE_TYPOGRAPHY = {
   minimumTitleFontSize: 28,
 } as const;
 
+export type SlidePresentationTypography = {
+  bodyFontSize: number; minimumBodyFontSize: number; titleFontSize: number; minimumTitleFontSize: number;
+};
+
+/** Native16 adopts this profile before either capacity measurement or authoring. */
+export const OBSERVATION_LED_LECTURE_TYPOGRAPHY = {
+  bodyFontSize: 24, minimumBodyFontSize: 18, titleFontSize: 32, minimumTitleFontSize: 28,
+} as const satisfies SlidePresentationTypography;
+
 /** Shared by native first-response authoring and local measured compilation. */
 export const REFERENCE_LECTURE_STYLE = {
   canvasWidth: 1000, canvasHeight: 562.5, safeMargin: 50,
@@ -23,7 +32,8 @@ export function hasReferenceLectureTypography(outline: SceneOutline): boolean {
   return outline.teachingBrief?.teachingPlan?.presentationTypography?.profile === REFERENCE_LECTURE_TYPOGRAPHY.profile;
 }
 
-export function slideBodyFontSizes(outline: SceneOutline): readonly [number, number] {
+export function slideBodyFontSizes(outline: SceneOutline, typography?: SlidePresentationTypography): readonly [number, number] {
+  if (typography) return [typography.bodyFontSize, typography.minimumBodyFontSize];
   return hasReferenceLectureTypography(outline)
     ? [REFERENCE_LECTURE_TYPOGRAPHY.bodyFontSize, REFERENCE_LECTURE_TYPOGRAPHY.minimumBodyFontSize]
     // Saved pages keep the font contract used to author their raw responses.
@@ -32,7 +42,8 @@ export function slideBodyFontSizes(outline: SceneOutline): readonly [number, num
 
 /** Both title alternatives are chosen before authoring; saved responses are
  * never scaled down to satisfy a changed font profile. */
-export function slideTitleFontSizes(outline: SceneOutline): readonly [number, number] {
+export function slideTitleFontSizes(outline: SceneOutline, typography?: SlidePresentationTypography): readonly [number, number] {
+  if (typography) return [typography.titleFontSize, typography.minimumTitleFontSize];
   return hasReferenceLectureTypography(outline)
     ? [REFERENCE_LECTURE_TYPOGRAPHY.titleFontSize, REFERENCE_LECTURE_TYPOGRAPHY.minimumTitleFontSize]
     : [32, 32];

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   readiness: null as import('@/lib/classroom/new-system-course').NewSystemReadinessCheck[] | null,
 }));
 let course: Course;
+let restoreFullscreen = () => {};
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'course' }), useRouter: () => mocks.router,
   useSearchParams: () => new URLSearchParams(mocks.search),
@@ -78,7 +79,27 @@ beforeEach(() => {
     ? { issues: mocks.resources, repair: mocks.repair ?? { status: 'idle' }, syncRepair: { status: 'idle' } }
     : { generationInput: mocks.generationInput })));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); restoreFullscreen(); vi.unstubAllGlobals(); });
+
+function mockNativeFullscreen() {
+  let element: Element | null = null;
+  const properties = [[document, 'fullscreenElement'], [document, 'exitFullscreen'], [document.documentElement, 'requestFullscreen']] as const;
+  const originals = properties.map(([target, key]) => Object.getOwnPropertyDescriptor(target, key));
+  restoreFullscreen = () => properties.forEach(([target, key], index) => {
+    if (originals[index]) Object.defineProperty(target, key, originals[index]!);
+    else Reflect.deleteProperty(target, key);
+  });
+  const change = (value: Element | null) => {
+    element = value;
+    document.dispatchEvent(new Event('fullscreenchange'));
+  };
+  const request = vi.fn(async () => change(document.documentElement));
+  const exit = vi.fn(async () => change(null));
+  Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => element });
+  Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exit });
+  Object.defineProperty(document.documentElement, 'requestFullscreen', { configurable: true, value: request });
+  return { request, exit, change };
+}
 
 function openMore() {
   fireEvent.keyDown(screen.getByRole('button', { name: '课程更多操作' }), { key: 'Enter' });
@@ -99,6 +120,20 @@ function setConfigurableCourse() {
 }
 
 describe('course publication readiness', () => {
+  it('labels the authorized wording revision before its preserved historical teacher review', async () => {
+    mocks.search = 'view=checks';
+    course.content.teacherReview = { schemaVersion: 1, courseId: course.id, classroomId: 'old-classroom', signature: 'a'.repeat(64),
+      teacherId: 'teacher', confirmedAt: '2026-09-14', acceptedIssueIds: [], seal: 'b'.repeat(64) };
+    course.content.teachingRevisionState = { schemaVersion: 1, changeType: 'mixed', baseClassroomRevision: 1, classroomRevision: 1,
+      affectedSceneIds: [], invalidated: [], updatedAt: '2026-11-09', wordingPublication: {
+        schemaVersion: 1, kind: 'course-wording-publication', courseId: course.id, teacherId: 'teacher', classroomId: 'saved-classroom',
+        teacherReviewSeal: course.content.teacherReview.seal, seal: 'c'.repeat(64),
+      } as never };
+    render(<PreviewCoursePage />);
+    await waitFor(() => expect(screen.getAllByText(/已完成授权的局部措辞修订，保留原终审依据/).length).toBeGreaterThan(0));
+    expect(screen.queryByText('当前版本已终审')).not.toBeInTheDocument();
+  });
+
   it('offers a separate explicit paid retry only for unknown media and preserves ordinary repair semantics', async () => {
     mocks.search = 'view=checks';
     mocks.resources = [{ id: 'media:image:asset', type: 'media', title: '课程图片', detail: '状态未知', recoveryAction: 'retry-unknown-media' }];
@@ -573,6 +608,63 @@ describe('course detail navigation and previews', () => {
     expect(player).toHaveAttribute('data-scene', 'page-two');
     expect(player).toHaveAttribute('data-mode', 'teacher-preview');
     expect(viewport).not.toHaveAttribute('style');
+  });
+
+  it('expands the same read-only player and restores navigation on button and native fullscreen exit', async () => {
+    const fullscreen = mockNativeFullscreen();
+    mocks.search = 'view=content&stage=ai-learning&sceneId=page-two';
+    const { container } = render(<PreviewCoursePage />);
+    const player = screen.getByTestId('classroom-preview');
+    const navigation = screen.getByRole('tab', { name: '课程总览' }).closest('aside')!;
+    fireEvent.click(screen.getByRole('button', { name: '全屏预览' }));
+    await waitFor(() => expect(fullscreen.request).toHaveBeenCalledOnce());
+    expect(container.querySelector('[data-course-preview-fullscreen]')).toContainElement(player);
+    expect(navigation.inert).toBe(true);
+    expect(document.body.style.overflow).toBe('hidden');
+    expect(player).toHaveAttribute('data-scene', 'page-two');
+    expect(player).toHaveAttribute('data-mode', 'teacher-preview');
+    fireEvent.click(screen.getByRole('button', { name: '退出全屏预览' }));
+    await waitFor(() => expect(container.querySelector('[data-course-preview-fullscreen]')).toBeNull());
+    expect(fullscreen.exit).toHaveBeenCalledOnce();
+    expect(screen.getByTestId('classroom-preview')).toBe(player);
+    expect(navigation.inert).toBeFalsy();
+    expect(document.body.style.overflow).not.toBe('hidden');
+    fireEvent.click(screen.getByRole('button', { name: '全屏预览' }));
+    await waitFor(() => expect(fullscreen.request).toHaveBeenCalledTimes(2));
+    act(() => fullscreen.change(null));
+    expect(screen.getByRole('button', { name: '全屏预览' })).toHaveAttribute('aria-pressed', 'false');
+    expect(navigation.inert).toBeFalsy();
+    expect(screen.getByTestId('classroom-preview')).toBe(player);
+  });
+
+  it('keeps the embedded preview usable when the browser rejects fullscreen', async () => {
+    const fullscreen = mockNativeFullscreen();
+    fullscreen.request.mockRejectedValue(new Error('Denied'));
+    mocks.search = 'view=content&stage=ai-learning';
+    const { container } = render(<PreviewCoursePage />);
+    const player = screen.getByTestId('classroom-preview');
+    fireEvent.click(screen.getByRole('button', { name: '全屏预览' }));
+    await expect(screen.findByRole('status')).resolves.toHaveTextContent('浏览器未允许全屏');
+    expect(container.querySelector('[data-course-preview-fullscreen]')).toBeNull();
+    expect(screen.getByTestId('classroom-preview')).toBe(player);
+    expect(screen.getByRole('tab', { name: '课程总览' }).closest('aside')!.inert).toBeFalsy();
+  });
+
+  it('cleans up fullscreen when browser navigation changes the teaching stage', async () => {
+    const fullscreen = mockNativeFullscreen();
+    mocks.search = 'view=content&stage=ai-learning';
+    const { container, rerender } = render(<PreviewCoursePage />);
+    fireEvent.click(screen.getByRole('button', { name: '全屏预览' }));
+    await waitFor(() => expect(fullscreen.request).toHaveBeenCalledOnce());
+    mocks.search = 'view=content&stage=launch';
+    rerender(<PreviewCoursePage />);
+    await waitFor(() => expect(fullscreen.exit).toHaveBeenCalledOnce());
+    expect(screen.getByRole('tab', { name: '课程总览' }).closest('aside')!.inert).toBeFalsy();
+    expect(document.body.style.overflow).not.toBe('hidden');
+    mocks.search = 'view=content&stage=ai-learning';
+    rerender(<PreviewCoursePage />);
+    expect(container.querySelector('[data-course-preview-fullscreen]')).toBeNull();
+    expect(screen.getByRole('button', { name: '全屏预览' })).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('resets content scrolling when changing destination without losing the selected page', () => {

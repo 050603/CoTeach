@@ -26,6 +26,7 @@ type _SceneContentKeys = Assert<
     | 'nativeDesignBaseline'
     | 'nativeAuthoringMode'
     | 'nativeDiagramPlacement'
+    | 'minimumDiagramFontSize'
     | 'preserveNativeComposition'
     | 'retainDiagramDraftOnAllocationFailure'
     | 'retainNativeDraftOnMeasurementFailure'

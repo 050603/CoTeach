@@ -15,6 +15,7 @@ import {
   type PersistedCourseGenerationRequest,
 } from './job-runner';
 import { SOURCE_CONTENT_RECOVERY_POLICY, type SourceContentRecoveryCheckpoint } from './source-content-acceptance';
+import { fingerprintTestLessonSources } from '@/lib/openmaic/server/classroom-generation';
 
 const modelFingerprint = 'original-resolved-model-and-budget';
 const sourceContextFingerprint = 'actual-adopted-passages-quotes-knowledge-and-lists';
@@ -79,6 +80,15 @@ function authoringFixture(): KnowledgeAuthoring {
     exampleCoverage: [],
   };
 }
+
+it('passes selections to current generation without changing historical source identities', () => {
+  const selection = { schemaVersion: 1 as const, purpose: '选择必要材料', excerptRefs: [], status: 'not-applicable' as const };
+  const points = [{ id: 'point', evidenceItemIds: [], teachingSelection: selection }];
+  expect(buildCourseGenerationKnowledgeContext(points).sourceKnowledgePoints).toEqual([{ id: 'point', evidenceItemIds: [] }]);
+  const current = buildCourseGenerationKnowledgeContext(points, 'selected-materials-v1');
+  expect(current.sourceKnowledgePoints?.[0]?.teachingSelection).toEqual(selection);
+  expect(current.sourceKnowledgePoints?.[0]?.teachingSelection).not.toBe(selection);
+});
 
 describe('separate production teaching knowledge and immutable source adoption', () => {
   it('preserves empty and absent adoption fields without adding authoring to their identity', () => {
@@ -181,6 +191,125 @@ describe('separate production teaching knowledge and immutable source adoption',
       expect(result?.narrationBaseline?.narrationInputFingerprints).toEqual({
         'reflection-section': [oldNarrationFingerprint],
       });
+    });
+});
+
+describe('first-section trial continuation identity', () => {
+  function promotion(options: { allNonSlide?: boolean } = {}) {
+    const { finalization, stages, actualRequest } = fixture({ sameSection: true });
+    const trialOutlines = structuredClone(finalization.generated.assetContext.outlines);
+    finalization.generated.assetContext.outlines = trialOutlines;
+    actualRequest.sceneOutlines = trialOutlines;
+    if (options.allNonSlide) {
+      trialOutlines[0]!.type = 'interactive';
+      trialOutlines[1]!.type = 'quiz';
+      finalization.generated.scenes[0]!.type = 'interactive';
+      finalization.generated.scenes[0]!.content = { type: 'interactive', html: '<main>完整互动页面</main>' } as Scene['content'];
+      finalization.generated.scenes[1]!.type = 'quiz';
+      finalization.generated.scenes[1]!.content = { type: 'quiz', questions: [{ id: 'question', type: 'single', question: '检查互动中的判断依据' }] } as Scene['content'];
+    }
+    trialOutlines[0]!.suggestedImageIds = ['accepted-figure'];
+    const points = trialOutlines.map((page) => ({ id: page.knowledgePointIds![0]!, evidenceItemIds: ['original'] }));
+    const laterContract = { ...contract, resourceId: 'later-list', knowledgePointIds: ['later'],
+      required: false, coveragePolicy: 'authored-scope' as const };
+    const originalSources = { sourceKnowledgePoints: points, sourceSequenceContracts: [contract, laterContract] };
+    const sources = { ...originalSources, sourceSequenceContracts: [contract, { ...laterContract, required: true }] };
+    const image = { id: 'accepted-figure', src: '/original-figure.png', pageNumber: 1, figureId: 'figure',
+      assetId: 'original-asset', textbookRelation: 'direct' as const, evidenceItemIds: ['original'],
+      knowledgePointIds: [points[0]!.id], sourceTitle: '原教材', required: true };
+    const testLesson = { sectionId: trialOutlines[0]!.lectureSectionId!, sectionTitle: '已验收首节',
+      sceneOutlineIds: trialOutlines.map((page) => page.id), durationSeconds: 200 };
+    const original: PersistedCourseGenerationRequest = { ...actualRequest, testLessonPlanning: 'first-section-v1',
+      generationScope: 'test-lesson', fullSceneCount: 2, testLesson, knowledgePoints: points,
+      designHandoffId: 'trial-handoff', textbookImages: [image] };
+    const current: PersistedCourseGenerationRequest = { ...structuredClone(original), generationScope: 'full-course',
+      fullSceneCount: 3, testLesson: undefined, designHandoffId: 'expanded-handoff',
+      sceneOutlines: [...structuredClone(trialOutlines), { ...other, id: 'later-page', lectureSectionId: 'later-section' }],
+      textbookImages: [structuredClone(image), { ...image, id: 'later-figure', assetId: 'later-asset',
+        knowledgePointIds: ['later'], src: '/later-figure.png' }] };
+    const fingerprint = fingerprintGenerationValue('accepted-first-section-narration');
+    const acceptedStages = stages.map((stage) => ({ ...stage,
+      outlineFingerprint: fingerprintSceneOutline(trialOutlines.find((page) => page.id === stage.pageKey)!),
+      ...(stage.stage === 'narration' ? { inputFingerprint: fingerprint } : {}) }));
+    const input: Parameters<typeof restoreCompletedTestLessonContext>[0] = { request: current, classroomId: 'classroom', sources,
+      previousScenes: new Map(finalization.generated.scenes.map((scene) => [scene.id, structuredClone(scene)])),
+      run: { scope: 'test-lesson', status: 'completed', testLesson, fullOutlineCount: 2,
+        generatedOutlineIds: trialOutlines.map((page) => page.id) },
+      authoringHistory: [{ request: original, stages: acceptedStages }],
+      finalization: { ...finalization, assetsCompletedAt: '2026-11-08T00:00:00Z', generated: { ...finalization.generated, id: 'classroom',
+        assetContext: { outlines: trialOutlines, narrationProgression: trialOutlines,
+          narrationSourceFingerprint: fingerprintTestLessonSources(originalSources, trialOutlines) } } },
+    };
+    return { input, original, current, trialOutlines, sources, finalization };
+  }
+
+  it('retains the exact accepted speech and audio while only the plan envelope and unrelated assets grow', () => {
+    const { input, finalization } = promotion();
+    const result = restoreCompletedTestLessonContext(input);
+    expect(result?.narrationBaseline?.scenes).toEqual(finalization.generated.scenes);
+    expect(result?.narrationBaseline?.scenes[0]!.actions![0]).toMatchObject({ text: explanation, audioUrl: '/original-reflection.wav' });
+    expect(result?.narrationStages).toHaveLength(2);
+    expect(result?.scenes).toEqual(finalization.generated.scenes);
+  });
+
+  it('uses authenticated persisted final pages when narration checkpoints are incomplete', () => {
+    const { input, finalization } = promotion();
+    input.authoringHistory = input.authoringHistory!.map((history) => ({ ...history, stages: [] }));
+    const result = restoreCompletedTestLessonContext(input);
+    expect(result?.narrationBaseline).toBeUndefined();
+    expect(result?.scenes).toEqual(finalization.generated.scenes);
+  });
+
+  it('promotes a fully authenticated interactive and quiz prefix without slide narration stages', () => {
+    const { input, finalization } = promotion({ allNonSlide: true });
+    input.authoringHistory = input.authoringHistory!.map((history) => ({ ...history, stages: [] }));
+    const result = restoreCompletedTestLessonContext(input);
+    expect(result?.scenes).toEqual(finalization.generated.scenes);
+    expect(result?.narrationBaseline).toBeUndefined();
+    expect(result?.outlines.map((page) => page.type)).toEqual(['interactive', 'quiz']);
+    input.request.generationModelString = 'different-model';
+    expect(restoreCompletedTestLessonContext(input)).toBeUndefined();
+  });
+
+  it.each(['source', 'history'] as const)('still authenticates a non-slide trial against its %s', (change) => {
+    const { input, sources } = promotion({ allNonSlide: true });
+    if (change === 'source') sources.sourceKnowledgePoints[0]!.evidenceItemIds = ['changed-source'];
+    else input.authoringHistory = [];
+    expect(restoreCompletedTestLessonContext(input)).toBeUndefined();
+  });
+
+  it.each(['missing-scene', 'changed-speech', 'changed-body', 'incomplete-assets'] as const)(
+    'rejects an unverified persisted trial even when its request still matches (%s)', (change) => {
+      const { input } = promotion();
+      const scenes = new Map(input.previousScenes);
+      if (change === 'missing-scene') scenes.delete('reflection');
+      if (change === 'changed-speech') (scenes.get('reflection')!.actions![0] as { text: string }).text = '后来修改的讲稿';
+      if (change === 'changed-body') scenes.get('reflection')!.content = { type: 'slide', canvas: { id: 'changed', elements: [] } } as unknown as Scene['content'];
+      if (change === 'incomplete-assets') delete (input.finalization as { assetsCompletedAt?: string }).assetsCompletedAt;
+      input.previousScenes = scenes;
+      expect(restoreCompletedTestLessonContext(input)).toBeUndefined();
+    });
+
+  it.each(['model', 'media-option', 'source', 'source-duty', 'adopted-image', 'missing-image', 'duplicate-image',
+    'prefix-content', 'prefix-order', 'prefix-source', 'prefix-budget', 'later-prefix-page', 'full-count', 'old-contract'] as const)(
+    'does not authorize a changed accepted first section or input (%s)', (change) => {
+      const { input, current, sources } = promotion();
+      if (change === 'model') current.generationModelString = 'different-model';
+      if (change === 'media-option') current.enableTTS = true;
+      if (change === 'source') sources.sourceKnowledgePoints[0]!.evidenceItemIds = ['changed'];
+      if (change === 'source-duty') sources.sourceSequenceContracts[0] = { ...contract, orderedSteps: [{ label: '改变原文列表' }] };
+      if (change === 'adopted-image') current.textbookImages![0]!.assetId = 'changed-asset';
+      if (change === 'missing-image') current.textbookImages!.shift();
+      if (change === 'duplicate-image') current.textbookImages!.push({ ...current.textbookImages![0]! });
+      if (change === 'prefix-content') current.sceneOutlines![0]!.description = '改变已验收解释';
+      if (change === 'prefix-order') current.sceneOutlines = [current.sceneOutlines![1]!, current.sceneOutlines![0]!, current.sceneOutlines![2]!];
+      if (change === 'prefix-source') current.sceneOutlines![0]!.sourcePageIds = ['foreign-source'];
+      if (change === 'prefix-budget') current.sceneOutlines![0]!.targetDurationSec = 100;
+      if (change === 'later-prefix-page') current.sceneOutlines![2]!.lectureSectionId = current.sceneOutlines![0]!.lectureSectionId;
+      if (change === 'full-count') current.fullSceneCount = 4;
+      if (change === 'old-contract') delete current.testLessonPlanning;
+      expect(restoreCompletedTestLessonContext(input)?.narrationBaseline).toBeUndefined();
+      if (change !== 'old-contract') expect(restoreCompletedTestLessonContext(input)).toBeUndefined();
     });
 });
 

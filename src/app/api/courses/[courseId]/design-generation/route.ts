@@ -2,6 +2,7 @@ import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT, isValidStudentTimeReservePercent 
 import { courseGenerationRecoveryCapability, recoverCourseGeneration, GenerationRecoveryError } from '@/lib/course-generation/recovery';
 import { newCourseTeachingAnimationPolicy } from '@/lib/course-generation/animation-rollout';
 import { resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { IMAGE_GUIDANCE_VERSION } from '@/lib/openmaic/generation/image-grounded-guidance';
 import { teachingAnimationAuthoringVersionForNewRequest } from '@/lib/openmaic/teaching-animation/policy';
 import { Prisma } from "@prisma/client";
 import { randomUUID } from 'node:crypto';
@@ -110,6 +111,7 @@ async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.f
         ? "test-lesson"
         : "full-course",
       testSectionId: typeof request.testSectionId === "string" ? request.testSectionId : undefined,
+      ...(request.testLessonPlanning ? { testLessonPlanning: request.testLessonPlanning } : {}),
       generationMode: request.generationMode === "deep-interaction"
         ? "deep-interaction"
         : "standard",
@@ -319,6 +321,10 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       throw error;
     }
     const quickRequest: QuickDesignRequest = {
+      ...(previousRequest?.learningEntryPolicy ? { learningEntryPolicy: previousRequest.learningEntryPolicy }
+        : !previousRequest ? { learningEntryPolicy: 'budgeted-concrete-learning-entry-v1' as const } : {}),
+      ...(previousRequest?.imageGuidanceVersion ? { imageGuidanceVersion: previousRequest.imageGuidanceVersion }
+        : !previousRequest ? { imageGuidanceVersion: IMAGE_GUIDANCE_VERSION } : {}),
       ...(previousRequest?.whiteboardDemonstrationPolicy
         ? { whiteboardDemonstrationPolicy: previousRequest.whiteboardDemonstrationPolicy } : {}),
       ...(previousRequest?.teachingAnimationPolicy
@@ -383,6 +389,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       if (body?.studentTimeReservePercent === undefined) quickRequest.studentTimeReservePercent = DEFAULT_STUDENT_TIME_RESERVE_PERCENT;
       quickRequest.generationModelString = findServerDefaultModelString();
       Object.assign(quickRequest, resolveCourseGenerationPolicyPins());
+      quickRequest.learningEntryPolicy = 'budgeted-concrete-learning-entry-v1';
+      quickRequest.imageGuidanceVersion = IMAGE_GUIDANCE_VERSION;
     }
     // An identical retry resumes its saved manuscript and board policy. Only
     // a fresh authoring request adopts the new default.
@@ -395,6 +403,15 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
     }
     if (!resourcePackage && !confirmedPreparation && !isSameCourseDesignRequest(previousRequest, quickRequest)) {
       return Response.json({ error: "RESOURCE_PACKAGE_REQUIRED", detail: "历史无资源包任务仅支持按原参数恢复；新建或修改生成要求请先上传资源包。" }, { status: 400 });
+    }
+    // Preserve saved trial semantics on an identical resume. Fresh trials use
+    // the production section author with a bounded first-section scope.
+    if (quickRequest.generationScope === 'test-lesson') {
+      if (previousRequest?.testLessonPlanning) quickRequest.testLessonPlanning = previousRequest.testLessonPlanning;
+      else if (!job || !isSameCourseDesignRequest(previousRequest, quickRequest)) {
+        quickRequest.testLessonPlanning = 'first-section-v1';
+        quickRequest.generationContractVersion = 3;
+      }
     }
     if (job && ["queued", "running", "review_available", "paused", "cancelling"].includes(job.status)
       && !isSameCourseDesignRequest(job.request, quickRequest)) {
@@ -532,9 +549,15 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ c
 
     if (body.action === "promote-test-lesson") {
       const promoted = await promoteTestLessonToFullCourse(courseId);
+      const backgroundEnabled = isBackgroundCourseGenerationEnabled();
+      let job = promoted.designJob;
+      if (!backgroundEnabled && job.status === 'queued') {
+        const claimed = await claimQueuedCourseDesignJob(job);
+        if (claimed) { job = claimed; after(() => runCourseDesignJob(claimed)); }
+      }
       return Response.json({
-        backgroundEnabled: isBackgroundCourseGenerationEnabled(),
-        job: await responseJob(promoted.designJob),
+        backgroundEnabled,
+        job: await responseJob(job),
       }, { status: 202 });
     }
 

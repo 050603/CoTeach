@@ -54,6 +54,28 @@ beforeEach(async () => {
 afterEach(async () => { await fs.rm(mocks.root, { recursive: true, force: true }); });
 
 describe('durable TTS synthesis and download boundary', () => {
+  it('allows maintenance synthesis to persist and replay paid bytes without a generation execution', async () => {
+    mocks.synthesize.mockResolvedValue({ audio: wav(), format: 'wav' });
+    const maintenance = () => generateTTSForClassroom(scenes(), 'maintenance', '', undefined, {}, { durableCheckpoint: true });
+    await maintenance();
+    const files = await fs.readdir(`${mocks.root}/maintenance/audio`);
+    expect(files.some(file => file.endsWith('.result.json'))).toBe(true);
+    await maintenance();
+    expect(mocks.synthesize).toHaveBeenCalledOnce();
+    expect(mocks.ownership).toHaveBeenCalledWith('maintenance');
+    const config = mocks.synthesize.mock.calls[0][0];
+    expect(config).toMatchObject({ instruction: TEACHING_TTS_INSTRUCTION, speed: 1 });
+    expect(config).not.toHaveProperty('ssml');
+  });
+
+  it('fences unknown maintenance synthesis across callers without a generation execution', async () => {
+    mocks.synthesize.mockRejectedValue(new Error('connection lost'));
+    const maintenance = () => generateTTSForClassroom(scenes(), 'maintenance', '', undefined, {}, { durableCheckpoint: true });
+    await expect(maintenance()).rejects.toMatchObject({ code: 'CLASSROOM_TTS_RESULT_UNKNOWN' });
+    await expect(maintenance()).rejects.toMatchObject({ code: 'CLASSROOM_TTS_RESULT_UNKNOWN' });
+    expect(mocks.synthesize).toHaveBeenCalledOnce();
+  });
+
   it('warms exact canonical speech and reuses its paid bytes during final assembly and restart', async () => {
     mocks.synthesize.mockResolvedValue({ audio: wav(), format: 'wav' });
     const original = scenes()[0];

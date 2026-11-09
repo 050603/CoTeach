@@ -74,15 +74,19 @@
 .stageOverviewCopy > span { display: -webkit-box; margin-top: 6px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--pbl-text-muted); font-size: 13px; line-height: 1.8; }
 .stageDuration { flex-shrink: 0; font-size: 13px; color: var(--pbl-text-muted); }
 .lessonWorkspace { min-width: 0; overflow: hidden; }
-.lessonMain { min-width: 0; }
-.previewHeading { min-height: 48px; padding: 4px 16px; border-bottom: 1px solid var(--pbl-border); align-items: center; }
-.previewHeading .textAction { min-height: 36px; }
+.lessonMain { display: flex; min-width: 0; min-height: min(560px, 80dvh); height: 100cqh; flex-direction: column; }
+.previewHeading { min-height: 48px; flex-shrink: 0; padding: 4px 16px; border-bottom: 1px solid var(--pbl-border); align-items: center; }
+.previewHeading .textAction { min-height: 44px; }
 .previewHeading > div { display: flex; min-width: 0; align-items: center; gap: 10px; }
 .previewHeading h3 { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .previewHeading > div > svg { flex-shrink: 0; color: var(--pbl-teacher); }
-.previewSurface { position: relative; min-width: 0; overflow: hidden; background: var(--pbl-surface); }
-.studentPlayer { position: relative; height: max(420px, calc(100cqh - 52px)); overflow: hidden; }
+.previewActions { flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+.previewNotice { flex-shrink: 0; padding: 8px 16px; color: var(--pbl-text-muted); font-size: 12px; }
+.previewSurface { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--pbl-surface); }
+.studentPlayer { position: relative; height: 100%; min-height: 0; overflow: hidden; }
 .studentViewport { position: absolute; inset-inline: 0; top: 0; height: 100%; min-height: 0; }
+.workspace:has([data-course-preview-fullscreen]) { container-type: normal; }
+.lessonMain[data-course-preview-fullscreen] { position: fixed; inset: 0; z-index: 49; height: 100dvh; min-height: 0; background: var(--pbl-surface); }
 .previewEmpty { display: grid; min-height: 280px; justify-items: center; align-content: center; gap: 12px; padding: 24px; text-align: center; }
 .previewEmpty svg { color: var(--pbl-text-muted); }
 .previewEmpty h3 { font-size: 16px; font-weight: 650; }
@@ -95,7 +99,7 @@
 .fold > summary::-webkit-details-marker { display: none; }
 .fold > p, .fold > ul, .fold > ol { margin-top: 10px; font-size: 13px; line-height: 1.9; overflow-wrap: anywhere; }
 .fold > ul, .fold > ol { padding-left: 20px; list-style: disc; }
-.lessonMain > .fold { margin: 0 24px; }
+.lessonWorkspace > .fold { margin: 0 24px; }
 .resourceList { display: grid; gap: 0; }
 .attachment { padding-block: 16px; }
 .attachment + .attachment { border-top: 1px solid var(--pbl-border); }
@@ -142,9 +146,6 @@
 .statusRail > div > * { margin-block: 0 !important; }
 .exportProgress { margin-block: 12px; color: var(--pbl-teacher); font-size: 13px; }
 
-@media (min-width: 768px) and (max-width: 1279px) and (min-height: 601px) {
-  .studentPlayer { min-height: 680px; }
-}
 @media (max-width: 767px) {
   .detailContent[data-wide] { padding: 8px 12px 12px; }
   .detailHeading { align-items: flex-start; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; padding-bottom: 12px; }
@@ -182,10 +183,11 @@
   .stageDuration { margin-left: 32px; }
   .stageOverview button > svg { margin-left: auto; }
   .stageSwitch { margin-left: 32px; min-height: 36px; }
-  .previewHeading { padding: 6px 12px; gap: 10px; }
+  .previewHeading { padding: 6px 12px; gap: 4px 10px; flex-wrap: wrap; }
+  .previewHeading > div:first-child { flex: 1 1 100px; }
+  .previewActions { margin-left: auto; }
   .previewHeading h3 { font-size: 14px; }
   .previewHeading .textAction { font-size: 12px; }
-  .studentPlayer { height: max(640px, calc(100cqh - 52px)); }
   .attachmentHeading { flex-wrap: wrap; gap: 8px; }
   .attachmentHeading > div { flex-basis: calc(100% - 32px); }
   .attachmentHeading > .textAction { margin-left: 30px; }

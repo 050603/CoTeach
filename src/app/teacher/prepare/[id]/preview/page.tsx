@@ -40,7 +40,7 @@ import { courseDetailHref, courseEditorHref } from "@/lib/courses/preparation-na
 import { cn } from "@/lib/utils";
 import { teacherSettingsHref } from "@/lib/navigation/teacher-return";
 import { getNewSystemCourseReadiness } from "@/lib/classroom/new-system-course";
-import { hasCourseAudioPublicationIdentity, isAdvisoryCourseReadinessCheck, isTechnicalCourseResourceIssue } from "@/lib/course-quality-review/teacher-review";
+import { hasCourseAudioPublicationIdentity, hasCourseWordingPublicationIdentity, isAdvisoryCourseReadinessCheck, isTechnicalCourseResourceIssue } from "@/lib/course-quality-review/teacher-review";
 import {
   CourseQualityReview,
   type CourseQualityReviewSummary,
@@ -473,7 +473,7 @@ export default function PreviewCoursePage() {
       const payload = await response.json().catch(() => ({})) as { error?: string; detail?: string };
       if (!response.ok) throw new Error(payload.detail || payload.error || "无法继续生成完整课程");
       toast.success("已开始生成完整课程", {
-        description: "测试小节会保留，系统将按已确认大纲补齐其余页面和资源。",
+        description: "测试小节会保留，系统将补齐其余小节的大纲、页面和资源。",
       });
       router.push(`/teacher/prepare/${encodeURIComponent(courseId)}/verify`);
     } catch (error) {
@@ -896,10 +896,12 @@ function PublicationStatusRail({
     : 0;
   const plannedTeachingSec = timingAudit?.plannedSubstantiveTeachingSec ?? 0;
   const savedReview = course.content.teacherReview;
-  const reviewStatus = hasCourseAudioPublicationIdentity(course) || reviewSummary?.status === "audio-updated" ? "audio-updated"
+  const reviewStatus = hasCourseWordingPublicationIdentity(course) || reviewSummary?.status === "wording-updated" ? "wording-updated"
+    : hasCourseAudioPublicationIdentity(course) || reviewSummary?.status === "audio-updated" ? "audio-updated"
     : savedReview || reviewSummary?.status === "confirmed" ? "confirmed"
     : reviewSummary?.status ?? "loading";
   const reviewLabel = !reviewRequired ? "无需单独终审"
+    : reviewStatus === "wording-updated" ? "已完成授权的局部措辞修订，保留原终审依据"
     : reviewStatus === "audio-updated" ? "沿用原内容终审，音频已更新"
       : reviewStatus === "confirmed" ? "当前版本已终审"
       : reviewStatus === "blocked" ? `存在 ${reviewSummary?.blockingCount ?? 0} 项阻断问题`

@@ -32,6 +32,20 @@ afterEach(() => {
 });
 
 describe("QuickGenerationStage", () => {
+  it.each([
+    { planning: "first-section-v1" as const, label: "查看首小节大纲", inspectOnly: true },
+    { planning: undefined, label: "选择测试小节", inspectOnly: false },
+  ])("keeps test outline review compatible with planning=$planning", ({ planning, label, inspectOnly }) => {
+    const onReview = vi.fn(), onViewOutline = vi.fn();
+    render(<QuickGenerationStage artifacts={[outlineArtifact]} backgroundEnabled brief="课程要求" cancelling={false}
+      completed={false} confirmCancel={false} message="大纲已保存" onCancel={vi.fn()} onOpenCourse={vi.fn()}
+      onReview={onReview} onViewOutline={onViewOutline} outlineDetailsAvailable progress={60} paused={false}
+      remainingLabel="继续生成中" reviewAvailable reviewKind="outline" testMode testLessonPlanning={planning} startedAt={null} />);
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(onViewOutline).toHaveBeenCalledTimes(inspectOnly ? 1 : 0);
+    expect(onReview).toHaveBeenCalledTimes(inspectOnly ? 0 : 1);
+  });
+
   it.each(["configure", "confirm-source", "inspect"] as const)("exposes the %s remedy without retrying a blocked task", (action) => {
     const retry = vi.fn(), source = vi.fn(), inspect = vi.fn();
     render(<QuickGenerationStage artifacts={[]} backgroundEnabled brief="课程要求" cancelling={false} completed={false}

@@ -13,6 +13,27 @@ const focus: Action = { id: 'focus', type: 'spotlight', elementId: 'old', speech
   speechAnchor: { quote: '根据真实条件判断' }, speechOffsetMs: 1100, endSpeechOffsetMs: 8000, dimOpacity: 0.35, necessity: 'helpful' };
 
 describe('PPT-only visual action rebinding', () => {
+  it('retains image regions and anchored waypoints when the same image moves or resizes', () => {
+    const image = { id: 'old-image', type: 'image' as const, left: 40, top: 80, width: 400, height: 300,
+      rotate: 0, fixedRatio: true, src: '/same-source.png' };
+    const selector = { imageRegion: { x: 0.1, y: 0.2, width: 0.2, height: 0.3 } };
+    const laser: Action = { id: 'point', type: 'laser', elementId: image.id, selector, speechId: 'speech',
+      speechAnchor: { quote: '左侧入口' }, speechOffsetMs: 1000,
+      waypoints: [{ elementId: image.id, selector: { imageRegion: { x: 0.7, y: 0.2, width: 0.1, height: 0.3 } },
+        speechAnchor: { quote: '右侧出口' }, speechOffsetMs: 3000 }] };
+    const before = { elements: [image, text('caption', '左侧入口和右侧出口')] };
+    const redrawnImage = { ...image, id: 'new-image', left: 250, width: 600, height: 450 };
+    const after = { elements: [redrawnImage,
+      text('caption', '左侧入口和右侧出口')] };
+    const result = rebindSlideVisualActions({ outline, before, after, actions: [speech, laser] });
+    expect(result.diagnostics).toEqual([]);
+    expect(result.actions).toEqual([speech, { ...laser, elementId: 'new-image',
+      waypoints: [{ ...laser.waypoints![0], elementId: 'new-image' }] }]);
+    expect(rebindSlideVisualActions({ outline, before,
+      after: { elements: [{ ...redrawnImage, src: '/different-source.png' }, after.elements[1]] },
+      actions: [speech, laser] }).actions).toEqual([speech]);
+  });
+
   it('rebinds every relationship member independently and preserves timing and speech', () => {
     const before = { elements: [text('old-china', '中国'), text('old-capital', '首都'), text('old-beijing', '北京')] };
     const after = { elements: [text('new-beijing', '北京'), text('new-capital', '首都'), text('new-china', '中国')] };

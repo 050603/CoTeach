@@ -17,7 +17,7 @@ import {
 } from "@/lib/llm/client";
 import { generateProjectSkeleton } from "@/lib/teaching-ai/support-engine";
 import { createCourseOutputBudget, resolveCourseExecutionBudgetOptions, COURSE_EXECUTION_BUDGET_VERSION } from "@/lib/openmaic/generation/course-output-budget";
-import { resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy, usesConciseKnowledgeTopicNamingPolicy, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy, knowledgeInstructionalDesignPolicy, usesConciseKnowledgeTopicNamingPolicy, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { buildCourseGenerationInput } from "@/lib/teacher/course-generation-input";
 import { formatTeachingConstraintsForChinesePrompt } from "@/lib/openmaic/pedagogy/teaching-constraints";
 import { getCourse, updateCourse } from "@/lib/session/server-store";
@@ -28,6 +28,7 @@ import {
   type KnowledgeStructureGenerationContext,
 } from "@/lib/knowledge-structure-generation";
 import { resourcePackageTeachingPoints } from "./resource-package-knowledge";
+import { prepareKnowledgePlanningPrompt } from './knowledge-planning-prompt';
 import { groupKnowledgePointsBySection } from "./learning-boundary";
 import {
   buildCourseTeachingRequirements,
@@ -144,6 +145,7 @@ import { adaptPersonalProjectText, emptyResourcePackageDraft, stagePlanFromResou
 import { canResumeCourseDesignWithPackageState } from "./resume-policy";
 import {
   loadGenerationCheckpoints,
+  loadGenerationCheckpoint,
   saveGenerationCheckpoint,
   AI_DURATION_ATTEMPT_STEP,
   AI_DURATION_STEP,
@@ -177,6 +179,8 @@ import { generateSpokenTeachingBlueprint, savedSpokenSectionPolicy, type SpokenS
 import { compatibleSpokenSectionRequestFingerprints } from './spoken-section-request-identity';
 import { adaptTeachingBlueprintResourceCapabilities } from './teaching-blueprint';
 import { isUnrequestedSpokenSectionContinuation, spokenSectionPolicyForSavedRequest } from './saved-spoken-section-policy';
+import { assertRetainedTeachingPrefix, TEST_LESSON_PLAN_STEP, testLessonPlanningSourceFingerprint, testLessonPlanningConflict,
+  type TestLessonPlanCheckpoint } from './test-lesson-planning';
 
 const HEARTBEAT_INTERVAL_MS = 5_000;
 const LEASE_DURATION_MS = 30_000;
@@ -193,6 +197,9 @@ const log = createLogger("CourseDesign");
 export type QuickDesignReviewKind = "knowledge" | "capacity" | "outline";
 
 export type QuickDesignRequest = CourseGenerationPolicyPins & {
+  /** Pin only at fresh submission, never infer it for saved v70 requests. */
+  learningEntryPolicy?: KnowledgeStructureGenerationContext['learningEntryPolicy'];
+  imageGuidanceVersion?: import('../openmaic/generation/image-grounded-guidance').ImageGuidanceVersion;
   generationRecovery?: import('@/lib/course-generation/recovery-policy').GenerationRecoveryState;
   /** Fixed at fresh submission; old tasks retain their original board behavior. */
   whiteboardTeachingPolicy?: 'reasoning-board-v1';
@@ -220,6 +227,10 @@ export type QuickDesignRequest = CourseGenerationPolicyPins & {
   assessmentMode?: AssessmentMode;
   /** Full output or one complete lesson selected from the formal outline. */
   generationScope?: ClassroomGenerationScope;
+  /** New trials author only the first section, retaining the whole-course plan. */
+  testLessonPlanning?: 'first-section-v1';
+  /** Durable extension of the exact completed trial; no replacement purchase. */
+  testLessonExpansion?: { contentJobId: string; contentJobVersion: number; contentRequestFingerprint: string };
   /** Exact knowledge section explicitly chosen at the outline review checkpoint. */
   testSectionId?: string;
   teacherBrief: string;
@@ -877,6 +888,7 @@ async function createDesignStreamingAiCall(input: {
   });
   const base = createCourseGenerationAiCall({
     model: resolved.model, modelContextWindow: resolved.modelInfo?.contextWindow,
+    ...(input.stage === 'knowledgePoints' ? { preparePrompt: prepareKnowledgePlanningPrompt } : {}),
     vision: false,
     source: input.source,
     signal: input.signal,
@@ -2612,7 +2624,7 @@ export function buildTeachingBlueprintInput(
         ? [`已确认教学组织理由（范围与教法约束，不是事实证据或现成讲稿；按当前小节承担的责任采用）：\n${content.knowledgeScopePlan.rationale}`]
         : []),
     ].filter(Boolean).join("\n"),
-    ...(['course-first-pass-v64-teacher-priority-textbook-progression', 'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection', 'course-first-pass-v67-selected-materials-and-visible-grounding'].includes(request.generationPolicyVersion ?? '') && content.knowledgeScopePlan?.rationale
+    ...(['course-first-pass-v64-teacher-priority-textbook-progression', 'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection', 'course-first-pass-v67-selected-materials-and-visible-grounding', 'course-first-pass-v68-coherent-source-and-presentation-contracts', 'course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry'].includes(request.generationPolicyVersion ?? '') && content.knowledgeScopePlan?.rationale
       ? { teachingOrganizationReference: content.knowledgeScopePlan.rationale } : {}),
     teachingRequirements: recoverCourseTeachingRequirements(content.teachingRequirements, request.resourcePackage),
     sourceContext,
@@ -2752,9 +2764,37 @@ async function generateNewSystemTeachingBlueprintOutlines(
     stage: "scene-outlines-stream",
   });
   const modelFingerprint = resolvedCourseDesignModelFingerprint(resolved, resolveCourseGenerationPolicyPins(request, 'saved-job'));
-  const { input, textbookFigureResources: availableTextbookFigureResources, legacyFingerprints } = await prepareTeachingBlueprintInput(
+  const preparedInput = await prepareTeachingBlueprintInput(
     course, content, request, aiDurationMin, modelFingerprint, priorContent,
   );
+  const boundedTrial = request.testLessonPlanning === 'first-section-v1';
+  const expandingTrial = boundedTrial && Boolean(request.testLessonExpansion);
+  const sourceFingerprint = testLessonPlanningSourceFingerprint(course, content, request);
+  let input = preparedInput.input;
+  let availableTextbookFigureResources = preparedInput.textbookFigureResources;
+  const { legacyFingerprints } = preparedInput;
+  if (boundedTrial) {
+    const saved = await loadGenerationCheckpoint(job.id, TEST_LESSON_PLAN_STEP) as unknown as TestLessonPlanCheckpoint | null;
+    if (saved) {
+      if (saved.schemaVersion !== 1 || saved.sourceFingerprint !== sourceFingerprint
+        || saved.modelFingerprint !== modelFingerprint
+        || saved.inputFingerprint !== teachingBlueprintInputFingerprint(saved.input)) {
+        throw testLessonPlanningConflict('首小节试生成的来源或模型已变化，保留已生成内容，不能自动扩展');
+      }
+      input = saved.input;
+      availableTextbookFigureResources = saved.textbookFigureResources;
+    } else {
+      if (expandingTrial) throw testLessonPlanningConflict('首小节的整课规划检查点缺失，保留测试课，不能重新购买整课设计');
+      await saveGenerationCheckpoint(job.id, TEST_LESSON_PLAN_STEP, { schemaVersion: 1,
+        sourceFingerprint, inputFingerprint: teachingBlueprintInputFingerprint(input), modelFingerprint,
+        input, textbookFigureResources: availableTextbookFigureResources } satisfies TestLessonPlanCheckpoint,
+      designCheckpointOptions(job));
+    }
+  }
+  const retainedSections = expandingTrial ? content.teachingBlueprint?.sections : undefined;
+  if (expandingTrial) assertRetainedTeachingPrefix(input, retainedSections ?? []);
+  const partialTrialBlueprint = (candidate: TeachingBlueprint) => expandingTrial
+    && candidate.sections.length < (input.sectionPlans?.length ?? 0);
   let textbookFigureResources = availableTextbookFigureResources;
   const textbookFigures = input.textbookFigures ?? [];
   const expectedFingerprint = teachingBlueprintInputFingerprint(input);
@@ -2812,6 +2852,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
   let firstPassRawResponse = typeof checkpoint?.rawResponse === 'string' ? checkpoint.rawResponse : undefined;
   const confirmedOutlineResume = request.resumeFromOutlineReview && request.resumeReviewKind === "outline";
   if (content.teachingBlueprint?.schemaVersion === TEACHING_BLUEPRINT_SCHEMA_VERSION
+    && !partialTrialBlueprint(content.teachingBlueprint)
     && (compatibleInputFingerprints.includes(content.teachingBlueprint.inputFingerprint) || confirmedOutlineResume)) {
     const rechecked = revalidateStoredTeachingBlueprint(content.teachingBlueprint, input, { qualityMode: 'diagnostic' });
     blueprint = rechecked.blueprint;
@@ -2826,7 +2867,8 @@ async function generateNewSystemTeachingBlueprintOutlines(
     && compatibleInputFingerprints.includes(checkpoint.inputFingerprint)
     && checkpoint.modelFingerprint === modelFingerprint
     && checkpoint.blueprint && typeof checkpoint.blueprint === "object"
-    && (checkpoint.blueprint as { schemaVersion?: unknown }).schemaVersion === TEACHING_BLUEPRINT_SCHEMA_VERSION) {
+    && (checkpoint.blueprint as { schemaVersion?: unknown }).schemaVersion === TEACHING_BLUEPRINT_SCHEMA_VERSION
+    && !partialTrialBlueprint(checkpoint.blueprint as TeachingBlueprint)) {
     const rechecked = revalidateStoredTeachingBlueprint(checkpoint.blueprint as TeachingBlueprint, input, { qualityMode: 'diagnostic' });
     // Repair the current saved draft rather than replacing it with an older
     // checkpoint that happens to satisfy the current acceptance contract.
@@ -2877,7 +2919,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
           modelFingerprint: narrationModelFingerprint, rawFingerprint: fingerprintGenerationValue(response), section,
           authoringPolicy: sectionRequest.authoringPolicy,
         }, designCheckpointOptions(job));
-      }, authoringPolicy);
+      }, authoringPolicy, { ...(boundedTrial && !expandingTrial ? { sectionLimit: 1 } : {}), retainedSections });
     blueprint = adaptTeachingBlueprintResourceCapabilities(blueprint, {
       imageGenerationEnabled: request.options?.enableImageGeneration === true,
       videoGenerationEnabled: request.options?.enableVideoGeneration === true,
@@ -2993,12 +3035,21 @@ async function generateNewSystemTeachingBlueprintOutlines(
   }
   textbookFigureResources = scopeCourseTextbookFigures(textbookFigureResources, blueprint.sections.flatMap((section) => section.pages));
   let boundBlueprint = bindRequiredTextbookFiguresToBlueprint(blueprint, textbookFigureResources, input.sourceSequences);
+  if (retainedSections?.length) boundBlueprint = { ...boundBlueprint,
+    sections: [...retainedSections, ...boundBlueprint.sections.slice(retainedSections.length)] };
   const originalBoundBlueprint = boundBlueprint;
   let outlines = bindRequiredTextbookFiguresToOutlines(
     teachingBlueprintToOutlines(boundBlueprint, ZH_CN_COURSE_LANGUAGE_DIRECTIVE),
     textbookFigureResources,
     input.sourceSequences,
   );
+  // The trial's accepted page plan may contain deterministic split pages or
+  // teacher edits. Expansion never recompiles or renumbers that prefix.
+  const retainedOutlines = expandingTrial ? sceneOutlinesFromContent(content) : [];
+  const retainedSectionIds = new Set(retainedSections?.map((section) => section.id) ?? []);
+  if (retainedOutlines.length) outlines = [...retainedOutlines,
+    ...outlines.filter((outline) => !retainedSectionIds.has(outline.lectureSectionId ?? ''))
+      .map((outline, index) => ({ ...outline, order: retainedOutlines.length + index }))];
   try {
     const prepared = await prepareTeachingPageCapacity(outlines, {
       nativeLectureAuthoring: true,
@@ -3007,7 +3058,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
         enableInteractiveWhiteboard: request.options?.enableInteractiveWhiteboard,
         teachingAnimationPolicy: request.teachingAnimationPolicy,
       })).map((page) => page.id),
-      lockedOutlineIds: confirmedOutlineResume ? outlines.map((page) => page.id) : [],
+      lockedOutlineIds: confirmedOutlineResume ? outlines.map((page) => page.id) : retainedOutlines.map((page) => page.id),
       explanationNodes: boundBlueprint.sections.flatMap((section) => section.units
         .flatMap((unit) => unit.explanationNodes ?? [])),
       resourceSequences: Object.fromEntries(textbookFigureResources.flatMap((resource) =>
@@ -3024,6 +3075,11 @@ async function generateNewSystemTeachingBlueprintOutlines(
       if (!rechecked.blueprint) throw invalidGeneratedOutput(rechecked.issues.join('；'), '确定性分页后的蓝图验收');
       boundBlueprint = rechecked.blueprint;
     }
+    if (retainedSections?.length) boundBlueprint = { ...boundBlueprint,
+      sections: [...retainedSections, ...boundBlueprint.sections.slice(retainedSections.length)] };
+    if (retainedOutlines.length) outlines = [...retainedOutlines,
+      ...outlines.filter((outline) => !retainedSectionIds.has(outline.lectureSectionId ?? ''))
+        .map((outline, index) => ({ ...outline, order: retainedOutlines.length + index }))];
     const budgetIssues = validateTeachingBlueprintBudget(boundBlueprint, outlines, { reviewContent: false });
     boundBlueprint.qualityDiagnostics = [...new Set([...(boundBlueprint.qualityDiagnostics ?? []), ...(prepared.diagnostics ?? []), ...budgetIssues])];
     if (boundBlueprint.qualityDiagnostics.length) log.warn(`[teaching-blueprint] nonblocking quality diagnostics: ${boundBlueprint.qualityDiagnostics.join('；')}`);
@@ -3263,11 +3319,19 @@ async function enqueueClassroomGeneration(
   teachingAnimationPolicy?: QuickDesignRequest["teachingAnimationPolicy"],
   teachingAnimationAuthoringVersion?: QuickDesignRequest["teachingAnimationAuthoringVersion"],
   policyPins?: CourseGenerationPolicyPins,
+  testLessonPlanning?: QuickDesignRequest['testLessonPlanning'],
+  testLessonExpansion?: QuickDesignRequest['testLessonExpansion'],
+  imageGuidanceVersion?: QuickDesignRequest['imageGuidanceVersion'],
 ): Promise<void> {
   // Check the receipt before rebuilding a request from course fields which a
   // running content worker may already have expanded or enriched.
   const existingGenerationJob = await contentGenerationJobs.findUnique({ where: { courseId: course.id } });
   if (designHandoffId && (existingGenerationJob?.request as unknown as Partial<PersistedCourseGenerationRequest> | undefined)?.designHandoffId === designHandoffId) return;
+  if (testLessonExpansion && (!existingGenerationJob || existingGenerationJob.id !== testLessonExpansion.contentJobId
+    || existingGenerationJob.version !== testLessonExpansion.contentJobVersion || existingGenerationJob.status !== 'completed'
+    || fingerprintGenerationValue(existingGenerationJob.request) !== testLessonExpansion.contentRequestFingerprint)) {
+    throw testLessonPlanningConflict('首小节任务在扩展期间已更新，保留当前课堂与新任务，不能按旧版本交接');
+  }
   const sourceEvidence = textbookEvidence ? { ...textbookEvidence,
     items: await hydrateCourseEvidenceFigureReferences(textbookEvidence.items,
       { includeAncestorIntroductions: true, includeSectionContext: true }) } : undefined;
@@ -3302,6 +3366,7 @@ async function enqueueClassroomGeneration(
     ...coursePackageReferenceMaterials(activeCourseResourcePackage(course))];
   const request: PersistedCourseGenerationRequest = {
     ...resolveCourseGenerationPolicyPins(policyPins),
+    ...(imageGuidanceVersion ? { imageGuidanceVersion } : {}),
     resourcePipelineVersion: 'section-resource-pipeline-v1',
     ...(designHandoffId ? { designHandoffId } : {}),
     ...(whiteboardTeachingPolicy ? { whiteboardTeachingPolicy } : {}),
@@ -3310,6 +3375,7 @@ async function enqueueClassroomGeneration(
     ...(teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion } : {}),
     courseId: course.id,
     generationScope: selection.scope,
+    ...(testLessonPlanning ? { testLessonPlanning } : {}),
     fullSceneCount: selection.fullSceneCount,
     ...(selection.testLesson ? { testLesson: selection.testLesson } : {}),
     ...(generationContractVersion ? { generationContractVersion } : {}),
@@ -3459,6 +3525,9 @@ export async function promoteTestLessonToFullCourse(
   const designRequest = designJob.request as unknown as QuickDesignRequest;
   const contentRequest = contentJob.request as unknown as PersistedCourseGenerationRequest;
 
+  if (designRequest.testLessonExpansion && designRequest.generationScope === 'full-course'
+    && contentRequest.generationScope === 'test-lesson') return { designJob, contentJob };
+
   // A repeated click after promotion is idempotent and returns the live job.
   if (contentRequest.generationScope === "full-course") {
     const retainedDesignJob = designRequest.generationScope === "full-course"
@@ -3506,7 +3575,7 @@ export async function promoteTestLessonToFullCourse(
         expectedFullSceneCount: contentRequest.fullSceneCount,
         testLesson,
       }) : null) ?? restoreFullCourseOutlinesAfterTestUpdate(course, contentRequest, contentJob.result);
-  if (!testOutlineCount || !fullSceneOutlines) {
+  if (!testOutlineCount || (!fullSceneOutlines && designRequest.testLessonPlanning !== 'first-section-v1')) {
     throw new TestLessonPromotionError(
       "FULL_COURSE_OUTLINE_MISSING",
       "完整课程大纲缺失或没有剩余页面，请先检查课程设计。",
@@ -3529,9 +3598,41 @@ export async function promoteTestLessonToFullCourse(
     );
   }
 
+  if (designRequest.testLessonPlanning === 'first-section-v1') {
+    if (contentRequest.testLessonPlanning !== 'first-section-v1' || !acceptedTestOutlines?.length
+      || course.content.classroomGenerationRun?.status !== 'completed'
+      || testLesson?.sectionId !== course.content.teachingBlueprint?.sections[0]?.id
+      || fingerprintGenerationValue(course.content.classroomGenerationRun.testLesson) !== fingerprintGenerationValue(testLesson)) {
+      throw new TestLessonPromotionError('TEST_LESSON_CHANGED', '首小节的验收范围已变化，保留当前课堂，请刷新后核对。', 409);
+    }
+    const frozen = await loadGenerationCheckpoint(designJob.id, TEST_LESSON_PLAN_STEP) as unknown as TestLessonPlanCheckpoint | null;
+    if (!frozen || frozen.schemaVersion !== 1 || frozen.sourceFingerprint !== testLessonPlanningSourceFingerprint(course, course.content, designRequest)
+      || frozen.inputFingerprint !== teachingBlueprintInputFingerprint(frozen.input)) {
+      throw new TestLessonPromotionError('TEST_LESSON_PLAN_CHANGED',
+        '首小节的原始规划或课程来源已变化，保留测试课，请先核对课程设计。', 409);
+    }
+    assertRetainedTeachingPrefix(frozen.input, course.content.teachingBlueprint?.sections ?? []);
+    const queued = await designGenerationJobs.updateMany({
+      where: { id: designJob.id, status: 'completed', version: designJob.version },
+      data: { status: 'queued', step: 'lessonOutline', stepIndex: 2, progress: 60,
+        reviewStatus: 'unavailable', reviewAvailableUntil: null,
+        request: { ...designRequest, generationScope: 'full-course',
+          testLessonExpansion: { contentJobId: contentJob.id, contentJobVersion: contentJob.version,
+            contentRequestFingerprint: fingerprintGenerationValue(contentRequest) } } as unknown as Prisma.InputJsonValue,
+        message: '已保留首小节，正在补齐其余小节大纲，随后继续生成完整课程',
+        error: null, completedAt: null, retryAt: null, executionId: null, executionOwner: null,
+        leaseExpiresAt: null, lastHeartbeatAt: null, version: { increment: 1 } },
+    });
+    const updated = await designGenerationJobs.findUnique({ where: { id: designJob.id } });
+    if (!updated || (!queued.count && !(updated.request as unknown as QuickDesignRequest).testLessonExpansion)) {
+      throw new TestLessonPromotionError('TEST_LESSON_CHANGED', '课程任务已更新，请刷新后核对。', 409);
+    }
+    return { designJob: updated, contentJob };
+  }
+
   // Align all outline-backed fields with the promoted plan before enqueueing,
   // whether the current preview contains one section or the full course.
-  const promotionCourse = restoreCourseOutlineSnapshotForFullPromotion(course, fullSceneOutlines);
+  const promotionCourse = restoreCourseOutlineSnapshotForFullPromotion(course, fullSceneOutlines!);
   await updateCourse(courseId, (current) => {
     if (current.version !== course.version) throw new TestLessonPromotionError(
       'TEST_LESSON_CHANGED', '课程在继续生成前已更新，请刷新后重新核对。', 409,
@@ -3567,6 +3668,9 @@ export async function promoteTestLessonToFullCourse(
     designRequest.teachingAnimationPolicy,
     designRequest.teachingAnimationAuthoringVersion,
     resolveCourseGenerationPolicyPins(contentRequest, 'saved-job'),
+    undefined,
+    undefined,
+    contentRequest.imageGuidanceVersion,
   );
   const promotedContentJob = await contentGenerationJobs.findUnique({ where: { courseId } });
   if (!promotedContentJob) {
@@ -3753,6 +3857,7 @@ async function runNewSystemCourseDesign(
         || activeCourseResourcePackage(current)!.revision !== request.resourcePackage.revision)) {
       throw new Error("资源包版本已变更，请按最新确认的教案重新开始生成，原任务不会覆盖新包。");
     }
+    if (request.testLessonExpansion) return current;
     const prepared = request.resourcePackage
       ? applyResourcePackageGenerationInput(current, request.resourcePackage, teacherGenerationBrief(request))
       : request.confirmedPreparation
@@ -3768,6 +3873,24 @@ async function runNewSystemCourseDesign(
   });
   const initialCourse = await getCourse(request.courseId);
   if (!initialCourse) throw new Error("课程不存在");
+  const expandingTrial = request.testLessonPlanning === 'first-section-v1' && Boolean(request.testLessonExpansion);
+  if (expandingTrial) {
+    const originalJob = await contentGenerationJobs.findUnique({ where: { id: request.testLessonExpansion!.contentJobId } });
+    if ((originalJob?.request as unknown as PersistedCourseGenerationRequest | undefined)?.designHandoffId
+      === courseDesignHandoffIdentity(job, 'full-course')) {
+      await designGenerationJobs.update({ where: { id: job.id, status: 'running', executionId: job.executionId },
+        data: { status: 'completed', step: 'completed', progress: 100, completedAt: new Date(),
+          message: '首小节已保留，完整课程已进入生成队列', executionId: null, executionOwner: null, leaseExpiresAt: null } });
+      return;
+    }
+    if (!originalJob || originalJob.version !== request.testLessonExpansion!.contentJobVersion
+      || originalJob.status !== 'completed'
+      || fingerprintGenerationValue(originalJob.request) !== request.testLessonExpansion!.contentRequestFingerprint
+      || initialCourse.content.classroomGenerationRun?.scope !== 'test-lesson'
+      || initialCourse.content.classroomGenerationRun.status !== 'completed') {
+      throw testLessonPlanningConflict('首小节内容任务已经变化，保留已生成课堂，不能按旧版本扩展');
+    }
+  }
   if (request.savedFirstDraftReplay && !request.resumeFromOutlineReview
     && initialCourse.content.teachingBlueprint && initialCourse.content._openmaicSceneOutlines?.length) {
     const saved = await loadGenerationCheckpoints(job.id);
@@ -3805,7 +3928,7 @@ async function runNewSystemCourseDesign(
   }
 
   let course: Course = initialCourse;
-  if (!resumeAtKnowledge && !resumeAtOutline && !resumeAtSavedKnowledge) {
+  if (!expandingTrial && !resumeAtKnowledge && !resumeAtOutline && !resumeAtSavedKnowledge) {
     if (!resumeAtBase) {
       await beginStep(job, "base", 0, 5, "正在确定课程对象、课时与知识讲授目标");
       let seed: Awaited<ReturnType<typeof inferCourseSeed>>;
@@ -3894,20 +4017,14 @@ async function runNewSystemCourseDesign(
     });
     const packageKnowledgePoints = request.confirmedPreparation ? preparationTeachingPoints(request.confirmedPreparation) : resourcePackageTeachingPoints(request.resourcePackage);
     const packageKnowledgeNames = new Set(packageKnowledgePoints.map((point) => point.name.trim()));
+    const instructionalDesignPolicy = knowledgeInstructionalDesignPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion);
     const knowledgeContext = {
+      ...(request.generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry' && request.learningEntryPolicy
+        ? { learningEntryPolicy: request.learningEntryPolicy } : {}),
       ...(['course-first-pass-v62-coherent-case-thread-and-explanation',
-        'course-first-pass-v63-goal-led-instructional-design', 'course-first-pass-v64-teacher-priority-textbook-progression', 'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection', 'course-first-pass-v67-selected-materials-and-visible-grounding'].includes(request.generationPolicyVersion ?? '')
+        'course-first-pass-v63-goal-led-instructional-design', 'course-first-pass-v64-teacher-priority-textbook-progression', 'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection', 'course-first-pass-v67-selected-materials-and-visible-grounding', 'course-first-pass-v68-coherent-source-and-presentation-contracts', 'course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry'].includes(request.generationPolicyVersion ?? '')
         ? { contentSelectionPolicy: 'duration-first-clear-explanation-v1' as const } : {}),
-      ...(request.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding'
-        ? { instructionalDesignPolicy: 'teacher-led-selection-v3' as const }
-        : request.generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
-        ? { instructionalDesignPolicy: 'teacher-led-selection-v2' as const }
-        : request.generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
-        ? { instructionalDesignPolicy: 'teacher-led-material-library-v1' as const }
-        : request.generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
-        ? { instructionalDesignPolicy: 'teacher-priority-textbook-progression-v1' as const }
-        : request.generationPolicyVersion === 'course-first-pass-v63-goal-led-instructional-design'
-        ? { instructionalDesignPolicy: 'goal-led-reference-grounded-v1' as const } : {}),
+      ...(instructionalDesignPolicy ? { instructionalDesignPolicy } : {}),
       ...(usesConciseKnowledgeTopicNamingPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion)
         ? { sectionNamingPolicy: 'concise-knowledge-topics-v1' as const } : {}),
       ...(usesUpfrontInteractionPlanning(resolveCourseGenerationPolicyPins(request, 'saved-job')) ? { teachingCapabilities: teachingInteractionCapabilities(request) } : {}),
@@ -4424,7 +4541,8 @@ async function runNewSystemCourseDesign(
       step: "outlineReview",
       stepIndex: 2,
       progress: 92,
-      windowMs: request.generationScope === "test-lesson" ? null : NEW_SYSTEM_REVIEW_WINDOW_MS,
+      windowMs: request.generationScope === "test-lesson" && request.testLessonPlanning !== 'first-section-v1'
+        ? null : NEW_SYSTEM_REVIEW_WINDOW_MS,
       availableMessage: request.generationScope === "test-lesson"
         ? "课程大纲已生成，请选择一个知识小节进行测试生成"
         : "课程大纲已生成，可在 20 秒内查看、修改并确认",
@@ -4478,8 +4596,8 @@ async function runNewSystemCourseDesign(
     }),
     stages: generationStages(course),
     currentStageIndex: 0,
-    aiLearningClassroomId: undefined,
-    teacherClassroomId: undefined,
+    aiLearningClassroomId: expandingTrial ? current.aiLearningClassroomId : undefined,
+    teacherClassroomId: expandingTrial ? current.teacherClassroomId : undefined,
     dynamicFacilitationScaffolds: [],
     uiState: {
       ...(current.uiState ?? {}),
@@ -4489,7 +4607,7 @@ async function runNewSystemCourseDesign(
       ...content,
       qualityReviewRequired: true,
       qualityReview: undefined,
-      classroomGenerationRun: {
+      classroomGenerationRun: expandingTrial ? current.content.classroomGenerationRun : {
         scope: request.generationScope ?? "full-course",
         status: "pending",
         ...(request.teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion: request.teachingAnimationAuthoringVersion } : {}),
@@ -4530,6 +4648,9 @@ async function runNewSystemCourseDesign(
     request.teachingAnimationPolicy,
     request.teachingAnimationAuthoringVersion,
     resolveCourseGenerationPolicyPins(request, 'saved-job'),
+    request.testLessonPlanning,
+    request.testLessonExpansion,
+    request.imageGuidanceVersion,
   );
   const isTestLesson = request.generationScope === "test-lesson";
   await designGenerationJobs.update({

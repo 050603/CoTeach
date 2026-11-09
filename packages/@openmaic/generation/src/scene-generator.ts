@@ -171,6 +171,8 @@ export interface SceneContentOptions {
   /** An adopted, measured whole-page composition. The graph must use a real
    * candidate within this width; absence preserves the historical preference. */
   nativeDiagramPlacement?: { kind: 'media-side' | 'media-stacked'; width: number };
+  /** Versioned host minimum, shared by upfront measurement and compilation. */
+  minimumDiagramFontSize?: number;
   /** Keep the author's whole-page composition when local measured text collides.
    * Report the conflict without replacing it with a vertical stack or pagination. */
   preserveNativeComposition?: boolean;
@@ -384,6 +386,7 @@ export async function generateSceneContent(
     nativeDesignBaseline,
     nativeAuthoringMode,
     nativeDiagramPlacement,
+    minimumDiagramFontSize,
     allowExternalDiagramAnnotations,
   } = options;
 
@@ -445,6 +448,7 @@ export async function generateSceneContent(
         retainNativeDraftOnMeasurementFailure,
         authoringRequirements,
         nativeAuthoringMode,
+        minimumDiagramFontSize,
       );
     case 'quiz':
       return generateQuizContent(outline, aiCall, languageDirective, log, options.onFailure);
@@ -796,6 +800,7 @@ async function generateSlideContent(
   retainNativeDraftOnMeasurementFailure = false,
   authoringRequirements?: readonly AuthoringContentRequirement[],
   nativeAuthoringMode?: SceneContentOptions['nativeAuthoringMode'],
+  minimumDiagramFontSize?: number,
 ): Promise<GeneratedSlideContent | null> {
   // A source graph failure belongs to this outline. Reject it before authoring
   // another page that would receive the exact same invalid authoritative plan.
@@ -1117,7 +1122,7 @@ async function generateSlideContent(
       const measuredPlan = nativeDesignBaseline && !diagramOnlyCatalog ? { ...outline.visualIntent.diagram, annotation: undefined }
         : outline.visualIntent.diagram;
       diagramAllocations = await measureDiagramAllocations(measuredPlan, textMeasure, diagramBounds, nativeDesignBaseline
-        ? { nodeFontSize: outline.presentationTypography?.bodyFontSize, preserveNativeComposition: true } : {});
+        ? { nodeFontSize: outline.presentationTypography?.bodyFontSize, minimumDiagramFontSize, preserveNativeComposition: true } : { minimumDiagramFontSize });
     } catch (error) {
       if (isAbortError(error)) throw error;
       const detail = error instanceof Error ? error.message : String(error);
@@ -1138,7 +1143,7 @@ async function generateSlideContent(
   const diagramHints: NativeDiagramAllocationHint[] = [];
   if (useComponents && !useFlow && advisoryMeasurements && outline.visualIntent?.diagram && textMeasure) {
     const planned = outline.visualIntent.diagram;
-    const nodeFontSize = outline.presentationTypography?.bodyFontSize ?? 18;
+    const nodeFontSize = Math.max(outline.presentationTypography?.bodyFontSize ?? 18, minimumDiagramFontSize ?? 0);
     // The author must see measurements for the exact direction and presentation
     // the compiler will use, including the original labels and optional caption.
     // Reuse glyph requests across candidate rectangles/profiles; no model call.
@@ -1156,7 +1161,7 @@ async function generateSlideContent(
         try {
           const allocations = await measureDiagramAllocations({ ...planned,
             annotation: annotationIncluded ? planned.annotation : undefined }, diagramMeasure, diagramBounds,
-          { nodeFontSize, preserveNativeComposition: true, ...profile });
+          { nodeFontSize, minimumDiagramFontSize, preserveNativeComposition: true, ...profile });
           diagramHints.push(...allocations.map((allocation) => ({ ...allocation, ...profile, minimumTop: diagramTop,
             nodeFontSize, annotationIncluded })));
         } catch (error) {
@@ -1371,7 +1376,7 @@ async function generateSlideContent(
         if (!nativeMeasurementUnavailable && allocations.length && planned.annotation) {
           try {
             allocations = await measureDiagramAllocations(planned, textMeasure, diagramBounds,
-              { nodeFontSize: outline.presentationTypography?.bodyFontSize, preserveNativeComposition: true });
+              { nodeFontSize: outline.presentationTypography?.bodyFontSize, minimumDiagramFontSize, preserveNativeComposition: true });
           } catch (error) {
             if (isAbortError(error)) throw error;
             allocations = [];
@@ -1450,6 +1455,7 @@ async function generateSlideContent(
           let diagramElements: PPTElement[];
           try { diagramElements = await compileMeasuredDiagramComponent(diagram, textMeasure, {
             feasibleAllocations: planned ? diagramAllocations : undefined,
+            minimumDiagramFontSize,
             ...(preserveNativeComposition && outline.presentationTypography
               ? { nodeFontSize: outline.presentationTypography.bodyFontSize } : {}),
             allowExternalAnnotation: allowExternalDiagramAnnotations,

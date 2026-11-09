@@ -33,7 +33,126 @@ function compile(text: string, cues: unknown[]) {
 const focus = (quote: string, rowIndex: number, extra = {}) => ({ speechId: 'saved-id', type: 'spotlight',
   target: { elementId: 'cases', selector: { rowIndex } }, speechAnchor: { quote, occurrence: 0 }, ...extra });
 
+describe('image-grounded manuscript guidance', () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect x="10" y="20" width="60" height="40" fill="#eeeeee"/><text x="20" y="45">感知</text><rect x="130" y="20" width="60" height="40" fill="#eeeeee"/><text x="140" y="45">反馈</text></svg>';
+  const picture = (source = svg): GeneratedSlideContent => ({ elements: [{ id: 'original-diagram', type: 'image',
+    src: `data:image/svg+xml;base64,${Buffer.from(source).toString('base64')}`,
+    left: 60, top: 110, width: 880, height: 330, fixedRatio: true, rotate: 0 }, content.elements[0]!] as PPTElement[] });
+
+  it('sends the inspected original image once, distinguishes whole-image focus from local pointing, and keeps legacy calls unchanged', async () => {
+    const text = '先看这张图。感知采集信号。然后看右边的反馈。最后回看整张图。';
+    const cues = [{ speechId: 'saved-id', type: 'spotlight', target: { elementId: 'original-diagram' },
+      speechAnchor: { quote: '先看这张图' } }, { speechId: 'saved-id', type: 'laser',
+      target: { elementId: 'original-diagram', selector: { imageRegion: { x: 0.05, y: 0.2, width: 0.3, height: 0.4 } } },
+      speechAnchor: { quote: '感知采集信号' }, endSpeechAnchor: { quote: '然后看右边的反馈' },
+      waypoints: [{ elementId: 'original-diagram', selector: { imageRegion: { x: 0.65, y: 0.2, width: 0.3, height: 0.4 } },
+        speechAnchor: { quote: '然后看右边的反馈' } }] }];
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: outline.id, cues }));
+    await generateManuscriptVisualActions({ outline, content: picture(), narration: narration(text),
+      enableInteractiveWhiteboard: false, aiCall });
+    expect(aiCall.mock.calls[0]![2]).toBeUndefined();
+    expect(aiCall.mock.calls[0]![0]).not.toContain('IMAGE_GROUNDED_GUIDANCE_V1:');
+    expect(JSON.parse(aiCall.mock.calls[0]![1])).not.toHaveProperty('imageAttachments');
+    aiCall.mockClear();
+    const result = await generateManuscriptVisualActions({ outline, content: picture(), narration: narration(text),
+      imageGuidanceVersion: 'image-grounded-guidance-v1', enableInteractiveWhiteboard: false, aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    const [system, prompt, images] = aiCall.mock.calls[0]!;
+    expect(system).toContain('When the teacher explains an illustration');
+    expect(system).toContain('Do not substitute a nearby caption, summary, matching keyword or bottom text');
+    expect(system).not.toContain('Choose a stationary laser mainly for an image');
+    expect(JSON.parse(prompt).imageAttachments).toEqual([expect.objectContaining({ elementId: 'original-diagram', imageIndex: 0,
+      imageRegionAvailable: true, coordinateSpace: 'visible-image-rectangle' })]);
+    expect(images).toHaveLength(1);
+    expect(images[0].src).toMatch(/^data:image\/png;base64,/u);
+    expect(result.issues).toEqual([]);
+    expect(result.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+    expect(result.actions.find(action => action.type === 'spotlight')).toMatchObject({ elementId: 'original-diagram' });
+    expect(result.actions.find(action => action.type === 'laser')).toMatchObject({ elementId: 'original-diagram',
+      selector: cues[1]!.target.selector, waypoints: cues[1]!.waypoints });
+  });
+
+  it('omits unverifiable image detail cues without replacing them with nearby text or failing the manuscript', async () => {
+    const text = '观察图中的对象。';
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: outline.id, cues: [{ speechId: 'saved-id', type: 'laser',
+      target: { elementId: 'original-diagram', selector: { imageRegion: { x: 0.1, y: 0.2, width: 0.2, height: 0.2 } } },
+      speechAnchor: { quote: '观察图中的对象' } }] }));
+    const result = await generateManuscriptVisualActions({ outline, content: picture(svg.replace('</svg>', '<script>alert(1)</script></svg>')),
+      narration: narration(text), imageGuidanceVersion: 'image-grounded-guidance-v1', enableInteractiveWhiteboard: false, aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(result.actions.filter(action => action.type === 'laser' || action.type === 'spotlight')).toEqual([]);
+    expect(result.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+    expect(result.issues).toContainEqual(expect.objectContaining({ id: expect.stringContaining('image-context-unavailable') }));
+  });
+
+  it('does not claim image inspection when the selected model ignores image parts', async () => {
+    const text = '观察这张图。';
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: outline.id, cues: [
+      { speechId: 'saved-id', type: 'spotlight', target: { elementId: 'original-diagram' }, speechAnchor: { quote: '观察这张图' } },
+      { speechId: 'saved-id', type: 'laser', target: { elementId: 'original-diagram',
+        selector: { imageRegion: { x: 0.1, y: 0.2, width: 0.2, height: 0.2 } } }, speechAnchor: { quote: '观察这张图' } },
+    ] }));
+    const result = await generateManuscriptVisualActions({ outline, content: picture(), narration: narration(text),
+      imageGuidanceVersion: 'image-grounded-guidance-v1', imageVisionAvailable: false, enableInteractiveWhiteboard: false, aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(aiCall.mock.calls[0]![2]).toEqual([]);
+    expect(JSON.parse(aiCall.mock.calls[0]![1]).imageAttachments[0]).toMatchObject({ imageRegionAvailable: false });
+    expect(result.actions.filter(action => action.type === 'spotlight')).toHaveLength(1);
+    expect(result.actions.filter(action => action.type === 'laser')).toEqual([]);
+    expect(result.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+  });
+});
+
 describe('visual orchestration on an immutable manuscript', () => {
+  it('traverses two distinct regions in one image without inventing native process edges', () => {
+    const text = '观察左侧入口。然后指示右侧出口。';
+    const image = { id: 'figure', type: 'image' as const, left: 50, top: 50, width: 700, height: 350,
+      rotate: 0, fixedRatio: true, src: '/figure.png' };
+    const selector = { imageRegion: { x: 0.1, y: 0.4, width: 0.1, height: 0.2 } };
+    const visual = { speechId: 'saved-id', type: 'laser', target: { elementId: 'figure', selector },
+      speechAnchor: { quote: '观察左侧入口' }, waypoints: [{ elementId: 'figure',
+        selector: { imageRegion: { x: 0.7, y: 0.4, width: 0.1, height: 0.2 } },
+        speechAnchor: { quote: '然后指示右侧出口' } }] };
+    const run = (output: unknown) => compileManuscriptVisualActions({ outline,
+      content: { elements: [...content.elements, image] }, narration: narration(text), output });
+    const valid = run({ pageId: outline.id, cues: [visual] });
+    expect(valid.issues).toEqual([]);
+    expect(valid.actions[0]).toMatchObject({ type: 'laser', elementId: 'figure', selector,
+      waypoints: visual.waypoints });
+    const duplicate = run({ pageId: outline.id, cues: [{ ...visual, waypoints: [{ ...visual.waypoints[0],
+      selector: { imageRegion: { height: 0.2, width: 0.1, y: 0.4, x: 0.1 } } }] }] });
+    expect(duplicate.actions).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+    expect(duplicate.issues).toHaveLength(1);
+  });
+
+  it('keeps whole-image focus and image-detail lasers on their exact visual targets', () => {
+    const text = '先观察整张图。再看左侧入口的位置。';
+    const image = { id: 'figure', type: 'image' as const, left: 50, top: 50, width: 700, height: 350,
+      rotate: 0, fixedRatio: true, src: '/figure.png' };
+    const slide = { elements: [...content.elements, image] };
+    const selector = { imageRegion: { x: 0.1, y: 0.4, width: 0.1, height: 0.2 } };
+    const cues = [{ speechId: 'saved-id', type: 'spotlight', target: { elementId: 'figure' },
+      speechAnchor: { quote: '先观察整张图' } },
+    { speechId: 'saved-id', type: 'laser', target: { elementId: 'figure', selector },
+      speechAnchor: { quote: '左侧入口的位置' } }];
+    const result = compileManuscriptVisualActions({ outline, content: slide, narration: narration(text),
+      output: { pageId: outline.id, cues } });
+    expect(result.issues).toEqual([]);
+    expect(result.actions.filter(action => action.type !== 'speech')).toEqual([
+      expect.objectContaining({ type: 'spotlight', elementId: 'figure' }),
+      expect.objectContaining({ type: 'laser', elementId: 'figure', selector }),
+    ]);
+    expect(result.actions.at(-1)).toEqual({ id: 'saved-id', type: 'speech', text });
+    for (const target of [{ elementId: 'node-0', selector },
+      { elementId: 'figure', selector: { imageRegion: { x: 0.9, y: 0.4, width: 0.2, height: 0.2 } } },
+      { elementId: 'figure', selector: { ...selector, quote: '采集' } }]) {
+      const invalid = compileManuscriptVisualActions({ outline, content: slide, narration: narration(text),
+        output: { pageId: outline.id, cues: [{ ...cues[1], target }] } });
+      expect(invalid.actions).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+      expect(invalid.issues).toHaveLength(1);
+    }
+  });
+
   it.each([
     { route: 'PPT only', enableInteractiveWhiteboard: false },
     { route: 'default' },

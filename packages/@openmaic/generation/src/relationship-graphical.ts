@@ -77,7 +77,7 @@ class Builder {
   private invalidConnector = false;
   constructor(readonly component: DiagramComponent, readonly edges: readonly RelationshipEdge[],
     readonly measure: TextMeasure, readonly size: number, readonly layoutVersion: RelationshipPresentation['layoutVersion'],
-    readonly sourceFingerprint: string, mode: Region['mode']) {
+    readonly sourceFingerprint: string, mode: Region['mode'], readonly minimumDiagramFontSize = 0) {
     this.palette = { accent: component.accentColor ?? '#1E40AF', fill: component.nodeFill ?? '#EFF6FF', text: component.textColor ?? '#1E3A8A' };
     this.labels = new Map(component.nodes.map((node) => [node.id, node.label]));
     this.region = { id: component.id, sourceFingerprint, mode, nodes: component.nodes.map((node) => ({ ...node })),
@@ -87,6 +87,7 @@ class Builder {
       } : {}) };
   }
   async dimensions(text: string, width: number, size = this.size, padding = 6, bold = true): Promise<Dimensions | undefined> {
+    size = Math.max(size, this.minimumDiagramFontSize);
     if (width <= padding * 2 + size) return;
     const result = await this.measure({ html: `<p style="margin:0;font-size:${size}px;font-weight:${bold ? 700 : 400};line-height:1.25">${escape(text).replace(/\n/gu, '<br>')}</p>`,
       text, width, fontSize: size, fontWeight: bold ? 700 : 400, fontFamily: 'Noto Sans SC', padding,
@@ -101,7 +102,7 @@ class Builder {
     for (const id of new Set(edgeIds)) (this.region.edgeElementIds[id] ??= []).push(element.id);
   }
   shape(id: string, text: string, box: Box, options: { size?: number; padding?: number; fill?: string; color?: string; border?: number; circle?: boolean; bold?: boolean } = {}): PPTShapeElement {
-    const size = options.size ?? this.size;
+    const size = Math.max(options.size ?? this.size, this.minimumDiagramFontSize);
     return { id, type: 'shape', ...box, rotate: 0, viewBox: [box.width, box.height], fixedRatio: false,
       path: options.circle ? `M${box.width / 2} 0A${box.width / 2} ${box.height / 2} 0 1 1 ${box.width / 2} ${box.height}A${box.width / 2} ${box.height / 2} 0 1 1 ${box.width / 2} 0Z` : roundRect(box.width, box.height, options.padding === 3 ? 12 : 10),
       fill: options.fill ?? this.palette.fill,
@@ -136,7 +137,7 @@ class Builder {
   async pillSize(edge: RelationshipEdge, maximum: number): Promise<Dimensions | undefined> {
     if (!edge.label) return { width: 0, height: 0 };
     const natural = await this.measure({ html: `<p>${escape(edge.label)}</p>`, text: edge.label, width: 10000,
-      fontSize: 16, fontWeight: 400, fontFamily: 'Noto Sans SC', padding: 3, lineHeight: 1.25, paragraphSpace: 0, align: 'center' });
+      fontSize: Math.max(16, this.minimumDiagramFontSize), fontWeight: 400, fontFamily: 'Noto Sans SC', padding: 3, lineHeight: 1.25, paragraphSpace: 0, align: 'center' });
     return this.dimensions(edge.label, Math.min(maximum, Math.max(42, natural.naturalWidth + 12)), 16, 3, false);
   }
   finish(overflow = false): GraphicalRelationshipResult | undefined {
@@ -247,7 +248,7 @@ async function graphicalInlineDecision(template: Builder, fork: Fork): Promise<G
     template.size * 10 + 12, template.size * 8 + 12].map((width) => Math.max(140, Math.min(width,
       (c.width - columnsGap * (fork.paths.length - 1)) / fork.paths.length))))];
   for (const branchWidth of branchWidths) for (const prefixCap of [6, 8, 10, Infinity]) {
-    const builder = new Builder(c, template.edges, template.measure, template.size, template.layoutVersion, template.sourceFingerprint, template.region.mode);
+    const builder = new Builder(c, template.edges, template.measure, template.size, template.layoutVersion, template.sourceFingerprint, template.region.mode, template.minimumDiagramFontSize);
     const top = await builder.annotation(c.top);
     if (top === undefined) return;
     const prefixWidths = fork.prefix.map((id) => id === questionId
@@ -380,12 +381,12 @@ async function graphicalDecision(builder: Builder, fork: Fork, retainOverflow: b
 /** Render source-preserving relationship components as native cards and real
  * boundary-connected arrows. No concatenated prose replaces graph nodes. */
 export async function compileGraphicalRelationship(component: DiagramComponent, edges: readonly RelationshipEdge[], measure: TextMeasure,
-  options: { nodeFontSize: number; layoutVersion: RelationshipPresentation['layoutVersion']; sourceFingerprint: string; retainOverflow?: boolean },
+  options: { nodeFontSize: number; minimumDiagramFontSize?: number; layoutVersion: RelationshipPresentation['layoutVersion']; sourceFingerprint: string; retainOverflow?: boolean },
 ): Promise<GraphicalRelationshipResult | undefined> {
   const order = chainOrder(component, edges), fork = order ? undefined : forkPaths(component, edges);
   if (!order && !fork) return;
   const createBuilder = () => new Builder(component, edges, measure, options.nodeFontSize, options.layoutVersion, options.sourceFingerprint,
-    order ? 'steps' : 'decision-table');
+    order ? 'steps' : 'decision-table', options.minimumDiagramFontSize);
   if (order) return graphicalChain(createBuilder(), order, !!options.retainOverflow);
   const inline = await graphicalInlineDecision(createBuilder(), fork!);
   return inline ?? graphicalDecision(createBuilder(), fork!, !!options.retainOverflow);

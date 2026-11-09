@@ -1,3 +1,5 @@
+import { findCourseContextCapacityFailure, formatCourseContextCapacityErrorForTeacher } from '@/lib/course-generation/failure-policy';
+
 export const MAX_TRANSIENT_INFRASTRUCTURE_RECOVERIES = 0;
 
 type RecoverableRequest = {
@@ -20,13 +22,14 @@ function errorChain(error: unknown): unknown[] {
   while (current && !seen.has(current)) {
     seen.add(current);
     chain.push(current);
-    current = current instanceof Error ? current.cause : undefined;
+    current = typeof current === 'object' && current !== null && 'cause' in current ? current.cause : undefined;
   }
   return chain;
 }
 
 function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error ?? "");
+  return error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+    ? error.message : String(error ?? "");
 }
 
 function isInvalidGeneratedOutput(error: unknown): boolean {
@@ -44,6 +47,7 @@ const INTERRUPTED_STREAM_MESSAGE = "AI 模型服务的流式连接中断，快�
 const SAVED_AUTHORING_IDENTITY_MESSAGE = "已保存讲稿与当前来源或模型设置不一致，已停止续跑并保留原稿。请核对当前备课版本、采用资料和模型设置后再继续。";
 
 export function classifyCourseDesignFailure(error: unknown): CourseDesignFailureKind {
+  if (findCourseContextCapacityFailure(error)) return "fatal-infrastructure";
   const chain = errorChain(error);
   if (chain.some(isInvalidGeneratedOutput)) {
     return "terminal-quality";
@@ -95,9 +99,13 @@ export function createManagedRecoveryRequest<T extends RecoverableRequest>(
 }
 
 export function formatFatalCourseDesignError(error: unknown): string {
+  const contextCapacityMessage = formatCourseContextCapacityErrorForTeacher(error);
+  if (contextCapacityMessage) return contextCapacityMessage;
   const chain = errorChain(error);
   const chainMessages = chain.map(messageOf).filter(Boolean);
   const messages = chainMessages.join(" ");
+  const trialConflict = chainMessages.find((message) => message.startsWith('首小节续生成已停止；'));
+  if (trialConflict) return trialConflict;
   const alreadyFormatted = chainMessages.find((message) => message.startsWith("当前课程阶段") && message.includes("具体原因："));
   if (alreadyFormatted) return alreadyFormatted;
   if (chainMessages.includes(FATAL_CONFIG_MESSAGE)) return FATAL_CONFIG_MESSAGE;

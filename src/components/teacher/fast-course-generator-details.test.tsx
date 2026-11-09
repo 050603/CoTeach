@@ -32,6 +32,26 @@ describe("saved course outline and blueprint details", () => {
   beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); window.sessionStorage.clear(); });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+  it("views the first-section test outline without pausing automatic generation", async () => {
+    const methods: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      methods.push(init?.method ?? "GET");
+      return Response.json({ backgroundEnabled: true, outlinePreview: [outline], blueprintPreview: blueprint,
+        job: { id: "first-section-design", status: "review_available", step: "outlineReview", progress: 60,
+          trace: [{ step: "lessonOutline", status: "completed", message: "首小节大纲已保存", artifacts: [{ id: "new-system-pages", kind: "pages", title: "首小节大纲", items: [] }] }],
+          reviewKind: "outline", message: "自动继续生成首小节", requestPreview: { generationScope: "test-lesson", testLessonPlanning: "first-section-v1" } },
+      });
+    }));
+    render(<FastCourseGenerator course={{ id: "first-section-course", content: { knowledgePoints: [] } } as unknown as Course} onOpenDetailed={vi.fn()} simplified />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "查看首小节大纲" })); });
+    const dialog = screen.getByRole("dialog", { name: "查看首小节大纲与教学蓝图" });
+    expect(within(dialog).getByDisplayValue(outline.title)).toBeDisabled();
+    expect(within(dialog).queryByRole("radio")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "生成所选小节" })).toBeNull();
+    expect(methods.every((method) => method === "GET")).toBe(true);
+  });
+
   it.each([
     ["running", null], ["paused", null], ["completed", "running"], ["completed", "failed"],
     ["completed", "completed"], ["failed", null], ["cancelled", null], [null, null],

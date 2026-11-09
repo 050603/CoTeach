@@ -387,6 +387,53 @@ describe("QuizView single-attempt review", () => {
     expect(screen.queryByRole("button", { name: /匹配到/ })).toBeNull();
   });
 
+  it("pairs from the target picker, moves used cards, replaces and removes matches without dragging", async () => {
+    const sceneId = 'matching-target-picker';
+    const questions: QuizQuestion[] = [{
+      id: 'matching-picker', type: 'matching', format: 'matching', question: '匹配数据角色与用途', points: 2,
+      matchingPairs: [
+        { leftId: 'L1', left: '训练集：用已标记样本学习模型参数，并保留完整的训练记录。', rightId: 'R1', right: '学习参数' },
+        { leftId: 'L2', left: '测试集：在训练结束后，用未参与训练的样本独立评估效果。', rightId: 'R2', right: '独立评估' },
+      ],
+      answer: ['L1:R1', 'L2:R2'],
+    }];
+    const [first, second] = questions[0].matchingPairs!;
+    render(<I18nProvider><QuizView questions={questions} sceneId={sceneId} /></I18nProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /开始答题|Start Quiz/ }));
+    const firstTarget = await screen.findByRole('button', { name: `匹配到 ${first.left}` });
+    fireEvent.click(firstTarget);
+    let picker = within(screen.getByRole('dialog', { name: '选择匹配项' }));
+    expect(picker.getByText(first.left)).toBeVisible();
+    fireEvent.click(picker.getByRole('button', { name: '选择匹配项 学习参数' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(firstTarget).toHaveTextContent('学习参数');
+    expect(firstTarget).toHaveAccessibleDescription('学习参数');
+    expect(document.activeElement).toBe(firstTarget);
+
+    fireEvent.click(screen.getByRole('button', { name: `匹配到 ${second.left}` }));
+    picker = within(screen.getByRole('dialog', { name: '选择匹配项' }));
+    expect(picker.getByText('已用于第 1 项，选择后移至此处')).toBeVisible();
+    expect(picker.getByRole('button', { name: '选择匹配项 学习参数' })).toHaveAccessibleDescription('已用于第 1 项，选择后移至此处');
+    fireEvent.click(picker.getByRole('button', { name: '选择匹配项 学习参数' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(firstTarget).toHaveTextContent('点击选择或拖入卡片');
+    expect(screen.getByRole('button', { name: `匹配到 ${second.left}` })).toHaveTextContent('学习参数');
+
+    fireEvent.click(screen.getByRole('button', { name: '选择匹配项 独立评估' }));
+    fireEvent.click(screen.getByRole('button', { name: `匹配到 ${second.left}` }));
+    expect(screen.getByRole('button', { name: '选择匹配项 学习参数' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: `移除与 ${second.left} 的匹配` }));
+    expect(screen.getByRole('button', { name: '选择匹配项 独立评估' })).toBeVisible();
+    expect(screen.getByText('已匹配 0 / 2')).toBeVisible();
+
+    // Foreign drag payloads must not create unrenderable answers.
+    fireEvent.drop(screen.getByRole('group', { name: '配对题目 1' }), {
+      dataTransfer: { getData: () => 'unknown-option' },
+    });
+    expect(screen.getByText('已匹配 0 / 2')).toBeVisible();
+    localStorage.removeItem(`quizDraft:${sceneId}`);
+  });
+
   it("distinguishes submitted matches from corrections and reveals unanswered references in read-only review", () => {
     const sceneId = "matching-review-feedback";
     const questions: QuizQuestion[] = [{

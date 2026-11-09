@@ -17,6 +17,19 @@ const interactive: SceneOutline = {
 };
 
 describe('explicit interaction opt-in', () => {
+  it.each((['standard', 'deep-interaction'] as const).flatMap(generationMode =>
+    (['course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry'] as const)
+      .map(generationPolicyVersion => ({ generationMode, generationPolicyVersion }))))('retains saved v67 $generationMode execution and upfront planning in $generationPolicyVersion', ({ generationMode, generationPolicyVersion }) => {
+    const saved = { generationMode, generationPolicyVersion: 'course-first-pass-v67-selected-materials-and-visible-grounding' as const };
+    const current = { generationMode, generationPolicyVersion };
+    expect(upfrontInteractionPlanningPrompt(current)).toBe(upfrontInteractionPlanningPrompt(saved));
+    expect(teachingInteractionCapabilities(current)).toEqual(teachingInteractionCapabilities(saved));
+    expect(teachingInteractionCapabilities(current).thinkingQuestionsInLecture).toBe(false);
+    expect(outlineInteractionPlanningVariables(current)).toEqual(outlineInteractionPlanningVariables(saved));
+    expect(interactionModePrompt(current)).toBe(interactionModePrompt(saved));
+    expect(isLectureOnlyMode(current)).toBe(generationMode === 'standard');
+  });
+
   it.each([
     ['standard', 'f9283ec3952edc31ab8ab539d7646a483d48b7a342de09d9f1264e280b53ac3f'],
     ['deep-interaction', '8df878ca85e2d9a65177bd027064334dd49adb0fffea98ce6470155ea33c6bff'],

@@ -35,6 +35,18 @@ function expectAuthoredQuiz(result: Awaited<ReturnType<typeof generateSceneConte
 }
 
 describe('section short-answer quiz contract', () => {
+  it.each(['v14', 'v15', 'v16', 'v17'] as const)('pins public case-label requirements to %s without changing historical quizzes', async nativePromptVersion => {
+    const ai = vi.fn().mockResolvedValue(JSON.stringify([{ id: 'q1', type: 'short_answer', question: '随机抽样能否保证没有误差？',
+      referenceAnswer: '不能，仍可能有随机误差', analysis: '抽样仍可能有随机误差。', knowledgePointIds: ['kp-sampling'], points: 10 }]));
+    await generateSceneContent(outline, ai, { nativePromptVersion });
+    const system = ai.mock.calls[0]![0];
+    if (nativePromptVersion === 'v15' || nativePromptVersion === 'v16' || nativePromptVersion === 'v17') {
+      expect(system).toContain('do not require hypothetical, fictional, or adapted labels');
+      expect(system).not.toContain('keeping the hypothetical wording');
+      expect(system).not.toContain('Teacher-only provenance notes do not substitute');
+    } else expect(system).toContain('keeping the hypothetical wording');
+    expect(ai).toHaveBeenCalledOnce();
+  });
   it('keeps spoken assessment scope and original sources without compatibility answer summaries', async () => {
     const stale = '兼容摘要错误地声称所有抽样结果都无偏';
     const original = '随机抽样减少人为选择产生的偏差，但样本仍可能存在随机误差。';

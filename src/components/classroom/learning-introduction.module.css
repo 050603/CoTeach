@@ -1,0 +1,32 @@
+.learning { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
+.preparing { display: grid; flex: 1; min-height: 200px; place-items: center; color: var(--pbl-text-muted); font-size: 14px; }
+.help { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 6px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--pbl-border); border-radius: 8px; background: var(--pbl-surface); color: var(--pbl-student); font-size: 12px; cursor: pointer; }
+.help:hover { background: var(--pbl-student-soft); }
+.floating { position: absolute; top: 12px; right: 64px; z-index: 30; }
+.overlay { position: fixed; inset: 0; z-index: 310; background: #13212d80; backdrop-filter: blur(4px); }
+.dialog { position: fixed; z-index: 311; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(1440px, calc(100vw - 32px), calc((100dvh - 88px) * 1.8163)); overflow: hidden; border-radius: 14px; background: var(--pbl-surface); box-shadow: 0 20px 90px #061d3333; outline: none; }
+.stage { position: relative; aspect-ratio: 1424 / 784; overflow: hidden; touch-action: pan-y; user-select: none; }
+.slide { position: absolute; inset: 0; }
+.forward { animation: enter-forward 220ms ease-out; }
+.backward { animation: enter-backward 220ms ease-out; }
+.video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.caption { position: absolute; bottom: 7%; left: 4.5%; max-width: 70%; margin: 0; color: #0a625a; font-size: clamp(20px, 2.3vw, 34px); font-weight: 700; line-height: 1.2; letter-spacing: -.025em; pointer-events: none; }
+.caption span { display: inline-block; white-space: pre; animation: cue-rise 380ms cubic-bezier(.22, 1, .36, 1) both; }
+.controls { position: absolute; top: 12px; right: 12px; display: flex; gap: 6px; }
+.controls button { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--pbl-border); border-radius: 8px; background: color-mix(in srgb, var(--pbl-surface) 94%, transparent); box-shadow: 0 2px 10px #1b392210; color: var(--pbl-text-muted); cursor: pointer; }
+.controls button:hover { color: var(--pbl-student); background: var(--pbl-student-soft); }
+.controls button:focus-visible, .help:focus-visible, .pagination button:focus-visible { outline: 3px solid var(--pbl-student); outline-offset: -3px; }
+.pagination { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; height: 56px; padding: 0 18px; border-top: 1px solid var(--pbl-border); }
+.pageArrow { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: transparent; color: var(--pbl-text-muted); cursor: pointer; }
+.pageArrow:hover { color: var(--pbl-student); background: var(--pbl-student-soft); }
+.dots { display: flex; justify-content: center; align-items: center; }
+.dots button { display: grid; place-items: center; width: 36px; height: 44px; padding: 0; border: 0; border-radius: 9px; background: transparent; cursor: pointer; }
+.dots span { width: 9px; height: 9px; border-radius: 50%; background: var(--pbl-text-subtle); transition: background 150ms ease, box-shadow 150ms ease; }
+.dots button[aria-current="step"] span { background: var(--pbl-student); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pbl-student) 10%, transparent); }
+.dots button:hover span { background: var(--pbl-student); }
+.srOnly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@keyframes enter-forward { from { opacity: 0; transform: translateX(5%); } to { opacity: 1; transform: translateX(0); } }
+@keyframes enter-backward { from { opacity: 0; transform: translateX(-5%); } to { opacity: 1; transform: translateX(0); } }
+@keyframes cue-rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 600px) { .dialog { width: min(calc(100vw - 16px), calc((100dvh - 88px) * 1.8163)); border-radius: 10px; } .controls { top: 6px; right: 6px; gap: 4px; } .controls button { width: 32px; height: 32px; } .caption { max-width: 78%; font-size: 17px; } .pagination { padding: 0 8px; } }
+@media (prefers-reduced-motion: reduce) { .slide, .caption span { animation: none; } .dots span { transition: none; } }

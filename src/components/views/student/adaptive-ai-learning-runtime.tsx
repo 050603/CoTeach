@@ -31,6 +31,7 @@ import { toast } from "@/components/ui";
 import { KnowledgeLectureQuizLockProvider } from "@/components/openmaic-bridge/knowledge-lecture-quiz-lock";
 import { firstKnowledgeLectureAttempts } from "@/lib/knowledge-lecture";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
+import { LearningIntroduction } from "@/components/classroom/learning-introduction";
 
 const QUIZ_REVIEWED_EVENT = "openpbl:knowledge-lecture-quiz-reviewed";
 const EXPLAIN_QUESTION_EVENT = "openpbl:knowledge-lecture-explain-question";
@@ -69,21 +70,25 @@ function hasUnqueuedPrerequisiteGap(
   );
 }
 
-export function AdaptiveAiLearningRuntime({
+type AdaptiveAiLearningRuntimeProps = {
+  course: Course; classroomId: string; studentId: string; studentName: string; backHref: string; variant?: "embedded" | "fullscreen";
+};
+
+export function AdaptiveAiLearningRuntime(props: AdaptiveAiLearningRuntimeProps) {
+  return <LearningIntroduction studentId={props.studentId} showHelp={props.variant === "fullscreen"}
+    enabled={props.course.status === "teaching" && props.course.stages[props.course.currentStageIndex]?.key === "ai-learning"}>
+    <AdaptiveAiLearningContent {...props} />
+  </LearningIntroduction>;
+}
+
+function AdaptiveAiLearningContent({
   course,
   classroomId,
   studentId,
   studentName,
   backHref,
   variant = "embedded",
-}: {
-  course: Course;
-  classroomId: string;
-  studentId: string;
-  studentName: string;
-  backHref: string;
-  variant?: "embedded" | "fullscreen";
-}) {
+}: AdaptiveAiLearningRuntimeProps) {
   const readOnly = course.status === "finished";
   const savedProgress = course.aiLearningProgress?.[studentId];
   const lectureProgress = savedProgress?.classroomId === classroomId ? savedProgress : undefined;

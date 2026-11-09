@@ -94,6 +94,7 @@ export function ScreenElement({ elementInfo, elementIndex, animate, referenceSel
       className={`screen-element${selecting ? ' [&_*]:pointer-events-none' : ''}`}
       id={`screen-element-${elementInfo.id}`}
       data-slide-element-id={elementInfo.id}
+      data-slide-element-type={elementInfo.type}
       style={{
         zIndex: elementIndex,
         color: theme.fontColor,

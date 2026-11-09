@@ -16,6 +16,8 @@ export type {
   WhiteboardAction,
   WhiteboardAnchor,
   TableRowVisualTargetSelector,
+  ImageVisualRegion,
+  ImageRegionVisualTargetSelector,
   VisualTargetSelector,
   LaserWaypoint,
   SpeechAnchor,

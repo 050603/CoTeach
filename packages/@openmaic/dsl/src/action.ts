@@ -47,7 +47,53 @@ export interface TableRowVisualTargetSelector {
 export type VisualTargetSelector =
   | { cellId: string; quote?: string; occurrence?: number }
   | TableRowVisualTargetSelector
-  | { quote: string; occurrence?: number };
+  | { quote: string; occurrence?: number }
+  | ImageRegionVisualTargetSelector;
+
+/** A region of the currently displayed image rectangle, independent of original pixels and crop. */
+export interface ImageVisualRegion {
+  /**
+   * @minimum 0
+   * @maximum 1
+   */
+  x: number;
+  /**
+   * @minimum 0
+   * @maximum 1
+   */
+  y: number;
+  /**
+   * @exclusiveMinimum 0
+   * @maximum 1
+   */
+  width: number;
+  /**
+   * @exclusiveMinimum 0
+   * @maximum 1
+   */
+  height: number;
+}
+
+/** Image-only selector. Cannot be combined with a text, table, or occurrence selector. */
+export interface ImageRegionVisualTargetSelector {
+  imageRegion: ImageVisualRegion;
+  quote?: never;
+  occurrence?: never;
+}
+
+/** Shared authoring/runtime boundary; malformed regions must never become whole-element cues. */
+export function isImageRegionVisualTargetSelector(value: unknown): value is ImageRegionVisualTargetSelector {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).length !== 1 || !('imageRegion' in value)) return false;
+  const region = value.imageRegion;
+  if (!region || typeof region !== 'object' || Array.isArray(region)
+    || Object.keys(region).length !== 4) return false;
+  const record = region as Record<string, unknown>;
+  const fields = ['x', 'y', 'width', 'height'] as const;
+  if (!fields.every((key) => typeof record[key] === 'number' && Number.isFinite(record[key]))) return false;
+  const { x, y, width, height } = region as ImageVisualRegion;
+  return x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1 && y + height <= 1;
+}
 
 /** A precise target activated at its own narration anchor after the primary target. */
 export interface LaserWaypoint {

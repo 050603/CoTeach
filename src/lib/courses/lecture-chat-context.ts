@@ -6,6 +6,7 @@ import { PlatformError } from '@/lib/platform/repository';
 import { logger } from '@/lib/observability/logger';
 import type { CourseContent, StudentAiProgress } from '@/lib/session/types';
 import { searchTextbookEvidence } from '@/lib/textbook/service';
+import { resolveCourseQaSources } from '@/lib/textbook/course-qa-sources';
 import type { CourseEvidenceSource, CourseTextbookSelection } from '@/lib/textbook/course-evidence-types';
 import { isValidClassroomId, readClassroom } from '@openmaic/lib/server/classroom-storage';
 import { selectStudentLearningScenes } from '@openmaic/lib/pbl/scene-routing';
@@ -221,13 +222,30 @@ async function cancellable<T>(promise: Promise<T>, signal?: AbortSignal): Promis
 }
 
 /** Only immutable adopted originals and scoped source-block reads become citations. */
+type EvidenceContext = Pick<LectureChatContext, 'courseId' | 'classroomId' | 'sceneId' | 'content'
+  | 'knowledgePointIds' | 'teachingUnitIds' | 'pageTitle' | 'knowledgePointNames' | 'currentSpeech'>;
+
 export async function resolveLectureChatEvidence(
-  context: LectureChatContext,
+  context: EvidenceContext,
   message: string,
   signal?: AbortSignal,
 ): Promise<{ citations: LectureChatCitation[]; prompt: string; degraded: boolean }> {
   signal?.throwIfAborted();
-  const selections = selectionsFor(context.content);
+  const scope = await cancellable(resolveCourseQaSources(context.courseId, selectionsFor(context.content)), signal);
+  return resolveEvidence(context, message, scope, signal);
+}
+
+/** Quiz follow-ups retain authored grading, but explicitly updated textbooks govern new answers. */
+export async function resolveUpdatedLectureChatEvidence(context: EvidenceContext, message: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const scope = await cancellable(resolveCourseQaSources(context.courseId, selectionsFor(context.content)), signal);
+  return scope.updated ? resolveEvidence(context, message, scope, signal) : null;
+}
+
+async function resolveEvidence(context: EvidenceContext, message: string,
+  scope: Awaited<ReturnType<typeof resolveCourseQaSources>>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const selections = scope.selections;
   const primaryRevisionId = selections.find(item => item.primary)?.revisionId;
   const adopted = knowledgeTutorEvidence(context.content, context.knowledgePointIds, context.teachingUnitIds);
   const candidates = new Map<string, LectureChatCitation>();
@@ -306,8 +324,12 @@ export async function resolveLectureChatEvidence(
       recordFailure('source-blocks', error);
     }
   }
-  const citations = [...candidates.values()].slice(0, 16);
+  const originalRevisionIds = new Set(selectionsFor(context.content).map(item => item.revisionId));
+  const updatedRevisionIds = new Set(selections.filter(item => !originalRevisionIds.has(item.revisionId)).map(item => item.revisionId));
+  const citations = [...candidates.values()].sort((left, right) =>
+    Number(updatedRevisionIds.has(right.revisionId)) - Number(updatedRevisionIds.has(left.revisionId))).slice(0, 16);
   const prompt = [
+    ...(scope.updated ? ['教师已为本课单独更新问答教材：本次提供的新版原文是当前回答依据。课件、讲稿、试题和历史回答保留原版；若其表述与新版原文冲突，说明修订后的理解，不把旧内容冒充新版原文。'] : []),
     `主教材版本：${primaryRevisionId ?? '未绑定'}。`,
     `本课绑定的检索范围：${JSON.stringify(selections.map(item => ({ revisionId: item.revisionId, sectionIds: item.sectionIds, primary: item.primary })))}`,
     'adoptedForPage 表示本页实际采用的原文；其余为检索候选，相关性及是否支持具体论断需结合问题核对。',

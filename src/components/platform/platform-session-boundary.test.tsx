@@ -4,6 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 const route = vi.hoisted(() => ({ pathname: "/student/courses/demo", search: "" }));
 vi.mock("next/navigation", () => ({ usePathname: () => route.pathname, useSearchParams: () => new URLSearchParams(route.search) }));
 vi.mock("@/lib/session/store", () => ({ SessionProvider: ({ children, search }: { children: React.ReactNode; search?: string }) => <div data-testid="classroom-session" data-session-search={search}>{children}</div> }));
+vi.mock("@/components/classroom/learning-display-guard", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/components/classroom/learning-display-guard")>(),
+  LearningDisplayGuard: ({ children }: { children: React.ReactNode }) => <div data-testid="learning-display-guard">{children}</div>,
+}));
 import { PlatformSessionBoundary } from "./platform-session-boundary";
 describe("platform session boundary", () => {
   it("renders the empty export canvas without starting a classroom session", () => {
@@ -62,6 +66,7 @@ describe("platform session boundary", () => {
     route.search = "courseId=course-1";
     const view = render(<PlatformSessionBoundary>播放器</PlatformSessionBoundary>);
     expect(screen.getByTestId("classroom-session")).toHaveAttribute("data-session-search", "courseId=course-1");
+    expect(screen.getByTestId("learning-display-guard")).toBeInTheDocument();
     route.search = "courseId=course-2";
     view.rerender(<PlatformSessionBoundary>播放器</PlatformSessionBoundary>);
     expect(screen.getByTestId("classroom-session")).toHaveAttribute("data-session-search", "courseId=course-2");

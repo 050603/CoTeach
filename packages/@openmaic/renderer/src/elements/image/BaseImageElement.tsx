@@ -79,6 +79,7 @@ export function BaseImageElement({ elementInfo, renderImage }: BaseImageElementP
           <ImageOutline elementInfo={elementInfo} />
 
           <div
+            data-slide-image-viewport=""
             style={{
               position: 'relative',
               width: '100%',

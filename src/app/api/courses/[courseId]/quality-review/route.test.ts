@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ authorize: vi.fn(), enqueue: vi.fn(), load: vi.fn(), confirm: vi.fn(), save: vi.fn(), startRender: vi.fn(), freshQuality: vi.fn(), freshRender: vi.fn(), structureIssues: vi.fn(), authenticReview: vi.fn(), audioPublication: vi.fn() }));
+const mocks = vi.hoisted(() => ({ authorize: vi.fn(), enqueue: vi.fn(), load: vi.fn(), confirm: vi.fn(), save: vi.fn(), startRender: vi.fn(), freshQuality: vi.fn(), freshRender: vi.fn(), structureIssues: vi.fn(), authenticReview: vi.fn(), audioPublication: vi.fn(), wordingPublication: vi.fn() }));
 vi.mock('@/lib/platform/template-access', () => ({ authorizeTemplateRequest: mocks.authorize }));
 vi.mock('@/lib/course-quality-review/job-runner', () => ({ enqueueCourseQualityReview: mocks.enqueue }));
 vi.mock('@/lib/course-quality-review/semantic-review', () => ({ collectCourseStructureIssues: mocks.structureIssues }));
@@ -18,6 +18,7 @@ vi.mock('@/lib/course-quality-review/review-service', () => ({
   isAuthenticTeacherReview: mocks.authenticReview,
 }));
 vi.mock('@/lib/course-quality-review/audio-publication', () => ({ hasAuthenticCourseAudioPublication: mocks.audioPublication }));
+vi.mock('@/lib/course-quality-review/wording-publication', () => ({ hasAuthenticCourseWordingPublication: mocks.wordingPublication }));
 import { GET, POST } from './route';
 const context = { params: Promise.resolve({ courseId: 'course' }) };
 const url = 'http://localhost/api/courses/course/quality-review';
@@ -29,6 +30,7 @@ beforeEach(() => {
   mocks.authorize.mockResolvedValue('teacher');
   mocks.authenticReview.mockReturnValue(false);
   mocks.audioPublication.mockReturnValue(false);
+  mocks.wordingPublication.mockReturnValue(false);
   mocks.load.mockResolvedValue({ course: { content: {} }, classroom: { id: 'classroom', scenes: [] }, signature: 'a'.repeat(64) });
 });
 describe('optional teacher checks', () => {
@@ -74,6 +76,28 @@ describe('optional teacher checks', () => {
     mocks.audioPublication.mockReturnValue(false);
     const stale = await (await GET(new Request(url), context)).json();
     expect(stale.teacherReview).toBeNull(); expect(stale.audioPublication).toBeNull(); expect(stale.quality).toBeNull();
+  });
+  it('returns a separately verified wording receipt and historical review without relabeling the change as audio-only', async () => {
+    const teacherReview = { signature: 'old-source-signature', seal: 'old-authentic-seal', classroomId: 'original-classroom', teacherId: 'admin-reviewer' };
+    const qualityReview = { signature: 'old-source-signature', status: 'completed', issues: [] };
+    const renderReview = { signature: 'old-source-signature', pages: [] };
+    const wordingPublication = { publishedAt: '2026-11-09T00:00:00Z', sourceVersionId: 'v4' };
+    const classroom = { id: 'new-classroom', scenes: [] };
+    const course = { id: 'course', content: { teacherReview, qualityReview, renderReview, teachingRevisionState: { wordingPublication } } };
+    mocks.load.mockResolvedValue({ course, classroom, signature: 'a'.repeat(64) });
+    mocks.authenticReview.mockReturnValue(true); mocks.wordingPublication.mockReturnValue(true);
+    const body = await (await GET(new Request(url), context)).json();
+    expect(body.teacherReview).toEqual(teacherReview);
+    expect(body.quality.signature).toBe(qualityReview.signature);
+    expect(body.renderReview.signature).toBe(renderReview.signature);
+    expect(body.audioPublication).toBeNull();
+    expect(body.wordingPublication).toEqual({ ...wordingPublication, inheritsOriginalTeacherReview: true, fullCourseTeacherReviewed: false });
+    expect(mocks.wordingPublication).toHaveBeenCalledWith(course, classroom, 'admin-reviewer');
+    expect(mocks.enqueue).not.toHaveBeenCalled(); expect(mocks.confirm).not.toHaveBeenCalled();
+    mocks.wordingPublication.mockReturnValue(false);
+    const stale = await (await GET(new Request(url), context)).json();
+    expect(stale.wordingPublication).toBeNull(); expect(stale.teacherReview).toBeNull(); expect(stale.quality).toBeNull();
+    expect(stale.renderReview).toBeNull();
   });
   it('reports unsolved knowledge coverage as a diagnostic without starting or blocking on another review', async () => {
     mocks.structureIssues.mockReturnValue([{ id: 'hard', origin: 'structure', severity: 'error', blocking: true, title: '必需知识缺少讲授页面', evidence: '知识点 A', suggestion: '补齐讲授页' }]);

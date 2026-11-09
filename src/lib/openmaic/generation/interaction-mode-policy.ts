@@ -16,7 +16,10 @@ export function usesContinuousLecturePolicy(requirements: Pick<InteractionRequir
     || requirements.generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
     || requirements.generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
     || requirements.generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
-    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding';
+    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding'
+    || requirements.generationPolicyVersion === 'course-first-pass-v68-coherent-source-and-presentation-contracts'
+    || requirements.generationPolicyVersion === 'course-first-pass-v69-observation-led-ppt-composition'
+    || requirements.generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry';
 }
 
 /** Direct calls are new requests. Durable legacy jobs resolve their saved pin
@@ -38,7 +41,10 @@ export function usesExplicitInteractionOptIn(requirements: Pick<InteractionRequi
     || requirements.generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
     || requirements.generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
     || requirements.generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
-    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding';
+    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding'
+    || requirements.generationPolicyVersion === 'course-first-pass-v68-coherent-source-and-presentation-contracts'
+    || requirements.generationPolicyVersion === 'course-first-pass-v69-observation-led-ppt-composition'
+    || requirements.generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry';
 }
 
 /** New authoring selects supported responsibilities before any outline exists. */
@@ -58,7 +64,10 @@ export function usesUpfrontInteractionPlanning(requirements: Pick<InteractionReq
     || requirements.generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
     || requirements.generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
     || requirements.generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
-    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding';
+    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding'
+    || requirements.generationPolicyVersion === 'course-first-pass-v68-coherent-source-and-presentation-contracts'
+    || requirements.generationPolicyVersion === 'course-first-pass-v69-observation-led-ppt-composition'
+    || requirements.generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry';
 }
 
 export function teachingInteractionCapabilities(requirements: InteractionRequirements) {
@@ -85,7 +94,10 @@ export function upfrontInteractionPlanningPrompt(requirements: InteractionRequir
   // The current design prompt owns selection and pedagogy once. This shared
   // capability fragment only constrains the execution mode.
   if (requirements.generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
-    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding') return lecture
+    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding'
+    || requirements.generationPolicyVersion === 'course-first-pass-v68-coherent-source-and-presentation-contracts'
+    || requirements.generationPolicyVersion === 'course-first-pass-v69-observation-led-ppt-composition'
+    || requirements.generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry') return lecture
     .replace('知识范围、核心原理、案例事实、推理、操作方法及安全边界均完整保留',
       '必教知识范围、核心原理、本次采用案例的必要事实、推理、操作方法及安全边界均完整保留')
     .replace('先保证完整知识、推理、具体案例与可见材料', '先保证必教知识、完整推理、选定案例的解释与可见材料');

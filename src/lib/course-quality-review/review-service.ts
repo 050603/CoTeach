@@ -7,6 +7,7 @@ import { getNewSystemCourseReadiness } from '@/lib/classroom/new-system-course';
 import { auditCourseGeneratedResources, type CourseResourceIssue } from '@/lib/course-generation/resource-audit-server';
 import { computeCourseQualitySignature } from './signature';
 import { hasAuthenticCourseAudioPublication } from './audio-publication';
+import { hasAuthenticCourseWordingPublication } from './wording-publication';
 import { collectCourseStructureIssues } from './semantic-review';
 import { COURSE_QUALITY_REVIEW_POLICY_VERSION, type CourseQualityIssue, type CourseQualityReport } from './types';
 import { COURSE_RENDER_REVIEW_POLICY_VERSION, isAdvisoryCourseReadinessCheck, isTechnicalCourseResourceIssue, unresolvedHardIssues, type CourseRenderPageReview, type CourseRenderReview, type CourseTeacherReview } from './teacher-review';
@@ -175,7 +176,8 @@ export async function assertCourseTeacherReview(course: Course, teacherId?: stri
   if (!classroom || !classroom.scenes.length) throw new CourseReviewError('REVIEW_STALE', '课程内容已变更，请重新进行教师终审。');
   const unchangedReview = classroomId === review.classroomId
     && computeCourseQualitySignature({ ...course, id: review.courseId }, classroom) === review.signature;
-  if (!unchangedReview && !hasAuthenticCourseAudioPublication(course, classroom, review.teacherId)) {
+  if (!unchangedReview && !hasAuthenticCourseAudioPublication(course, classroom, review.teacherId)
+    && !hasAuthenticCourseWordingPublication(course, classroom, review.teacherId)) {
     throw new CourseReviewError('REVIEW_STALE', '课程内容已变更，请重新进行教师终审。');
   }
   const hard = unresolvedHardIssues(collectCourseStructureIssues(course, classroom.scenes, { includePresentation: false })

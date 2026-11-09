@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { TeachingBlueprintInput } from './teaching-blueprint';
-import { buildSpokenSectionRequest, compileSpokenSection, PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY } from './teaching-section-authoring';
+import { buildSpokenSectionRequest, compileSpokenSection, SPOKEN_SECTION_POLICY, PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY, PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY } from './teaching-section-authoring';
 import { buildAuthoringExcerptCatalog } from './knowledge-authoring';
 import { normalizeTeachingMaterialSelection } from './teaching-material-selection';
 
@@ -83,8 +83,9 @@ function sequenceResponse(sourceRefs: string[]) {
 }
 
 describe('selected excerpts alongside complete source sequences', () => {
-  it.each(['source', 'figure'] as const)('keeps separate excerpts and the exact sent %s sequence identity', kind => {
-    const input = selectedSequenceInput(kind), request = buildSpokenSectionRequest(input, 0);
+  it.each(([SPOKEN_SECTION_POLICY, PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY] as const).flatMap(policy =>
+    (['source', 'figure'] as const).map(kind => ({ policy, kind }))))('keeps separate excerpts and exact $kind sequence identity under $policy', ({ policy, kind }) => {
+    const input = selectedSequenceInput(kind), request = buildSpokenSectionRequest(input, 0, [], policy);
     expect(request.sourceBlocks).toHaveLength(2);
     expect(request.sourceBlocks.every(block => block.id.includes(':excerpt:') && block.aliases?.length === 0)).toBe(true);
     const before = structuredClone(request);
@@ -109,4 +110,14 @@ describe('selected excerpts alongside complete source sequences', () => {
     expect(() => compileSpokenSection(sequenceResponse(['e1:b1']), input, 0, request))
       .toThrow('已采用原文编号对应不同的原文内容：b1');
   });
+});
+
+// Captures the shipped v38 request before source39 corrections.
+describe('source38 request byte compatibility', () => {
+  it.each([['standard', '9c627dbf5f94e40d5e819ebb436cb7055e0da88118eb41127043a05e689076e6'], ['deep-interaction', '8eeb583276d5e2029f8aad517988100af3dc491745895301b978b9f0e07b3c0e']] as const)(
+    'preserves the complete %s request', (generationMode, expected) => {
+      const request = buildSpokenSectionRequest({ ...historicalInput(), generationMode }, 0, [], PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY);
+      expect(createHash('sha256').update(JSON.stringify({ system: request.system,
+        prompt: request.prompt, fingerprint: request.fingerprint })).digest('hex')).toBe(expected);
+    });
 });

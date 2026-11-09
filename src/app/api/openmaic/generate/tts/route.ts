@@ -132,7 +132,7 @@ export async function POST(req: NextRequest) {
       modelId,
       voice,
       speed: ttsSpeed ?? 1.0,
-      ...(scenario === 'course-generation' ? teachingTtsDelivery(ttsProviderId, voice, text, ttsSpeed ?? 1) : {}),
+      ...(scenario === 'course-generation' ? teachingTtsDelivery(ttsProviderId) : {}),
       apiKey,
       baseUrl,
       providerOptions: ttsProviderOptions,

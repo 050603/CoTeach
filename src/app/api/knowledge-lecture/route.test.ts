@@ -23,8 +23,10 @@ const store = vi.hoisted(() => ({
   access: vi.fn(),
   readExplanation: vi.fn(),
   previewPage: vi.fn(),
+  updatedEvidence: vi.fn(),
   claims: null as { role: string; sub: string } | null,
 }));
+vi.mock('@/lib/courses/lecture-chat-context', () => ({ resolveUpdatedLectureChatEvidence: store.updatedEvidence }));
 vi.mock("@/lib/ai-collaboration/audit-outbox", () => ({ appendDurableAiInteractionEvents: vi.fn(async () => {}) }));
 vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: () => store.durable, prisma: {} }));
 vi.mock("@/lib/courses/knowledge-lecture-attempts", async (importOriginal) => ({ ...await importOriginal<typeof import("@/lib/courses/knowledge-lecture-attempts")>(), persistKnowledgeLectureAttempt: store.persistAttempt, loadKnowledgeLectureContext: async () => store.course }));
@@ -70,6 +72,7 @@ describe("knowledge lecture server-authoritative grading", () => {
     store.authConfigured = false;
     store.durable = false;
     store.readExplanation.mockResolvedValue(null);
+    store.updatedEvidence.mockResolvedValue(null);
     store.claims = null;
     store.authenticate.mockImplementation(async () => store.claims ? { claims: { ...store.claims, sv: 1 } } : { response: Response.json({ code: "UNAUTHORIZED" }, { status: 401 }) });
     store.scope.mockResolvedValue({ accessible: true });
@@ -337,6 +340,19 @@ describe("knowledge lecture server-authoritative grading", () => {
     }));
     expect(tutorResponse.status).toBe(200);
     expect(vi.mocked(callLLM).mock.calls.at(-1)?.[0].prompt).toContain("选项：\nA. 变量增加\nB. 变量减少");
+  });
+
+  it('uses updated textbook evidence in new tutor answers while preserving saved grading', async () => {
+    await POST(request({ 'choice-1': 'B', 'short-1': '' }));
+    const attempt = attempts()[0];
+    const saved = structuredClone(attempt);
+    store.updatedEvidence.mockResolvedValue({ prompt: '本课新版教材原文：修订后的定义。', citations: [], degraded: false });
+    vi.mocked(callLLM).mockResolvedValue({ text: '{"answer":"按修订后的定义理解","boardNotes":[]}' } as never);
+    const response = await POST(request({}, { action: 'tutor-message', attemptId: attempt.id,
+      questionId: 'choice-1', message: '新版如何解释？' }));
+    expect(response.status).toBe(200);
+    expect(vi.mocked(callLLM).mock.calls.at(-1)?.[0].prompt).toContain('本课新版教材原文：修订后的定义。');
+    expect(attempts()[0]).toEqual(saved);
   });
   it("replays a durable tutor receipt without another AI call", async () => {
     const response = await POST(request({ "choice-1": "B", "short-1": "因为" }));

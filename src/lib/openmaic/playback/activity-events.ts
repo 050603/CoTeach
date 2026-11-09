@@ -19,6 +19,13 @@ export interface PlaybackModalBlockDetail {
 }
 
 const completedActivities = new Set<string>();
+const playbackModalBlocks = new Map<string, PlaybackModalBlockDetail>();
+
+/** New players must also honor a display reminder that was already open. */
+export function readPlaybackModalBlock(source: string): PlaybackModalBlockDetail | undefined {
+  const block = playbackModalBlocks.get(source);
+  return block ? { ...block } : undefined;
+}
 
 function activityKey(detail: PlaybackActivityEventDetail): string {
   return `${detail.sceneId}:${detail.purpose}`;
@@ -45,5 +52,7 @@ export function dispatchPlaybackActivityReset(detail: PlaybackActivityEventDetai
 
 export function dispatchPlaybackModalBlock(detail: PlaybackModalBlockDetail): void {
   if (typeof window === 'undefined') return;
+  if (detail.blocked) playbackModalBlocks.set(detail.source, { ...detail });
+  else playbackModalBlocks.delete(detail.source);
   window.dispatchEvent(new CustomEvent<PlaybackModalBlockDetail>(PLAYBACK_MODAL_BLOCK_EVENT, { detail }));
 }

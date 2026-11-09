@@ -3,8 +3,8 @@ import { ExperimentConfigSchema, type ExperimentConfig, type ExperimentQuestionG
 /** Question wording from CoTeach_Posttest_CoI34_Social_Clarified.docx. */
 export const COTEACH_ASSESSMENT_TEMPLATE = {
   id: "coteach-coi34-sus10",
-  title: "CoTeach 教学理解与学习体验",
-  description: "前测 9 道知识题；后测 9 道知识题、34 道 CoI、10 道系统使用体验题，最后附 1 道选填简答题。",
+  title: "实验课程1",
+  description: "CoTeach 教学理解与学习体验。前测 9 道知识题；后测 9 道知识题、34 道 CoI、10 道系统使用体验题，最后附 1 道选填简答题。",
   settings: "按文档顺序展示题目与选项，量表为 1–5 分，不设置建议时长。",
   answerKeyNote: "文档未提供知识题答案键；模板记录作答，教师补充参考答案后可自动计分。",
 } as const;
@@ -393,3 +393,167 @@ export function createCoTeachAssessmentTemplate(): ExperimentConfig {
     randomizeOptionOrder: false,
   });
 }
+
+export const AGENT_DECISION_ASSESSMENT_TEMPLATE = {
+  id: "agent-decision-knowledge",
+  title: "实验课程2",
+  description: "智能体决策知识测验。前测与后测共用同一套 9 道单选题，仅检测课程知识。",
+  settings: "按原文顺序展示题目与选项，不设置建议时长。",
+  answerKeyNote: "已按提供文档配置答案，每题 1 分，共 9 分；选择“我不知道”计 0 分。",
+} as const;
+
+// 题干、选项和答案来自《智能体决策知识前后测》。
+const agentDecisionKnowledgeQuestions = [
+  {
+    "id": "decision-K01",
+    "type": "single-choice",
+    "prompt": "智能体决策在系统中的主要作用是什么？",
+    "options": [
+      "采集环境信号，并转化为可处理的数据",
+      "解释输入信息，并识别其中的含义",
+      "依据目标和当前状态，选择可行的行动",
+      "利用已有经验，改进原有的决策策略",
+      "我不知道"
+    ],
+    "correctAnswer": "依据目标和当前状态，选择可行的行动",
+    "category": "knowledge"
+  },
+  {
+    "id": "decision-K02",
+    "type": "single-choice",
+    "prompt": "在决策任务的四大核心要素中，“行动空间”指什么？",
+    "options": [
+      "智能体希望达到的结果",
+      "智能体当前可以选择的行动集合",
+      "智能体当前所处的情境信息",
+      "智能体执行行动后得到的评价信号",
+      "我不知道"
+    ],
+    "correctAnswer": "智能体当前可以选择的行动集合",
+    "category": "knowledge"
+  },
+  {
+    "id": "decision-K03",
+    "type": "single-choice",
+    "prompt": "区分单步决策与序贯决策的关键依据是什么？",
+    "options": [
+      "是否存在多个可选择的行动",
+      "是否需要处理不确定的信息",
+      "是否预先设定了决策目标",
+      "当前行动是否影响后续状态与决策",
+      "我不知道"
+    ],
+    "correctAnswer": "当前行动是否影响后续状态与决策",
+    "category": "knowledge"
+  },
+  {
+    "id": "decision-K04",
+    "type": "single-choice",
+    "prompt": "对抗性决策的核心特征是什么？",
+    "options": [
+      "决策结果受到对手策略的影响，需要考虑对手的选择",
+      "单个决策主体需要连续执行多个步骤才能完成任务",
+      "同一决策任务存在多种可供选择的行动方案",
+      "决策系统需要处理来自环境的不确定信息",
+      "我不知道"
+    ],
+    "correctAnswer": "决策结果受到对手策略的影响，需要考虑对手的选择",
+    "category": "knowledge"
+  },
+  {
+    "id": "decision-K05",
+    "type": "single-choice",
+    "prompt": "与直接匹配预设“条件—动作”规则相比，搜索与规划主要通过哪种方式作出决策？",
+    "options": [
+      "从历史标注样本中学习状态与动作的对应关系",
+      "在给定环境模型中推演并比较可行的行动路径",
+      "与环境反复交互，并依据奖励信号改进行动策略",
+      "匹配当前条件，并触发事先规定好的对应动作",
+      "我不知道"
+    ],
+    "correctAnswer": "在给定环境模型中推演并比较可行的行动路径",
+    "category": "knowledge"
+  },
+  {
+    "id": "decision-K06",
+    "type": "single-choice",
+    "prompt": "与主要依靠历史标注数据学习的方式相比，基于环境反馈的决策主要依据什么改进策略？",
+    "options": [
+      "与环境交互后获得的奖励信号",
+      "专家预先编写的条件—动作规则",
+      "历史样本中给定的正确动作标签",
+      "环境模型中预设的状态转移关系",
+      "我不知道"
+    ],
+    "correctAnswer": "与环境交互后获得的奖励信号",
+    "category": "knowledge"
+  },
+  {
+    "id": "decision-K07",
+    "type": "single-choice",
+    "prompt": "选择智能体决策技术路线时，合理的做法是什么？",
+    "options": [
+      "以人工干预程度为主要依据，优先采用自主学习路线",
+      "以可用数据规模为主要依据，优先采用数据模型路线",
+      "以技术发展先后为主要依据，优先采用较新的技术路线",
+      "结合问题结构、约束与资源，选择适用路线或进行组合",
+      "我不知道"
+    ],
+    "correctAnswer": "结合问题结构、约束与资源，选择适用路线或进行组合",
+    "category": "knowledge"
+  },
+  {
+    "id": "decision-K08",
+    "type": "single-choice",
+    "prompt": "面向不同学段的学生开展决策知识教学时，合理的内容进阶方式是什么？",
+    "options": [
+      "先统一讲授形式化原理，再按学段删减实践操作",
+      "各学段采用相同知识深度，主要调整活动呈现形式",
+      "从现象体验逐步走向原理理解，从具体操作走向方案设计",
+      "先集中学习算法名称，再通过记忆术语理解决策机制",
+      "我不知道"
+    ],
+    "correctAnswer": "从现象体验逐步走向原理理解，从具体操作走向方案设计",
+    "category": "knowledge"
+  },
+  {
+    "id": "decision-K09",
+    "type": "single-choice",
+    "prompt": "在教育智能体应用中，保留教师审校与调整权限的主要作用是什么？",
+    "options": [
+      "将教师意见转化为系统需要反复复现的固定答案",
+      "结合教学情境核查系统建议，并调整不适当的结果",
+      "积累教师修改记录，使系统独立承担最终评价责任",
+      "统一系统输出形式，减少不同教师之间的表达差异",
+      "我不知道"
+    ],
+    "correctAnswer": "结合教学情境核查系统建议，并调整不适当的结果",
+    "category": "knowledge"
+  }
+] as const;
+
+/** Both phases share the same knowledge bank; each application creates an editable copy. */
+export function createAgentDecisionAssessmentTemplate(): ExperimentConfig {
+  return ExperimentConfigSchema.parse({
+    enabled: true,
+    sharedQuestions: agentDecisionKnowledgeQuestions.map((question) => ({
+      ...question,
+      group: {
+        id: "agent-decision-knowledge",
+        title: "智能体决策知识测验（共9题）",
+        instruction: "每题请选择一个最符合题意的选项；如确实不知道，请选择 E. 我不知道，不必猜测。",
+      },
+    })),
+    pretest: [],
+    posttest: [],
+    pretestIntroduction: "本次前测包含 9 道智能体决策知识题。请根据课前的知识理解独立作答；如确实不知道，请选择 E. 我不知道，不必猜测。",
+    posttestIntroduction: "本次后测包含与前测相同的 9 道智能体决策知识题。请根据学习后的知识理解独立作答；如确实不知道，请选择 E. 我不知道，不必猜测。",
+    randomizeQuestionOrder: false,
+    randomizeOptionOrder: false,
+  });
+}
+
+export const EXPERIMENT_ASSESSMENT_TEMPLATES = [
+  { ...COTEACH_ASSESSMENT_TEMPLATE, createConfig: createCoTeachAssessmentTemplate },
+  { ...AGENT_DECISION_ASSESSMENT_TEMPLATE, createConfig: createAgentDecisionAssessmentTemplate },
+] as const;

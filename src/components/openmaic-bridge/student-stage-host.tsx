@@ -47,7 +47,7 @@ import { TeachingKnowledgeGraphProvider } from '@/components/openmaic-bridge/kno
 import { LectureChatProvider } from '@/components/openmaic-bridge/lecture-chat-context';
 import { TeacherPreviewLearningProvider } from '@/components/openmaic-bridge/teacher-preview-learning';
 import { StudentCourseReviewContext } from '@/components/openmaic-bridge/student-course-review-context';
-import { PLAYBACK_MODAL_BLOCK_EVENT, type PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
+import { PLAYBACK_MODAL_BLOCK_EVENT, readPlaybackModalBlock, type PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
 import {
   InstructorIdentityProvider,
   type InstructorIdentity,
@@ -381,7 +381,7 @@ export function StudentStageHost({
   const reviewTelemetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => { reviewAccessRef.current = reviewAccess; }, [reviewAccess]);
   const adaptiveReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lectureChatBlockedRef = useRef(false);
+  const sceneAdvanceBlockersRef = useRef(new Set<string>());
   const [previewStatus, setPreviewStatus] = useState<GenerationPreviewStatus>();
   const [previewSceneId, setPreviewSceneId] = useState<string>();
   const [previewSyncError, setPreviewSyncError] = useState<string>();
@@ -1091,7 +1091,7 @@ export function StudentStageHost({
           if (adaptiveReturnTimerRef.current !== null) clearTimeout(adaptiveReturnTimerRef.current);
           adaptiveReturnTimerRef.current = setTimeout(() => {
             adaptiveReturnTimerRef.current = null;
-            if (lectureChatBlockedRef.current) return;
+            if (sceneAdvanceBlockersRef.current.size > 0) return;
             if (useStageStore.getState().currentSceneId !== scene.id) return;
             setAutoplaySceneId(nextScene.id);
             useStageStore.getState().setCurrentSceneId(nextScene.id);
@@ -1109,14 +1109,17 @@ export function StudentStageHost({
   useEffect(() => {
     const onBlock = (event: Event) => {
       const detail = (event as CustomEvent<PlaybackModalBlockDetail>).detail;
-      if (detail?.source !== 'lecture-chat') return;
-      lectureChatBlockedRef.current = detail.blocked;
+      if (!detail || !['lecture-chat', 'learning-display'].includes(detail.source)) return;
+      if (detail.blocked) sceneAdvanceBlockersRef.current.add(detail.source);
+      else sceneAdvanceBlockersRef.current.delete(detail.source);
       if (detail.blocked && adaptiveReturnTimerRef.current !== null) {
         clearTimeout(adaptiveReturnTimerRef.current);
         adaptiveReturnTimerRef.current = null;
       }
     };
     window.addEventListener(PLAYBACK_MODAL_BLOCK_EVENT, onBlock);
+    const displayBlock = readPlaybackModalBlock('learning-display');
+    if (displayBlock) onBlock(new CustomEvent(PLAYBACK_MODAL_BLOCK_EVENT, { detail: displayBlock }));
     return () => window.removeEventListener(PLAYBACK_MODAL_BLOCK_EVENT, onBlock);
   }, []);
 

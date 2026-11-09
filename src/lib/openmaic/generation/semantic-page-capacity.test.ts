@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { compileTextComponents } from '@openmaic/generation';
 import type { TextMeasure } from '../../../../packages/@openmaic/generation/src/text-layout-compiler';
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import { canonicalVisibleContent, evaluateSemanticPageCapacity } from './semantic-page-capacity';
-import { REFERENCE_LECTURE_TYPOGRAPHY } from './slide-presentation-typography';
+import { OBSERVATION_LED_LECTURE_TYPOGRAPHY, REFERENCE_LECTURE_TYPOGRAPHY } from './slide-presentation-typography';
 import { closeSpatialMeasurementBrowser, measureAuthoredSlideText } from './slide-spatial-measurement';
 
 afterAll(closeSpatialMeasurementBrowser);
@@ -21,6 +22,46 @@ function outline(keyPoints: string[], patch: Partial<SceneOutline> = {}): SceneO
 }
 
 describe('semantic page capacity', () => {
+  it.each([false, true])('measures ordinary and compact text using the runtime authoring profile without changing the saved outline (native16: %s)', async (native16) => {
+    const page = outline(['总体包括全部研究对象', '样本来自总体中的部分对象']);
+    const original = structuredClone(page);
+    const calls: Array<{ text: string; fontSize: number }> = [];
+    const result = await evaluateSemanticPageCapacity(page, { useReferenceLectureTypography: () => true,
+      ...(native16 ? { referenceLectureTypography: OBSERVATION_LED_LECTURE_TYPOGRAPHY } : {}),
+      measure: input => { calls.push(input); return measure(input); } });
+    const expected = native16 ? [24, 18] : [18, 16];
+    expect([...new Set(result.layouts.map(layout => layout.bodyFontSize))].sort()).toEqual([...expected].sort());
+    expect(result.units?.every(unit => unit.layouts.every(layout => expected.includes(layout.bodyFontSize)))).toBe(true);
+    expect(result.selectedLayout?.bodyFontSize).toBe(expected[0]);
+    expect(calls.some(input => input.text === page.title && input.fontSize === 32)).toBe(true);
+    expect(page).toEqual(original);
+  });
+
+  it('does not override the saved font profile when runtime native typography is disabled', async () => {
+    const page = outline(['总体包括全部研究对象']);
+    const result = await evaluateSemanticPageCapacity(page, { useReferenceLectureTypography: () => false,
+      referenceLectureTypography: OBSERVATION_LED_LECTURE_TYPOGRAPHY, measure });
+    expect(result.layouts.every(layout => [24, 22].includes(layout.bodyFontSize))).toBe(true);
+    expect(page.teachingBrief).toBeUndefined();
+  });
+
+  it('passes the versioned diagram minimum to capacity measurement without reducing relation labels', async () => {
+    const label = '依据当前条件';
+    const calls: Array<{ text: string; fontSize: number }> = [];
+    const page = outline([], { displayGroups: [], visualIntent: { representation: 'native-diagram', observationGoal: '观察完整关系',
+      diagram: { topology: 'sequence', nodes: [{ id: 'state', label: '当前状态' }, { id: 'action', label: '选择行动' }],
+        edges: [{ from: 'state', to: 'action', label }] } } });
+    const result = await evaluateSemanticPageCapacity(page, { adoptedDisplayText: 'references-v1',
+      minimumDiagramFontSize: 18, useReferenceLectureTypography: () => true,
+      referenceLectureTypography: OBSERVATION_LED_LECTURE_TYPOGRAPHY,
+      measure: input => { calls.push(input); return measure(input); } });
+    expect(result.measurementMode).not.toBe('unavailable');
+    const relationCalls = calls.filter(input => input.text === label);
+    expect(relationCalls.length).toBeGreaterThan(0);
+    expect(relationCalls.every(input => input.fontSize >= 18)).toBe(true);
+    expect(calls.filter(input => input.text === '当前状态').every(input => input.fontSize === 24)).toBe(true);
+  });
+
   it.each([false, true])('measures an explicit diagram-only page without importing speech or description (annotation: %s)', async (annotated) => {
     const annotation = '分类维度不同，同一对象可以同时满足两类。';
     const diagram: NonNullable<SceneOutline['visualIntent']>['diagram'] = {
@@ -684,6 +725,38 @@ describe('semantic page capacity', () => {
     expect(capacity.groups.find((group) => group.id === 'resource-source')?.measuredHeight).toBe(900);
     expect(capacity.selectedLayout?.fits).toBe(true);
     expect(capacity.units?.find((unit) => unit.groupIds.includes('resource-source'))?.selectedLayout?.mediaWidth).toBeLessThanOrEqual(328);
+  });
+
+  const inlineSourcePage = () => {
+    const sourceRef = 'book:figure';
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 250"><text x="20" y="40">教材原图</text></svg>';
+    const src = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+    const assetId = `source_svg_${createHash('sha256').update(JSON.stringify([sourceRef, src])).digest('hex').slice(0, 20)}`;
+    return outline(['观察教材原图中的完整关系。'], {
+      visualIntent: { representation: 'source-image', observationGoal: '观察教材原图',
+        resourceRefs: [{ resourceId: assetId, kind: 'source-image', required: true, reason: '教材原图' }] },
+      teachingBrief: { schemaVersion: 1, explanation: '', examples: [], conditions: [], evidence: [], assessmentFocus: '',
+        resourceNeeds: [{ kind: 'source-image', purpose: '教材原图', required: true, assetId,
+          sourceImage: { sourceRef, src, width: 1, height: 1 } }] },
+    });
+  };
+
+  it('measures verified inline source bytes at their actual dimensions while explicit dimensions retain priority', async () => {
+    const page = inlineSourcePage(), original = structuredClone(page);
+    const assetId = page.teachingBrief!.resourceNeeds![0]!.assetId!;
+    const inline = await evaluateSemanticPageCapacity(page, { measure });
+    expect(inline.groups.find(group => group.id === `resource-${assetId}`)?.measuredHeight).toBeCloseTo(900 * 250 / 680);
+    const explicit = await evaluateSemanticPageCapacity(page, { measure, resourceDimensions: { [assetId]: { width: 500, height: 500 } } });
+    expect(explicit.groups.find(group => group.id === `resource-${assetId}`)?.measuredHeight).toBe(900);
+    expect(page).toEqual(original);
+  });
+
+  it('keeps the default ratio when inline source identity fails verification', async () => {
+    const page = inlineSourcePage();
+    const need = page.teachingBrief!.resourceNeeds![0]!;
+    need.sourceImage!.sourceRef = 'different-source';
+    const result = await evaluateSemanticPageCapacity(page, { measure });
+    expect(result.groups.find(group => group.id === `resource-${need.assetId}`)?.measuredHeight).toBe(675);
   });
 
   it('anchors a mixed source-image page to its complete source flow without adding a duplicate page-wide caption', async () => {

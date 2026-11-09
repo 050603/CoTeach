@@ -114,6 +114,7 @@ type DesignJob = {
     confirmedPreparation?: ConfirmedPreparation;
     supplementalAnswers?: { brief?: string };
     generationScope?: ClassroomGenerationScope;
+    testLessonPlanning?: "first-section-v1";
     testSectionId?: string;
     generationMode?: CourseGenerationMode;
     assessmentMode?: AssessmentMode;
@@ -308,15 +309,19 @@ function liveDesignArtifact(
     };
   }
   if (["lessonOutline", "outlineReview"].includes(job.step)) {
+    const firstSectionTest = job.requestPreview?.generationScope === "test-lesson"
+      && job.requestPreview.testLessonPlanning === "first-section-v1";
     return {
       id: "new-system-pages",
       kind: "facts",
       eyebrow: "课程生成 · 页面大纲",
-      title: job.status === "paused" || job.status === "review_available" ? "页面大纲等待教师确认" : "正在编排页面大纲",
+      title: firstSectionTest
+        ? job.status === "paused" || job.status === "review_available" ? "首小节大纲已保存" : "正在编排首小节大纲"
+        : job.status === "paused" || job.status === "review_available" ? "页面大纲等待教师确认" : "正在编排页面大纲",
       ...common,
       accent: "green",
       items: [
-        { label: "知识讲解", value: "按知识小节组织页面" },
+        { label: "知识讲解", value: firstSectionTest ? "仅展开首个知识小节" : "按知识小节组织页面" },
         { label: "互动练习", value: "在需要操作与反馈处安排" },
         { label: "学习检测", value: "每个知识小节结束后检查达成" },
       ],
@@ -418,6 +423,7 @@ export function FastCourseGenerator({
     || job?.status === "cancelling";
   // An unchanged failed request has one server-planned recovery action.
   const savedRequest = job?.requestPreview;
+  const firstSectionTest = generationScope === "test-lesson" && savedRequest?.testLessonPlanning === "first-section-v1";
   const savedGenerationInputsMatch = Boolean(savedRequest) && brief === (savedRequest?.teacherBrief ?? "")
     && generationMode === (savedRequest?.generationMode ?? "standard")
     && generationScope === (savedRequest?.generationScope ?? "full-course")
@@ -976,7 +982,7 @@ export function FastCourseGenerator({
       ? `${job.message || "正在分析课程信息"}（${designCallLabel(job.currentCall)}）`
       : job?.message || "正在分析课程信息";
   const scopedActiveMessage = generationScope === "test-lesson"
-    ? `测试模式（正式链路 · 单个完整知识小节）：${activeMessage}`
+    ? `${firstSectionTest ? "首小节测试" : "测试模式（正式链路 · 单个完整知识小节）"}：${activeMessage}`
     : activeMessage;
   const activeRemaining = job?.status === "completed"
     ? classroomJob?.estimatedRemainingSeconds
@@ -1013,6 +1019,8 @@ export function FastCourseGenerator({
           readOnly
           refreshing={outlineDetailsRefreshing}
           refreshError={outlineDetailsError}
+          testMode={generationScope === "test-lesson"}
+          testLessonPlanning={savedRequest?.testLessonPlanning}
         />
       ) : null}
     </AnimatePresence>
@@ -1061,7 +1069,9 @@ export function FastCourseGenerator({
         remainingLabel={classroomCompleted
           ? classroomJob?.delivery?.status === 'needs-review' ? '课程主体已保存，仍有内容需要在预览中核对'
             : generationScope === "test-lesson"
-            ? "测试小节已经由正式课堂链路生成并自动保存；发布前仍需生成完整课程"
+            ? firstSectionTest
+              ? "首小节已保存，可在课程总览中保留首节并继续生成完整课程"
+              : "测试小节已经由正式课堂链路生成并自动保存；发布前仍需生成完整课程"
             : "全部内容已经生成并自动保存"
           : classroomFailed ? "首稿及已完成页面均已保存" : recovering ? "正在重新连接后台生成任务" : formatDuration(activeRemaining)}
         retrying={classroomRetrying}
@@ -1069,6 +1079,7 @@ export function FastCourseGenerator({
         reviewAvailableUntil={job?.reviewAvailableUntil ?? null}
         reviewKind={job?.reviewKind ?? null}
         testMode={generationScope === "test-lesson"}
+        testLessonPlanning={savedRequest?.testLessonPlanning}
         startedAt={activeStartedAt}
         tokenUsage={tokenUsage}
       />
@@ -1088,6 +1099,7 @@ export function FastCourseGenerator({
             blueprint={blueprintPreview}
             initialOutlines={outlinePreview}
             testMode={generationScope === "test-lesson"}
+            testLessonPlanning={savedRequest?.testLessonPlanning}
             onClose={() => setOutlineReviewOpen(false)}
             onConfirm={resumeAfterOutlineReview}
           />
@@ -1123,7 +1135,7 @@ export function FastCourseGenerator({
 
   const packageGenerationSettings = (
         <details className="rounded-xl border border-slate-200 bg-white px-5 py-3 sm:px-6">
-          <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">生成设置<span className="ml-2 font-normal text-slate-500">{generationScope === "test-lesson" ? "测试一节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "讲授模式"}</span></summary>
+          <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">生成设置<span className="ml-2 font-normal text-slate-500">{generationScope === "test-lesson" ? "测试首小节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "讲授模式"}</span></summary>
           <fieldset className="space-y-5 border-t border-slate-100 py-4" disabled={submitting}>
             {studentTimeReserveSetting}
             <div role="group" aria-label="生成内容选项" className="flex flex-wrap gap-3">
@@ -1133,7 +1145,7 @@ export function FastCourseGenerator({
               <OptionToggle active={options.enableInteractiveWhiteboard} description="为重难点生成随讲解展开的互动白板" icon={Presentation} label="互动白板" onClick={() => setOptions((current) => ({ ...current, enableInteractiveWhiteboard: !current.enableInteractiveWhiteboard }))} />
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
-              <GenerationModeButton active={generationScope === "test-lesson"} ariaLabel={generationScope === "test-lesson" ? "关闭测试模式，生成完整课程" : "开启单节测试模式"} icon={FlaskConical} label="测试一节" description="先生成完整设计，再选择一节试用；测试结果不能直接发布。" onClick={() => setGenerationScope((current) => current === "test-lesson" ? "full-course" : "test-lesson")} />
+              <GenerationModeButton active={generationScope === "test-lesson"} ariaLabel={generationScope === "test-lesson" ? "关闭测试模式，生成完整课程" : "开启首小节测试模式"} icon={FlaskConical} label="测试首小节" description="规划整课结构与时长，仅生成首小节大纲、讲稿、页面和资源；满意后保留首节，继续补齐全课。" onClick={() => setGenerationScope((current) => current === "test-lesson" ? "full-course" : "test-lesson")} />
               <GenerationModeButton active={assessmentMode === "constructed-response"} ariaLabel={assessmentMode === "constructed-response" ? "关闭深度作答，使用普通检测" : "开启深度作答模式"} icon={PenLine} label="深度作答" description="每小节用一道综合简答题检测理解；默认使用多种客观题。" onClick={() => setAssessmentMode((current) => current === "constructed-response" ? "adaptive" : "constructed-response")} />
               <GenerationModeButton active={generationMode === "deep-interaction"} ariaLabel={generationMode === "deep-interaction" ? "关闭深度交互，使用讲授模式" : "开启深度交互模式"} icon={Sparkles} label="深度交互" description="在适合的知识点安排模拟、编程与探索。" onClick={() => setGenerationMode((current) => current === "deep-interaction" ? "standard" : "deep-interaction")} />
             </div>
@@ -1143,12 +1155,12 @@ export function FastCourseGenerator({
 
   const generationSettings = preparationMode === "resource-package" ? packageGenerationSettings : (
     <section aria-label="生成设置" className={styles.generationSettings}>
-      <header><h2>课程生成设置</h2><p>选择生成范围与课堂形式，确认后按以下设置生成。</p><span>{generationScope === "test-lesson" ? "测试一节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "讲授模式"}</span></header>
+      <header><h2>课程生成设置</h2><p>选择生成范围与课堂形式，确认后按以下设置生成。</p><span>{generationScope === "test-lesson" ? "测试首小节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "讲授模式"}</span></header>
       <div className="mt-5">{studentTimeReserveSetting}</div>
       <div className={styles.settingGroups}>
         <GenerationChoiceGroup label="生成范围" value={generationScope} onChange={setGenerationScope} disabled={submitting} choices={[
           { value: "full-course", label: "完整课程", description: "生成全部知识讲授内容，完成检查后可发布。" },
-          { value: "test-lesson", label: "单节测试", description: "先生成完整设计，再选择一节试用；测试结果不能直接发布。" },
+          { value: "test-lesson", label: "测试首小节", description: "规划整课结构与时长，仅生成首小节大纲、讲稿、页面和资源；满意后保留首节，继续补齐全课。" },
         ]} />
         <GenerationChoiceGroup label="课堂检测" value={assessmentMode} onChange={setAssessmentMode} disabled={submitting} choices={[
           { value: "adaptive", label: "普通检测", description: "每小节用多种客观题检查学生理解。" },

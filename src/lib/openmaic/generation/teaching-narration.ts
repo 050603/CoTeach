@@ -4,6 +4,7 @@ import { loadSnippet } from '@openmaic/lib/prompts';
 import { createLogger } from '@openmaic/lib/logger';
 import type { GeneratedSlideContent, SceneOutline, UserRequirements } from '@openmaic/lib/types/generation';
 import type { LaserWaypoint, VisualTargetSelector } from '@openmaic/lib/types/action';
+import { isImageRegionVisualTargetSelector } from '@openmaic/dsl';
 import { formatTeachingConstraintsForPrompt } from '@openmaic/lib/pedagogy/teaching-constraints';
 import type { AICallFn, AgentInfo, SceneGenerationContext } from './pipeline-types';
 import { parseJsonResponse } from './json-repair';
@@ -549,6 +550,10 @@ export function withTeachingSlideGuidance(
 function normalizeVisualTargetSelector(value: unknown): VisualTargetSelector | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
+  if ('imageRegion' in record) {
+    return isImageRegionVisualTargetSelector(record)
+      ? { imageRegion: { ...record.imageRegion } } : undefined;
+  }
   const occurrence = Number.isInteger(record.occurrence) && Number(record.occurrence) >= 0
     ? Number(record.occurrence) : undefined;
   const quote = typeof record.quote === 'string' && record.quote.trim()
@@ -576,6 +581,7 @@ function normalizeVisualTarget(value: unknown, allowMultiple = false): SlideVisu
   const elementId = typeof record.elementId === 'string' ? record.elementId.trim() : '';
   if (!elementId) return undefined;
   const selector = normalizeVisualTargetSelector(record.selector);
+  if (record.selector !== undefined && !selector) return undefined;
   return { elementId, ...(selector ? { selector } : {}) };
 }
 

@@ -25,6 +25,7 @@ import { teacherSettingsHref } from "@/lib/navigation/teacher-return";
 import { COURSE_STATUS_LABEL } from "@/lib/session/types";
 import type { Course, CourseStatus } from "@/lib/session/types";
 import { StudentClassroomHeaderStatus } from "@/components/classroom/student-classroom-header-status";
+import { LearningIntroductionButton } from "@/components/classroom/learning-introduction";
 import { StudentLeaveButton } from "@/components/student-leave-button";
 import { StudentClassroomThemeToggle } from "@/components/classroom/student-classroom-theme";
 import { useSession } from "@/lib/session/store";
@@ -153,6 +154,7 @@ export function DashboardTopBar({
   const studentClassroom = !isTeacher && studentClassroomCourse?.stages[studentClassroomCourse.currentStageIndex]
     ? studentClassroomCourse
     : undefined;
+  const introductionStudentId = studentClassroom && ["ai-learning", "make"].includes(studentClassroom.stages[studentClassroom.currentStageIndex].key) ? session.studentId : undefined;
   const [nameDraft, setNameDraft] = useState(() => {
     const name = userName ?? session.user.name;
     if (!isTeacher && name === "教师") return "";
@@ -276,6 +278,7 @@ export function DashboardTopBar({
             {openPanel === "notifications" ? <TopPopover align="right" onClose={() => setOpenPanel(null)}><NotificationMenu items={notifications} /></TopPopover> : null}
           </div> : null}
           {headerEndSlot}
+          {introductionStudentId ? <div className="hidden sm:block"><LearningIntroductionButton studentId={introductionStudentId} /></div> : null}
           <div className="relative">
             <button aria-label="个人信息" className="flex min-h-11 items-center gap-2 rounded-[var(--radius-sm)] px-1.5 transition hover:bg-[var(--pbl-surface)]" onClick={() => toggle("profile")} type="button">
               <Avatar name={displayName || (isTeacher ? "教师" : "学生")} />
@@ -288,6 +291,7 @@ export function DashboardTopBar({
                   <div><div className="text-base font-bold text-[var(--pbl-text-strong)]">个人信息</div><p className="mt-0.5 text-[13px] text-[var(--pbl-text-muted)]">当前身份：{isTeacher ? "教师端" : "学生端"}</p></div>
                   <label className="block text-[13px] font-semibold text-[var(--pbl-text)]">显示姓名<TextInput className="mt-1.5 h-10" value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} /></label>
                   <div className="grid grid-cols-2 gap-2"><PrimaryButton className="h-10 text-sm" onClick={saveProfile}>保存</PrimaryButton><Link className="inline-flex h-10 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] text-[13px] font-semibold text-[var(--pbl-text-muted)] transition hover:bg-[var(--pbl-surface-soft)]" href={isTeacher ? teacherSettingsHref(pathname) : "/student/profile"} onClick={() => setOpenPanel(null)}><UserRound size={15} /> 个人中心</Link></div>
+                  {introductionStudentId ? <div className="sm:hidden"><LearningIntroductionButton studentId={introductionStudentId} /></div> : null}
                   {isTeacher ? <Link className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] text-[13px] font-semibold text-[var(--pbl-teacher)] transition hover:bg-[var(--pbl-surface)]" href="/teacher/register" onClick={() => setOpenPanel(null)}><UserPlusIcon /> 创建其他教师</Link> : null}
                   <button className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-danger-border)] bg-[var(--pbl-danger-soft)] text-[13px] font-semibold text-[var(--pbl-danger)] transition hover:bg-[var(--pbl-danger-soft)]" onClick={() => void logout()} type="button"><LogOut size={15} /> 退出登录</button>
                 </div>

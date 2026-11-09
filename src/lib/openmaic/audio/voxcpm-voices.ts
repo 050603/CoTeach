@@ -187,11 +187,12 @@ export function getVoxCPMVoiceOptions(
   ];
 }
 
-export function useVoxCPMVoiceProfiles() {
+export function useVoxCPMVoiceProfiles(enabled = true) {
   const [profiles, setProfiles] = useState<VoxCPMVoiceProfile[]>([]);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
+    if (!enabled) return;
     setLoading(true);
     try {
       const rows = await db.voiceProfiles
@@ -203,13 +204,14 @@ export function useVoxCPMVoiceProfiles() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
+    if (!enabled) return;
     void refresh();
     window.addEventListener(VOXCPM_VOICE_PROFILES_CHANGED, refresh);
     return () => window.removeEventListener(VOXCPM_VOICE_PROFILES_CHANGED, refresh);
-  }, [refresh]);
+  }, [enabled, refresh]);
 
   const addPromptVoice = useCallback(
     async (input: { name: string; voicePrompt: string }) => {

@@ -9,14 +9,20 @@ export const ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION = 'restored-native-pr
 export const ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v12-domain-profile-prompt-consistency';
 export const ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v13-adopted-visual-plan-and-single-display';
 export const RESTORED_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v14-whole-page-composition-and-visual-grounding';
-export type NativeReferencePromptVersion = 'v8' | 'v9' | 'v10' | 'v11' | 'v12' | 'v13' | 'v14';
+export const COHERENT_SOURCE_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v15-selected-source-and-material-contracts';
+export const OBSERVATION_LED_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v16-observation-led-composition';
+export const CONCRETE_ENTRY_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v17-concrete-learning-entry';
+export type NativeReferencePromptVersion = 'v8' | 'v9' | 'v10' | 'v11' | 'v12' | 'v13' | 'v14' | 'v15' | 'v16' | 'v17';
 
 export function referenceSlidePromptVersion(version: NativeReferencePromptVersion = 'v13'): string {
   return version === 'v8' ? ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION : version === 'v9'
     ? ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION : version === 'v10'
       ? ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION : version === 'v11'
         ? ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION : version === 'v12'
-          ? ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION : version === 'v14'
+          ? ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION : version === 'v17'
+            ? CONCRETE_ENTRY_SLIDE_PROMPT_VERSION : version === 'v16'
+            ? OBSERVATION_LED_SLIDE_PROMPT_VERSION : version === 'v15'
+            ? COHERENT_SOURCE_SLIDE_PROMPT_VERSION : version === 'v14'
             ? RESTORED_SLIDE_PROMPT_VERSION : ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION;
 }
 
@@ -157,15 +163,60 @@ const ADOPTED_VISUAL_PLAN_GUIDANCE = 'Follow this page\'s already adopted visual
 
 const WHOLE_PAGE_GUIDANCE = 'Author one complete editable native teaching page directly from the original sources and this page\'s teaching responsibilities. Accurately condense wording and merge related points while retaining every essential fact, quantity, qualification, comparison subject and real relationship. Display groups organize meaning; they do not freeze wording or prescribe text slots, box counts or a template. Use literal rich text with selective emphasis; sourceContentIds are optional provenance. Establish a clear reading order with a navy title, dark body text, aligned groups and useful whitespace on a light canvas. Distinguish the core concept, example evidence, explanatory relationship and conclusion through hierarchy and placement; avoid repeated padded cards, heavy left bars or identical label rows. Preserve every planned diagram node, edge, branch, return and condition, and include required observation images where the lecture uses them. A reference to a figure or position in the lecture must have a corresponding visible object in this page. Let the lecture supply deeper reasoning and transitions without substituting for the essential visible evidence. Do not add duplicate summaries or unsupported relationships.';
 
+/** New first-pass presentation guidance; historical paid prompts keep their bytes. */
+export const OBSERVATION_LED_COMPOSITION_GUIDANCE = `## Observation-led native composition
+Slides are visual aids for understanding, not lecture scripts. Preserve this page's teaching duty while selecting a clear visual focus, concise visible evidence and a reading order students can follow immediately. The lecture owns extended reasoning and narrative transitions. Break long explanatory paragraphs into precise short points with selective emphasis; retain every necessary condition, quantity, negation and comparison subject. Never achieve brevity by deleting required evidence or shrinking text.
+For an adopted case-introduction page, show the concrete scene, goal, already known state, current choice and necessary conditions in short aligned groups. Explain the state students need to judge, not every implementation detail of how that state was obtained: sensor inventories, internal processing and full mechanisms stay in the unchanged lecture unless the current page objective itself teaches them. Complete source material is factual support, not a per-sentence on-screen quota. Display the assigned textbook observation image when available, or the assigned generated illustration when planned. Do not crowd the case introduction with the later formal definition and complete mechanism. Do not invent a replacement image, source fact or a new page boundary at this layout stage.
+A formal definition may use the textbook's standard wording, preserving its logical qualifiers and boundaries. Use one readable pale definition area with an adjacent explanation, adopted diagram or compact comparison to make its meaning visible; the subject title already identifies the concept, so do not repeat a redundant "正式定义" heading. Keep the definition and its interpretation distinguishable. A required source image must be paired with this page's core teaching points, necessary distinction or conclusion in a separate readable text region. The image may carry the complete relationship, but a teaching slide must not consist of the image alone. Select enough concise text to make the concept clear, without a fixed word count or point count; do not copy all image labels or the lecture. Source captions and figure numbers are internal resource identities, not visible teaching copy: do not add provenance headings such as "教材图" or "图5-1", reproduce the source caption, or announce that an image comes from the textbook. Preserve useful semantic explanations and teaching points. For a wide source image containing text or complex relationships, prioritize nearly the full available content width and arrange concise teaching points above or below it in separate measured regions. Do not shrink such an image into a sidebar to accommodate long prose, or squeeze its explanations into narrow columns that wrap one character per line. Keep the image complete and at its original aspect ratio without cropping or redrawing it; establish this readable composition in the first draft rather than relying on later rearrangement. A diagram should carry its actual objects and relationships; do not repeat its labels or narrate every arrow in another paragraph. Supporting points outside the image must come from this page's adopted core responsibilities and source qualifications; do not fill space with additional mechanisms or exclusive claims. Arrows and schematic paths alone do not establish universal ordering or exclusivity: claims such as "every time must", "all must first pass through" or "only" require explicit source support. A useful precise summary explains a source-supported distinct difficulty or boundary rather than duplicating the visual.
+Organize related points into aligned visual groups with meaningful headings and whitespace; parallel explanations may use parallel columns, while sequential or comparative content follows its actual relationship rather than repeating the same label-row arrangement on every page. Use restrained pale content surfaces (#F1F5F9, #F8FAFC or #EFF6FF), subtle borders or separators when they help students identify a definition, evidence group or comparison. Backgrounds must enclose the complete measured text with balanced padding. The retained background and decorative-line examples are optional composition techniques, not instructions to put every text in a box or add a decorative bar to every group. Neither bare scattered paragraphs nor a compulsory card for every sentence is a good default. Use a case image with only necessary short conditions, a pale definition area with parallel explanations, or a true comparison table organized by subjects and shared dimensions as the content calls for; these are flexible compositions, not a fixed page count or case template. Keep navy titles and short labels, and regular-weight slate gray body text (#334155/#475569); use bold or accent color only for a short label or selected keywords, never an entire explanatory paragraph. Use slate gray for ordinary diagram-node and edge text, reserving navy for the current teaching focus and the page title; if a diagram component supports only one shared text color, choose gray rather than making every node blue. Keep one restrained emphasis color and consistent spacing. Preserve a clear title, focal visual and supporting facts without repetitive decorative left bars.
+On a 1000 by 562.5 canvas, aim for 22–26px body text and 32px titles; short supporting text may use 20px, and compact exact table cells or diagram annotations may use 18px when needed. Keep the complete text region including native padding, line-height and wrapping inside its assigned group. Space and grouping, rather than more prose, should explain the layout.
+Treat the entire measured diagram, table or image rectangle as an exclusive foreground region, including labels, annotations, arrowheads and any compiled expansion. Never place unrelated text or another foreground object inside that rectangle, even when it looks empty between nodes. Text must fit in a separate measured region beside or below the complete visual with a clear gutter. Only the visual's own labels or an enclosing background may share its region. If space is tight, recompose the visual and concise supporting groups together within the canvas; do not overlap them, truncate required content or rely on the host to move it later. Preserve every canonical node, edge, branch and independent sequence.`;
+
+const CONCRETE_ENTRY_COMPOSITION_GUIDANCE = OBSERVATION_LED_COMPOSITION_GUIDANCE.replace(
+  'For an adopted case-introduction page, show the concrete scene, goal, already known state, current choice and necessary conditions in short aligned groups.',
+  'Preserve the adopted learning entry in coreVisibleResponsibilities.entryPoint: make its actual object and bridge, including the necessary current event, known state or unresolved question, visible through concise points and the assigned observation image. Concrete entry facts remain teaching duties even when their source passages also appear in sourceEvidenceGroups; they are not optional background. Do not replace the adopted event or problem with generic condition labels or a summary of a common structure. Entry kind labels, including direct-explanation, do not establish concreteness: preserve the actual adopted object and question rather than treating an abstract label as a concrete event. If the upstream plan has no concrete entry, do not invent a new story, event or image at this layout stage. For an adopted case-introduction page, show the concrete scene, goal, already known state, current choice and necessary conditions in short aligned groups.',
+);
+
+const DIAGRAM_BODY_SPACE_HEADING = '## Measured body space outside the reserved diagram';
+
+/** Read only the host's typed allocation paragraph. Never infer geometry from
+ * source prose, topic words, a guessed component size or a second rectangle. */
+function reservedDiagramBodySpace(prompt: string): string {
+  if (prompt.includes(`\n${DIAGRAM_BODY_SPACE_HEADING}\n`)) return prompt;
+  const allocations = [...prompt.matchAll(/^Measured feasible diagram rectangles for complete node and edge labels, before an optional selected annotation: [^\r\n]*?\. HOST_RESERVED_DIAGRAM_RECTANGLE: (\{[^\r\n]*?\})\. Emit the planned diagram at exactly this measured rectangle\./gmu)];
+  if (allocations.length !== 1 || (prompt.match(/HOST_RESERVED_DIAGRAM_RECTANGLE:/gu) ?? []).length !== 1) return prompt;
+  let value: unknown;
+  try { value = JSON.parse(allocations[0]![1]!); } catch { return prompt; }
+  if (!record(value) || Object.keys(value).length !== 4
+    || !['left', 'top', 'width', 'height'].every(key => typeof value[key] === 'number' && Number.isFinite(value[key]))) return prompt;
+  const { left, top, width, height } = value as { left: number; top: number; width: number; height: number };
+  if (left < 50 || top < 50 || width <= 0 || height <= 0 || left + width > 950 || top + height > 512.5) return prompt;
+  const gutter = 24;
+  const regions = [
+    { position: 'left', left: 50, top, width: left - 50 - gutter, height: 512.5 - top },
+    { position: 'right', left: left + width + gutter, top, width: 950 - left - width - gutter, height: 512.5 - top },
+    { position: 'below', left: 50, top: top + height + gutter, width: 900, height: 512.5 - top - height - gutter },
+  ].filter(region => region.width > 0 && region.height > 0)
+    .map(region => ({ ...region, fitsOne20pxLineByHeight: region.height >= 50 }));
+  return `${prompt}\n\n${DIAGRAM_BODY_SPACE_HEADING}\n${JSON.stringify({
+    reservedDiagram: value, safeCanvas: { left: 50, right: 950, bottom: 512.5 },
+    conservativeBodyTop: top, foregroundGutter: gutter, outsideRegions: regions,
+    minimumOne20pxLineHeight: 50,
+  })}\nThese are conservative geometry bounds for the measured component, not a template. The region above conservativeBodyTop remains reserved for the title and any unmeasured title spacing; do not treat it as free body space. A single 20px line already needs 50px height (1.5 line-height plus 20px native vertical padding); multi-line text needs its complete measured height and width. A region marked false cannot hold even one such line. If no region can hold the required explanation, do not place it over the diagram or claim that a shorter authored component height creates free space: the compiler uses the full HOST_RESERVED_DIAGRAM_RECTANGLE. Use the complete graph to communicate only meanings its actual nodes and edges express; do not repeat those labels outside it. The permitted whole-page native drawing alternative must preserve every real node, relation and condition and reserve its own complete measured region. Never omit an independent definition, condition or evidence duty to make a claimed fit.`;
+}
+
 /** Prepare only the explicitly versioned restored-native request. Callers
  * retain the original request as their output/time budget basis. */
 export function prepareRestoredSlidePrompt(system: string, prompt: string): { system: string; prompt: string } {
   const headings = system.split('\n').map((line) => line.trimEnd());
   if (!headings.includes('## PPT_RESTORED_NATIVE_4615')
-    || ![RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION]
+    || ![CONCRETE_ENTRY_SLIDE_PROMPT_VERSION, OBSERVATION_LED_SLIDE_PROMPT_VERSION, COHERENT_SOURCE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION]
       .some((version) => headings.includes(`## ${version}`))) return { system, prompt };
 
-  const wholePage = headings.includes(`## ${RESTORED_SLIDE_PROMPT_VERSION}`);
+  const concreteEntry = headings.includes(`## ${CONCRETE_ENTRY_SLIDE_PROMPT_VERSION}`);
+  const observationLed = concreteEntry || headings.includes(`## ${OBSERVATION_LED_SLIDE_PROMPT_VERSION}`);
+  const wholePage = observationLed || headings.includes(`## ${RESTORED_SLIDE_PROMPT_VERSION}`)
+    || headings.includes(`## ${COHERENT_SOURCE_SLIDE_PROMPT_VERSION}`);
   const currentReference = headings.includes(`## ${ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION}`)
     || headings.includes(`## ${ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION}`)
     || headings.includes(`## ${ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION}`)
@@ -174,8 +225,10 @@ export function prepareRestoredSlidePrompt(system: string, prompt: string): { sy
   const deduplicated = currentReference || headings.includes(`## ${ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION}`)
     ? deduplicateAdoptedReferences(prompt) ?? deduplicatePagePoints(prompt) : deduplicatePagePoints(prompt);
   let preparedSystem = system.replace(
-    /^## Text Height Lookup Table\r?\n[\s\S]*?(?=^## Output Format\r?$)/mu,
-    MEASURED_LAYOUT_GUIDANCE,
+    observationLed
+      ? /^## Text Height Lookup Table\r?\n[\s\S]*?(?=^### Rule 3: Element Alignment\r?$)/mu
+      : /^## Text Height Lookup Table\r?\n[\s\S]*?(?=^## Output Format\r?$)/mu,
+    observationLed ? `${MEASURED_LAYOUT_GUIDANCE}## Design Rules\n\n` : MEASURED_LAYOUT_GUIDANCE,
   ).replace('**Must use value from Height Lookup Table**', 'Reserve the complete text region including padding, line-height, paragraphs and wrapping')
     .replace('- For multiple lines, use separate `<p>` tags (one per line)',
       '- Use separate `<p>` tags for semantic paragraphs; natural wrapped lines remain in the same paragraph')
@@ -205,11 +258,54 @@ export function prepareRestoredSlidePrompt(system: string, prompt: string): { sy
     'Author one complete editable native page with readable typography and clear visual hierarchy.',
     wholePage ? WHOLE_PAGE_GUIDANCE : ADOPTED_VISUAL_PLAN_GUIDANCE,
   );
+  if (observationLed) preparedSystem = preparedSystem.replace(
+    'Body text, labels and table cells must be at least 16px',
+    'Body text, labels and table cells must be at least 18px',
+  ).replace('text.height = from lookup table, must be ≤ shape.height - 40',
+    'text.height = complete measured text height including wrapping and native padding, must be ≤ shape.height - 40')
+    .replace('- ✓ [text-height] All text heights are from the lookup table (NOT estimated values like 70, 80, 90)',
+      '- ✓ [text-height] Every complete measured text region, including wrapping, line-height, paragraphs and native padding, fits its authored slot')
+    .replace('- ✓ [text-width] All text elements pass width calculation: `char_count ≤ (width - 20) / font_size`',
+      '- ✓ [text-width] Every text region reserves its actual wrapped width and height at the authored font; do not substitute character-count estimates for playback measurement')
+    .replace('- Between paragraphs: 20-30px', '- Between separate semantic groups: 20-30px; paragraphs within one text box use the native paragraph spacing')
+    .replace('| Subtitle     | 24-28px          |', '| Subtitle     | 20-24px          |')
+    .replace('| Key points   | 18-20px          |', '| Key points   | 22-26px          |')
+    .replace('| Body text    | 16-18px          |', '| Body text    | 22-26px          |')
+    .replace('| Captions     | 14-16px          |', '| Captions     | 18-20px          |')
+    .replace("Author one complete editable native teaching page directly from the original sources and this page's teaching responsibilities.",
+      'Author one complete editable native teaching page that fulfills coreVisibleResponsibilities. Original sources support factual accuracy for that duty; they are not a requirement to display every source detail.')
+    .replace('Accurately condense wording and merge related points while retaining every essential fact, quantity, qualification, comparison subject and real relationship.',
+      'Select a concise summary or faithful visual representation of the current objective. For each displayed claim, retain its necessary quantities, qualifications, comparison subjects and real relationships; background mechanisms outside that objective remain in the unchanged lecture.')
+    .replace('Display groups organize meaning; they do not freeze wording or prescribe text slots, box counts or a template.',
+      'sourceEvidenceGroups preserve factual context and comparison ownership; coreVisibleResponsibilities determines what this page must make visible, without prescribing text slots, box counts or a template.')
+    .replace('Preserve complete essential meanings, conditions, quantities, evidence and actual diagram topology, including every branch and independent sequence.',
+      'Preserve the complete core meaning and the conditions, quantities and judgment evidence needed for the current visible duty. Any adopted diagram retains its actual topology, including every branch and independent sequence.')
+    .replace('Compose the entire teaching page with literal rich text. Accurately condense or combine source points, preserving facts, quantities, conditions and real relationships.',
+      'Compose the entire teaching page for coreVisibleResponsibilities with literal rich text and appropriate visuals. Select the evidence needed to fulfill that duty; source catalogs also contain background for narration. Any fact you display must preserve its necessary quantities, conditions and real relationships.')
+    .replace('trace every supplied visible requirement to a legible element',
+      'trace coreVisibleResponsibilities and their necessary judgment evidence to legible text or a faithful visual')
+    .replace('- Preserve every supplied fact and qualification. You may explain or visually organize the provided description and key points, but do not introduce unsupported facts, figures, sources, or claims.',
+      '- Fulfill the current page objective and coreVisibleResponsibilities. Select supporting source facts for that purpose; do not turn the complete source inventory into visible copy. Preserve every necessary qualification of the facts you display, and do not introduce unsupported facts, figures, sources, or claims.')
+    .replace('教学事实、必要条件、观察说明、解释性图注及实际所教的教学法原则继续显示。',
+      '本页核心教学事实及其必要条件、观察证据和解释性图注继续显示；来源背景与讲稿细节不因此变成额外上屏清单。');
+  if (concreteEntry) preparedSystem = preparedSystem
+    .replace(OBSERVATION_LED_COMPOSITION_GUIDANCE, CONCRETE_ENTRY_COMPOSITION_GUIDANCE)
+    .replace('EntryPoint, sharedContext, taskConnection and learningBoundary establish scope and continuity, not extra visible copy.',
+      'The adopted entryPoint in coreVisibleResponsibilities establishes a visible learning duty: preserve its actual object, current conditions and question through concise text or the assigned visual. sharedContext, taskConnection and learningBoundary establish scope and continuity, not additional source-copy quotas.');
+  const compositionGuidance = concreteEntry ? CONCRETE_ENTRY_COMPOSITION_GUIDANCE : OBSERVATION_LED_COMPOSITION_GUIDANCE;
+  if (observationLed && !preparedSystem.includes(compositionGuidance)) {
+    preparedSystem += `\n\n${compositionGuidance}`;
+  }
+  const finalPrompt = (wholePage || headings.includes(`## ${ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION}`)
+    || headings.includes(`## ${ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION}`)) && hasDirectedSegmentOwner(preparedPrompt)
+    ? (interned ?? preparedPrompt).replace(/^RELATIONSHIP_GRAPHICAL_PRESENTATION_V3:[^\n]*$/mu, DOMAIN_SEGMENT_ADVICE)
+    : interned ?? preparedPrompt;
   return {
     system: preparedSystem,
-    prompt: (wholePage || headings.includes(`## ${ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION}`)
-      || headings.includes(`## ${ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION}`)) && hasDirectedSegmentOwner(preparedPrompt)
-      ? (interned ?? preparedPrompt).replace(/^RELATIONSHIP_GRAPHICAL_PRESENTATION_V3:[^\n]*$/mu, DOMAIN_SEGMENT_ADVICE)
-      : interned ?? preparedPrompt,
+    prompt: observationLed ? reservedDiagramBodySpace(finalPrompt
+      .replace(/^Optional source provenance catalog \(not immutable display slots\):/mu,
+        'Source evidence catalog for factual lookup and optional quotations (not a per-item visible coverage list):')
+      .replace(/^Optional source text measurement examples:/mu,
+        'Optional measurement examples for unchanged source quotations (not instructions to display those passages):')) : finalPrompt,
   };
 }

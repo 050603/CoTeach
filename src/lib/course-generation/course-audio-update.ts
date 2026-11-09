@@ -6,9 +6,50 @@ import { parseJsonResponse } from '@/lib/openmaic/generation/json-repair';
 import { pageOriginalTeachingSources } from '@/lib/openmaic/generation/source-grounding';
 import { actualSlideForNarration } from '@/lib/openmaic/generation/teaching-narration';
 import type { Action, SpeechAction as DslSpeechAction } from '@/lib/openmaic/types/action';
+import type { PersistedClassroomData } from '@/lib/openmaic/server/classroom-storage';
+import { calibrateGeneratedVisualCues } from '@/lib/openmaic/generation/semantic-visual-cues';
 
 export const COURSE_AUDIO_UPDATE_POLICY = 'course-audio-update-v1';
+export const FIXED_MANUSCRIPT_AUDIO_POLICY = 'fixed-manuscript-audio-v1';
 export type UpdatedPageSpeech = { sceneId: string; segments: Array<{ id: string; text: string }> };
+
+/** Explicit revoicing: keep the exact manuscript, quiz gates and visual intent. */
+export function prepareFixedManuscriptAudioCandidate(source: PersistedClassroomData, id: string): PersistedClassroomData {
+  if (id === source.id) throw new Error('固定讲稿重配音需要独立候选课堂');
+  const next = structuredClone(source);
+  next.id = id;
+  next.revision = 1;
+  next.createdAt = next.updatedAt = new Date().toISOString();
+  next.stage.id = id;
+  next.stage.updatedAt = Date.now();
+  for (const scene of next.scenes) {
+    scene.stageId = id;
+    scene.updatedAt = Date.now();
+    for (const action of scene.actions ?? []) {
+      if (action.type !== 'speech' || !action.text.trim()) continue;
+      if (scene.timingPlan?.speed !== undefined && scene.timingPlan.speed !== 1
+        || action.speed !== undefined && action.speed !== 1) throw new Error('固定讲稿重配音要求自然语速 1.0');
+      delete action.audioId;
+      delete action.audioUrl;
+      delete action.audioDurationSec;
+      delete action.speechAlignment;
+      action.audioInvalidated = true;
+    }
+  }
+  const requested = next.scenes.flatMap(scene => scene.actions ?? []).filter(action => action.type === 'speech' && action.text.trim()).length;
+  next.assetGeneration = { status: 'running', requested, completed: 0, failures: [], updatedAt: next.updatedAt };
+  return next;
+}
+
+/** Recompute every cue from the new audio; never silently lose authored intent. */
+export function recalibrateFixedManuscriptAudioScene(scene: Scene, outline: SceneOutline): void {
+  if (scene.content.type !== 'slide') return;
+  const cueIds = (actions: readonly Action[]) => actions.filter(action => action.type === 'spotlight' || action.type === 'laser').map(action => action.id).sort();
+  const before = cueIds(scene.actions ?? []);
+  const actions = calibrateGeneratedVisualCues({ outline, elements: scene.content.canvas.elements, actions: scene.actions ?? [] });
+  if (JSON.stringify(cueIds(actions)) !== JSON.stringify(before)) throw new Error(`页面 ${scene.id} 的原有动作无法完整重新校准`);
+  scene.actions = actions;
+}
 
 /** An explicitly requested update of existing speech, never a generation repair stage. */
 export function buildCourseAudioSectionRequest(snapshot: PblTemplateSnapshot, scenes: Scene[]) {

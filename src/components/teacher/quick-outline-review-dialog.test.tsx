@@ -22,6 +22,16 @@ vi.mock("@/components/openmaic/generation/outlines-editor", async () => {
 import { QuickOutlineReviewDialog } from "./quick-outline-review-dialog";
 
 describe("QuickOutlineReviewDialog", () => {
+  it("inspects the default first section without requesting a test selection", () => {
+    render(<QuickOutlineReviewDialog initialOutlines={[{ id: "first", title: "第一小节" } as SceneOutline]}
+      readOnly testMode testLessonPlanning="first-section-v1" onClose={vi.fn()} />);
+    expect(screen.getByRole("dialog", { name: "查看首小节大纲与教学蓝图" })).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByText("尚未选择测试小节")).toBeNull();
+    expect(screen.queryByRole("button", { name: "生成所选小节" })).toBeNull();
+    expect(screen.getByRole("button", { name: "清空标题" })).toBeDisabled();
+  });
+
   it("can reopen saved outlines without offering a confirmation or test selection", () => {
     const onClose = vi.fn();
     const outline = { id: "page-1", title: "课程导入" } as SceneOutline;

@@ -72,6 +72,8 @@ function normalizedRequest(value: unknown): {
   outputBudgetPolicy: string;
   generationPolicyVersion: string;
   generationModelString: string | null;
+  imageGuidanceVersion: string | null;
+  learningEntryPolicy: string | null;
   whiteboardTeachingPolicy: 'reasoning-board-v1' | null;
   whiteboardDemonstrationPolicy: 'demonstration-board-v1' | null;
   teachingAnimationPolicy: TeachingAnimationPolicy | null;
@@ -107,6 +109,8 @@ function normalizedRequest(value: unknown): {
   return {
     courseId: request.courseId,
     ...resolveCourseGenerationPolicyPins(request as CourseGenerationPolicyPins, 'saved-job'),
+    imageGuidanceVersion: request.imageGuidanceVersion === 'image-grounded-guidance-v1' ? request.imageGuidanceVersion : null,
+    learningEntryPolicy: request.learningEntryPolicy === 'budgeted-concrete-learning-entry-v1' ? request.learningEntryPolicy : null,
     whiteboardTeachingPolicy: request.whiteboardTeachingPolicy === 'reasoning-board-v1' ? 'reasoning-board-v1' : null,
     whiteboardDemonstrationPolicy: request.whiteboardDemonstrationPolicy === 'demonstration-board-v1' ? 'demonstration-board-v1' : null,
     teachingAnimationPolicy: isTeachingAnimationPolicy(request.teachingAnimationPolicy) ? request.teachingAnimationPolicy : null,

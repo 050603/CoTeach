@@ -198,18 +198,18 @@ function totalHeight(rows: MeasuredRow[]): number {
  * typography, or grouped relation panels. No fixed grid bypasses fit checks. */
 export async function compileRelationshipAlternative(
   component: DiagramComponent, edges: readonly RelationshipEdge[], textMeasure: TextMeasure,
-  options: { nodeFontSize?: number; allowPhases: boolean; retainOverflow?: boolean; allowFontReduction?: boolean },
+  options: { nodeFontSize?: number; minimumDiagramFontSize?: number; allowPhases: boolean; retainOverflow?: boolean; allowFontReduction?: boolean },
 ): Promise<LayoutResult> {
   if (component.rendering === 'directed-segment') {
     throw new RelationshipLayoutError('the adopted directed segment cannot be replaced by relationship cards or prose');
   }
-  const size = options.nodeFontSize ?? 20;
+  const size = Math.max(options.nodeFontSize ?? 20, options.minimumDiagramFontSize ?? 0);
   if (!Number.isFinite(size) || size <= 0) throw new Error('Relationship node font size must be finite and positive');
-  const sizes = [...new Set([size, ...(options.allowFontReduction === false ? [] : [18, 16].filter((candidate) => candidate < size))])];
+  const sizes = [...new Set([size, ...(options.allowFontReduction === false ? [] : [18, 16].filter((candidate) => candidate < size && candidate >= (options.minimumDiagramFontSize ?? 0)))])];
   let measured: MeasuredRow[] | undefined;
   for (const fontSize of sizes) {
     const graphic = await compileGraphicalRelationship(component, edges, textMeasure, {
-      nodeFontSize: fontSize, layoutVersion: RELATIONSHIP_LAYOUT_VERSION, sourceFingerprint: relationshipSourceFingerprint(component),
+      nodeFontSize: fontSize, minimumDiagramFontSize: options.minimumDiagramFontSize, layoutVersion: RELATIONSHIP_LAYOUT_VERSION, sourceFingerprint: relationshipSourceFingerprint(component),
     });
     if (graphic) return graphic;
   }
@@ -218,17 +218,19 @@ export async function compileRelationshipAlternative(
   if (!options.allowPhases || component.presentationMode !== 'teaching-steps') {
     if (options.retainOverflow) {
       const graphic = await compileGraphicalRelationship(component, edges, textMeasure, {
-        nodeFontSize: size, layoutVersion: RELATIONSHIP_LAYOUT_VERSION,
+        nodeFontSize: size, minimumDiagramFontSize: options.minimumDiagramFontSize, layoutVersion: RELATIONSHIP_LAYOUT_VERSION,
         sourceFingerprint: relationshipSourceFingerprint(component), retainOverflow: true,
       });
       if (graphic) return graphic;
     }
     throw new RelationshipLayoutError('complete static graphical relationship does not fit the allocated region');
   }
-  const heading = annotationRows(component), mode = 'relation-table';
+  const minimum = options.minimumDiagramFontSize ?? 0;
+  const floorRows = (rows: Row[]) => rows.map(row => ({ ...row, cells: row.cells.map(cell => ({ ...cell, size: Math.max(cell.size, minimum) })) }));
+  const heading = floorRows(annotationRows(component)), mode = 'relation-table';
   for (const fontSize of sizes) {
     try {
-      const candidate = await measureRows([...heading, ...relationRows(component, edges, fontSize)], textMeasure);
+      const candidate = await measureRows([...heading, ...floorRows(relationRows(component, edges, fontSize))], textMeasure);
       measured ??= candidate;
       if (totalHeight(candidate) <= component.height + 0.5) return drawFrames(component, edges, mode, [candidate]);
     } catch (error) {
@@ -237,14 +239,14 @@ export async function compileRelationshipAlternative(
   }
   if (options.retainOverflow && !options.allowPhases) {
     const graphic = await compileGraphicalRelationship(component, edges, textMeasure, {
-      nodeFontSize: size, layoutVersion: RELATIONSHIP_LAYOUT_VERSION, sourceFingerprint: relationshipSourceFingerprint(component), retainOverflow: true,
+      nodeFontSize: size, minimumDiagramFontSize: options.minimumDiagramFontSize, layoutVersion: RELATIONSHIP_LAYOUT_VERSION, sourceFingerprint: relationshipSourceFingerprint(component), retainOverflow: true,
     });
     if (graphic) return graphic;
     if (measured) return drawFrames(component, edges, mode, [measured], true);
   }
   // Each phased relationship row includes both endpoints. Context never
   // depends on remembering a hidden node or an unrelated previous branch.
-  const phaseRows = await measureRows([...heading, ...relationRows(component, edges, size)], textMeasure);
+  const phaseRows = await measureRows([...heading, ...floorRows(relationRows(component, edges, size))], textMeasure);
   if (options.allowPhases) {
     const frames: MeasuredRow[][] = [], current: MeasuredRow[] = [];
     let repeatedHeader: MeasuredRow | undefined;

@@ -25,7 +25,7 @@ const blueprint = {
   })), { id: 'blueprint-only', title: '待生成页面的小节', units: [], pages: [], teachingDurationSec: 60, learnerActivityDurationSec: 0, assessmentDurationSec: 0 }],
 };
 
-async function openOutlineReview(page: Page, readOnly = false) {
+async function openOutlineReview(page: Page, readOnly = false, firstSection = false) {
   const secretFile = process.env.OPENPBL_E2E_JWT_SECRET_FILE;
   const secret = secretFile ? readFileSync(secretFile, 'utf8').trim() : process.env.JWT_SECRET;
   if (!secret || secret.length < 32) throw new Error('Outline browser checks require OPENPBL_E2E_JWT_SECRET_FILE or JWT_SECRET.');
@@ -38,7 +38,8 @@ async function openOutlineReview(page: Page, readOnly = false) {
   const course = { id: courseId, version: 1, name: '长大纲浏览验收', subject: '科学', grade: '四年级', hours: 2, status: 'draft', summary: '', drivingQuestion: '', stages: DEFAULT_STAGES, currentStageIndex: 0, students: [], resources: [], groups: [], createdAt: date, updatedAt: date,
     content: { pblOutline: '', knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: '' } } };
   const job = { id: 'outline-job', status: readOnly ? 'running' : 'paused', step: 'outlineReview', stepIndex: 3, progress: 60, message: '大纲等待确认', reviewStatus: readOnly ? 'unavailable' : 'paused', reviewKind: 'outline', estimatedRemainingSeconds: 120,
-    requestPreview: { teacherBrief: '按知识小节检查观察与推理过程。', generationScope: 'test-lesson' },
+    requestPreview: { teacherBrief: '按知识小节检查观察与推理过程。', generationScope: 'test-lesson',
+      ...(firstSection ? { testLessonPlanning: 'first-section-v1' } : {}) },
     trace: [{ step: 'lessonOutline', status: 'completed', message: '页面大纲已保存', artifacts: [{ id: 'new-system-pages', kind: 'pages', title: '课程大纲已准备', eyebrow: '页面大纲', summary: '12 个小节，36 个页面。', accent: 'blue', items: [] }] }] };
   page.on('pageerror', (error) => errors.push(error.message));
   await page.routeWebSocket((url) => !url.pathname.includes('_next'), (socket) => socket.onMessage(() => {}));
@@ -60,19 +61,32 @@ async function openOutlineReview(page: Page, readOnly = false) {
         // Keep the review open so the test can verify the exact submitted full course.
         return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ detail: '验收用保存失败，请重试' }) });
       }
-      return json({ backgroundEnabled: true, job, outlinePreview: outlines, blueprintPreview: blueprint });
+      return json({ backgroundEnabled: true, job, outlinePreview: firstSection ? outlines.slice(0, 3) : outlines,
+        blueprintPreview: firstSection ? { ...blueprint, sections: blueprint.sections.slice(0, 1) } : blueprint });
     }
     unexpected.push(`${request.method()} ${path}`);
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
   });
   await page.goto(`/teacher/prepare/${courseId}/verify`);
-  await page.getByRole('button', { name: readOnly ? '查看详细大纲与蓝图' : '选择测试小节', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: readOnly ? '查看课程大纲与教学蓝图' : '审阅课程页面大纲' });
+  await page.getByRole('button', { name: firstSection ? '查看首小节大纲' : readOnly ? '查看详细大纲与蓝图' : '选择测试小节', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: firstSection ? '查看首小节大纲与教学蓝图' : readOnly ? '查看课程大纲与教学蓝图' : '审阅课程页面大纲' });
   await expect(dialog).toBeVisible();
   return { dialog, writes, errors, unexpected };
 }
 
 for (const viewport of [{ width: 1280, height: 850 }, { width: 1024, height: 576 }, { width: 844, height: 390 }, { width: 390, height: 844 }]) {
+  if (viewport.width === 1280) test(`first-section trial opens its outline without pausing at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const { dialog, writes, errors, unexpected } = await openOutlineReview(page, true, true);
+    await expect(dialog.getByRole('article')).toHaveCount(3);
+    await expect(dialog.getByRole('radio')).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: '生成所选小节', exact: true })).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    expect(writes).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(unexpected).toEqual([]);
+  });
+
   test(`long outlines keep test selection and actions accessible at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const { dialog, writes, errors, unexpected } = await openOutlineReview(page);

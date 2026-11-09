@@ -24,7 +24,7 @@ vi.mock('@/lib/openmaic/server/classroom-storage', async (importOriginal) => ({
   get CLASSROOMS_DIR() { return mocks.root; },
   readClassroom: mocks.read,
 }));
-import { hashJson, publishCourseAudioVersion, type PublishCourseAudioInput } from './course-audio-publication';
+import { applyCourseAudioDraft, hashJson, publishCourseAudioVersion, type PublishCourseAudioInput } from './course-audio-publication';
 
 const secret = 'course-audio-publication-test-secret-at-least-thirty-two';
 const now = new Date('2026-10-14T00:00:00.000Z');
@@ -140,6 +140,136 @@ beforeEach(async () => {
     classroomTemplateVersion: { create: mocks.createVersion, update: mocks.updateVersion },
     classroomInstance: { update: mocks.updateInstance },
   }));
+});
+
+describe('fixed-manuscript draft audio application', () => {
+  beforeEach(async () => {
+    for (const [index, scene] of source.scenes.entries()) {
+      speech(index).text = scene.actions!.find((action): action is SpeechAction => action.type === 'speech' && Boolean(action.text.trim()))!.text;
+      await bindAudio(speech(index));
+    }
+    input.snapshot.design.content.teachingBlueprint = structuredClone(snapshot.design.content.teachingBlueprint);
+    input.snapshot.design.content.teachingTimingAudit = summarizeTeachingTimingAudit({
+      outlines: input.snapshot.design.content._openmaicSceneOutlines as SceneOutline[], studentScenes: candidate.scenes, enableTTS: true,
+    });
+    mocks.template.mockResolvedValue({ id: 'course', ownerId: 'teacher', status: 'ACTIVE', updatedAt: now,
+      versions: [{ id: 'v3', version: 3, status: 'DRAFT', snapshot, mediaRefs: { unchanged: 'reference' } }] });
+  });
+
+  function addCue() {
+    const cue = { id: 'original-cue', type: 'spotlight' as const, elementId: 'term', speechId: 'node-a',
+      speechAnchor: { quote: '概念' }, speechOffsetMs: 500, endSpeechOffsetMs: 1500 };
+    source.scenes[0]!.actions!.unshift(cue);
+    candidate.scenes[0]!.actions!.unshift({ ...structuredClone(cue), speechOffsetMs: 0, endSpeechOffsetMs: 1000 });
+    return candidate.scenes[0]!.actions![0]!;
+  }
+
+  it('creates a separate DRAFT while retaining the old draft, classroom, review records and instances', async () => {
+    addCue();
+    const before = structuredClone(input);
+    const result = await applyCourseAudioDraft(input);
+    expect(result).toMatchObject({ version: 4, versionId: 'v4', classroomId: candidate.id });
+    const saved = mocks.createVersion.mock.calls[0]![0].data;
+    expect(saved).toMatchObject({ status: 'DRAFT', version: 4, mediaRefs: { unchanged: 'reference' } });
+    expect(saved.snapshot.design.content.teacherReview).toEqual(snapshot.design.content.teacherReview);
+    expect(saved.snapshot.design.content.qualityReview).toEqual(snapshot.design.content.qualityReview);
+    expect(saved.snapshot.design.content.teachingRevisionState.audioPublication).toBeUndefined();
+    expect(mocks.admin).not.toHaveBeenCalled();
+    expect(mocks.updateVersion).not.toHaveBeenCalled();
+    expect(mocks.updateInstance).not.toHaveBeenCalled();
+    expect(input).toEqual(before);
+    expect(mocks.lock.mock.calls.map((call) => call[1])).toEqual([
+      'pbl-template:course', 'classroom-file:candidate-classroom', 'classroom-file:source-classroom',
+    ]);
+    expect(mocks.updateTemplate).toHaveBeenCalledWith({ where: { id: 'course' }, data: { updatedAt: expect.any(Date) } });
+  });
+
+  it.each(['version', 'updatedAt', 'snapshot', 'published'] as const)('refuses a concurrent or non-draft source: %s', async (change) => {
+    if (change === 'version') input.sourceVersionId = 'older';
+    if (change === 'updatedAt') input.expectedCourseUpdatedAt = new Date(now.getTime() - 1).toISOString();
+    if (change === 'snapshot') input.sourceSnapshotFingerprint = 'changed';
+    if (change === 'published') (await mocks.template()).versions[0].status = 'PUBLISHED';
+    await expect(applyCourseAudioDraft(input)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+    expect(mocks.createVersion).not.toHaveBeenCalled();
+    expect(mocks.updateTemplate).not.toHaveBeenCalled();
+  });
+
+  it.each(['source', 'candidate'] as const)('rejects changed saved %s classroom bytes', async (change) => {
+    mocks.read.mockImplementation(async (id: string) => id === source.id
+      ? { ...source, revision: change === 'source' ? 6 : 5 }
+      : change === 'candidate' ? { ...candidate, revision: 2 } : candidate);
+    await expect(applyCourseAudioDraft(input)).rejects.toMatchObject({ code: change === 'source' ? 'CLASSROOM_CONFLICT' : 'CANDIDATE_CONFLICT' });
+    expect(mocks.createVersion).not.toHaveBeenCalled();
+  });
+
+  it.each(['text', 'ppt', 'question', 'order', 'cue-count', 'cue-target', 'cue-anchor', 'wait'] as const)(
+    'preserves fixed manuscript and execution semantics: %s', async (change) => {
+      const cue = addCue();
+      if (change === 'text') speech().text += ' ';
+      if (change === 'ppt' && candidate.scenes[0]!.content.type === 'slide') candidate.scenes[0]!.content.canvas.elements = [];
+      if (change === 'question' && candidate.scenes[1]!.content.type === 'quiz') candidate.scenes[1]!.content.questions[0]!.answer = ['B'];
+      if (change === 'order') candidate.scenes.reverse();
+      if (change === 'cue-count') candidate.scenes[0]!.actions!.shift();
+      if (change === 'cue-target' && cue.type === 'spotlight') cue.elementId = 'other';
+      if (change === 'cue-anchor' && cue.type === 'spotlight') cue.speechAnchor = { quote: '认识' };
+      if (change === 'wait') candidate.scenes[0]!.actions!.pop();
+      await expect(applyCourseAudioDraft(input)).rejects.toMatchObject({ code: 'AUDIO_CONTENT_CHANGED' });
+      expect(mocks.createVersion).not.toHaveBeenCalled();
+    });
+
+  it.each(['audio', 'alignment', 'offset'] as const)('requires complete new audio and calibrated actions: %s', async (change) => {
+    const cue = addCue();
+    if (change === 'audio') delete speech().audioUrl;
+    if (change === 'alignment') speech().speechAlignment!.audioHash = 'old-audio-hash';
+    if (change === 'offset' && cue.type === 'spotlight') cue.speechOffsetMs = 500;
+    await expect(applyCourseAudioDraft(input)).rejects.toMatchObject({ code: change === 'offset' ? 'AUDIO_ANCHOR_INVALID' : 'AUDIO_NOT_READY' });
+    expect(mocks.createVersion).not.toHaveBeenCalled();
+  });
+
+  it('keeps map structure while resolving bindings from the new audio', async () => {
+    const map = installSourceMap();
+    input.snapshot.design.content.courseMindMap!.bindings[0]!.cues[0]!.startMs = 999_000;
+    await applyCourseAudioDraft(input);
+    const saved = mocks.createVersion.mock.calls[0]![0].data.snapshot as PblTemplateSnapshot;
+    expect(saved.design.content.courseMindMap).toEqual(resolveCourseMindMapBindings(map, candidate.scenes));
+    expect(saved.design.content.courseMindMap!.nodes).toEqual(map.nodes);
+    expect(saved.design.content.courseMindMap!.relations).toEqual(map.relations);
+  });
+
+  it('requires no publication review and does not manufacture one for a draft', async () => {
+    delete snapshot.design.content.teacherReview;
+    delete input.snapshot.design.content.teacherReview;
+    input.sourceSnapshotFingerprint = hashJson(snapshot);
+    await applyCourseAudioDraft(input);
+    const saved = mocks.createVersion.mock.calls[0]![0].data.snapshot as PblTemplateSnapshot;
+    expect(saved.design.content.teacherReview).toBeUndefined();
+    expect(saved.design.content.teachingRevisionState!.audioPublication).toBeUndefined();
+    expect(mocks.admin).not.toHaveBeenCalled();
+  });
+
+  it('recalibrates existing whiteboard anchors while rejecting stale compiled offsets', async () => {
+    const original = { id: 'board-open', type: 'wb_open' as const, speechId: 'node-a',
+      speechAnchor: { quote: '概念' }, speechOffsetMs: 500 };
+    source.scenes[0]!.actions!.unshift(original);
+    const updated = { ...structuredClone(original), speechOffsetMs: 0 };
+    candidate.scenes[0]!.actions!.unshift(updated);
+    await applyCourseAudioDraft(input);
+    expect(mocks.createVersion).toHaveBeenCalledOnce();
+    mocks.createVersion.mockClear();
+    updated.speechOffsetMs = 500;
+    await expect(applyCourseAudioDraft(input)).rejects.toMatchObject({ code: 'AUDIO_ANCHOR_INVALID' });
+    expect(mocks.createVersion).not.toHaveBeenCalled();
+  });
+
+  it('refuses a supplied publication credential or changed mind-map concepts', async () => {
+    input.snapshot.design.content.teachingRevisionState!.audioPublication = { kind: 'course-audio-publication' } as never;
+    await expect(applyCourseAudioDraft(input)).rejects.toMatchObject({ code: 'INVALID_AUDIO_CANDIDATE' });
+    delete input.snapshot.design.content.teachingRevisionState!.audioPublication;
+    installSourceMap();
+    input.snapshot.design.content.courseMindMap!.nodes[0]!.label = 'Changed';
+    await expect(applyCourseAudioDraft(input)).rejects.toMatchObject({ code: 'AUDIO_CONTENT_CHANGED' });
+    expect(mocks.createVersion).not.toHaveBeenCalled();
+  });
 });
 
 afterEach(async () => { await rm(mocks.root, { recursive: true, force: true }); vi.unstubAllEnvs(); });

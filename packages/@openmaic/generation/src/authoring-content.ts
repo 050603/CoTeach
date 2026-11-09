@@ -151,8 +151,46 @@ function emphasizedHtml(text: string, emphasis: readonly Emphasis[]): string {
   return output;
 }
 
+/** Compare actual rendered text without merging adjacent paragraphs or tokens.
+ * Unknown entities cannot establish exact source equality. */
+function exactReferenceLiteral(html: string, texts: readonly string[]): boolean {
+  const plain = html.replace(/<br\b[^>]*>|<\/(?:p|div|h[1-6])\s*>/giu, '\n')
+    .replace(/<[^>]*>/gu, '').replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/giu, (entity, code: string) => {
+      if (!code.startsWith('#')) return ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' } as Record<string, string>)[code.toLowerCase()]!;
+      const point = code[1]?.toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : Number(code.slice(1));
+      return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : entity;
+    });
+  const normalize = (text: string) => text.replace(/\s+/gu, ' ').trim();
+  return normalize(plain) === normalize(texts.join('\n'));
+}
+
+/** A leading inline tag is a whole-slot shell only when its matching close
+ * encloses all remaining text. A label's strong/span must not style the body. */
+function enclosingTypographyPrefix(existing: unknown): string | undefined {
+  if (typeof existing !== 'string') return;
+  const prefix = existing.match(/^\s*((?:<(?:p|div|h[1-6]|span|strong|b|em|i|u)\b[^>]*>\s*)+)/i)?.[1];
+  if (!prefix) return;
+  // Component migration deliberately supplies a bare, unclosed style shell.
+  if (!existing.trimStart().slice(prefix.length).trim()) return prefix;
+  const source = existing.trimStart();
+  let end = 0;
+  for (const opening of prefix.matchAll(/<(p|div|h[1-6]|span|strong|b|em|i|u)\b[^>]*>/gi)) {
+    const tag = opening[1]!;
+    let depth = 0, closingEnd: number | undefined;
+    const tokens = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi');
+    for (const token of source.slice(opening.index).matchAll(tokens)) {
+      depth += token[1] ? -1 : 1;
+      if (depth === 0) { closingEnd = opening.index! + token.index! + token[0].length; break; }
+    }
+    if (closingEnd === undefined || source.slice(closingEnd).replace(/<\/(?:p|div|h[1-6]|span|strong|b|em|i|u)\s*>/gi, '').trim()) break;
+    end = opening.index! + opening[0].length;
+  }
+  return end ? source.slice(0, end) : undefined;
+}
+
 /** Retain the author's existing enclosing typography, without retaining rewritten prose. */
 function referenceHtml(texts: string[], existing: unknown, tableCell = false, bodyFontSize = 24, emphasis: readonly Emphasis[] = []): string {
+  if (texts.length === 1 && !emphasis.length && typeof existing === 'string' && exactReferenceLiteral(existing, texts)) return existing;
   // Each reference is a paragraph, rather than two line breaks inside a
   // paragraph. The renderer owns the ordinary 5px gap between paragraphs.
   // Fill authored slots individually; if there are more references, extend
@@ -171,8 +209,7 @@ function referenceHtml(texts: string[], existing: unknown, tableCell = false, bo
       });
     }
   }
-  const prefix = typeof existing === 'string'
-    ? existing.match(/^\s*((?:<(?:p|div|h[1-6]|span|strong|b|em|i|u)\b[^>]*>\s*)+)/i)?.[1] : undefined;
+  const prefix = enclosingTypographyPrefix(existing);
   if (texts.length > 1) {
     // Component migration can supply an unclosed shell, or native slots can
     // have only inline typography. Keep outer divs once and repeat the actual
@@ -253,16 +290,8 @@ export function resolveAuthoringContent<T>(authored: T, items: readonly Authorin
     const requested = slot.preserveExactLiteral === true;
     delete slot.preserveExactLiteral;
     if (!requested || typeof html !== 'string') return false;
-    // Compiler-only recovery still verifies the actual literal. A supplied
-    // flag alone never overrides the adopted source; unknown entities simply
-    // fall back to normal exact reference rendering.
-    const plain = html.replace(/<[^>]*>/gu, '').replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/giu, (entity, code: string) => {
-      if (!code.startsWith('#')) return ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' } as Record<string, string>)[code.toLowerCase()]!;
-      const point = code[1]?.toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : Number(code.slice(1));
-      return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : entity;
-    });
-    const normalize = (text: string) => text.replace(/\s+/gu, ' ').trim();
-    return normalize(plain) === normalize(resolved.join('\n'));
+    // A supplied flag never overrides the adopted text.
+    return exactReferenceLiteral(html, resolved);
   };
   const element = (value: unknown): void => {
     if (!record(value)) return;

@@ -842,7 +842,7 @@ export async function generateTTSForClassroom(
   baseUrl: string,
   signal?: AbortSignal,
   timingOptions: Partial<ServerTtsTimingSelection> = {},
-  recovery: { retryUnknownRequestId?: string } = {},
+  recovery: { retryUnknownRequestId?: string; durableCheckpoint?: boolean } = {},
 ): Promise<void> {
   throwIfAborted(signal);
   // Defensive second gate: if the caller passes a routed PBL scene set, only
@@ -943,7 +943,7 @@ export async function generateTTSForClassroom(
     `Generating TTS with bounded concurrency [classroomId=${classroomId}, segments=${speechTasks.length}, concurrency=${concurrency}]`,
   );
 
-  const durable = Boolean(currentGenerationExecution());
+  const durable = Boolean(currentGenerationExecution()) || recovery.durableCheckpoint === true;
   const fatalFailures: unknown[] = [];
   const outcomes = await mapWithConcurrency(speechTasks, concurrency, async (task) => {
     try {
@@ -952,7 +952,7 @@ export async function generateTTSForClassroom(
       const identity = { classroomId, sceneId: task.sceneId, actionId: task.actionId, text: task.speechAction.text,
         timing: { providerId: timing.providerId, modelId: timing.modelId, voiceId: timing.voiceId,
           speed: timing.speed, language: timing.language } };
-      const requestedDelivery = teachingTtsDelivery(runtime.providerId, timing.voiceId || runtime.voice, task.speechAction.text, timing.speed ?? 1);
+      const requestedDelivery = teachingTtsDelivery(runtime.providerId);
       const delivery = durable ? await resolveClassroomTtsDelivery({ audioDir, identity, delivery: requestedDelivery }) : requestedDelivery;
       let useQwenDownloadTransport = Boolean(durable && recovery.retryUnknownRequestId && runtime.providerId === 'qwen-tts');
       const synthesized = await withGenerationRetry(
@@ -1014,6 +1014,7 @@ export async function generateTTSForClassroom(
               request: { providerId: runtime.providerId, modelId: config.modelId, baseUrl: runtime.baseUrl,
                 voice: config.voice, speed: config.speed, language: config.language,
                 ...delivery },
+              currentDelivery: requestedDelivery,
               retryRequestId: recovery.retryUnknownRequestId,
               wasProviderInvoked: () => providerInvoked,
               beforeProvider: () => assertClassroomMutationOwnership(classroomId),

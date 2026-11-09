@@ -6,6 +6,7 @@ import type { PlaybackSyncState, StageExperience } from "@openmaic/components/st
 import { cn } from "@/lib/utils";
 import { useInteractionSyncStore } from "@openmaic/lib/store/interaction-sync";
 import { isResourcePlayback, RESOURCE_PLAYER_CHANNEL, resourceIdentity, type ResourcePlayerConfiguration } from "./resource-player-protocol";
+import { PLAYBACK_MODAL_BLOCK_EVENT, readPlaybackModalBlock, type PlaybackModalBlockDetail } from "@openmaic/lib/playback/activity-events";
 
 /** A separate document isolates the resource's playback, canvas, keyboard and widget stores. */
 export function OpenMaicResourcePlayer({
@@ -32,8 +33,18 @@ export function OpenMaicResourcePlayer({
   }), [classroomId, sceneId, experience, playbackState, interactionState, classroomPreview]);
   const identity = resourceIdentity(configuration);
   const sendConfiguration = useCallback(() => {
-    frameRef.current?.contentWindow?.postMessage({ channel: RESOURCE_PLAYER_CHANNEL, type: "configure", configuration }, window.location.origin);
-  }, [configuration]);
+    const blocked = Boolean(readPlaybackModalBlock("learning-display")?.blocked);
+    frameRef.current?.contentWindow?.postMessage({ channel: RESOURCE_PLAYER_CHANNEL, type: "configure", identity,
+      configuration: { ...configuration, ...(blocked ? { learningDisplayBlocked: true } : {}) } }, window.location.origin);
+  }, [configuration, identity]);
+
+  useEffect(() => {
+    const forwardDisplayBlock = (event: Event) => {
+      if ((event as CustomEvent<PlaybackModalBlockDetail>).detail?.source === "learning-display") sendConfiguration();
+    };
+    window.addEventListener(PLAYBACK_MODAL_BLOCK_EVENT, forwardDisplayBlock);
+    return () => window.removeEventListener(PLAYBACK_MODAL_BLOCK_EVENT, forwardDisplayBlock);
+  }, [sendConfiguration]);
 
   useEffect(() => {
     const receive = (event: MessageEvent) => {
@@ -47,6 +58,7 @@ export function OpenMaicResourcePlayer({
         setFailed(false);
         sendConfiguration();
       } else if (message.type === "playback" && message.identity === identity && isResourcePlayback(message.state)
+        && configuration.experience === "teacher-resource" && !readPlaybackModalBlock("learning-display")?.blocked
         && (!sceneId || message.state.snapshot.sceneId === sceneId)) {
         onPlaybackStateChange?.(message.state);
       } else if (message.type === "interaction" && message.identity === identity && message.sceneId === sceneId && sceneId

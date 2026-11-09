@@ -115,6 +115,24 @@ describe('optional course review panel', () => {
     expect(fetchMock.mock.calls.every((call) => call[1]?.method !== 'POST')).toBe(true);
     view.unmount();
   });
+  it('reports a bounded wording revision without claiming a fresh full-course human review', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond({ ...snapshot,
+      teacherReview: { confirmedAt: '2026-09-24T00:00:00.000Z', acceptedIssueIds: [] },
+      wordingPublication: { publishedAt: '2026-11-09T00:00:00Z', sourceVersionId: 'v4', inheritsOriginalTeacherReview: true, fullCourseTeacherReviewed: false },
+      quality: { signature: 'old-source-signature', status: 'pending', issues: [] },
+    })));
+    const onSummaryChange = vi.fn();
+    const view = render(<CourseQualityReview courseId="course" onDecisionChange={vi.fn()} onOpenPage={vi.fn()} onSummaryChange={onSummaryChange} />);
+    expect(await screen.findByText('已完成局部措辞修订')).toBeTruthy();
+    expect(screen.getByText(/本次修订未新增全课人工终审记录/)).toBeTruthy();
+    expect(screen.queryByText('当前版本已终审')).toBeNull();
+    expect(screen.queryByText(/课件与题目沿用已审核版本/)).toBeNull();
+    expect(screen.getByText('原检查未完成')).toBeTruthy();
+    expect(screen.getByText('原内容一致性')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重新检查全部' }).hasAttribute('disabled')).toBe(false);
+    await waitFor(() => expect(onSummaryChange).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'wording-updated' })));
+    view.unmount();
+  });
   it('shows live quality diagnostics while keeping teacher confirmation available', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond({ ...snapshot, qualityDiagnostics: [{
       id: 'source-coverage', origin: 'structure', severity: 'error', blocking: false,

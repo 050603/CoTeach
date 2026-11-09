@@ -13,6 +13,59 @@ const inferenceAbort = new Error(
 );
 
 describe("managed classroom-generation recovery", () => {
+  it('preserves safe capacity budgets through scene causes and process restarts', () => {
+    const safeBudget = { version: 'course-context-budget-v1', estimation: 'estimated',
+      estimatedInputTokens: 401256, reservedOutputTokens: 32768, modelContextWindow: 262144,
+      capacitySource: 'model-config', imageCount: 2, imageTokensPerImage: 8192 };
+    const error = Object.assign(new Error('Scene 1 failed', {
+      cause: { code: 'LLM_CONTEXT_CAPACITY_EXCEEDED', contextBudget: { ...safeBudget,
+        prompt: 'private textbook prompt', credentials: 'sk-private-credential',
+        capacityStatus: 'exceeded', textTokenSource: 'future-tokenizer' } },
+    }), { isRetryable: true });
+    const persisted = serializeCourseGenerationFailure(error);
+    const restored = deserializeCourseGenerationFailure(persisted);
+    expect(restored).toMatchObject({ code: 'LLM_CONTEXT_CAPACITY_EXCEEDED',
+      isRetryable: false, contextBudget: safeBudget });
+    expect(persisted).not.toContain('private textbook');
+    expect(persisted).not.toContain('sk-private');
+    const message = formatCourseGenerationErrorForTeacher(error);
+    expect(formatPersistedCourseGenerationErrorForTeacher(persisted)).toBe(message);
+    expect(formatCourseGenerationErrorForTeacher(new Error(message))).toBe(message);
+    expect(message).toContain('估算输入 401256 tokens');
+    expect(message).toContain('预留输出 32768 tokens');
+    expect(message).toContain('模型上下文 262144 tokens');
+    expect(message).toContain('配置更大上下文');
+    expect(message).not.toContain('系统错误');
+    expect(message).not.toContain('访问权限');
+  });
+
+  it('validates persisted capacity diagnostics again before exposing numeric budgets', () => {
+    const persisted = 'OPENPBL_COURSE_GENERATION_FAILURE_V1:' + JSON.stringify({
+      version: 1, retryable: true, name: 'Error', message: 'capacity preflight',
+      code: 'LLM_CONTEXT_CAPACITY_EXCEEDED', contextBudget: {
+        version: 'api_key=private', estimation: 'private prompt', capacitySource: 'private-key',
+        estimatedInputTokens: '1234 api_key=private', reservedOutputTokens: -1,
+        modelContextWindow: 65536, imageCount: 1e99, imageTokensPerImage: null,
+        system: 'private instructions', prompt: 'private prompt',
+      },
+    });
+    const restored = deserializeCourseGenerationFailure(persisted);
+    expect(restored).toMatchObject({ isRetryable: false, contextBudget: { modelContextWindow: 65536 } });
+    expect(Object.keys((restored as Error & { contextBudget: object }).contextBudget)).toEqual(['modelContextWindow']);
+    const message = formatCourseGenerationErrorForTeacher(restored);
+    expect(message).toContain('模型上下文 65536 tokens');
+    expect(message).not.toContain('private');
+    expect(message).not.toContain('预留输出');
+  });
+
+  it('does not label an authentication error or textbook prose as a capacity rejection', () => {
+    for (const error of [Object.assign(new Error('401 unauthorized: LLM_CONTEXT_CAPACITY_EXCEEDED in request context'), { code: 401 }),
+      new Error('教材正文：context capacity exceeded')]) {
+      expect(formatCourseGenerationErrorForTeacher(error)).not.toContain('拆分当前小节');
+      expect(formatPersistedCourseGenerationErrorForTeacher(serializeCourseGenerationFailure(error))).not.toContain('拆分当前小节');
+    }
+  });
+
   it('reports missing runtime templates as a system readiness failure while preserving saved work', () => {
     const error = Object.assign(new Error('template asset missing'), {
       code: 'COURSE_GENERATION_PROMPT_UNAVAILABLE', isRetryable: false,

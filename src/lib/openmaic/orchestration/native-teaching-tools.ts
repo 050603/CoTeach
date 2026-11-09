@@ -1,11 +1,15 @@
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
-import { MAX_LASER_WAYPOINTS } from '@openmaic/dsl';
+import { MAX_LASER_WAYPOINTS, isImageRegionVisualTargetSelector } from '@openmaic/dsl';
 import { ACTION_DESCRIPTIONS } from './tool-schemas';
 
 const empty = z.object({});
 const elementId = z.string().min(1);
 const visualSelector = z.union([
+  z.object({ imageRegion: z.object({
+    x: z.number().finite().min(0).max(1), y: z.number().finite().min(0).max(1),
+    width: z.number().finite().positive().max(1), height: z.number().finite().positive().max(1),
+  }).strict() }).strict().refine(isImageRegionVisualTargetSelector, 'imageRegion must stay inside the visible image rectangle'),
   z.object({
     cellId: z.string().min(1),
     quote: z.string().min(1).optional(),

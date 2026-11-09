@@ -38,9 +38,35 @@ function savedExperiment() {
 }
 
 describe("独立实验模式配置页", () => {
+  it("replaces the first template with knowledge-only shared questions and saves after previewing both phases", async () => {
+    render(<Page />);
+    fireEvent.click(await screen.findByRole("button", { name: "应用实验课程1" }));
+    fireEvent.click(screen.getByRole("button", { name: "应用实验课程2" }));
+    expect(screen.getByRole("tab", { name: "共用题 9" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "前测专属 0" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "后测专属 0" })).toBeInTheDocument();
+    expect(fetcher.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
+    fireEvent.click(screen.getByRole("tab", { name: "学生视角预览" }));
+    const pretest = screen.getByLabelText("前测题目预览");
+    expect(within(pretest).getAllByRole("group")).toHaveLength(9);
+    expect(within(pretest).getAllByRole("radio")).toHaveLength(45);
+    const questionText = pretest.textContent;
+    fireEvent.click(screen.getByRole("tab", { name: "后测" }));
+    expect(screen.getByLabelText("后测题目预览").textContent).toBe(questionText);
+    expect(screen.queryByText(/正确答案/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "保存实验配置" })[0]);
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/platform/activities/classroom-1/manage", expect.objectContaining({ method: "PATCH" })));
+    const saved = savedExperiment();
+    expect(saved.version).toBe(3);
+    expect(saved.config).toMatchObject({ content: "课堂说明", customSetting: { sample: "preserve" } });
+    expect(saved.config.experiment).toMatchObject({ enabled: true, pretest: [], posttest: [], randomizeQuestionOrder: false, randomizeOptionOrder: false });
+    expect(saved.config.experiment.sharedQuestions).toHaveLength(9);
+    expect(saved.config.experiment.sharedQuestions[0]).toMatchObject({ correctAnswer: "依据目标和当前状态，选择可行的行动" });
+  });
+
   it("applies, previews and saves the complete template while preserving other lesson settings", async () => {
     render(<Page />);
-    fireEvent.click(await screen.findByRole("button", { name: "一键应用前后测模板" }));
+    fireEvent.click(await screen.findByRole("button", { name: "应用实验课程1" }));
     expect(screen.getByRole("tab", { name: "共用题 9" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "后测专属 45" })).toBeInTheDocument();
     expect(fetcher.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
@@ -63,13 +89,14 @@ describe("独立实验模式配置页", () => {
     expect(saved.config.experiment.posttest[13].group.referenceNote).toBe(COTEACH_COMMUNITY_REFERENCE);
   });
 
-  it("restores the previous draft even after applying the template twice", async () => {
+  it("restores the previous draft after switching templates repeatedly", async () => {
     render(<Page />);
     fireEvent.click(await screen.findByRole("switch", { name: "开启实验模式" }));
     fireEvent.click(screen.getByRole("button", { name: "添加共用题目" }));
     fireEvent.change(screen.getByLabelText("共用第 1 题题干"), { target: { value: "已有题目" } });
-    fireEvent.click(screen.getByRole("button", { name: "一键应用前后测模板" }));
-    fireEvent.click(screen.getByRole("button", { name: "一键应用前后测模板" }));
+    fireEvent.click(screen.getByRole("button", { name: "应用实验课程1" }));
+    fireEvent.click(screen.getByRole("button", { name: "应用实验课程2" }));
+    fireEvent.click(screen.getByRole("button", { name: "应用实验课程2" }));
     fireEvent.click(screen.getByRole("button", { name: "撤销应用模板" }));
     expect(screen.getByLabelText("共用第 1 题题干")).toHaveValue("已有题目");
     expect(screen.getByRole("tab", { name: "后测专属 0" })).toBeInTheDocument();

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { invalidGeneratedOutput } from '@/lib/openmaic/generation/generated-output-retry';
+import { assertCourseContextCapacity } from '@/lib/openmaic/generation/course-output-budget';
 import {
   classifyCourseDesignFailure,
   createManagedRecoveryRequest,
@@ -9,6 +10,37 @@ import {
 } from "./failure-policy";
 
 describe("course design failure policy", () => {
+  it('keeps real capacity diagnostics through causes and restored plain errors', () => {
+    let capacityFailure: unknown;
+    try {
+      assertCourseContextCapacity({ system: '', prompt: '', estimatedTextTokens: 401000,
+        maxOutputTokens: 32768, modelContextWindow: 262144 });
+    } catch (error) { capacityFailure = error; }
+    expect(capacityFailure).toMatchObject({ code: 'LLM_CONTEXT_CAPACITY_EXCEEDED' });
+    for (const error of [new Error('课程设计失败', { cause: capacityFailure }),
+      { message: '重启后恢复失败', cause: capacityFailure }]) {
+      const message = formatFatalCourseDesignError(error);
+      expect(classifyCourseDesignFailure(error)).toBe('fatal-infrastructure');
+      expect(message).toContain('估算输入 401256 tokens');
+      expect(message).toContain('预留输出 32768 tokens');
+      expect(message).toContain('模型上下文 262144 tokens');
+      expect(message).toContain('拆分当前小节');
+      expect(message).toContain('配置更大上下文');
+      expect(message).not.toContain('系统错误');
+      expect(message).not.toContain('访问权限异常');
+      expect(formatFatalCourseDesignError(new Error(message))).toBe(message);
+    }
+  });
+
+  it('does not infer a capacity failure from authentication errors or prompt prose', () => {
+    const error = Object.assign(new Error('401 unauthorized: prompt mentions LLM_CONTEXT_CAPACITY_EXCEEDED and context capacity'), {
+      code: 401, contextBudget: { estimatedInputTokens: 9000, modelContextWindow: 8192 },
+    });
+    expect(formatFatalCourseDesignError(error)).toContain('访问权限异常');
+    expect(formatFatalCourseDesignError(error)).not.toContain('拆分当前小节');
+    expect(formatFatalCourseDesignError(new Error('教材正文讲解 context capacity exceeded'))).not.toContain('拆分当前小节');
+  });
+
   it('explains a genuine saved narration identity conflict without offering a blind retry', () => {
     const error = new Error('课程续跑失败', { cause: new Error('已保存小节主稿的来源或模型身份已变化，不能自动覆盖原稿') });
     const message = formatFatalCourseDesignError(error);

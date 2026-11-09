@@ -78,6 +78,7 @@ export function QuickGenerationStage({
   reviewAvailableUntil,
   reviewKind,
   testMode = false,
+  testLessonPlanning,
   backgroundEnabled,
   cancelling,
   confirmCancel,
@@ -114,6 +115,7 @@ export function QuickGenerationStage({
   reviewAvailableUntil?: string | null;
   reviewKind?: "knowledge" | "capacity" | "outline" | null;
   testMode?: boolean;
+  testLessonPlanning?: "first-section-v1";
   backgroundEnabled: boolean | null;
   cancelling: boolean;
   confirmCancel: boolean;
@@ -216,6 +218,7 @@ export function QuickGenerationStage({
   const previousArtifact = safeActiveIndex > 0 ? artifacts[safeActiveIndex - 1] : null;
   const nextArtifact = safeActiveIndex >= 0 && safeActiveIndex < artifacts.length - 1 ? artifacts[safeActiveIndex + 1] : null;
   const activeReviewKind = reviewKind ?? "outline";
+  const firstSectionTest = testMode && testLessonPlanning === "first-section-v1";
   const reviewMatchesCard = activeReviewKind === "knowledge"
     ? displayed.kind === "graph"
     : activeReviewKind === "capacity"
@@ -228,7 +231,7 @@ export function QuickGenerationStage({
     ? "查看知识图谱并确认"
     : activeReviewKind === "capacity"
       ? "查看时间冲突并决定"
-      : testMode ? "选择测试小节" : "查看课程大纲并确认";
+      : firstSectionTest ? "查看首小节大纲" : testMode ? "选择测试小节" : "查看课程大纲并确认";
 
   function showPreviousArtifact() {
     if (safeActiveIndex <= 0) return;
@@ -414,7 +417,7 @@ export function QuickGenerationStage({
                     ) : null}
                     {reviewAvailable && reviewMatchesCard ? (
                       <div className="absolute bottom-5 left-5 z-20 flex items-center gap-3 sm:left-7">
-                        <button className="inline-flex min-h-11 items-center gap-2 rounded-[var(--radius-xs)] bg-[var(--pbl-teacher)] px-4 text-xs font-semibold text-white shadow-[var(--shadow-raised)] transition hover:bg-[var(--pbl-teacher-hover)]" onClick={onReview} type="button">
+                        <button className="inline-flex min-h-11 items-center gap-2 rounded-[var(--radius-xs)] bg-[var(--pbl-teacher)] px-4 text-xs font-semibold text-white shadow-[var(--shadow-raised)] transition hover:bg-[var(--pbl-teacher-hover)]" onClick={firstSectionTest && activeReviewKind === "outline" && onViewOutline ? onViewOutline : onReview} type="button">
                           {reviewButtonLabel} <ArrowRight className="size-3.5" />
                         </button>
                         {!paused && reviewCountdown !== null ? (
@@ -426,7 +429,7 @@ export function QuickGenerationStage({
                     ) : displayed.kind === "pages" && onViewOutline && outlineDetailsAvailable && !failed && !recovering ? (
                       <div className="absolute bottom-5 left-5 z-20 sm:left-7">
                         <button className="inline-flex min-h-11 items-center gap-2 rounded-[var(--radius-xs)] border border-[var(--pbl-teacher-border)] bg-white px-4 text-xs font-semibold text-[var(--pbl-teacher)] transition hover:bg-[var(--pbl-teacher-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500" onClick={onViewOutline} type="button">
-                          查看详细大纲与蓝图 <ArrowRight className="size-3.5" />
+                          {firstSectionTest ? "查看首小节大纲" : "查看详细大纲与蓝图"} <ArrowRight className="size-3.5" />
                         </button>
                       </div>
                     ) : null}

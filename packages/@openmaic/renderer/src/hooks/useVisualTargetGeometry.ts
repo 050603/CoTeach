@@ -29,6 +29,8 @@ function useVisualTargetMeasurements(
   }>({ geometry: null, fragments: [] });
   const elementId = target?.elementId;
   const targetIds = JSON.stringify(target?.targetElementIds);
+  const imageRegion = JSON.stringify(target?.selector && 'imageRegion' in target.selector
+    ? target.selector : undefined);
   const cellId = target?.selector && 'cellId' in target.selector ? target.selector.cellId : undefined;
   const rowIndex = target?.selector && 'rowIndex' in target.selector ? target.selector.rowIndex : undefined;
   const quote = target?.selector?.quote;
@@ -36,7 +38,9 @@ function useVisualTargetMeasurements(
 
   const measure = useCallback(() => {
     const root = rootRef?.current;
-    const selector = cellId !== undefined
+    const selector = imageRegion !== undefined
+      ? JSON.parse(imageRegion) as NonNullable<VisualTarget['selector']>
+      : cellId !== undefined
       ? { cellId, quote, occurrence }
       : rowIndex !== undefined ? { rowIndex, quote, occurrence }
         : quote !== undefined ? { quote, occurrence } : undefined;
@@ -57,7 +61,7 @@ function useVisualTargetMeasurements(
         ? previous : { geometry, fragments }
     ));
     return resolved?.observeElements ?? [];
-  }, [cellId, elementId, occurrence, quote, rootRef, rowIndex, targetIds]);
+  }, [cellId, elementId, imageRegion, occurrence, quote, rootRef, rowIndex, targetIds]);
 
   useLayoutEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- measure before paint so cues never flash at their previous target
@@ -78,7 +82,7 @@ function useVisualTargetMeasurements(
     });
     mutations?.observe(root, {
       subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ['style', 'class', 'data-slide-element-id', 'data-slide-cell-id', 'data-slide-row-index'],
+      attributeFilter: ['style', 'class', 'data-slide-element-id', 'data-slide-element-type', 'data-slide-cell-id', 'data-slide-row-index'],
     });
     const remeasure = () => { measure(); };
     window.addEventListener('resize', remeasure);

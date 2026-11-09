@@ -5,6 +5,56 @@ import { savedSpokenSectionPolicy, SPOKEN_SECTION_POLICY, PREVIOUS_TEXTBOOK_PROG
 import { COURSE_GENERATION_POLICY_VERSION, PREVIOUS_TEXTBOOK_PROGRESSION_GENERATION_POLICY_VERSION, PREVIOUS_COHERENT_CASE_GENERATION_POLICY_VERSION, PREVIOUS_TEACHING_ARC_GENERATION_POLICY_VERSION, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 
 describe('source policy of a durable course request', () => {
+  it('keeps v69 unstarted, paid and unknown source40 sections separate from new v70/source41', () => {
+    const request = { generationPolicyVersion: 'course-first-pass-v69-observation-led-ppt-composition' } as const;
+    const original = structuredClone(request);
+    const historical = 'source-spoken-section-v40-observation-led-ppt-composition';
+    expect(spokenSectionPolicyForSavedRequest(request)).toBe(historical);
+    expect(savedSpokenSectionPolicy([], spokenSectionPolicyForSavedRequest(request))).toBe(historical);
+    for (const state of [{ authoringPolicy: historical, attemptsStarted: 0 },
+      { authoringPolicy: historical, attemptsStarted: 1 }, { authoringPolicy: historical, rawResponse: '{}' }]) {
+      expect(savedSpokenSectionPolicy([{ state }], SPOKEN_SECTION_POLICY)).toBe(historical);
+    }
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION }))
+      .toBe('source-spoken-section-v41-concrete-learning-entry');
+    expect(() => savedSpokenSectionPolicy([{ state: { authoringPolicy: historical } },
+      { state: { authoringPolicy: SPOKEN_SECTION_POLICY } }])).toThrow('合同冲突');
+    expect(request).toEqual(original);
+  });
+
+  it('keeps v68 unstarted sections and source39 paid or unknown checkpoints on their original contract', () => {
+    const request = { generationPolicyVersion: 'course-first-pass-v68-coherent-source-and-presentation-contracts' } as const;
+    const historical = 'source-spoken-section-v39-coherent-source-and-presentation-contracts';
+    expect(spokenSectionPolicyForSavedRequest(request)).toBe(historical);
+    expect(savedSpokenSectionPolicy([], spokenSectionPolicyForSavedRequest(request))).toBe(historical);
+    for (const state of [{ authoringPolicy: historical, attemptsStarted: 0 },
+      { authoringPolicy: historical, attemptsStarted: 1 }, { authoringPolicy: historical, rawResponse: '{}' }]) {
+      expect(savedSpokenSectionPolicy([{ state }], SPOKEN_SECTION_POLICY)).toBe(historical);
+    }
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION })).toBe(SPOKEN_SECTION_POLICY);
+    expect(SPOKEN_SECTION_POLICY).toBe('source-spoken-section-v41-concrete-learning-entry');
+    expect(() => savedSpokenSectionPolicy([{ state: { authoringPolicy: historical } },
+      { state: { authoringPolicy: SPOKEN_SECTION_POLICY } }])).toThrow('合同冲突');
+  });
+
+  it('keeps v67 sections on source38 for unstarted, paid and unknown requests while fresh requests use the current source policy', () => {
+    const request = { generationPolicyVersion: 'course-first-pass-v67-selected-materials-and-visible-grounding',
+      outputBudgetPolicy: 'course-output-budget-v3' } as const;
+    const original = structuredClone(request);
+    const historical = 'source-spoken-section-v38-selected-materials-and-visible-grounding';
+    expect(spokenSectionPolicyForSavedRequest(request)).toBe(historical);
+    expect(savedSpokenSectionPolicy([], spokenSectionPolicyForSavedRequest(request))).toBe(historical);
+    for (const state of [{ authoringPolicy: historical, attemptsStarted: 0 },
+      { authoringPolicy: historical, attemptsStarted: 1 }, { authoringPolicy: historical, rawResponse: '{}' }]) {
+      expect(savedSpokenSectionPolicy([{ state }], SPOKEN_SECTION_POLICY)).toBe(historical);
+    }
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION }))
+      .toBe(SPOKEN_SECTION_POLICY);
+    expect(() => savedSpokenSectionPolicy([{ state: { authoringPolicy: historical } },
+      { state: { authoringPolicy: SPOKEN_SECTION_POLICY } }])).toThrow('合同冲突');
+    expect(request).toEqual(original);
+  });
+
   it('keeps v66 requests and source37 paid or unknown checkpoints on their original contract', () => {
     const request = { generationPolicyVersion: 'course-first-pass-v66-teacher-led-selection',
       outputBudgetPolicy: 'course-output-budget-v3' } as const;
@@ -18,7 +68,7 @@ describe('source policy of a durable course request', () => {
     }
     expect(savedSpokenSectionPolicy([{ state: { attemptsStarted: 0 } }], historical)).toBe(historical);
     expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION }))
-      .toBe('source-spoken-section-v38-selected-materials-and-visible-grounding');
+      .toBe(SPOKEN_SECTION_POLICY);
     expect(() => savedSpokenSectionPolicy([{ state: { authoringPolicy: historical } },
       { state: { authoringPolicy: SPOKEN_SECTION_POLICY } }])).toThrow('合同冲突');
     expect(request).toEqual(before);
@@ -43,7 +93,7 @@ describe('source policy of a durable course request', () => {
       expect(savedSpokenSectionPolicy([{ state }], SPOKEN_SECTION_POLICY)).toBe(historical);
     }
     expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION }))
-      .toBe('source-spoken-section-v38-selected-materials-and-visible-grounding');
+      .toBe(SPOKEN_SECTION_POLICY);
     expect(saved).toEqual(before);
   });
 
@@ -227,7 +277,7 @@ describe('source policy of a durable course request', () => {
     expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: historical, attemptsStarted: 1, rawResponse: '{}' } }], SPOKEN_SECTION_POLICY))
       .toBe(PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY);
     expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION })).toBe(SPOKEN_SECTION_POLICY);
-    expect(SPOKEN_SECTION_POLICY).toBe('source-spoken-section-v38-selected-materials-and-visible-grounding');
+    expect(SPOKEN_SECTION_POLICY).toBe(SPOKEN_SECTION_POLICY);
     expect(saved).toEqual(before);
   });
 

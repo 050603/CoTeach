@@ -8,6 +8,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, type ReactNode } from "react";
 import { SessionProvider } from "@/lib/session/store";
 import { StudentClassroomThemeProvider } from "@/components/classroom/student-classroom-theme";
+import { isStudentLearningPath, LearningDisplayGuard } from "@/components/classroom/learning-display-guard";
 
 function StandaloneLearningSession({ children }: { children: ReactNode }) {
   const search = useSearchParams().toString();
@@ -18,6 +19,11 @@ function StandaloneLearningSession({ children }: { children: ReactNode }) {
  * implementation routes retain their existing session provider. */
 export function PlatformSessionBoundary({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const content = <SessionBoundaryContent pathname={pathname}>{children}</SessionBoundaryContent>;
+  return isStudentLearningPath(pathname) ? <LearningDisplayGuard>{content}</LearningDisplayGuard> : content;
+}
+
+function SessionBoundaryContent({ children, pathname }: { children: ReactNode; pathname: string }) {
   if (pathname === "/internal/slide-layout-audit" || pathname === "/internal/slide-export") return children;
   if (pathname.startsWith("/student/ai-learning/")) {
     return <Suspense fallback={<div className="grid min-h-screen place-items-center bg-white text-sm text-stone-500">正在准备学习环境...</div>}>

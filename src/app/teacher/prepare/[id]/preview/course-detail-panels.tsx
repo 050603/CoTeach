@@ -2,8 +2,8 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useState, type ReactNode } from "react";
-import { ArrowRight, Download, Edit3, FileText, PlayCircle } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowRight, Download, Edit3, FileText, Maximize2, Minimize2, PlayCircle } from "lucide-react";
 import { OpenMaicResourcePlayer } from "@/components/openmaic-bridge/openmaic-resource-player";
 import { StudentPdfResourceViewer } from "@/components/classroom/simple-stage-resources";
 import { ResilientImage } from "@/components/resilient-image";
@@ -18,6 +18,7 @@ import type { Course, CourseResource, OpenMaicSceneOutlineSnapshot, TeacherResou
 import { getEnabledResourcePackageStages, RESOURCE_PACKAGE_STAGE_KEYS, RESOURCE_PACKAGE_STAGE_LABELS, type ResourcePackageStage } from "@/lib/resource-package/types";
 import { uploadMultipartWithReceipt } from "@/lib/browser/upload-request";
 import { useSession } from "@/lib/session/store";
+import { useTeacherPresentation } from "@/hooks/use-teacher-presentation";
 import styles from "./page.module.css";
 
 export function courseDetailStages(course: Course): ResourcePackageStage[] {
@@ -128,14 +129,10 @@ export function CourseDetailContent({ course, stageKey, selectedOutline, returnT
   return <div className={`${styles.panelStack} ${styles.contentStack}`}>
     {stage && !activeStages.some((active) => active.key === stage.key) ? <p className={styles.source}>本阶段已关闭，仍可查看和补充资料与活动。</p> : null}
     {isLecture ? <section className={styles.lessonWorkspace} aria-label="知识讲授课前预览">
-      <div className={styles.lessonMain}>
-        {selectedOutline ? <div className={styles.previewHeading}><div><PlayCircle size={17}/><h3>{selectedOutline.title}</h3></div><Link className={styles.textAction}
-          href={courseEditorHref(course.id, "classroom", { sceneId: selectedOutline.id, returnTo })}><Edit3 size={15}/>编辑当前页</Link></div> : null}
-        {preview}
-        {selectedOutline ? <details className={styles.fold}><summary>查看本页教学要点</summary><p>{selectedOutline.description || "尚未填写说明"}</p>
+      <CourseLessonPreview course={course} selectedOutline={selectedOutline} returnTo={returnTo}>{preview}</CourseLessonPreview>
+      {selectedOutline ? <details className={styles.fold}><summary>查看本页教学要点</summary><p>{selectedOutline.description || "尚未填写说明"}</p>
           {selectedOutline.keyPoints?.length ? <ul>{selectedOutline.keyPoints.map((point, index) => <li key={`${index}-${point}`}>{point}</li>)}</ul> : null}
         </details> : null}
-      </div>
     </section> : null}
     {isLecture ? <details className={styles.fold}><summary>知识讲授任务与分工{stage?.durationMin ? ` · ${stage.durationMin} 分钟` : ""}</summary>{responsibilities}
       <Link className={styles.textAction} href={courseEditorHref(course.id, "design", { section: "stage-plan", returnTo })}><Edit3 size={15}/>编辑阶段安排</Link>
@@ -150,6 +147,47 @@ export function CourseDetailContent({ course, stageKey, selectedOutline, returnT
       {!resources.length && !teacherResources.length ? <p className={styles.empty}>本阶段暂无独立课件，可按上方教学任务与要求开展活动。</p> : null}
     </Panel> : null}
   </div>;
+}
+
+function CourseLessonPreview({ course, selectedOutline, returnTo, children }: {
+  course: Course; selectedOutline?: OpenMaicSceneOutlineSnapshot; returnTo: string; children: ReactNode;
+}) {
+  const fullscreen = useTeacherPresentation();
+  const previewRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!fullscreen.active || !previewRef.current) return;
+    // Keep body portals available for the player's dialogs, while taking the
+    // covered course navigation out of the keyboard and accessibility trees.
+    const covered = new Map<HTMLElement, boolean>();
+    let current: HTMLElement = previewRef.current;
+    while (current.parentElement) {
+      for (const sibling of current.parentElement.children) {
+        if (sibling !== current && sibling instanceof HTMLElement) {
+          covered.set(sibling, sibling.inert);
+          sibling.inert = true;
+        }
+      }
+      current = current.parentElement;
+      if (current === document.body) break;
+    }
+    return () => covered.forEach((inert, element) => { element.inert = inert; });
+  }, [fullscreen.active]);
+  return (
+      <div className={styles.lessonMain} ref={previewRef} data-course-preview-fullscreen={fullscreen.active || undefined}>
+        <div className={styles.previewHeading}><div><PlayCircle size={17}/><h3>{selectedOutline?.title || "AI 课程预览"}</h3></div>
+          <div className={styles.previewActions}>
+            {selectedOutline ? <Link className={styles.textAction}
+              href={courseEditorHref(course.id, "classroom", { sceneId: selectedOutline.id, returnTo })}><Edit3 size={15}/>编辑当前页</Link> : null}
+            <button className={styles.textAction} type="button" aria-pressed={fullscreen.active} disabled={fullscreen.exiting}
+              data-teacher-presentation-trigger onClick={() => void (fullscreen.active ? fullscreen.exit() : fullscreen.enter())}>
+              {fullscreen.active ? <Minimize2 size={16}/> : <Maximize2 size={16}/>}{fullscreen.active ? "退出全屏预览" : "全屏预览"}
+            </button>
+          </div>
+        </div>
+        {fullscreen.notice ? <p className={styles.previewNotice} role="status">{fullscreen.notice}</p> : null}
+        {children}
+      </div>
+  );
 }
 
 function StageResourceUpload({ courseId, courseVersion, stageKey }: { courseId: string; courseVersion?: number; stageKey: string }) {

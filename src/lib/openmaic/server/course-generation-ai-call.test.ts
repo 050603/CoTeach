@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LanguageModel } from 'ai';
+import { buildPrompt, PROMPT_IDS } from '@openmaic/generation';
 const mocks = vi.hoisted(() => ({ call: vi.fn(), stream: vi.fn() }));
 vi.mock('@openmaic/lib/ai/llm', () => ({
   callLLM: mocks.call,
@@ -10,12 +11,13 @@ import {
   courseGenerationLlmRequestClass,
   withCourseGenerationAiCallContext,
 } from './course-generation-ai-call';
-import { ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, prepareRestoredSlidePrompt, RESTORED_SLIDE_PROMPT_VERSION } from '../generation/restored-slide-prompt';
+import { OBSERVATION_LED_COMPOSITION_GUIDANCE, OBSERVATION_LED_SLIDE_PROMPT_VERSION, COHERENT_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, prepareRestoredSlidePrompt, RESTORED_SLIDE_PROMPT_VERSION } from '../generation/restored-slide-prompt';
 import { reportCourseGenerationTokenUsage, runWithCourseGenerationLlmContext } from '@/lib/course-generation/llm-concurrency';
 import * as concurrency from '@/lib/course-generation/llm-concurrency';
 import * as sharedQuota from '@/lib/course-generation/shared-provider-quota';
 import { registerModelProviderIdentity } from '../ai/model-provider-identity';
 import { assertCourseContextCapacity, createCourseOutputBudget } from '../generation/course-output-budget';
+import { prepareKnowledgePlanningPrompt } from '@/lib/course-design/knowledge-planning-prompt';
 import {
   TEACHING_ANIMATION_AUTHORING_RULES,
   TEACHING_HTML_ANIMATION_AUTHORING_RULES,
@@ -145,6 +147,45 @@ describe('course generation model admission class', () => {
 });
 
 describe('course generation model input', () => {
+  it.each([true, false])('shares repeated knowledge records before capacity admission with the full original output and thinking budget (streaming=%s)', async streamResponse => {
+    mocks.call.mockReset().mockResolvedValue({ text: '{}' });
+    mocks.stream.mockReset().mockResolvedValue('{}');
+    const source = { textbookId: 'book', revisionId: 'revision', sectionPath: ['第一章', '完整必要条件'],
+      pageNumber: 17, quote: '只有必要条件成立才执行；否则保留原状态。'.repeat(20) };
+    const blocks = Array.from({ length: 12 }, (_, index) => ({ sourceBlockId: `block-${index}`, source,
+      wholeBlockExcerptId: `whole-${index}`, excerptIds: [`whole-${index}`, `sentence-${index}`] }));
+    const system = '完整知识规划与选材合同';
+    const prompt = JSON.stringify({ evidenceItems: Array.from({ length: 24 }, (_, index) => ({
+      evidenceItemId: `evidence-${index}`, blocks,
+    })) });
+    const thinking = { effort: 'high' as const };
+    const budget = createCourseOutputBudget({ resource: 'planning', modelOutputWindow: 128_000, thinking });
+    const expectedOutput = budget(system, prompt);
+    const prepared = prepareKnowledgePlanningPrompt(system, prompt);
+    const contextBudget = assertCourseContextCapacity({ ...prepared, maxOutputTokens: expectedOutput });
+    const modelContextWindow = contextBudget.estimatedInputTokens + expectedOutput;
+    expect(() => assertCourseContextCapacity({ system, prompt, maxOutputTokens: expectedOutput, modelContextWindow }))
+      .toThrow(expect.objectContaining({ code: 'LLM_CONTEXT_CAPACITY_EXCEEDED' }));
+    const outputBudget = vi.fn(budget), onStarted = vi.fn(), onAttemptStarting = vi.fn();
+    const call = withCourseGenerationAiCallContext(createCourseGenerationAiCall({
+      model: {} as LanguageModel, vision: false, source: 'knowledge-structure', streamResponse,
+      modelContextWindow, outputBudget, thinking, preparePrompt: prepareKnowledgePlanningPrompt,
+    }), { onStarted, onAttemptStarting });
+    await expect(call(system, prompt)).resolves.toBe('{}');
+    const transport = streamResponse ? mocks.stream : mocks.call;
+    expect(transport).toHaveBeenCalledOnce();
+    expect(outputBudget).toHaveBeenCalledExactlyOnceWith(system, prompt);
+    expect(transport.mock.calls[0]![0]).toMatchObject({ system, messages: [{ role: 'user', content: prepared.prompt }],
+      maxOutputTokens: expectedOutput });
+    expect(transport.mock.calls[0]![streamResponse ? 2 : 3]).toEqual(thinking);
+    expect(onAttemptStarting).toHaveBeenCalledOnce();
+    expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ requestPolicy: expect.objectContaining({
+      maxOutputTokens: expectedOutput, contextBudget: expect.objectContaining({
+        estimatedInputTokens: contextBudget.estimatedInputTokens, reservedOutputTokens: expectedOutput,
+      }),
+    }) }));
+  });
+
   it.each([true, false].flatMap(streamResponse => [ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION].map(version => ({ streamResponse, version }))))('sends reversible source records with preserved native10 budget for %j', async ({ streamResponse, version }) => {
     mocks.call.mockReset().mockResolvedValue({ text: '{"elements":[]}' });
     mocks.stream.mockReset().mockResolvedValue('{"elements":[]}');
@@ -258,6 +299,32 @@ describe('course generation model input', () => {
     expect(onCallUsage).toHaveBeenCalledWith(expect.objectContaining({ requestFingerprint: 'request-v1',
       pageId: 'page-2', sectionId: 'section-1', purpose: 'first-authoring', totalTokens: 30, callId: expect.any(String) }));
   });
+  it.each([true, false])('sends native16 design safeguards to the provider without lowering its output allowance (streaming=%s)', async streamResponse => {
+    mocks.call.mockReset().mockResolvedValue({ text: '{"elements":[]}' });
+    mocks.stream.mockReset().mockResolvedValue('{"elements":[]}');
+    const template = buildPrompt(PROMPT_IDS.SLIDE_CONTENT, {
+      title: '观察与解释', description: '以教材图片建立情境，再说明定义', keyPoints: '保留必要事实',
+      canvas_width: 1000, canvas_height: 562.5, imageElementEnabled: true,
+      generatedImageEnabled: true, generatedVideoEnabled: false, mediaElementEnabled: true,
+    })!;
+    const previous = `${template.system}\n## PPT_RESTORED_NATIVE_4615\n## ${COHERENT_SOURCE_SLIDE_PROMPT_VERSION}`;
+    const system = `${previous.replace(COHERENT_SOURCE_SLIDE_PROMPT_VERSION, OBSERVATION_LED_SLIDE_PROMPT_VERSION)}\n${OBSERVATION_LED_COMPOSITION_GUIDANCE}`;
+    const budget = createCourseOutputBudget({ resource: 'slide' });
+    const outputBudget = vi.fn(budget);
+    const call = createCourseGenerationAiCall({ model: {} as LanguageModel, vision: false,
+      source: 'scene-content', streamResponse, outputBudget, preparePrompt: prepareRestoredSlidePrompt });
+    await expect(call(system, template.user)).resolves.toBe('{"elements":[]}');
+    const sent = (streamResponse ? mocks.stream : mocks.call).mock.calls[0]![0];
+    for (const rule of ['Rule 3:', 'Rule 4:', 'Rule 5:', 'Rule 6:', 'Rule 7:', 'Rule 8:',
+      '## Pre-Output Checklist', '[no-overlap]', '[text-bg-pair]', '[src-image-ratio]', 'exclusive foreground region']) {
+      expect(sent.system).toContain(rule);
+    }
+    expect(sent.system).not.toContain('## Text Height Lookup Table');
+    expect(sent.maxOutputTokens).toBe(budget(system, template.user));
+    expect(sent.maxOutputTokens).toBeGreaterThanOrEqual(budget(previous, template.user));
+    expect(outputBudget).toHaveBeenCalledExactlyOnceWith(system, template.user);
+  });
+
   it.each([true, false])('sends and records the prepared prompt while preserving the original budget for streaming=%s', async (streamResponse) => {
     mocks.call.mockReset().mockResolvedValue({ text: '{"elements":[]}' });
     mocks.stream.mockReset().mockResolvedValue('{"elements":[]}');

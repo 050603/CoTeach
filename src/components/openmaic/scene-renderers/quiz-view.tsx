@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import { memo, useState, useMemo, useCallback, useEffect, useRef, useId } from 'react';
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
 import {
   CheckCircle2,
@@ -14,7 +14,9 @@ import {
   MessageCircleQuestion,
   ArrowRight,
   GripVertical,
+  X,
 } from 'lucide-react';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@openmaic/components/ui/dialog';
 import { cn } from '@openmaic/lib/utils';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import type { QuizQuestion } from '@openmaic/lib/types/stage';
@@ -387,6 +389,10 @@ function MatchingQuestion({
   onExplain?: () => void;
 }) {
   const [selectedRightId, setSelectedRightId] = useState<string>();
+  const [draggedRightId, setDraggedRightId] = useState<string>();
+  const [pickerLeftId, setPickerLeftId] = useState<string>();
+  const pickerTrigger = useRef<HTMLButtonElement>(null);
+  const matchingId = useId();
   const pairs = question.matchingPairs ?? [];
   const selected = value ?? [];
   const relationMap = new Map(selected.flatMap((relation) => {
@@ -399,7 +405,7 @@ function MatchingQuestion({
   const review = useStudentCourseReview() || Boolean(result);
 
   const assign = (leftId: string, rightId: string) => {
-    if (disabled || review) return;
+    if (disabled || review || !pairs.some((pair) => pair.leftId === leftId) || !rightById.has(rightId)) return;
     const next = selected.filter((relation) => {
       const separator = relation.indexOf(':');
       const currentLeft = relation.slice(0, separator);
@@ -408,6 +414,8 @@ function MatchingQuestion({
     });
     onChange([...next, `${leftId}:${rightId}`]);
     setSelectedRightId(undefined);
+    setDraggedRightId(undefined);
+    setPickerLeftId(undefined);
   };
 
   const unassign = (rightId: string) => {
@@ -417,15 +425,36 @@ function MatchingQuestion({
   };
 
   const availablePairs = shuffledRight.filter((pair) => ![...relationMap.values()].includes(pair.rightId));
+  const pickerPair = pairs.find((pair) => pair.leftId === pickerLeftId);
+  const activeRightId = draggedRightId ?? selectedRightId;
+
+  const startDrag = (event: React.DragEvent<HTMLElement>, rightId: string) => {
+    startMatchingDrag(event, rightId);
+    setSelectedRightId(undefined);
+    setDraggedRightId(rightId);
+  };
+
+  // Keep both ends of a match reachable while dragging through a long pane.
+  const scrollDuringDrag = (event: React.DragEvent<HTMLElement>) => {
+    if (disabled || review || !draggedRightId) return;
+    event.preventDefault();
+    const pane = event.currentTarget;
+    const bounds = pane.getBoundingClientRect();
+    if (event.clientY < bounds.top + 48) pane.scrollTop -= 24;
+    else if (event.clientY > bounds.bottom - 48) pane.scrollTop += 24;
+  };
 
   return (
     <QuestionCard question={question} index={index} result={result} onExplain={onExplain}>
-      <div className={matchingStyles.workspace}>
+      <div className={matchingStyles.workspace} onDragEnd={() => setDraggedRightId(undefined)}>
         {!review && (
-          <>
-            <p className={matchingStyles.instructions}>
-              先选择待选项，再点击对应题目；也可以拖动卡片完成配对。
-            </p>
+          <div className={matchingStyles.instructions}>
+            <p>拖动卡片完成配对，或点击题目下方的匹配区直接选择。</p>
+            <span className={matchingStyles.progress} aria-live="polite">已匹配 {relationMap.size} / {pairs.length}</span>
+          </div>
+        )}
+        <div className={cn(matchingStyles.board, review && matchingStyles.reviewBoard)}>
+          {!review && (
             <div
               aria-label="待选匹配项"
               className={matchingStyles.pool}
@@ -436,13 +465,13 @@ function MatchingQuestion({
                 event.preventDefault();
                 const rightId = event.dataTransfer.getData(MATCH_DRAG_MIME);
                 if (rightId) unassign(rightId);
+                setDraggedRightId(undefined);
               }}
             >
               <div className={matchingStyles.poolHeading}>
                 <span>待选项 · {availablePairs.length}</span>
-                <span className={matchingStyles.poolHint}>已匹配 {relationMap.size} / {pairs.length}</span>
               </div>
-              <div className={matchingStyles.options}>
+              <div className={matchingStyles.options} onDragOver={scrollDuringDrag}>
                 {availablePairs.map((pair) => (
                   <button
                     key={pair.rightId}
@@ -451,96 +480,152 @@ function MatchingQuestion({
                     draggable={!disabled}
                     aria-pressed={selectedRightId === pair.rightId}
                     aria-label={`选择匹配项 ${pair.right}`}
-                    onClick={() => setSelectedRightId(pair.rightId)}
-                    onDragStart={(event) => startMatchingDrag(event, pair.rightId)}
+                    onClick={() => setSelectedRightId(selectedRightId === pair.rightId ? undefined : pair.rightId)}
+                    onDragStart={(event) => startDrag(event, pair.rightId)}
                     className={matchingStyles.option}
                   >
                     <GripVertical className={matchingStyles.grip} aria-hidden="true" />
-                    <span>{pair.right}</span>
+                    <QuizMathText text={pair.right} />
                   </button>
                 ))}
               </div>
               {availablePairs.length === 0 && (
-                <p className={matchingStyles.emptyPool}>所有卡片已放置。需要调整时，可将卡片拖回此处。</p>
+                <p className={matchingStyles.emptyPool}>已全部配对，可点击匹配项更换或移除。</p>
               )}
             </div>
-          </>
-        )}
-        <div className={matchingStyles.rows}>
-          {pairs.map((pair, pairIndex) => {
-            const rightId = relationMap.get(pair.leftId);
-            const relation = rightId ? `${pair.leftId}:${rightId}` : '';
-            const isCorrect = review && correct.has(relation);
-            return (
-              <div
-                key={pair.leftId}
-                role={review ? 'group' : 'button'}
-                tabIndex={review || disabled ? undefined : 0}
-                aria-disabled={!review && disabled ? true : undefined}
-                aria-label={review ? `配对结果 ${pair.left}` : `匹配到 ${pair.left}`}
-                onClick={() => selectedRightId && assign(pair.leftId, selectedRightId)}
-                onKeyDown={(event) => {
-                  if ((event.key === 'Enter' || event.key === ' ') && selectedRightId) {
+          )}
+          <div
+            className={matchingStyles.rows}
+            role="region"
+            aria-label="配对题目"
+            tabIndex={review ? undefined : 0}
+            onDragOver={scrollDuringDrag}
+          >
+            {pairs.map((pair, pairIndex) => {
+              const rightId = relationMap.get(pair.leftId);
+              const relation = rightId ? `${pair.leftId}:${rightId}` : '';
+              const isCorrect = review && correct.has(relation);
+              return (
+                <div
+                  key={pair.leftId}
+                  role="group"
+                  aria-label={review ? `配对结果 ${pair.left}` : `配对题目 ${pairIndex + 1}`}
+                  onDragOver={(event) => {
+                    if (!disabled && !review) event.preventDefault();
+                  }}
+                  onDrop={(event) => {
                     event.preventDefault();
-                    assign(pair.leftId, selectedRightId);
-                  }
-                }}
-                onDragOver={(event) => {
-                  if (!disabled && !review) event.preventDefault();
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  const draggedRightId = event.dataTransfer.getData(MATCH_DRAG_MIME);
-                  if (draggedRightId) assign(pair.leftId, draggedRightId);
-                }}
-                className={cn(
-                  matchingStyles.row,
-                  !review && matchingStyles.target,
-                  !review && selectedRightId && matchingStyles.ready,
-                )}
-              >
-                <div className={matchingStyles.label}>
-                  <span className={matchingStyles.number} aria-hidden="true">{String(pairIndex + 1).padStart(2, '0')}</span>
-                  <span>{pair.left}</span>
-                </div>
-                {review ? (
-                  <div className={matchingStyles.feedback}>
-                    <div>
-                      <p className={cn(matchingStyles.feedbackHeading, isCorrect ? matchingStyles.correct : matchingStyles.incorrect)}>
-                        {isCorrect
-                          ? <CheckCircle2 className={matchingStyles.feedbackIcon} aria-hidden="true" />
-                          : <XCircle className={matchingStyles.feedbackIcon} aria-hidden="true" />}
-                        {isCorrect ? '匹配正确' : rightId ? '你的匹配 · 需调整' : '未作答'}
-                      </p>
-                      {rightId && <p className={matchingStyles.answerText}>{rightById.get(rightId)}</p>}
-                    </div>
-                    {!isCorrect && (
-                      <div className={matchingStyles.correction}>
-                        <p className={cn(matchingStyles.feedbackHeading, matchingStyles.correct)}>正确匹配</p>
-                        <p className={matchingStyles.answerText}>{pair.right}</p>
+                    const draggedRightId = event.dataTransfer.getData(MATCH_DRAG_MIME);
+                    if (draggedRightId) assign(pair.leftId, draggedRightId);
+                  }}
+                  className={cn(
+                    matchingStyles.row,
+                    !review && matchingStyles.target,
+                    !review && activeRightId && matchingStyles.ready,
+                  )}
+                >
+                  <div className={matchingStyles.label}>
+                    <span className={matchingStyles.number} aria-hidden="true">{String(pairIndex + 1).padStart(2, '0')}</span>
+                    <QuizMathText text={pair.left} />
+                  </div>
+                  {review ? (
+                    <div className={matchingStyles.feedback}>
+                      <div>
+                        <p className={cn(matchingStyles.feedbackHeading, isCorrect ? matchingStyles.correct : matchingStyles.incorrect)}>
+                          {isCorrect
+                            ? <CheckCircle2 className={matchingStyles.feedbackIcon} aria-hidden="true" />
+                            : <XCircle className={matchingStyles.feedbackIcon} aria-hidden="true" />}
+                          {isCorrect ? '匹配正确' : rightId ? '你的匹配 · 需调整' : '未作答'}
+                        </p>
+                        {rightId && <p className={matchingStyles.answerText}>{rightById.get(rightId)}</p>}
                       </div>
-                    )}
-                  </div>
-                ) : rightId ? (
-                  <div
-                    draggable={!disabled}
-                    aria-label={`移动匹配项 ${rightById.get(rightId)}`}
-                    onClick={(event) => event.stopPropagation()}
-                    onDragStart={(event) => startMatchingDrag(event, rightId)}
-                    className={matchingStyles.assigned}
-                  >
-                    <GripVertical className={matchingStyles.grip} aria-hidden="true" />
-                    <span>{rightById.get(rightId)}</span>
-                  </div>
-                ) : (
-                  <div className={matchingStyles.placeholder}>
-                    {selectedRightId ? '点击此处完成配对' : '拖入匹配项，或先选择上方卡片'}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+                      {!isCorrect && (
+                        <div className={matchingStyles.correction}>
+                          <p className={cn(matchingStyles.feedbackHeading, matchingStyles.correct)}>正确匹配</p>
+                          <p className={matchingStyles.answerText}>{pair.right}</p>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      draggable={!!rightId && !disabled}
+                      aria-label={rightId ? `移动匹配项 ${rightById.get(rightId)}` : undefined}
+                      onDragStart={(event) => rightId && startDrag(event, rightId)}
+                      className={rightId ? matchingStyles.assigned : matchingStyles.placeholder}
+                    >
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        aria-label={`匹配到 ${pair.left}`}
+                        aria-describedby={rightId ? `${matchingId}-answer-${pair.leftId}` : undefined}
+                        aria-haspopup={selectedRightId ? undefined : 'dialog'}
+                        onClick={(event) => {
+                          if (selectedRightId) assign(pair.leftId, selectedRightId);
+                          else {
+                            pickerTrigger.current = event.currentTarget;
+                            setPickerLeftId(pair.leftId);
+                          }
+                        }}
+                        className={matchingStyles.matchButton}
+                      >
+                        {rightId && <GripVertical className={matchingStyles.grip} aria-hidden="true" />}
+                        {rightId
+                          ? <span id={`${matchingId}-answer-${pair.leftId}`}><QuizMathText text={rightById.get(rightId) ?? ''} /></span>
+                          : <span>{selectedRightId ? '点击放入所选卡片' : '点击选择或拖入卡片'}</span>}
+                      </button>
+                      {rightId && (
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          className={matchingStyles.remove}
+                          aria-label={`移除与 ${pair.left} 的匹配`}
+                          title="移除匹配"
+                          onClick={() => unassign(rightId)}
+                        >
+                          <X size={16} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
+        {!review && (
+          <Dialog open={!!pickerPair} onOpenChange={(open) => { if (!open) setPickerLeftId(undefined); }}>
+            <DialogContent
+              className={matchingStyles.picker}
+              onCloseAutoFocus={(event) => { event.preventDefault(); pickerTrigger.current?.focus({ preventScroll: true }); }}
+            >
+              <DialogTitle>选择匹配项</DialogTitle>
+              <DialogDescription className={matchingStyles.pickerPrompt}>
+                <QuizMathText text={pickerPair?.left ?? ''} />
+              </DialogDescription>
+              <div className={matchingStyles.pickerOptions}>
+                {shuffledRight.map((pair) => {
+                  const owner = pairs.find((left) => relationMap.get(left.leftId) === pair.rightId);
+                  const current = owner?.leftId === pickerLeftId;
+                  return (
+                    <button
+                      key={pair.rightId}
+                      type="button"
+                      disabled={disabled}
+                      aria-label={`选择匹配项 ${pair.right}`}
+                      aria-describedby={owner ? `${matchingId}-owner-${pair.rightId}` : undefined}
+                      aria-pressed={current}
+                      className={matchingStyles.pickerOption}
+                      onClick={() => pickerLeftId && assign(pickerLeftId, pair.rightId)}
+                    >
+                      <QuizMathText text={pair.right} />
+                      {owner && <span id={`${matchingId}-owner-${pair.rightId}`} className={matchingStyles.optionStatus}>{current ? '当前匹配' : `已用于第 ${pairs.indexOf(owner) + 1} 项，选择后移至此处`}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </DialogContent>
+          </Dialog>
+        )}
       </div>
     </QuestionCard>
   );

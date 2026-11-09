@@ -10,6 +10,45 @@ const catalog: readonly AuthoringContentItem[] = Object.freeze([
 ]);
 
 describe('verified literal reference recovery', () => {
+  it.each(['text', 'shape', 'table'] as const)('keeps a blue bold label local to its exact adopted %s text', type => {
+    const text = '感知：激光雷达扫描房间轮廓，碰撞传感器检测障碍，尘盒传感器检测脏污程度。';
+    const html = '<p style="font-size: 18px; color: #334155;"><strong style="color: #1E3A8A;">感知：</strong>激光雷达扫描房间轮廓，碰撞传感器检测障碍，尘盒传感器检测脏污程度。</p>';
+    const slot = { contentRef: 'perception', content: html, text: html };
+    const element = type === 'text' ? { type, ...slot } : type === 'shape' ? { type, text: slot } : { type, data: [[slot]] };
+    const result = resolveAuthoringContent({ elements: [element] }, [{ id: 'perception', text }]);
+    const resolved = result.elements[0]!;
+    const actual = 'data' in resolved ? resolved.data![0]![0]!.text : typeof resolved.text === 'object' ? resolved.text.content : resolved.content;
+    expect(actual).toBe(html);
+    expect(actual).toContain('感知：</strong>激光雷达');
+    expect(actual).not.toContain('脏污程度。</strong>');
+    expect(slot).toHaveProperty('contentRef', 'perception');
+  });
+
+  it.each(['strong', 'span'] as const)('does not stretch a local %s prefix over replacement source wording', tag => {
+    const source = '感知：校准后才可比较读数。';
+    const html = `<p style="color:#334155;font-size:18px"><${tag} style="color:#1E3A8A;font-weight:700">感知：</${tag}>未校准也可以比较。</p>`;
+    const result = resolveAuthoringContent({ elements: [{ type: 'text', contentRef: 'source', content: html,
+      emphasis: [{ text: '感知：', color: '#1E3A8A', bold: true }] }] }, [{ id: 'source', text: source }]);
+    expect(result.elements[0].content).toBe('<p style="color:#334155;font-size:18px"><span style="color:#1E3A8A;font-weight:700">感知：</span>校准后才可比较读数。</p>');
+    expect(result.elements[0].content).not.toContain('未校准');
+  });
+
+  it('preserves only actual enclosing typography when a label and body are both replaced', () => {
+    const result = resolveAuthoringContent({ elements: [
+      { type: 'shape', text: { contentRef: 'condition', content: '<p style="color:#334155"><strong style="color:#1E3A8A">提示：</strong>不满足也可选择。</p>' } },
+      { type: 'table', data: [[{ contentRef: 'condition', text: '<p style="color:#334155"><span style="color:#1E3A8A">提示：</span>不满足也可选择。</p>' }]] },
+      { type: 'text', contentRef: 'condition', content: '<h2 style="color:#1E3A8A"><strong>完整标题占位</strong></h2>' },
+    ] }, catalog);
+    expect(result.elements[0].text?.content).toBe(`<p style="color:#334155">${catalog[0]!.text}</p>`);
+    expect(result.elements[1].data?.[0]?.[0]?.text).toBe(`<p style="color:#334155">${catalog[0]!.text}</p>`);
+    expect(result.elements[2].content).toBe(`<h2 style="color:#1E3A8A"><strong>${catalog[0]!.text}</strong></h2>`);
+  });
+
+  it('does not treat text separated by a rendered line break as the same numeric literal', () => {
+    const result = resolveAuthoringContent({ elements: [{ type: 'text', contentRef: 'number', content: '<p>1<br>2</p>' }] }, [{ id: 'number', text: '12' }]);
+    expect(result.elements[0].content).toBe('<p>12</p>');
+  });
+
   it('preserves existing inline emphasis only when the whole literal equals its adopted source', () => {
     const html = '<p style="font-size:22px">条件满足后，<strong style="color:#123456">再选择</strong>方法。</p>';
     const original = { elements: [{ type: 'text', contentRef: 'condition', content: html, preserveExactLiteral: true }] };

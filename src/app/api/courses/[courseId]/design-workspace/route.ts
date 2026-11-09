@@ -1,5 +1,6 @@
 import { isCourseMindMapSourceFingerprintCurrent } from '@/lib/course-mind-map/source';
 import { resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { IMAGE_GUIDANCE_VERSION } from '@/lib/openmaic/generation/image-grounded-guidance';
 import { animationResourceSourceFingerprint } from '@/lib/course-generation/teaching-animation-resource-state';
 import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
 import { Prisma } from "@prisma/client";
@@ -37,6 +38,7 @@ import {
 import { ZH_CN_COURSE_LANGUAGE_DIRECTIVE } from "@/lib/openmaic/generation/course-language";
 import { PPT_PAGE_PLANNING_VERSION } from "@/lib/course-design/ppt-page-planning-contract";
 import { reconcileReviewedTeachingMaterials } from "@/lib/course-design/page-teaching-materials";
+import { reconcileReviewedTeachingSelections } from "@/lib/course-design/teaching-material-selection";
 import { deriveKnowledgeLectureSectionsFromOutlines } from "@/lib/knowledge-lecture";
 import { buildNewSystemAiTeachingOutline } from "@/lib/classroom/new-system-course";
 import { recalculateKnowledgeLectureContentBudget } from "@/lib/classroom/knowledge-lecture-budget";
@@ -400,6 +402,7 @@ function applySectionSave(course: Course, section: CourseDesignWorkspaceSectionK
     };
   } else if (section === "knowledge") {
     const data = knowledgeFrom(value);
+    data.knowledgePoints = reconcileReviewedTeachingSelections(data.knowledgePoints, course.content.knowledgePoints);
     const previous = new Map(course.content.knowledgePoints.map((point) => [point.id, JSON.stringify(point)]));
     changedKnowledgePointIds = data.knowledgePoints.filter((point) => previous.get(point.id) !== JSON.stringify(point)).map((point) => point.id);
     for (const point of course.content.knowledgePoints) if (!data.knowledgePoints.some((item) => item.id === point.id)) changedKnowledgePointIds.push(point.id);
@@ -539,6 +542,7 @@ async function queueClassroomCandidate(
   const request: PersistedCourseGenerationRequest = {
     ...previous,
     generationPolicyVersion: resolveCourseGenerationPolicyPins().generationPolicyVersion,
+    imageGuidanceVersion: IMAGE_GUIDANCE_VERSION,
     courseId: course.id,
     authoringRequestId: randomUUID(),
     courseTitle: course.name,

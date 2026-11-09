@@ -26,6 +26,10 @@ import { planFailedStageRegeneration, explicitFailedStageRequestIdentity } from 
 import { createLogger } from "@openmaic/lib/logger";
 import {
   generateClassroom,
+  fingerprintTestLessonSources,
+  hasCompletedTestLessonPrefix,
+  hasCompletedTestLessonScenes,
+  textbookImagesForOutline,
   type ClassroomGenerationProgress,
   type GenerateClassroomInput,
   type GenerateClassroomOptions,
@@ -36,7 +40,7 @@ import {
   type ClassroomAssetGenerationProgress,
 } from "@openmaic/lib/server/classroom-asset-generation";
 import { reusePersistedSceneAssets } from "@openmaic/lib/server/classroom-asset-recovery";
-import { resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { nativePromptVersionForPolicy, resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { readClassroom } from "@openmaic/lib/server/classroom-storage";
 import { splitGeneratedClassroom } from "@/lib/openmaic-bridge/server-classroom-split";
 import { linkClassroomToCourse } from "@/lib/openmaic-bridge/course-linker";
@@ -130,10 +134,12 @@ const MAX_STORED_EVENTS = 80;
  * server-only authoring directory resolves actual teaching refs, never source
  * checkpoint identity or additional page responsibilities. */
 export function buildCourseGenerationKnowledgeContext(
-  knowledgePoints: readonly Pick<KnowledgePoint, 'id' | 'evidenceItemIds' | 'authoring'>[] | undefined,
+  knowledgePoints: readonly Pick<KnowledgePoint, 'id' | 'evidenceItemIds' | 'authoring' | 'teachingSelection'>[] | undefined,
+  sourceSelectionPolicy?: 'selected-materials-v1',
 ) {
   return {
     sourceKnowledgePoints: knowledgePoints?.map((point) => ({ id: point.id,
+      ...(sourceSelectionPolicy && point.teachingSelection ? { teachingSelection: structuredClone(point.teachingSelection) } : {}),
       ...(point.evidenceItemIds !== undefined ? { evidenceItemIds: [...point.evidenceItemIds] } : {}) })),
     teachingAuthoringKnowledge: knowledgePoints?.flatMap((point) => point.authoring
       ? [{ id: point.id, authoring: point.authoring }] : []),
@@ -510,6 +516,8 @@ export function restoreCompletedTestLessonContext(input: {
   run: CourseContent['classroomGenerationRun'];
   classroomId: string | undefined;
   finalization: unknown;
+  /** Current persisted classroom; completed resources can be newer than the checkpoint. */
+  previousScenes?: ReadonlyMap<string, Scene>;
   authoringHistory?: readonly StoredCheckpointState['authoringHistory'][number][];
   sources?: Pick<GenerateClassroomOptions, 'sourceEvidence' | 'sourceKnowledgePoints' | 'sourceSequenceContracts'>;
 }): (NonNullable<GenerateClassroomOptions['completedTestLesson']>
@@ -533,16 +541,31 @@ export function restoreCompletedTestLessonContext(input: {
     || run.generatedOutlineIds.some((id, index) => id !== outlines[index]?.id)
     || generated.scenes.length !== outlines.length || sceneIds.size !== outlines.length
     || outlines.some((page) => !sceneIds.has(page.id))) return undefined;
+  const firstSectionExpansion = request.testLessonPlanning === 'first-section-v1';
+  if (firstSectionExpansion && (!hasCompletedTestLessonPrefix(request.sceneOutlines ?? [], outlines, run.testLesson)
+    || request.fullSceneCount !== new Set((request.sceneOutlines ?? []).flatMap(getOutlineSourcePageIds)).size)) return undefined;
+  const persistedTrialScenes = firstSectionExpansion ? generated.scenes.flatMap((scene) => {
+    const persisted = input.previousScenes?.get(scene.id);
+    if (!persisted || persisted.outlineId !== scene.outlineId) return [];
+    const promoted = reusePersistedSceneAssets(scene, persisted);
+    const teaching = (value: Scene) => ({ content: value.content, actions: value.actions,
+      teachingAnimations: value.teachingAnimations, teachingToolPlan: value.teachingToolPlan });
+    return fingerprintGenerationValue(teaching(promoted)) === fingerprintGenerationValue(teaching(persisted)) ? [persisted] : [];
+  }) : undefined;
+  if (firstSectionExpansion && (!saved.assetsCompletedAt
+    || !hasCompletedTestLessonScenes(outlines, persistedTrialScenes, request))) return undefined;
   const context = { target: run.testLesson, outlines,
-    progression: generated.assetContext.narrationProgression };
-  if (!input.sources || !input.authoringHistory?.length) return context;
+    progression: generated.assetContext.narrationProgression,
+    ...(firstSectionExpansion ? { scenes: persistedTrialScenes } : {}) };
+  if (!input.sources || !input.authoringHistory?.length) return firstSectionExpansion ? undefined : context;
   const pages = outlines.filter((page) => page.type === 'slide' && page.generationPurpose === 'knowledge-teaching');
-  if (!pages.length) return context;
+  if (!pages.length && !firstSectionExpansion) return context;
   // New trials keep the actual hydrated source identity. Earlier paid trials
   // can also prove it through the immutable request's complete book passages,
   // but only where every adopted item belongs to its single primary textbook.
   const { sourceEvidence, sourceKnowledgePoints } = input.sources;
-  const sourceFingerprint = fingerprintGenerationValue(input.sources);
+  const sourceFingerprint = firstSectionExpansion
+    ? fingerprintTestLessonSources(input.sources, outlines) : fingerprintGenerationValue(input.sources);
   const formattedEvidence = formatCourseEvidenceContext(sourceEvidence);
   const mappedIds = new Set(sourceEvidence?.mappings.flatMap((mapping) => mapping.evidenceItemIds));
   const primary = sourceEvidence?.selections;
@@ -561,23 +584,52 @@ export function restoreCompletedTestLessonContext(input: {
     && adoptedIds.length && adoptedIds.every((id) => mappedIds.has(id))
     && requestedSources && fingerprintGenerationValue(requestedSources) === fingerprintGenerationValue(sourceKnowledgePoints));
   if (generated.assetContext.narrationSourceFingerprint
-    ? generated.assetContext.narrationSourceFingerprint !== sourceFingerprint : !legacySourceWitness) return context;
+    ? generated.assetContext.narrationSourceFingerprint !== sourceFingerprint : firstSectionExpansion || !legacySourceWitness) return firstSectionExpansion ? undefined : context;
   const promotionIdentity = (value: PersistedCourseGenerationRequest) => {
     const identity = { ...value };
     delete identity.generationScope;
     delete identity.testLesson;
     delete identity.authoringRequestId;
     delete identity.managedRecoveryCount;
+    if (firstSectionExpansion) {
+      // These envelope fields grow only after the exact accepted prefix and
+      // its adopted media are checked below. All teaching/model inputs stay strict.
+      delete identity.sceneOutlines;
+      delete identity.fullSceneCount;
+      delete identity.textbookImages;
+      delete identity.designHandoffId;
+    }
     return fingerprintGenerationValue(identity);
   };
   const currentIdentity = promotionIdentity(request);
   const scenes = new Map(generated.scenes.map((scene) => [scene.outlineId, scene]));
+  let verifiedFirstSectionIdentity = false;
   for (const history of input.authoringHistory) {
     if (!history.request || typeof history.request !== 'object' || Array.isArray(history.request)) continue;
     const original = history.request as PersistedCourseGenerationRequest;
     if (original.generationScope !== 'test-lesson' || original.courseId !== request.courseId || !original.testLesson
       || fingerprintGenerationValue(original.testLesson) !== fingerprintGenerationValue(run.testLesson)
       || promotionIdentity(original) !== currentIdentity) continue;
+    if (firstSectionExpansion) {
+      const originalOutlines = original.sceneOutlines ?? [];
+      if (original.testLessonPlanning !== 'first-section-v1' || !originalOutlines.length
+        || originalOutlines.some((page) => page.lectureSectionId !== run.testLesson!.sectionId
+          || !isOutlineWithinSourceSelection(page, new Set(run.testLesson!.sceneOutlineIds)))
+        || original.fullSceneCount !== new Set(originalOutlines.flatMap(getOutlineSourcePageIds)).size
+        || original.fullSceneCount !== run.fullOutlineCount
+        || !hasCompatibleOutlinePlan(originalOutlines, outlines)) continue;
+      const imagesForPrefix = (candidate: PersistedCourseGenerationRequest) => {
+        const images = candidate.textbookImages ?? [];
+        if (new Set(images.map((image) => image.id)).size !== images.length) return null;
+        const adopted = new Map(outlines.flatMap((page) => textbookImagesForOutline(page, images))
+          .map((image) => [image.id, image]));
+        return [...adopted.values()].sort((left, right) => left.id.localeCompare(right.id));
+      };
+      const originalImages = imagesForPrefix(original), currentImages = imagesForPrefix(request);
+      if (!originalImages || !currentImages
+        || fingerprintGenerationValue(originalImages) !== fingerprintGenerationValue(currentImages)) continue;
+      verifiedFirstSectionIdentity = true;
+    }
     const stages = history.stages as SceneStageCheckpointSnapshot[];
     const narrations = pages.map((page) => stages.find((stage) => stage?.pageKey === page.id && stage.stage === 'narration'));
     const fingerprints = new Set(narrations.map((stage) => stage?.inputFingerprint));
@@ -616,7 +668,25 @@ export function restoreCompletedTestLessonContext(input: {
       narrationBaseline: { scenes: generated.scenes, outlines,
       narrationInputFingerprints: { [run.testLesson.sectionId]: [fingerprint] } } };
   }
-  return context;
+  return firstSectionExpansion && !verifiedFirstSectionIdentity ? undefined : context;
+}
+
+/** A missing accepted-prefix identity is a conflict, never permission to buy
+ * the trial again. A valid full finalization can resume after the handoff. */
+export function assertTestLessonExpansionCanResume(input: {
+  request: PersistedCourseGenerationRequest;
+  preparedOutlines: readonly SceneOutline[];
+  finalization: unknown;
+  completedTestLesson: GenerateClassroomOptions['completedTestLesson'];
+}): void {
+  if (input.request.testLessonPlanning !== 'first-section-v1'
+    || input.request.generationScope !== 'full-course' || input.request.updateTarget
+    || input.completedTestLesson && hasCompletedTestLessonScenes(input.completedTestLesson.outlines,
+      input.completedTestLesson.scenes, input.request)
+    || restoreCourseFinalizationCheckpoint(input.finalization, input.request, input.preparedOutlines)) return;
+  throw Object.assign(new Error('已验收首小节的来源、页面或生成配置已变化，无法无损续生成。已保留原课堂与检查点，本次不会重新生成首小节。'), {
+    code: 'TEST_LESSON_REUSE_IDENTITY_CHANGED', isRetryable: false,
+  });
 }
 
 /** The resume boundary must be resolved before any content model is invoked. */
@@ -1964,7 +2034,8 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     const sourceEvidence = course?.content.courseEvidence ? { ...course.content.courseEvidence,
       items: await hydrateCourseEvidenceFigureReferences(course.content.courseEvidence.items,
         { includeAncestorIntroductions: true, includeSectionContext: true }) } : undefined;
-    const { sourceKnowledgePoints, teachingAuthoringKnowledge } = buildCourseGenerationKnowledgeContext(course?.content.knowledgePoints);
+    const { sourceKnowledgePoints, teachingAuthoringKnowledge } = buildCourseGenerationKnowledgeContext(course?.content.knowledgePoints,
+      ['v15', 'v16', 'v17'].includes(nativePromptVersionForPolicy(generationInput.generationPolicyVersion)) ? 'selected-materials-v1' : undefined);
     const sourceSequenceContracts = scopeSourceSequenceContracts(sourceEvidence
       ? resolveCourseSourceSequenceContracts(sourceEvidence, course!.content.knowledgePoints)
       : [], generationInput.sceneOutlines ?? checkpointState.preparedOutlines);
@@ -2035,8 +2106,10 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     const previousScenes = new Map(previousClassroom?.scenes.map((scene) => [scene.id, scene]) ?? []);
     const completedTestLesson = restoreCompletedTestLessonContext({ request,
       run: course.content.classroomGenerationRun, classroomId: previousClassroomId,
-      finalization: checkpointState.courseFinalization, authoringHistory: checkpointState.authoringHistory,
+      finalization: checkpointState.courseFinalization, previousScenes, authoringHistory: checkpointState.authoringHistory,
       sources: { sourceEvidence, sourceKnowledgePoints, sourceSequenceContracts: sourceContentContracts } });
+    assertTestLessonExpansionCanResume({ request: effectiveRequest, preparedOutlines: outlines,
+      finalization: checkpointState.courseFinalization, completedTestLesson });
     const sourceCheckpointIdentities = new Map<string, Parameters<typeof restoreSourceContentCheckpoint>[1]>();
     const canonicalManuscripts = teachingManuscripts(course?.content.teachingBlueprint);
     const { inputFingerprint: finalizationFingerprint, sourceContextFingerprint: finalizationSourceFingerprint, restoredFinalization, generated,

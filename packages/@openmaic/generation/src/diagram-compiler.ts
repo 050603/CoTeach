@@ -26,6 +26,8 @@ export interface DiagramCompilerOptions {
   fontName?: string;
   /** Adopted before layout; defaults retain the compatibility diagram profile. */
   nodeFontSize?: number;
+  /** Optional minimum for every node, relation label and annotation. */
+  minimumDiagramFontSize?: number;
   /** Permit bounded local spacing retries without changing the authored page. */
   preserveNativeComposition?: boolean;
   /** Host-provided font measurement; the package does not depend on a browser. */
@@ -88,6 +90,8 @@ export function reserveDiagramAllocation(allocations: readonly DiagramAllocation
 
 export interface MeasuredDiagramCompilerOptions {
   nodeFontSize?: number;
+  /** Optional minimum for every node, relation label and annotation. */
+  minimumDiagramFontSize?: number;
   /** Honor annotationPlacement only after upstream verifies the external copy. */
   allowExternalAnnotation?: boolean;
   /** Try bounded local geometry and report a typed allocation failure if the
@@ -175,7 +179,10 @@ const NODE_FONT_SIZE = 20;
 const ANNOTATION_FONT_SIZE = 18;
 const EDGE_FONT_SIZE = 16;
 // Plain text keeps the renderer's 10px padding on both sides.
-const EDGE_LABEL_HEIGHT = Math.ceil(EDGE_FONT_SIZE * 1.2 + 20);
+const diagramFontSize = (size: number, options: { minimumDiagramFontSize?: number }) =>
+  Math.max(size, options.minimumDiagramFontSize ?? 0);
+const edgeLabelHeight = (options: { minimumDiagramFontSize?: number }) =>
+  Math.ceil(diagramFontSize(EDGE_FONT_SIZE, options) * 1.2 + 20);
 const NODE_PADDING_X = 15;
 const NODE_PADDING_Y = 12;
 const NODE_OUTLINE_WIDTH = 2;
@@ -365,7 +372,7 @@ function makeNode(node: PositionedNode, component: DiagramComponent, fontName: s
   };
 }
 
-function makeStepNumber(node: PositionedNode, index: number, component: DiagramComponent, fontName: string): PPTShapeElement {
+function makeStepNumber(node: PositionedNode, index: number, component: DiagramComponent, fontName: string, fontSize = 16): PPTShapeElement {
   const horizontal = component.orientation === 'horizontal';
   return { id: `${component.id}-number-${node.id}`, type: 'shape',
     left: horizontal ? node.rect.left + (node.rect.width - 28) / 2 : node.rect.left,
@@ -373,7 +380,7 @@ function makeStepNumber(node: PositionedNode, index: number, component: DiagramC
     width: 28, height: 28, rotate: 0,
     viewBox: [100, 100], path: 'M 50 0 A 50 50 0 1 1 50 100 A 50 50 0 1 1 50 0 Z', fixedRatio: true,
     fill: component.nodeFill ?? '#EFF6FF', outline: { color: component.accentColor ?? '#1E3A8A', width: 1, style: 'solid' },
-    text: { content: `<p style="margin:0;text-align:center;font-family:${escapeHtml(fontName)};font-size:16px;font-weight:700;line-height:1.25">${index + 1}</p>`,
+    text: { content: `<p style="margin:0;text-align:center;font-family:${escapeHtml(fontName)};font-size:${fontSize}px;font-weight:700;line-height:1.25">${index + 1}</p>`,
       defaultFontName: fontName, defaultColor: component.textColor ?? '#1E3A8A', align: 'middle', lineHeight: 1.25, paragraphSpace: 0, padding: 0 } };
 }
 
@@ -882,7 +889,7 @@ function* positionCycleCandidates(component: DiagramComponent, options: DiagramC
 }
 
 function edgeLabelWidth(label: string, options: DiagramCompilerOptions): number {
-  return Math.max(40, measure(label, EDGE_FONT_SIZE, options, 500) + 20);
+  return Math.max(40, measure(label, diagramFontSize(EDGE_FONT_SIZE, options), options, 500) + 20);
 }
 
 /** Multiple real return relationships need separate lanes, ordered from the
@@ -1154,7 +1161,7 @@ function positionParallelSequences(
     const memberIds = new Set(group.nodeIds);
     const groupEdges = edges.filter((edge) => memberIds.has(edge.from));
     const labelHeight = group.label ? 42 : 0;
-    if (group.label && measure(group.label, ANNOTATION_FONT_SIZE, options, 700) > component.width - 20) fail('sequence group label does not fit without clipping');
+    if (group.label && measure(group.label, diagramFontSize(ANNOTATION_FONT_SIZE, options), options, 700) > component.width - 20) fail('sequence group label does not fit without clipping');
     const horizontalGaps = groupEdges.filter((edge) => !edge.feedback)
       .reduce((sum, edge) => sum + (edge.label ? edgeLabelWidth(edge.label, options) + 8 : minimumStraightConnectorGap(CONNECTOR_WIDTH)), 0);
     const compactWidth = (component.width - NODE_MARGIN * 2 - horizontalGaps) / nodes.length;
@@ -1265,7 +1272,7 @@ function positionBranch(component: DiagramComponent, options: DiagramCompilerOpt
       : Math.max(profile?.gap ?? 32, minimumStraightConnectorGap(CONNECTOR_WIDTH));
     // Fork labels sit between the parent and each child. Keep enough space
     // between sibling branches for those labels at their measured font size.
-    const crossLabelExtent = vertical ? widestLabel : widestLabel ? EDGE_LABEL_HEIGHT : 0;
+    const crossLabelExtent = vertical ? widestLabel : widestLabel ? edgeLabelHeight(options) : 0;
     const siblingGap = Math.max(28, captionSpace ? crossLabelExtent + LABEL_CONNECTOR_CLEARANCE * 2 : 0,
       crossLabelExtent * 2 + 12 - across);
     const minimumAlong = levels.length * along + (levels.length - 1) * levelGap;
@@ -1311,7 +1318,7 @@ function* positionNativeBranchCandidates(component: DiagramComponent, options: D
     const gaps = levels.slice(0, -1).map((_, index) => {
       const labels = edges.filter((edge) => edge.label && depths.get(edge.from)! <= index && depths.get(edge.to)! > index);
       if (!labels.length) return minimumStraightConnectorGap(CONNECTOR_WIDTH);
-      const labelExtent = vertical ? EDGE_LABEL_HEIGHT : Math.max(...labels.map((edge) => edgeLabelWidth(edge.label!, options)));
+      const labelExtent = vertical ? edgeLabelHeight(options) : Math.max(...labels.map((edge) => edgeLabelWidth(edge.label!, options)));
       return !measuredRankSpacing ? vertical ? 56 : labelExtent + 12
         : Math.max(minimumStraightConnectorGap(CONNECTOR_WIDTH),
           labelExtent + 2 * (LABEL_NODE_PAINT_CLEARANCE + NODE_OUTLINE_WIDTH / 2));
@@ -1335,7 +1342,7 @@ function* positionNativeBranchCandidates(component: DiagramComponent, options: D
       if (failed) break;
       const extent = Math.max(...nodes.map((node) => vertical ? node.rect.height : node.rect.width));
       const labelExtents = nodes.map((node) => Math.max(0, ...edges.filter((edge) => edge.label && edge.to === node.id)
-        .map((edge) => vertical ? edgeLabelWidth(edge.label!, options) : EDGE_LABEL_HEIGHT)));
+        .map((edge) => vertical ? edgeLabelWidth(edge.label!, options) : edgeLabelHeight(options))));
       // Connector captions meet halfway between a parent and its children.
       // Their separation is therefore smaller than the children's separation,
       // especially when compact ranks have different measured node heights.
@@ -1461,8 +1468,8 @@ function* positionGraphCandidates(component: DiagramComponent, options: DiagramC
         const gaps = captions.map((width) => channelGap ?? Math.max(24, width + 12));
         const width = sizes.reduce((total, size) => total + size.width, 0) + gaps.reduce((total, gap) => total + gap, 0);
         const nodeHeight = Math.max(...sizes.map((size) => size.height));
-        const captionHeight = Math.max(EDGE_LABEL_HEIGHT, ...forward.filter((edge) => edge.label).map((edge) =>
-          wrapLabel(edge.label!, captionWidth - 20, { ...options, nodeFontSize: EDGE_FONT_SIZE }, 500).length * EDGE_FONT_SIZE * 1.2 + 20));
+        const captionHeight = Math.max(edgeLabelHeight(options), ...forward.filter((edge) => edge.label).map((edge) =>
+          wrapLabel(edge.label!, captionWidth - 20, { ...options, nodeFontSize: diagramFontSize(EDGE_FONT_SIZE, options) }, 500).length * diagramFontSize(EDGE_FONT_SIZE, options) * 1.2 + 20));
         if (width + margin * 2 > component.width || nodeHeight + captionHeight + (feedback.length ? 96 : 36) > component.height) continue;
         let left = component.left + (component.width - width) / 2;
         const top = component.top + margin + captionHeight + LABEL_CONNECTOR_CLEARANCE + CONNECTOR_WIDTH / 2;
@@ -1479,7 +1486,7 @@ function* positionGraphCandidates(component: DiagramComponent, options: DiagramC
   }
   for (const measuredRankSpacing of [false, true]) for (const compactReturns of [false, true]) for (const vertical of component.orientation ? [component.orientation === 'vertical'] : [true, false]) {
     const labelExtent = Math.max(0, ...feedback.map((edge) => edge.label
-      ? vertical ? edgeLabelWidth(edge.label, options) : EDGE_LABEL_HEIGHT : 0));
+      ? vertical ? edgeLabelWidth(edge.label, options) : edgeLabelHeight(options) : 0));
     // Established outside-band layouts stay first. Compact forks can have
     // ample real return/label space beside their sparse ranks even when two
     // symmetric caption bands would leave no room for the nodes. Try that
@@ -1573,7 +1580,7 @@ function routeGraphEdge(component: DiagramComponent, position: SequencePosition,
         ? [{ x: lane, y: start.y }, { x: lane, y: end.y }]
         : [{ x: start.x, y: lane }, { x: end.x, y: lane }];
       if (obstacles.some((node) => edgeIntersectsRect(start, end, controls, node.rect))) continue;
-      const offset = edge.label ? position.vertical ? edgeLabelWidth(edge.label, options) / 2 + 6 : EDGE_LABEL_HEIGHT / 2 + 6 : 0;
+      const offset = edge.label ? position.vertical ? edgeLabelWidth(edge.label, options) / 2 + 6 : edgeLabelHeight(options) / 2 + 6 : 0;
       const alternateLabelPoints = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].flatMap((t) => {
         const point = curvePoint(start, end, controls, t);
         return [point, ...[-1, 1].map((sign) => ({ x: point.x + (position.vertical ? offset * sign : 0),
@@ -1793,12 +1800,12 @@ function edgeLabel(id: string, label: string, at: Point, bounds: Rect, component
   maximumWidth?: number): PPTTextElement {
   const availableWidth = 2 * Math.min(at.x - bounds.left, bounds.left + bounds.width - at.x);
   const width = Math.min(availableWidth, maximumWidth ?? Infinity, edgeLabelWidth(label, options));
-  const lines = maximumWidth === undefined ? [label] : wrapLabel(label, width - 20, { ...options, nodeFontSize: EDGE_FONT_SIZE }, 500);
-  if (lines.some((line) => measure(line, EDGE_FONT_SIZE, options, 500) > width - 20)) fail(`edge label ${JSON.stringify(label)} is too long`);
-  const height = Math.max(EDGE_LABEL_HEIGHT, lines.length * EDGE_FONT_SIZE * 1.2 + 20);
+  const lines = maximumWidth === undefined ? [label] : wrapLabel(label, width - 20, { ...options, nodeFontSize: diagramFontSize(EDGE_FONT_SIZE, options) }, 500);
+  if (lines.some((line) => measure(line, diagramFontSize(EDGE_FONT_SIZE, options), options, 500) > width - 20)) fail(`edge label ${JSON.stringify(label)} is too long`);
+  const height = Math.max(edgeLabelHeight(options), lines.length * diagramFontSize(EDGE_FONT_SIZE, options) * 1.2 + 20);
   const rect = { left: at.x - width / 2, top: at.y - height / 2, width, height };
   if (!within(rect, bounds)) fail('edge label exceeds the diagram container');
-  return makeText(id, lines.join('\n'), rect, EDGE_FONT_SIZE, component.textColor ?? '#30343A', options.fontName ?? 'Noto Sans SC', { fill: '#FFFFFF' });
+  return makeText(id, lines.join('\n'), rect, diagramFontSize(EDGE_FONT_SIZE, options), component.textColor ?? '#30343A', options.fontName ?? 'Noto Sans SC', { fill: '#FFFFFF' });
 }
 
 function outsideAnnotation(component: DiagramComponent, options: DiagramCompilerOptions): PPTTextElement {
@@ -1808,7 +1815,7 @@ function outsideAnnotation(component: DiagramComponent, options: DiagramCompiler
   for (const paragraph of component.annotation.trim().split('\n')) {
     let line = '';
     for (const char of paragraph) {
-      if (line && measure(line + char, ANNOTATION_FONT_SIZE, options, 700) > width - 20) {
+      if (line && measure(line + char, diagramFontSize(ANNOTATION_FONT_SIZE, options), options, 700) > width - 20) {
         wrapped.push(line);
         line = '';
       }
@@ -1826,7 +1833,7 @@ function outsideAnnotation(component: DiagramComponent, options: DiagramCompiler
   }
   return makeText(`${component.id}-annotation`, wrapped.join('\n'), {
     left: component.left, top: component.top, width, height: wrapped.length * 23 + 20,
-  }, ANNOTATION_FONT_SIZE, component.textColor ?? '#30343A', options.fontName ?? 'Noto Sans SC', { weight: 700 });
+  }, diagramFontSize(ANNOTATION_FONT_SIZE, options), component.textColor ?? '#30343A', options.fontName ?? 'Noto Sans SC', { weight: 700 });
 }
 
 /** A steps circle already carries this exact list ordinal. Keep canonical
@@ -1856,7 +1863,7 @@ function compileDirectedSegment(component: DiagramComponent, options: DiagramCom
     // exact heading measured space; membership never adds nodes or arrows.
     const { graphGroups: _groups, ...body } = component;
     if (!group.label) return compileDirectedSegment(body, options, edges);
-    const margin = 12, fontSize = ANNOTATION_FONT_SIZE, gap = 8;
+    const margin = 12, fontSize = diagramFontSize(ANNOTATION_FONT_SIZE, options), gap = 8;
     const width = component.width - margin * 2;
     if (width <= 20) throw new DiagramGeometryError('directed-segment semantic group title does not fit its measured region');
     const lines = wrapLabel(group.label, width - 20, { ...options, nodeFontSize: fontSize }, 700);
@@ -1882,7 +1889,7 @@ function compileDirectedSegment(component: DiagramComponent, options: DiagramCom
       height: Math.ceil(lines.length * fontSize * 1.2 + 20) };
   };
   const firstLabel = label(first.label, size, 700), lastLabel = label(last.label, size, 700);
-  const relation = edge.label ? label(edge.label, EDGE_FONT_SIZE, 400,
+  const relation = edge.label ? label(edge.label, diagramFontSize(EDGE_FONT_SIZE, options), 400,
     vertical ? component.width / 2 - 24 : component.width - firstLabel.width / 2 - lastLabel.width / 2 - margin * 2 - 20) : undefined;
   const point = 8, surface = 48, stroke = 2;
   const physical = (node: typeof first, x: number, y: number): PPTShapeElement => {
@@ -1933,7 +1940,7 @@ function compileDirectedSegment(component: DiagramComponent, options: DiagramCom
     if ([origin, target, ...texts].some((node) => overlap(box, node, LABEL_NODE_PAINT_CLEARANCE + stroke / 2))) {
       throw new DiagramGeometryError('directed-segment relation label overlaps an endpoint or its label');
     }
-    elements.push(makeText(`${component.id}-edge-label-0`, relation.text, box, EDGE_FONT_SIZE, component.textColor ?? '#334155', font,
+    elements.push(makeText(`${component.id}-edge-label-0`, relation.text, box, diagramFontSize(EDGE_FONT_SIZE, options), component.textColor ?? '#334155', font,
       { weight: 400, fill: '#FFFFFF' }));
   }
   const bounds = { left: component.left, top: component.top, width: component.width, height: component.height };
@@ -1944,6 +1951,10 @@ function compileDirectedSegment(component: DiagramComponent, options: DiagramCom
 }
 
 export function compileDiagramComponent(component: DiagramComponent, options: DiagramCompilerOptions = {}): PPTElement[] {
+  if (options.minimumDiagramFontSize !== undefined) {
+    if (!finitePositive(options.minimumDiagramFontSize)) throw new Error('Minimum diagram font size must be finite and positive');
+    options = { ...options, nodeFontSize: diagramFontSize(options.nodeFontSize ?? NODE_FONT_SIZE, options) };
+  }
   component = normalizeDiagramEdgeEndpoints(component);
   if (!isDiagramComponent(component) || typeof component.id !== 'string' || !component.id.trim()) fail('type must be diagram and id must be nonempty');
   validateDiagramPlan(component);
@@ -1997,7 +2008,7 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
     ? { ...component, orientation: position.vertical ? 'vertical' as const : 'horizontal' as const } : component;
   const nodeElements = position.nodes.map((node) => makeNode(node, nodeStyle, options.fontName ?? 'Noto Sans SC', options.nodeFontSize));
   const numberElements = component.presentation === 'steps'
-    ? position.nodes.map((node, index) => makeStepNumber(node, index, nodeStyle, options.fontName ?? 'Noto Sans SC')) : [];
+    ? position.nodes.map((node, index) => makeStepNumber(node, index, nodeStyle, options.fontName ?? 'Noto Sans SC', diagramFontSize(16, options))) : [];
   // SVG node strokes paint outside their DSL rectangles. A nominal subpixel
   // gap can still let an opaque label erase the border, including at its own
   // source/target. Test the emitted shapes' paint envelopes and retain clear
@@ -2071,7 +2082,7 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
         }
         labelAt = curvePoint(start, end, controls, 0.5);
         const labelOffset = edgePosition.vertical ? (edge.label ? edgeLabelWidth(edge.label, options) / 2 : 0) + 10
-          : EDGE_LABEL_HEIGHT / 2 + 10;
+          : edgeLabelHeight(options) / 2 + 10;
         alternateLabelPoints = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].flatMap((t) => {
           const point = curvePoint(start, end, controls!, t);
           return [point, ...[-1, 1].map((sign) => ({
@@ -2182,8 +2193,8 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
     lines.push(component.presentation === 'steps' ? { ...line, width: 1.5 } : line);
     if (edge.label) {
       const width = Math.min(maximumLabelWidth ?? Infinity, edgeLabelWidth(edge.label, options));
-      const height = maximumLabelWidth === undefined ? EDGE_LABEL_HEIGHT
-        : Math.max(EDGE_LABEL_HEIGHT, wrapLabel(edge.label, width - 20, { ...options, nodeFontSize: EDGE_FONT_SIZE }, 500).length * EDGE_FONT_SIZE * 1.2 + 20);
+      const height = maximumLabelWidth === undefined ? edgeLabelHeight(options)
+        : Math.max(edgeLabelHeight(options), wrapLabel(edge.label, width - 20, { ...options, nodeFontSize: diagramFontSize(EDGE_FONT_SIZE, options) }, 500).length * diagramFontSize(EDGE_FONT_SIZE, options) * 1.2 + 20);
       pendingLabels.push({ text: edge.label, edgeIndex: index,
         points: [labelAt, ...alternateLabelPoints, ...connectorLabelPoints(start, end, controls, width, height)].map((point) => ({
           x: Math.max(edgeBounds.left + width / 2, Math.min(edgeBounds.left + edgeBounds.width - width / 2, point.x)),
@@ -2246,7 +2257,7 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
           : { left: start + (centres[index]! - first) / (last - first) * (end - start) - node.rect.width / 2 }),
       } }));
       try { return renderDiagramPosition(component, options, edges, { ...position, nodes,
-        inlineCaptionWidth: vertical ? bounds.width * 0.3 : EDGE_LABEL_HEIGHT }, bounds, true); }
+        inlineCaptionWidth: vertical ? bounds.width * 0.3 : edgeLabelHeight(options) }, bounds, true); }
       catch (error) { if (!isDiagramFitError(error)) throw error; }
     }
   }
@@ -2292,7 +2303,7 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
 
   return [...lines, ...nodeElements, ...numberElements, ...labels,
     ...(position.groupLabels ?? []).map((label) => makeText(`${component.id}-group-${label.id}`, label.text, label.rect,
-      ANNOTATION_FONT_SIZE, component.textColor ?? '#30343A', options.fontName ?? 'Noto Sans SC', { weight: 700 }))];
+      diagramFontSize(ANNOTATION_FONT_SIZE, options), component.textColor ?? '#30343A', options.fontName ?? 'Noto Sans SC', { weight: 700 }))];
 }
 
 /** Use the host's renderer font measurements for every candidate node/annotation wrap. */
@@ -2316,12 +2327,15 @@ export async function compileMeasuredDiagramComponent(
   const safeCandidates = candidates.filter((candidate) => [candidate.left, candidate.top].every(Number.isFinite)
     && finitePositive(candidate.width) && finitePositive(candidate.height)
     && within(candidate, { left: 50, top: 50, width: 900, height: 462.5 }));
-  const adoptedFont = options.nodeFontSize ?? NODE_FONT_SIZE;
+  if (options.minimumDiagramFontSize !== undefined && !finitePositive(options.minimumDiagramFontSize)) {
+    throw new Error('Minimum diagram font size must be finite and positive');
+  }
+  const adoptedFont = diagramFontSize(options.nodeFontSize ?? NODE_FONT_SIZE, options);
   const fontSizes = [...new Set([adoptedFont, ...((options.allowFontReduction ?? !!options.onPresentation)
-    ? [18, 16].filter((size) => size < adoptedFont) : [])])];
+    ? [18, 16].filter((size) => size < adoptedFont && size >= (options.minimumDiagramFontSize ?? 0)) : [])])];
   for (const fontSize of fontSizes) for (const candidate of candidates) {
     try {
-      const elements = await compileMeasuredDiagram(candidate, textMeasure, fontSize, false, options.preserveNativeComposition);
+      const elements = await compileMeasuredDiagram(candidate, textMeasure, fontSize, false, options.preserveNativeComposition, options.minimumDiagramFontSize);
       options.onPresentation?.(diagramRelationshipPresentation(candidate, edges, elements));
       if (fontSize < adoptedFont) options.onDiagnostic?.(`Native relationship typography measured at ${fontSize}px (adopted ${adoptedFont}px); every node, edge and label retained`);
       return elements;
@@ -2339,7 +2353,7 @@ export async function compileMeasuredDiagramComponent(
     for (const candidate of safeCandidates) {
       try {
         const result = await compileRelationshipAlternative(candidate, edges, textMeasure, {
-          nodeFontSize: options.nodeFontSize, allowPhases: false, allowFontReduction: options.allowFontReduction,
+          nodeFontSize: options.nodeFontSize, minimumDiagramFontSize: options.minimumDiagramFontSize, allowPhases: false, allowFontReduction: options.allowFontReduction,
         });
         options.onPresentation?.(result.presentation);
         options.onDiagnostic?.(`${lastError instanceof Error ? lastError.message : String(lastError)}; retaining the complete graph with a measured ${result.presentation.regions[0]!.mode} presentation`);
@@ -2355,7 +2369,7 @@ export async function compileMeasuredDiagramComponent(
       for (const candidate of safeCandidates) {
         try {
           const result = await compileRelationshipAlternative(candidate, edges, textMeasure, {
-            nodeFontSize: options.nodeFontSize, allowPhases: phases, retainOverflow: !phases,
+            nodeFontSize: options.nodeFontSize, minimumDiagramFontSize: options.minimumDiagramFontSize, allowPhases: phases, retainOverflow: !phases,
           });
           options.onPresentation?.(result.presentation);
           options.onDiagnostic?.(`${lastError instanceof Error ? lastError.message : String(lastError)}; retaining the complete graph with a measured ${result.presentation.regions[0]!.mode} presentation${result.overflow ? '; draft exceeds its allocated region and requires review' : ''}`);
@@ -2377,13 +2391,13 @@ export async function compileMeasuredDiagramComponent(
     let result: Awaited<ReturnType<typeof compileRelationshipAlternative>>;
     try {
       result = await compileRelationshipAlternative(draft, edges, textMeasure, {
-        nodeFontSize: options.nodeFontSize, allowPhases: false, retainOverflow: true,
+        nodeFontSize: options.nodeFontSize, minimumDiagramFontSize: options.minimumDiagramFontSize, allowPhases: false, retainOverflow: true,
       });
     } catch (error) {
       if (!(error instanceof RelationshipLayoutError)) throw error;
       // Keep an unresolved paid draft as actual nodes and directional routes,
       // even if its readable dimensions exceed the current page rectangle.
-      const elements = await compileMeasuredDiagram(draft, textMeasure, options.nodeFontSize, true, true);
+      const elements = await compileMeasuredDiagram(draft, textMeasure, options.nodeFontSize, true, true, options.minimumDiagramFontSize);
       result = { elements, presentation: diagramRelationshipPresentation(draft, edges, elements), overflow: true };
     }
     const detail = `${lastError instanceof Error ? lastError.message : String(lastError)}; no verified relationship layout fits the allocated page region; retaining the complete measured draft without a fit claim; requires review`;
@@ -2404,20 +2418,22 @@ async function compileMeasuredDiagram(
   nodeFontSize = NODE_FONT_SIZE,
   directionalReview = false,
   preserveNativeComposition = false,
+  minimumDiagramFontSize?: number,
 ): Promise<PPTElement[]> {
+  nodeFontSize = Math.max(nodeFontSize, minimumDiagramFontSize ?? 0);
   validateDiagramPlan(component);
   if (component.annotation !== undefined) {
     const { compileTextComponents } = await import('./text-layout-compiler.js');
     const [annotation] = await compileTextComponents([{ kind: 'textBox', role: 'body', id: `${component.id}-annotation`,
       left: component.left, top: component.top, width: component.width, maxHeight: directionalReview ? undefined : component.height,
-      text: component.annotation, fontSize: ANNOTATION_FONT_SIZE, bold: true, align: 'left',
+      text: component.annotation, fontSize: diagramFontSize(ANNOTATION_FONT_SIZE, { minimumDiagramFontSize }), bold: true, align: 'left',
       color: component.textColor ?? '#30343A',
     }], textMeasure);
     if (annotation.type !== 'text') fail('annotation must compile to editable text');
     const reserve = annotation.height + 12;
     if (reserve >= component.height) fail('graph nodes do not fit below the complete measured annotation');
     const diagram = await compileMeasuredDiagram({ ...component, annotation: undefined,
-      top: component.top + reserve, height: component.height - reserve }, textMeasure, nodeFontSize, directionalReview, preserveNativeComposition);
+      top: component.top + reserve, height: component.height - reserve }, textMeasure, nodeFontSize, directionalReview, preserveNativeComposition, minimumDiagramFontSize);
     return [...diagram, annotation];
   }
   const widths = new Map<string, number>();
@@ -2459,16 +2475,16 @@ async function compileMeasuredDiagram(
     // canonical label misses prefixes after the ordinal has been removed.
     if (component.presentation === 'steps') collect(stepDisplayLabel(node.label, index), nodeFontSize, weight);
   }
-  for (const group of [...component.sequenceGroups ?? [], ...component.graphGroups ?? []]) if (group.label) collect(group.label, ANNOTATION_FONT_SIZE, 700);
-  if (component.annotation) collect(component.annotation, ANNOTATION_FONT_SIZE, 700);
-  for (const edge of component.edges ?? []) if (edge.label) collect(edge.label, EDGE_FONT_SIZE, 400);
+  for (const group of [...component.sequenceGroups ?? [], ...component.graphGroups ?? []]) if (group.label) collect(group.label, diagramFontSize(ANNOTATION_FONT_SIZE, { minimumDiagramFontSize }), 700);
+  if (component.annotation) collect(component.annotation, diagramFontSize(ANNOTATION_FONT_SIZE, { minimumDiagramFontSize }), 700);
+  for (const edge of component.edges ?? []) if (edge.label) collect(edge.label, diagramFontSize(EDGE_FONT_SIZE, { minimumDiagramFontSize }), 400);
   await Promise.all([...requests.entries()].filter(([key]) => !widths.has(key)).map(async ([key, request]) => {
     const result = await textMeasure({ html: `<p>${escapeHtml(request.text)}</p>`, text: request.text, width: 10000,
       fontSize: request.size, fontWeight: request.weight, fontFamily: 'Noto Sans SC', padding: 10,
       lineHeight: 1.5, paragraphSpace: 5, align: 'center' });
     widths.set(key, result.naturalWidth);
   }));
-  const options: DiagramCompilerOptions = { nodeFontSize, preserveNativeComposition, measureText: (text, size, _font, weight) => {
+  const options: DiagramCompilerOptions = { nodeFontSize, minimumDiagramFontSize, preserveNativeComposition, measureText: (text, size, _font, weight) => {
     const result = widths.get(`${size}:${weight >= 600 ? 700 : 400}:${text}`);
     if (result === undefined) throw new Error(`Unmeasured diagram text: ${text}`);
     return result;
@@ -2490,7 +2506,7 @@ async function compileMeasuredDiagram(
     const rank = Math.max(...levels.map((level) => level.length));
     const label = Math.max(0, ...edges.map((edge) => edge.label ? edgeLabelWidth(edge.label, options) : 0));
     const cross = vertical ? natural.width : natural.height;
-    const sibling = Math.max(28, (vertical ? label : label ? EDGE_LABEL_HEIGHT : 0) * 2 + 12 - cross);
+    const sibling = Math.max(28, (vertical ? label : label ? edgeLabelHeight(options) : 0) * 2 + 12 - cross);
     const along = levels.length * (vertical ? natural.height : natural.width)
       + (levels.length - 1) * (label ? vertical ? 56 : label + 12 : 32);
     const across = rank * cross + (rank - 1) * sibling;
@@ -2518,7 +2534,7 @@ async function compileMeasuredDiagram(
     // and used to turn a capacity diagnosis into an unrecoverable exception.
     const captionWidth = Math.max(0, ...edges.map((edge) => edge.label ? edgeLabelWidth(edge.label, options) : 0));
     width = Math.max(component.width, component.nodes.length * (natural.width + captionWidth + 32) + margin * 2);
-    height = Math.max(component.height, component.nodes.length * (natural.height + EDGE_LABEL_HEIGHT + 32) + margin * 2);
+    height = Math.max(component.height, component.nodes.length * (natural.height + edgeLabelHeight(options) + 32) + margin * 2);
   } else {
     width = Math.max(component.width, natural.width * component.nodes.length + margin * 2);
     height = Math.max(component.height, natural.height * component.nodes.length + margin * 2);
@@ -2542,7 +2558,7 @@ export async function measureDiagramAllocations(
   plan: DiagramPlan,
   textMeasure: import('./text-layout-compiler.js').TextMeasure,
   bounds: DiagramAllocationBounds = {},
-  options: Pick<MeasuredDiagramCompilerOptions, 'nodeFontSize' | 'preserveNativeComposition'>
+  options: Pick<MeasuredDiagramCompilerOptions, 'nodeFontSize' | 'preserveNativeComposition' | 'minimumDiagramFontSize'>
     & Pick<DiagramComponent, 'orientation' | 'presentation'> = {},
 ): Promise<DiagramAllocation[]> {
   plan = normalizeDiagramPlan(plan);
@@ -2577,7 +2593,7 @@ export async function measureDiagramAllocations(
           ...(options.orientation ? { orientation: options.orientation } : {}),
           ...(options.presentation ? { presentation: options.presentation } : {}),
           type: 'diagram', id: 'planned-allocation', left, top, width, height }, cachedMeasure, {
-          nodeFontSize: options.nodeFontSize, preserveNativeComposition: options.preserveNativeComposition,
+          nodeFontSize: options.nodeFontSize, minimumDiagramFontSize: options.minimumDiagramFontSize, preserveNativeComposition: options.preserveNativeComposition,
           allowFontReduction: false, allowPhases: false, onPresentation: () => {},
         });
         allocations.push({ width, height });

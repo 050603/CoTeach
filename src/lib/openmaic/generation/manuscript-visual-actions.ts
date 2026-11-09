@@ -1,4 +1,7 @@
 import { recordGenerationTiming } from '@/lib/course-generation/performance';
+import { IMAGE_GUIDANCE_VERSION, withImageGroundedGuidance, type ImageGuidanceVersion } from './image-grounded-guidance';
+import { prepareManuscriptImageContext } from './manuscript-image-context';
+import { isImageRegionVisualTargetSelector } from '@openmaic/dsl';
 import type { SpeechAnchor, VisualTargetSelector, LaserWaypoint } from '../types/action';
 import type { GeneratedSlideContent, SceneOutline } from '../types/generation';
 import type { NarrationModuleOutput, NarrationAnchor } from './action-binding-types';
@@ -91,6 +94,11 @@ function visualTarget(value: unknown, content: GeneratedSlideContent, allowMulti
   let selector: VisualTargetSelector | undefined;
   if (raw.selector !== undefined) {
     const selection = record(raw.selector);
+    if (selection && 'imageRegion' in selection) {
+      if (!isImageRegionVisualTargetSelector(selection)) return undefined;
+      const target = { elementId: raw.elementId, selector: { imageRegion: { ...selection.imageRegion } } };
+      return isValidSlideVisualTarget(content.elements, target) ? target : undefined;
+    }
     if (!selection || selection.occurrence !== undefined
       && (!Number.isInteger(selection.occurrence) || Number(selection.occurrence) < 0)
       || selection.quote !== undefined && (typeof selection.quote !== 'string' || !selection.quote.trim())) return undefined;
@@ -247,12 +255,19 @@ export function compileManuscriptVisualActions(input: {
         waypoints.push({ ...nextTarget, speechAnchor: nextAnchor });
         previousStart = nextStart;
       }
-      const distinctTargets = new Set([target, ...waypoints].map(({ elementId, selector }) => JSON.stringify([elementId, selector])));
+      const distinctTargets = new Set([target, ...waypoints].map(({ elementId, selector }) => (
+        selector && isImageRegionVisualTargetSelector(selector)
+          ? JSON.stringify([elementId, 'imageRegion', selector.imageRegion.x, selector.imageRegion.y,
+            selector.imageRegion.width, selector.imageRegion.height])
+          : JSON.stringify([elementId, selector])
+      )));
+      const imageInspectionPath = [target, ...waypoints].every(point => point.selector
+        && isImageRegionVisualTargetSelector(point.selector));
       const provenProcess = processGuidanceRegions(input.outline, input.content).some(region => {
         const nativeIds = new Set(region.nodes.flatMap(node => node.elementIds));
         return [target, ...waypoints].every(point => nativeIds.has(point.elementId));
       });
-      if (waypoints.length && distinctTargets.size < (provenProcess ? 2 : 3)) {
+      if (waypoints.length && distinctTargets.size < (provenProcess || imageInspectionPath ? 2 : 3)) {
         diagnose(`动作 ${id} 的连续流程指示缺少足够的已核验流程节点`); return;
       }
       const lastWaypoint = waypoints.at(-1);
@@ -342,6 +357,10 @@ export async function generateManuscriptVisualActions(input: {
   content: GeneratedSlideContent;
   narration: NarrationModuleOutput;
   aiCall: AICallFn;
+  imageGuidanceVersion?: ImageGuidanceVersion;
+  /** False means the selected provider will not receive image parts. */
+  imageVisionAvailable?: boolean;
+  signal?: AbortSignal;
   enableInteractiveWhiteboard?: boolean;
   /** Production repair has its own durable request identity and saved response. */
   repairAiCall?: AICallFn;
@@ -368,6 +387,31 @@ export async function generateManuscriptVisualActions(input: {
 }): Promise<ActionCompilationResult> {
   if (!input.narration.segments.length) {
     return compileManuscriptVisualActions({ ...input, output: { pageId: input.outline.id, cues: [] } });
+  }
+  if (input.imageGuidanceVersion === IMAGE_GUIDANCE_VERSION && input.content.elements.some(element => element.type === 'image')) {
+    const context = await prepareManuscriptImageContext(input.content, { signal: input.signal });
+    if (input.imageVisionAvailable === false) {
+      context.images = [];
+      context.attachments = context.attachments.map(({ imageIndex: _imageIndex, imageId: _imageId, ...attachment }) => ({
+        ...attachment, imageRegionAvailable: false, reason: '当前模型不接收图片视觉输入，仅可聚焦整图，不声明图内位置。',
+      }));
+      context.diagnostics.push('当前模型不接收图片视觉输入，已保留可用整图目标，省略未经观察的图内指示。');
+    }
+    const compiled = await generateManuscriptVisualActions({ ...input, imageGuidanceVersion: undefined,
+      aiCall: withImageGroundedGuidance(input.aiCall, context),
+      ...(input.repairAiCall ? { repairAiCall: withImageGroundedGuidance(input.repairAiCall, context) } : {}) });
+    const available = new Set(context.attachments.filter(attachment => attachment.imageRegionAvailable).map(attachment => attachment.elementId));
+    const issues = context.diagnostics.map((message, index) => ({ id: `${input.outline.id}:image-context:${index}`,
+      severity: 'warning' as const, code: 'missing-required-cue' as const, message }));
+    const actions = compiled.actions.filter(action => {
+      if (action.type !== 'laser' && action.type !== 'spotlight') return true;
+      const targets = [action, ...(action.type === 'laser' ? action.waypoints ?? [] : [])];
+      if (targets.every(target => !target.selector || !('imageRegion' in target.selector) || available.has(target.elementId))) return true;
+      issues.push({ id: `${action.id}:image-context-unavailable`, severity: 'warning', code: 'missing-required-cue',
+        message: '图片可见内容尚未核验，已省略无法确认的图内指示，保留讲稿及其余有效动作' });
+      return false;
+    });
+    return { ...compiled, actions, issues: [...compiled.issues, ...issues] };
   }
   if (input.enableInteractiveWhiteboard === false) {
     const response = await input.aiCall(withTeacherExplanationGuidance([

@@ -61,6 +61,7 @@ it.each([
   expect(response.status).toBe(202);
   expect(mocks.createJob.mock.lastCall?.[0].data.request).toMatchObject({
     teachingAnimationPolicy: policy, teachingAnimationAuthoringVersion: authoringVersion,
+    imageGuidanceVersion: 'image-grounded-guidance-v1',
   });
   expect(mocks.managedRecover).not.toHaveBeenCalled();
 });

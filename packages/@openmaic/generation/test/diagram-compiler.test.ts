@@ -104,6 +104,40 @@ function atConnectorClearance(point: [number, number], node: PPTShapeElement): b
 }
 
 describe('compileDiagramComponent', () => {
+  it.each([undefined, 18])('uses the same explicit font floor for measured allocations and compiled labels (%s)', async (minimumDiagramFontSize) => {
+    const diagram: DiagramComponent = { type: 'diagram', id: 'font-floor', topology: 'sequence',
+      left: 50, top: 126, width: 900, height: 360,
+      nodes: [{ id: 'observe', label: '观察' }, { id: 'decide', label: '决策' }, { id: 'act', label: '行动' }],
+      edges: [{ from: 'observe', to: 'decide', label: '依据证据' }, { from: 'decide', to: 'act', label: '选择方案' }] };
+    const measured: Array<{ text: string; fontSize: number }> = [];
+    const measure: TextMeasure = input => { measured.push(input); return fontMeasure(input); };
+    const options = { nodeFontSize: 24, minimumDiagramFontSize, preserveNativeComposition: true };
+    const allocations = await measureDiagramAllocations(diagram, measure,
+      { left: 50, top: 126, maxWidth: 900, maxHeight: 386.5 }, options);
+    const elements = await compileMeasuredDiagramComponent({ ...diagram, ...allocations[0]! }, measure, {
+      ...options, onPresentation: () => {},
+    });
+    const labels = elements.filter((element): element is PPTTextElement => element.type === 'text' && element.id.includes('edge-label'));
+    expect(labels).toHaveLength(2);
+    expect(labels.every(label => label.content.includes(`font-size:${minimumDiagramFontSize ?? 16}px`))).toBe(true);
+    expect(measured.filter(input => input.text === '依据证据').every(input => input.fontSize === (minimumDiagramFontSize ?? 16))).toBe(true);
+    if (minimumDiagramFontSize) expect(measured.every(input => input.fontSize >= minimumDiagramFontSize)).toBe(true);
+  });
+
+  it('retains an honest allocation failure instead of reducing below the explicit diagram font floor', async () => {
+    const sizes: number[] = [];
+    const diagram: DiagramComponent = { type: 'diagram', id: 'too-small-font-floor', topology: 'sequence',
+      left: 50, top: 126, width: 110, height: 70,
+      nodes: [{ id: 'a', label: '保留完整的必要判断条件' }, { id: 'b', label: '保留完整的行动选择结果' }],
+      edges: [{ from: 'a', to: 'b', label: '依据真实条件选择行动' }] };
+    await expect(compileMeasuredDiagramComponent(diagram, input => {
+      sizes.push(input.fontSize); return fontMeasure(input);
+    }, { nodeFontSize: 24, minimumDiagramFontSize: 18, onPresentation: () => {}, allowFontReduction: true }))
+      .rejects.toBeInstanceOf(DiagramAllocationError);
+    expect(sizes).toContain(18);
+    expect(sizes.every(size => size >= 18)).toBe(true);
+  });
+
   it('projects a complete explicit fork without inventing adjacency or changing the saved sequence label', async () => {
     const saved: DiagramComponent = { type: 'diagram', id: 'evaporation', topology: 'sequence',
       left: 60, top: 190, width: 590, height: 250,

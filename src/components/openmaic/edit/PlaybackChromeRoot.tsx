@@ -57,6 +57,7 @@ import {
   PLAYBACK_ACTIVITY_RESET_EVENT,
   PLAYBACK_MODAL_BLOCK_EVENT,
   isPlaybackActivityComplete,
+  readPlaybackModalBlock,
   type PlaybackActivityEventDetail,
   type PlaybackModalBlockDetail,
 } from '@openmaic/lib/playback/activity-events';
@@ -292,6 +293,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const activeRef = useRef(active);
     activeRef.current = active;
     const appliedProjectionRef = useRef<AppliedProjectedPlayback | null>(null);
+    const [projectionDisplayBlocked, setProjectionDisplayBlocked] = useState(() => Boolean(readPlaybackModalBlock('learning-display')?.blocked));
     const audioPlayerRef = useRef(createAudioPlayer());
     const chatAreaRef = useRef<ChatAreaRef>(null);
     const lectureSessionIdRef = useRef<string | null>(null);
@@ -330,7 +332,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       clearAutoAdvanceTimer();
       const completedScene = useStageStore.getState().scenes.find((scene) => scene.id === completedSceneId);
       if (!completedScene) return;
-      if (modalPlaybackGateRef.current.sources.has('lecture-chat')) {
+      if (['lecture-chat', 'learning-display', 'learning-introduction'].some(source => modalPlaybackGateRef.current.sources.has(source))) {
         interruptedLectureAdvanceRef.current = { sceneId: completedSceneId };
         return;
       }
@@ -394,7 +396,13 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       const onModalBlock = (event: Event) => {
         const detail = (event as CustomEvent<PlaybackModalBlockDetail>).detail;
         if (!detail?.source) return;
-        if (detail.source === 'lecture-chat' && detail.blocked) {
+        if (detail.source === 'learning-display') {
+          setProjectionDisplayBlocked(detail.blocked);
+          // Reconcile the latest teacher cursor on return even when its version
+          // stayed unchanged while this student's display was interrupted.
+          if (detail.blocked) appliedProjectionRef.current = null;
+        }
+        if (['lecture-chat', 'learning-display', 'learning-introduction'].includes(detail.source) && detail.blocked) {
           if (autoAdvanceTimerRef.current !== null) {
             const sceneId = useStageStore.getState().currentSceneId;
             if (sceneId) interruptedLectureAdvanceRef.current = { sceneId };
@@ -423,6 +431,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       window.addEventListener(PLAYBACK_ACTIVITY_COMPLETE_EVENT, onComplete);
       window.addEventListener(PLAYBACK_ACTIVITY_RESET_EVENT, onReset);
       window.addEventListener(PLAYBACK_MODAL_BLOCK_EVENT, onModalBlock);
+      const displayBlock = readPlaybackModalBlock('learning-display');
+      if (displayBlock) onModalBlock(new CustomEvent(PLAYBACK_MODAL_BLOCK_EVENT, { detail: displayBlock }));
       return () => {
         window.removeEventListener(PLAYBACK_ACTIVITY_COMPLETE_EVENT, onComplete);
         window.removeEventListener(PLAYBACK_ACTIVITY_RESET_EVENT, onReset);
@@ -927,6 +937,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
 
     useEffect(() => {
       if (!isProjectedReadonly || !playbackState || !engineRef.current) return;
+      if (projectionDisplayBlocked || modalPlaybackBlockedRef.current) return;
       const engine = engineRef.current;
       if (!shouldApplyProjectedPlayback(appliedProjectionRef.current, engine, playbackState.version)) return;
       engine.restoreFromSnapshot(playbackState.snapshot);
@@ -940,7 +951,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       } else if (engine.getMode() !== 'idle') {
         engine.stop();
       }
-    }, [isProjectedReadonly, playbackState, currentScene]);
+    }, [isProjectedReadonly, playbackState, currentScene, projectionDisplayBlocked]);
 
     // Apply teacher-side interaction state to the student's interactive iframe.
     // The bridge script injected by patchHtmlForIframe listens for these

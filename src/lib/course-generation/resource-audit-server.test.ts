@@ -7,6 +7,7 @@ import type { Course } from "@/lib/session/types";
 import type { PersistedClassroomData } from "@/lib/openmaic/server/classroom-storage";
 import { SOURCE_SEQUENCE_POLICY_VERSION } from "@/lib/textbook/figure-sequence";
 import { PPT_PAGE_PLANNING_VERSION } from "@/lib/course-design/ppt-page-planning-contract";
+import type { TeachingResourceNeed } from "@/lib/course-quality-review/types";
 
 const getCourse = vi.fn();
 const readClassroom = vi.fn();
@@ -644,6 +645,82 @@ describe("final course resource audit", () => {
         id: "media:image:figure",
         detail: "媒体文件不存在或无法读取",
       }));
+  });
+
+  function inlineSourceImageFixture(svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><rect width="80" height="40" fill="#eef2f7"/></svg>') {
+    const sourceRef = "evidence:original-figure";
+    const src = `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;
+    const assetId = `source_svg_${createHash("sha256").update(JSON.stringify([sourceRef, src])).digest("hex").slice(0, 20)}`;
+    const need: TeachingResourceNeed = { kind: "source-image", assetId, required: true, purpose: "观察原文图示",
+      sourceImage: { sourceRef, src, width: 80, height: 40 } };
+    const elements = [{ id: "inline-original", type: "image", src }];
+    const course = { id: "course-inline", aiLearningClassroomId: "classroom-inline", content: {
+      _openmaicSceneOutlines: [{ id: "page-inline", type: "slide" }],
+      teachingBlueprint: { sections: [{ pages: [{ id: "page-inline", resourceNeeds: [need] }] }] },
+    } } as unknown as Course;
+    const classroom = { id: "classroom-inline", stage: {}, createdAt: "2026-11-09", scenes: [{
+      id: "scene-inline", outlineId: "page-inline", type: "slide", order: 0, title: "原文图示", actions: [],
+      content: { type: "slide", canvas: { elements } },
+    }] } as unknown as PersistedClassroomData;
+    return { course, classroom, need, elements };
+  }
+
+  it("audits an adopted inline SVG without requiring a textbook figure or uploaded file", async () => {
+    const fixture = inlineSourceImageFixture();
+    const { auditCourseGeneratedResources } = await import("./resource-audit-server");
+    const result = await auditCourseGeneratedResources(fixture.course.id, fixture, { reviewContent: false });
+    expect(result.issues.filter((issue) => issue.type === "media")).toEqual([]);
+    expect(textbookFigureFindMany).not.toHaveBeenCalled();
+    expect(fileAssetFindFirst).not.toHaveBeenCalled();
+    expect(remoteFetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["bytes", "asset-id", "source-ref", "missing-binding"] as const)(
+    "rejects a required inline original with a changed %s instead of trusting its asset prefix", async (change) => {
+      const fixture = inlineSourceImageFixture();
+      if (change === "bytes") fixture.need.sourceImage!.src = fixture.need.sourceImage!.src.replace(/.$/u, "A");
+      if (change === "asset-id") fixture.need.assetId = "source_svg_unbound";
+      if (change === "source-ref") fixture.need.sourceImage!.sourceRef = "another-evidence:figure";
+      if (change === "missing-binding") delete fixture.need.sourceImage;
+      const { auditCourseGeneratedResources } = await import("./resource-audit-server");
+      const result = await auditCourseGeneratedResources(fixture.course.id, fixture, { reviewContent: false });
+      expect(result.issues).toContainEqual(expect.objectContaining({
+        id: `media:source-image:page-inline:${fixture.need.assetId}`, type: "media",
+        detail: change === "missing-binding" ? "绑定的教材原图记录不可用" : "绑定的原文图片来源身份或静态 SVG 内容无效",
+      }));
+    },
+  );
+
+  it.each(["missing", "other-page", "substituted"] as const)(
+    "rejects a valid inline original when its executing page image is %s", async (placement) => {
+      const fixture = inlineSourceImageFixture();
+      if (placement === "other-page") fixture.classroom.scenes.push({ ...structuredClone(fixture.classroom.scenes[0]!),
+        id: "unrelated-scene", outlineId: "unrelated-page", order: 1 });
+      if (placement === "substituted") fixture.elements[0]!.src = `data:image/svg+xml;base64,${Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><circle cx="20" cy="20" r="10"/></svg>',
+      ).toString("base64")}`;
+      else fixture.elements.splice(0);
+      const { auditCourseGeneratedResources } = await import("./resource-audit-server");
+      const result = await auditCourseGeneratedResources(fixture.course.id, fixture, { reviewContent: false });
+      expect(result.issues).toContainEqual(expect.objectContaining({
+        id: `media:source-image:page-inline:${fixture.need.assetId}`, type: "media",
+        detail: "指定的教材原图未进入对应课堂页面",
+      }));
+    },
+  );
+
+  it.each([
+    '<script>alert(1)</script>',
+    '<use href="https://example.invalid/figure.svg#node"/>',
+  ])("rejects unsafe SVG despite a matching asset hash and displayed source: %s", async (unsafe) => {
+    const fixture = inlineSourceImageFixture(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40">${unsafe}</svg>`);
+    const { auditCourseGeneratedResources } = await import("./resource-audit-server");
+    const result = await auditCourseGeneratedResources(fixture.course.id, fixture, { reviewContent: false });
+    expect(result.issues).toContainEqual(expect.objectContaining({
+      id: `media:source-image:page-inline:${fixture.need.assetId}`, type: "media",
+      detail: "绑定的原文图片来源身份或静态 SVG 内容无效",
+    }));
+    expect(remoteFetch).not.toHaveBeenCalled();
   });
 
   it("checks that a ready adaptive resource points to a readable classroom", async () => {

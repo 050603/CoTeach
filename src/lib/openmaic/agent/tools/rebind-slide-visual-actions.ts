@@ -28,6 +28,9 @@ function textAt(elements: readonly PPTElement[], target: Target): string {
 function sameSlot(left?: VisualTargetSelector, right?: VisualTargetSelector): boolean {
   if (!left) return true;
   if (!right) return false;
+  if ('imageRegion' in left) return 'imageRegion' in right
+    && ['x', 'y', 'width', 'height'].every((key) => left.imageRegion[key as keyof typeof left.imageRegion]
+      === right.imageRegion[key as keyof typeof right.imageRegion]);
   if ('cellId' in left) return 'cellId' in right && left.cellId === right.cellId;
   if ('rowIndex' in left) return 'rowIndex' in right && left.rowIndex === right.rowIndex;
   return left.quote === right.quote && left.occurrence === right.occurrence;
@@ -84,7 +87,9 @@ export function rebindSlideVisualActions(input: {
         && (element.type === 'image' || element.type === 'video') && element.type === previous.type
         && element.src === previous.src
         && (previous.type !== 'video' || element.type === 'video' && element.mediaRef === previous.mediaRef));
-      return matches.length === 1 ? { elementId: matches[0].id } : undefined;
+      const matched = matches.length === 1 ? { elementId: matches[0].id,
+        ...(original.selector ? { selector: structuredClone(original.selector) } : {}) } : undefined;
+      return matched && rendered(after.elements, matched) ? matched : undefined;
     }
     const oldText = textAt(before.elements, original);
     const ids = sourceIds(before, original);

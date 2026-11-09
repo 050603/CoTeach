@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PPTElement, RelationshipPresentation } from '@openmaic/dsl';
 import { compileMeasuredDiagramComponent, DiagramAllocationError, type DiagramComponent } from '../src/diagram-compiler.js';
-import { RELATIONSHIP_LAYOUT_VERSION, relationshipSourceFingerprint } from '../src/relationship-layout.js';
+import { compileRelationshipAlternative, RELATIONSHIP_LAYOUT_VERSION, relationshipSourceFingerprint } from '../src/relationship-layout.js';
 import type { TextMeasure } from '../src/text-layout-compiler.js';
 import { nativeSlideCollisions } from '../src/native-slide-collision.js';
 
@@ -87,6 +87,26 @@ function expectComplete(component: DiagramComponent, result: Awaited<ReturnType<
 }
 
 describe('measured relationship presentations', () => {
+  it('keeps the explicit minimum in graphical alternatives, including relation pills and step numbers', async () => {
+    const sizes: number[] = [];
+    const diagram: DiagramComponent = { type: 'diagram', id: 'alternate-font-floor', topology: 'sequence',
+      left: 50, top: 126, width: 900, height: 360,
+      nodes: [{ id: 'observe', label: '观察条件' }, { id: 'choose', label: '选择行动' }],
+      edges: [{ from: 'observe', to: 'choose', label: '依据条件选择' }], annotation: '完整保留条件与行动关系' };
+    const result = await compileRelationshipAlternative(diagram, [{ ...diagram.edges![0]!, id: 'edge' }], input => {
+      sizes.push(input.fontSize); return measured(input);
+    }, { nodeFontSize: 24, minimumDiagramFontSize: 18, allowPhases: false });
+    const renderedSizes = result.elements.flatMap(element => {
+      const html = element.type === 'text' ? element.content : element.type === 'shape' ? element.text?.content ?? '' : '';
+      return [...html.matchAll(/font-size:([\d.]+)px/gu)].map(match => Number(match[1]));
+    });
+    expect(renderedSizes).toContain(18);
+    expect(renderedSizes.every(size => size >= 18)).toBe(true);
+    expect(sizes.every(size => size >= 18)).toBe(true);
+    expect(result.presentation.regions[0]!.nodes).toEqual(diagram.nodes);
+    expect(result.presentation.regions[0]!.edges).toEqual([{ ...diagram.edges![0]!, id: 'edge' }]);
+  });
+
   it('uses a canonical source fingerprint independent of nested object key ordering while preserving array order', () => {
     const reordered = { annotation: evolution.annotation, nodes: evolution.nodes.map(({ id, label }) => ({ label, id })),
       edges: evolution.edges!.map(({ from, to, label }) => ({ to, label, from })), topology: evolution.topology };

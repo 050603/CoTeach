@@ -4,6 +4,20 @@ export const MAX_MANAGED_COURSE_GENERATION_RECOVERIES = 0;
 export const COURSE_MEDIA_GENERATION_INCOMPLETE = "COURSE_MEDIA_GENERATION_INCOMPLETE";
 const PERSISTED_FAILURE_PREFIX = "OPENPBL_COURSE_GENERATION_FAILURE_V1:";
 const MAX_PERSISTED_ERROR_MESSAGE_LENGTH = 4_000;
+const CONTEXT_CAPACITY_CODE = "LLM_CONTEXT_CAPACITY_EXCEEDED";
+const CONTEXT_CAPACITY_MESSAGE = "当前生成请求超过模型上下文容量，已安全停止；已完成的课程内容和阶段均已保留。";
+const CONTEXT_CAPACITY_GUIDANCE = "请按完整来源拆分当前小节，或配置更大上下文的模型后继续生成。";
+
+export type CourseContextBudgetDiagnostic = {
+  version?: "course-context-budget-v1";
+  estimation?: "estimated";
+  estimatedInputTokens?: number;
+  reservedOutputTokens?: number;
+  modelContextWindow?: number;
+  capacitySource?: "unknown" | "model-config";
+  imageCount?: number;
+  imageTokensPerImage?: number;
+};
 
 type PersistedCourseGenerationFailure = {
   version: 1;
@@ -12,6 +26,7 @@ type PersistedCourseGenerationFailure = {
   message: string;
   code?: string | number;
   status?: number;
+  contextBudget?: CourseContextBudgetDiagnostic;
 };
 
 export type ManagedCourseGenerationRequest = {
@@ -49,7 +64,7 @@ export function createManagedCourseGenerationRecoveryRequest<T extends object>(
 }
 
 function errorRecord(error: unknown): Record<string, unknown> | null {
-  return typeof error === "object" && error !== null
+  return typeof error === "object" && error !== null && !Array.isArray(error)
     ? error as Record<string, unknown>
     : null;
 }
@@ -71,6 +86,59 @@ function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   const record = errorRecord(error);
   return stringValue(record?.message) ?? String(error);
+}
+
+/** Keep numeric capacity diagnostics, never prompt text or arbitrary provider fields. */
+export function sanitizeCourseContextBudget(value: unknown): CourseContextBudgetDiagnostic | undefined {
+  const source = errorRecord(value);
+  if (!source) return;
+  const budget: CourseContextBudgetDiagnostic = {};
+  if (source.version === "course-context-budget-v1") budget.version = source.version;
+  if (source.estimation === "estimated") budget.estimation = source.estimation;
+  if (source.capacitySource === "unknown" || source.capacitySource === "model-config") {
+    budget.capacitySource = source.capacitySource;
+  }
+  for (const key of ["estimatedInputTokens", "reservedOutputTokens", "modelContextWindow", "imageCount", "imageTokensPerImage"] as const) {
+    const number = source[key];
+    if (typeof number === "number" && Number.isFinite(number) && number >= 0
+      && number <= Number.MAX_SAFE_INTEGER && (key !== "modelContextWindow" || number > 0)) {
+      budget[key] = number;
+    }
+  }
+  // Unknown optional fields do not invalidate older durable diagnostics.
+  return Object.keys(budget).length ? budget : undefined;
+}
+
+function courseErrorChain(error: unknown): Record<string, unknown>[] {
+  const chain: Record<string, unknown>[] = [];
+  const seen = new Set<unknown>();
+  let current = errorRecord(error);
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    chain.push(current);
+    current = errorRecord(current.cause);
+  }
+  return chain;
+}
+
+export function findCourseContextCapacityFailure(error: unknown): Record<string, unknown> | undefined {
+  return courseErrorChain(error).find((item) => item.code === CONTEXT_CAPACITY_CODE);
+}
+
+export function formatCourseContextCapacityErrorForTeacher(error: unknown): string | undefined {
+  const chain = courseErrorChain(error);
+  const alreadyFormatted = chain.map((item) => stringValue(item.message)).find((message) =>
+    message?.startsWith(CONTEXT_CAPACITY_MESSAGE) && message.endsWith(CONTEXT_CAPACITY_GUIDANCE));
+  if (alreadyFormatted) return alreadyFormatted;
+  const failure = findCourseContextCapacityFailure(error);
+  if (!failure) return;
+  const budget = sanitizeCourseContextBudget(failure.contextBudget);
+  const details = [
+    budget?.estimatedInputTokens !== undefined ? `估算输入 ${budget.estimatedInputTokens} tokens` : undefined,
+    budget?.reservedOutputTokens !== undefined ? `预留输出 ${budget.reservedOutputTokens} tokens` : undefined,
+    budget?.modelContextWindow !== undefined ? `模型上下文 ${budget.modelContextWindow} tokens` : undefined,
+  ].filter(Boolean);
+  return `${CONTEXT_CAPACITY_MESSAGE}${details.length ? `预算诊断：${details.join("，")}。` : ""}${CONTEXT_CAPACITY_GUIDANCE}`;
 }
 
 function redactPersistedErrorMessage(message: string): string {
@@ -103,17 +171,20 @@ function isRecoverableWhiteboardQualityFailure(message: string): boolean {
  */
 export function serializeCourseGenerationFailure(error: unknown): string {
   const record = errorRecord(error);
+  const contextFailure = findCourseContextCapacityFailure(error);
+  const contextBudget = sanitizeCourseContextBudget(contextFailure?.contextBudget);
   const status = numberValue(record?.statusCode ?? record?.status ?? record?.status_code);
-  const code = stringValue(record?.code) ?? numberValue(record?.code);
+  const code = contextFailure ? CONTEXT_CAPACITY_CODE : stringValue(record?.code) ?? numberValue(record?.code);
   const failure: PersistedCourseGenerationFailure = {
     version: 1,
-    retryable: isRetryableGenerationError(error),
+    retryable: !contextFailure && isRetryableGenerationError(error),
     name: error instanceof Error
       ? error.name
       : stringValue(record?.name) ?? "Error",
     message: redactPersistedErrorMessage(errorMessage(error)),
     ...(code !== undefined ? { code } : {}),
     ...(status !== undefined ? { status } : {}),
+    ...(contextBudget ? { contextBudget } : {}),
   };
   return `${PERSISTED_FAILURE_PREFIX}${JSON.stringify(failure)}`;
 }
@@ -150,16 +221,21 @@ export function deserializeCourseGenerationFailure(value: string): Error {
   }
   const error = new Error(persisted.message);
   error.name = persisted.name;
+  const contextBudget = persisted.code === CONTEXT_CAPACITY_CODE
+    ? sanitizeCourseContextBudget(persisted.contextBudget) : undefined;
   Object.assign(error, {
     // Historical quality failures cannot re-enter automatic fault recovery.
-    isRetryable: persisted.retryable && !isRecoverableTeachingToolFailure(persisted.message) && !isRecoverableWhiteboardQualityFailure(persisted.message),
+    isRetryable: persisted.code !== CONTEXT_CAPACITY_CODE && persisted.retryable && !isRecoverableTeachingToolFailure(persisted.message) && !isRecoverableWhiteboardQualityFailure(persisted.message),
     ...(persisted.code !== undefined ? { code: persisted.code } : {}),
     ...(persisted.status !== undefined ? { status: persisted.status } : {}),
+    ...(contextBudget ? { contextBudget } : {}),
   });
   return error;
 }
 
 export function formatCourseGenerationErrorForTeacher(error: unknown): string {
+  const contextCapacityMessage = formatCourseContextCapacityErrorForTeacher(error);
+  if (contextCapacityMessage) return contextCapacityMessage;
   const record = errorRecord(error);
   const code = stringValue(record?.code);
   const name = error instanceof Error

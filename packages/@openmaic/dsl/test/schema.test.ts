@@ -86,6 +86,17 @@ describe('generated JSON Schema — Stage', () => {
 
 describe('generated JSON Schema — Action', () => {
   const v = validator('Action');
+  it('accepts bounded image regions and rejects mixed or nonnumeric selectors', () => {
+    const imageRegion = { x: 0.2, y: 0.3, width: 0.1, height: 0.2 };
+    const action = { id: 'image', type: 'laser', elementId: 'figure', selector: { imageRegion } };
+    expect(v(action)).toBe(true);
+    for (const region of [{ ...imageRegion, x: -0.1 }, { ...imageRegion, y: 1.1 },
+      { ...imageRegion, width: 0 }, { ...imageRegion, height: '0.2' }]) {
+      expect(v({ ...action, selector: { imageRegion: region } })).toBe(false);
+    }
+    expect(v({ ...action, selector: { imageRegion, quote: 'caption' } })).toBe(false);
+    expect(v({ ...action, selector: { imageRegion, rowIndex: 0 } })).toBe(false);
+  });
   it('accepts an explicit spotlight set and rejects partial or mixed selectors', () => {
     const frame = { id: 'fact', type: 'spotlight', elementId: 'china', targetElementIds: ['china', 'capital-link', 'beijing'] };
     expect(v(frame)).toBe(true);

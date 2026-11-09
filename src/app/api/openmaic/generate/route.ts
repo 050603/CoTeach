@@ -1,4 +1,5 @@
 import { resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { IMAGE_GUIDANCE_VERSION } from '@/lib/openmaic/generation/image-grounded-guidance';
 import { isBackgroundCourseGenerationEnabled } from '@/lib/course-generation/capability';
 import { newCourseTeachingAnimationPolicy } from '@/lib/course-generation/animation-rollout';
 import { teachingAnimationAuthoringVersionForNewRequest } from '@/lib/openmaic/teaching-animation/policy';
@@ -256,6 +257,7 @@ export async function POST(request: NextRequest) {
   const teachingAnimationPolicy = newCourseTeachingAnimationPolicy();
   const generationInput = {
     ...resolveCourseGenerationPolicyPins(),
+    imageGuidanceVersion: IMAGE_GUIDANCE_VERSION as typeof IMAGE_GUIDANCE_VERSION,
     whiteboardTeachingPolicy: 'reasoning-board-v1' as const,
     teachingAnimationPolicy,
     teachingAnimationAuthoringVersion: teachingAnimationAuthoringVersionForNewRequest(teachingAnimationPolicy),

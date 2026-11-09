@@ -6,14 +6,14 @@ import type { SlideLayoutAudit, SlideLayoutRepairResult } from './slide-layout-a
 const { audit } = vi.hoisted(() => ({ audit: vi.fn() }));
 vi.mock('./slide-layout-audit', () => ({ auditAndRepairSlideOnce: audit }));
 
-import { auditGeneratedSlideLocally, collectNarrationAdvisories, resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy,
+import { auditGeneratedSlideLocally, collectNarrationAdvisories, knowledgeInstructionalDesignPolicy, resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy,
   usesActualQuizTiming, usesEditableEvidenceSubmissionPolicy, usesSemanticInteractivePresentationPolicy, nativePromptVersionForPolicy,
   usesTeacherExplanationGuidancePolicy, usesConciseKnowledgeTopicNamingPolicy, PREVIOUS_COHERENT_CASE_GENERATION_POLICY_VERSION, PREVIOUS_TEACHING_ARC_GENERATION_POLICY_VERSION, PREVIOUS_CONCISE_TOPIC_GENERATION_POLICY_VERSION, PREVIOUS_PPT_CASE_CONTEXT_GENERATION_POLICY_VERSION, PREVIOUS_TEACHER_EXPLANATION_GENERATION_POLICY_VERSION, PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION,
   PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION,
   PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION,
   PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION,
   PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION, PREVIOUS_LEARNING_BOUNDARY_GENERATION_POLICY_VERSION,
-  COURSE_GENERATION_POLICY_VERSION, PREVIOUS_TEXTBOOK_PROGRESSION_GENERATION_POLICY_VERSION, PREVIOUS_COURSE_GENERATION_POLICY_VERSION,
+  COURSE_GENERATION_POLICY_VERSION, PREVIOUS_OBSERVATION_LED_GENERATION_POLICY_VERSION, PREVIOUS_TEXTBOOK_PROGRESSION_GENERATION_POLICY_VERSION, PREVIOUS_COURSE_GENERATION_POLICY_VERSION,
   PREVIOUS_AUTHORITATIVE_GENERATION_POLICY_VERSION,
   PREVIOUS_SCOPED_DISPLAY_GENERATION_POLICY_VERSION,
   PREVIOUS_BOUND_DISPLAY_GENERATION_POLICY_VERSION,
@@ -27,7 +27,42 @@ const content: GeneratedSlideContent = { elements: [] };
 describe('shared first-pass course policy', () => {
   beforeEach(() => audit.mockReset());
 
+  it.each([COURSE_GENERATION_POLICY_VERSION, PREVIOUS_OBSERVATION_LED_GENERATION_POLICY_VERSION] as const)(
+    'preserves observation-led execution gates for %s while native authoring stays versioned', version => {
+      const saved = { generationPolicyVersion: version };
+      expect(resolveCourseGenerationPolicyPins(saved, 'saved-job').generationPolicyVersion).toBe(version);
+      expect(adoptedDisplayTextForPolicy(version)).toBe('references-v1');
+      expect(usesEditableEvidenceSubmissionPolicy(version)).toBe(true);
+      expect(usesActualQuizTiming(version)).toBe(true);
+      expect(usesSemanticInteractivePresentationPolicy(version)).toBe(true);
+      expect(usesTeacherExplanationGuidancePolicy(version)).toBe(true);
+      expect(usesConciseKnowledgeTopicNamingPolicy(version)).toBe(true);
+      expect(nativePromptVersionForPolicy(version)).toBe(version === COURSE_GENERATION_POLICY_VERSION ? 'v17' : 'v16');
+      expect(saved).toEqual({ generationPolicyVersion: version });
+    });
+
   it.each([
+    [COURSE_GENERATION_POLICY_VERSION, 'teacher-led-selection-v4'],
+    [PREVIOUS_OBSERVATION_LED_GENERATION_POLICY_VERSION, 'teacher-led-selection-v4'],
+    ['course-first-pass-v68-coherent-source-and-presentation-contracts', 'teacher-led-selection-v4'],
+    ['course-first-pass-v67-selected-materials-and-visible-grounding', 'teacher-led-selection-v3'],
+    ['course-first-pass-v66-teacher-led-selection', 'teacher-led-selection-v2'],
+    ['course-first-pass-v65-teacher-led-material-library', 'teacher-led-material-library-v1'],
+    ['course-first-pass-v64-teacher-priority-textbook-progression', 'teacher-priority-textbook-progression-v1'],
+    ['course-first-pass-v63-goal-led-instructional-design', 'goal-led-reference-grounded-v1'],
+    ['course-first-pass-v62-coherent-case-thread-and-explanation', undefined],
+    [LEGACY_COURSE_GENERATION_POLICY_VERSION, undefined],
+  ] as const)('pins independent knowledge planning for %s', (generationPolicyVersion, expected) => {
+    const request = { generationPolicyVersion };
+    expect(knowledgeInstructionalDesignPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion)).toBe(expected);
+    expect(request).toEqual({ generationPolicyVersion });
+  });
+
+
+  it.each([
+    [COURSE_GENERATION_POLICY_VERSION, 'v17', true],
+    [PREVIOUS_OBSERVATION_LED_GENERATION_POLICY_VERSION, 'v16', true],
+    ['course-first-pass-v68-coherent-source-and-presentation-contracts', 'v15', true],
     ['course-first-pass-v67-selected-materials-and-visible-grounding', 'v14', true],
     ['course-first-pass-v66-teacher-led-selection', 'v14', true],
     ['course-first-pass-v65-teacher-led-material-library', 'v14', true],
@@ -57,6 +92,11 @@ describe('shared first-pass course policy', () => {
     expect(adoptedDisplayTextForPolicy(generationPolicyVersion)).toBe('references-v1');
     expect(usesActualQuizTiming(generationPolicyVersion)).toBe(true);
     expect(usesEditableEvidenceSubmissionPolicy(generationPolicyVersion)).toBe(true);
+    if (generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding'
+      || generationPolicyVersion === COURSE_GENERATION_POLICY_VERSION) {
+      expect(usesTeacherExplanationGuidancePolicy(generationPolicyVersion)).toBe(true);
+      expect(usesConciseKnowledgeTopicNamingPolicy(generationPolicyVersion)).toBe(true);
+    }
   });
 
   it.each([COURSE_GENERATION_POLICY_VERSION, PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION, PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION, PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION, PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION, PREVIOUS_LEARNING_BOUNDARY_GENERATION_POLICY_VERSION, PREVIOUS_AUTHORITATIVE_GENERATION_POLICY_VERSION, PREVIOUS_SCOPED_DISPLAY_GENERATION_POLICY_VERSION, PREVIOUS_BOUND_DISPLAY_GENERATION_POLICY_VERSION, PREVIOUS_COURSE_GENERATION_POLICY_VERSION,
@@ -88,7 +128,7 @@ describe('shared first-pass course policy', () => {
       || version === PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION;
     expect(usesEditableEvidenceSubmissionPolicy(version)).toBe(usesSubmission);
     expect(usesActualQuizTiming(version)).toBe(usesSubmission);
-    expect(nativePromptVersionForPolicy(version)).toBe(version === COURSE_GENERATION_POLICY_VERSION ? 'v14'
+    expect(nativePromptVersionForPolicy(version)).toBe(version === COURSE_GENERATION_POLICY_VERSION ? 'v17'
       : version === PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION ? 'v11'
       : version === PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION ? 'v10'
       : version === PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION ? 'v9' : 'v8');
@@ -112,7 +152,7 @@ describe('shared first-pass course policy', () => {
   });
 
   it('retains concise topic naming in new63 and saved62/61/60 while saved59 keeps its original naming policy', () => {
-    expect(COURSE_GENERATION_POLICY_VERSION).toBe('course-first-pass-v67-selected-materials-and-visible-grounding');
+    expect(COURSE_GENERATION_POLICY_VERSION).toBe('course-first-pass-v70-concrete-learning-entry');
     expect(usesConciseKnowledgeTopicNamingPolicy(PREVIOUS_TEXTBOOK_PROGRESSION_GENERATION_POLICY_VERSION)).toBe(true);
     expect(usesTeacherExplanationGuidancePolicy(PREVIOUS_TEXTBOOK_PROGRESSION_GENERATION_POLICY_VERSION)).toBe(true);
     expect(usesConciseKnowledgeTopicNamingPolicy(PREVIOUS_COHERENT_CASE_GENERATION_POLICY_VERSION)).toBe(true);

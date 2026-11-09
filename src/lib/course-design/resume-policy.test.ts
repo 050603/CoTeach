@@ -41,6 +41,18 @@ const validOutlines: SceneOutline[] = [
 ];
 
 describe("quick-design resume policy", () => {
+  it('does not reuse a v67 course job as a new v68 request with different authoring contracts', () => {
+    const saved = { courseId: 'course', teacherBrief: '同一份确认来源', outputBudgetPolicy: 'course-output-budget-v3',
+      generationPolicyVersion: 'course-first-pass-v67-selected-materials-and-visible-grounding' };
+    const fresh = { ...saved, generationPolicyVersion: 'course-first-pass-v68-coherent-source-and-presentation-contracts' };
+    const before = structuredClone([saved, fresh]);
+    expect(isSameCourseDesignRequest(saved, structuredClone(saved))).toBe(true);
+    expect(isSameCourseDesignRequest(fresh, structuredClone(fresh))).toBe(true);
+    expect(isSameCourseDesignRequest(saved, fresh)).toBe(false);
+    expect(isSameCourseDesignRequest(fresh, saved)).toBe(false);
+    expect([saved, fresh]).toEqual(before);
+  });
+
   it("keeps reserve choices in the durable request identity and preserves missing historical values", () => {
     const legacy = { courseId: "course", teacherBrief: "同一来源" };
     for (const percent of [0, 10, 15]) {
@@ -102,6 +114,17 @@ describe("quick-design resume policy", () => {
     expect(isSameCourseDesignRequest(planned, pptRouting)).toBe(false);
     expect(previous).not.toHaveProperty('teachingAnimationAuthoringVersion');
   });
+  it('keeps budgeted concrete entry separate without migrating an unpinned paid request', () => {
+    const previous = { courseId: 'course', teacherBrief: '保留已付费知识规划',
+      generationPolicyVersion: 'course-first-pass-v70-concrete-learning-entry' };
+    const pinned = { ...previous, learningEntryPolicy: 'budgeted-concrete-learning-entry-v1' };
+    expect(isSameCourseDesignRequest(previous, { ...previous })).toBe(true);
+    expect(isSameCourseDesignRequest(pinned, { ...pinned })).toBe(true);
+    expect(isSameCourseDesignRequest(previous, pinned)).toBe(false);
+    expect(isSameCourseDesignRequest(pinned, previous)).toBe(false);
+    expect(previous).not.toHaveProperty('learningEntryPolicy');
+  });
+
   it("treats changing the whiteboard option as a new request and keeps the legacy default", () => {
     const previous = { courseId: 'course', teacherBrief: '保留已保存首稿' };
     const enabled = { ...previous, options: { enableInteractiveWhiteboard: true } };

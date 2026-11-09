@@ -6,6 +6,9 @@ import { resolveNarrationSourceParts } from './source-narration-authoring';
 import { PPT_PAGE_PLANNING_VERSION } from '@/lib/course-design/ppt-page-planning-contract';
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
 import { quizOriginalTeachingSources } from './quiz-source-context';
+import { buildAuthoringExcerptCatalog } from '@/lib/course-design/knowledge-authoring';
+import { normalizeTeachingMaterialSelection } from '@/lib/course-design/teaching-material-selection';
+import { scopeSourceSequenceContracts } from '@/lib/textbook/source-sequence-use';
 
 const definition = '只有各个个体具有明确的被抽取机会，随机抽样才能减少人为选择产生的偏差。';
 const sourceEvidence: CourseEvidenceSnapshot = {
@@ -27,6 +30,114 @@ const outline: SceneOutline = { id: 'sampling-page', type: 'slide', title: '随�
   teachingBrief: { schemaVersion: 1, explanation: '教学设计也被压缩过。', examples: [], conditions: [],
     evidence: [{ sourceId: 'source', quote: definition }, { sourceId: 'stale', quote: '旧错误定义' }], assessmentFocus: '' },
 };
+
+describe('selected downstream original-source scope', () => {
+  const side = '另一个旁例采用整群抽样。';
+  const selectedText = '随机抽样减少人为选择偏差。';
+  const actualExtra = '本页实际选入的观察记录仍有随机误差。';
+  function selectedFixture() {
+    const source = sourceEvidence.items[0]!.source;
+    const evidence: CourseEvidenceSnapshot = { ...sourceEvidence, items: [{ ...sourceEvidence.items[0]!,
+      source: { ...source, quote: `${selectedText}${side}` },
+      completeSourceBlocks: [{ sourceBlockId: 'original-paragraph', content: `${selectedText}${side}`,
+        source: { ...source, quote: `${selectedText}${side}` } },
+      { sourceBlockId: 'actual-extra', content: actualExtra }],
+      sourceSequences: [{ anchorSourceBlockId: 'optional-list', kind: 'ordered-steps',
+        steps: [{ sourceBlockId: 'optional-step', label: '未选清单条目' }] }],
+    }] };
+    const fragment = buildAuthoringExcerptCatalog(evidence).sourceBlocks[0]!.excerpts.find(excerpt => excerpt.text === selectedText)!;
+    const teachingSelection = normalizeTeachingMaterialSelection({ schemaVersion: 1, purpose: '解释随机抽样',
+      excerptRefs: [{ evidenceItemId: 'sampling-original', sourceBlockId: 'original-paragraph', excerptId: fragment.excerptId }] },
+    evidence, ['sampling-original']);
+    const page: SceneOutline = { ...outline, teachingBrief: { ...outline.teachingBrief!, evidence: [],
+      pptPlanningVersion: PPT_PAGE_PLANNING_VERSION } };
+    const input = { sourceEvidence: evidence, sourceSelectionPolicy: 'selected-materials-v1' as const,
+      sourceKnowledgePoints: [{ id: 'lesson-sampling', evidenceItemIds: ['sampling-original'], teachingSelection }] };
+    return { page, input };
+  }
+
+  it('keeps selected sentence provenance in PPT and quiz without reopening its side example or unselected list', () => {
+    const { page, input } = selectedFixture();
+    const before = structuredClone(input);
+    const result = pageOriginalTeachingSources(page, input);
+    expect(result.originalSources[0]!.passages).toEqual([expect.objectContaining({ sourceBlockId: 'original-paragraph', text: selectedText,
+      source: expect.objectContaining({ textbookId: 'book', revisionId: 'book-v1', quote: selectedText }) })]);
+    expect(result.originalSources[0]!.originalSequences).toEqual([]);
+    expect(JSON.stringify(quizOriginalTeachingSources({ ...page, type: 'quiz' }, input))).not.toContain(side);
+    expect(JSON.stringify(result)).not.toContain(actualExtra);
+    expect(result.selectionDiagnostics).toEqual([]);
+    expect(input).toEqual(before);
+    expect(JSON.stringify(pageOriginalTeachingSources(page, { ...input, sourceSelectionPolicy: undefined }))).toContain(side);
+  });
+
+  it('keeps validated actual page bindings beyond the upstream choice but rejects forged quotations and source revisions', () => {
+    const { page, input } = selectedFixture();
+    const binding = { evidenceItemId: 'sampling-original', sourceBlockIds: ['actual-extra'],
+      textbookId: 'book', revisionId: 'book-v1', quote: actualExtra };
+    page.teachingBrief!.sourceBindings = [binding];
+    expect(JSON.stringify(pageOriginalTeachingSources(page, input))).toContain(actualExtra);
+    expect(JSON.stringify(pageOriginalTeachingSources(page, input))).not.toContain(side);
+    page.teachingBrief!.sourceBindings = [{ ...binding, quote: '这不是原文中的真实观察。' }];
+    expect(JSON.stringify(pageOriginalTeachingSources(page, input))).not.toContain('这不是原文');
+    expect(JSON.stringify(pageOriginalTeachingSources(page, input))).not.toContain(actualExtra);
+    page.teachingBrief!.sourceBindings = [{ ...binding, revisionId: 'forged-revision' }];
+    expect(() => pageOriginalTeachingSources(page, input)).toThrow('版本身份不一致');
+  });
+
+  it('retains exact cross-block quotation identities without substituting a broader passage', () => {
+    const { page, input } = selectedFixture();
+    const quote = `${side}\n${actualExtra}`;
+    page.teachingBrief!.sourceBindings = [{ evidenceItemId: 'sampling-original',
+      sourceBlockIds: ['original-paragraph', 'actual-extra'], textbookId: 'book', revisionId: 'book-v1', quote }];
+    const result = pageOriginalTeachingSources(page, input);
+    expect(result.originalSources[0]!.passages).toContainEqual({ text: quote, source: expect.objectContaining({
+      textbookId: 'book', revisionId: 'book-v1', sourceBlockIds: ['original-paragraph', 'actual-extra'], quote,
+    }) });
+    expect(result.originalSources[0]!.passages.map(passage => passage.text)).not.toContain(`${selectedText}${side}`);
+  });
+
+  it.each(['unresolved', 'changed-revision'] as const)('preserves readable fallback with diagnostics for %s selection', reason => {
+    const { page, input } = selectedFixture();
+    if (reason === 'unresolved') input.sourceKnowledgePoints[0]!.teachingSelection.status = 'unresolved';
+    else input.sourceEvidence.items[0]!.source.revisionId = 'book-v2';
+    const result = pageOriginalTeachingSources(page, input);
+    expect(JSON.stringify(result)).toContain(side);
+    expect(result.selectionDiagnostics!.length).toBeGreaterThan(0);
+    expect(result.selectionDiagnostics!.join('')).not.toContain('回退目录缺少');
+    expect(result.originalSources[0]!.originalSequences).toEqual([]);
+  });
+
+  it('projects a shared sequence separately on each page instead of reapplying the section-wide union', () => {
+    const { page, input } = selectedFixture();
+    const steps = [{ sourceBlockId: 'original-paragraph', label: '第一步确定抽取范围', excerpt: '界定本次总体。' },
+      { sourceBlockId: 'actual-extra', label: '第二步执行随机抽取', excerpt: '按既定规则抽取。' }];
+    input.sourceEvidence.items[0]!.sourceSequences = [{ anchorSourceBlockId: 'shared', kind: 'ordered-steps', steps }];
+    const resourceId = 'source-sequence:shared';
+    const pages = steps.map((step, index) => ({ ...page, id: `page-${index}`,
+      teachingBrief: { ...page.teachingBrief!, teachingPlan: { purpose: '', priorKnowledge: '', newContent: '', learnerQuestion: '',
+        reasoningSteps: [], takeaway: '', visibleContent: [], narrationFocus: [],
+        sourceSequenceUses: [{ resourceId, coverage: 'selected' as const, sourceStepIds: [step.sourceBlockId] }] } } }));
+    const contracts = scopeSourceSequenceContracts([{ resourceId, required: true, coveragePolicy: 'authored-scope',
+      scope: 'knowledge-point', knowledgePointIds: ['lesson-sampling'], orderedSteps: steps }], pages);
+    expect(contracts[0]!.requiredStepLabels).toHaveLength(2);
+    for (const [index, current] of pages.entries()) {
+      const result = pageOriginalTeachingSources(current, { ...input, sourceSequenceContracts: contracts });
+      expect(result.requiredSourceLists[0]!.coverage).toBe('selected');
+      expect(result.requiredSourceLists[0]!.steps.map(step => step.label)).toEqual([steps[index]!.label]);
+      expect(JSON.stringify(result.requiredSourceLists)).not.toContain(steps[1 - index]!.excerpt);
+      expect(JSON.stringify(result.originalSources[0]!.originalSequences)).not.toContain(steps[1 - index]!.label);
+      expect(JSON.stringify(buildAuthoringSourceCatalog(new Map([[current.id, result]])).catalog)).toContain('"coverage":"selected"');
+      expect(result.authoritativeAnchors.filter(anchor => anchor.sourceListId).map(anchor => anchor.sourceLabel)).toEqual([steps[index]!.label]);
+    }
+  });
+
+  it('allows source-free teaching without inventing textbook evidence', () => {
+    const result = pageOriginalTeachingSources(outline, { sourceSelectionPolicy: 'selected-materials-v1',
+      sourceKnowledgePoints: [{ id: 'lesson-sampling', evidenceItemIds: [] }] });
+    expect(result.originalSources).toEqual([]);
+    expect(result.selectionDiagnostics).toEqual([]);
+  });
+});
 
 describe('direct original teaching source', () => {
   it('losslessly interns repeated passage occurrences and locations while keeping each evidence owner and order', () => {

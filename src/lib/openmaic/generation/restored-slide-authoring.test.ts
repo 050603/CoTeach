@@ -30,6 +30,145 @@ function nativeVersionPage(graph: boolean): SceneOutline {
 }
 
 describe('restored native display compatibility', () => {
+  it.each(['v15', 'v16', 'v17'] as const)('prepares %s with selected-source scope and freely composed concepts while retaining protected materials', async nativePromptVersion => {
+    const page = nativeVersionPage(false);
+    page.teachingMaterialDisplayGroups = [page.displayGroups![0]!];
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: [{
+      ...text('').elements[0], contentRef: 'display-group-1-statement',
+    }] }));
+    const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true,
+      adoptedDisplayText: 'references-v1', nativePromptVersion,
+      textMeasure: async input => ({ naturalWidth: 200, height: 48, lines: [input.text] }) }) as GeneratedSlideContent;
+    const [system, prompt] = call.mock.calls[0]!;
+    const prepared = prepareRestoredSlidePrompt(system, prompt);
+    expect(prepared.system).toContain(nativePromptVersion === 'v17'
+      ? 'restored-native-prompt-v17-concrete-learning-entry' : nativePromptVersion === 'v16'
+      ? 'restored-native-prompt-v16-observation-led-composition' : 'restored-native-prompt-v15-selected-source-and-material-contracts');
+    if (nativePromptVersion !== 'v15') {
+      if (nativePromptVersion === 'v16') expect(createHash('sha256').update(JSON.stringify(prepared)).digest('hex')).toBe('261aa9a1130bc56e6457256421361c9a3d24519bc68daed17ae0911132ffd92d');
+      expect(prepared.system).toContain('Slides are visual aids for understanding, not lecture scripts');
+      expect(prepared.system).toContain('standard wording');
+      expect(prepared.system).toContain('22–26px body text');
+      expect(prepared.system).toContain('Body text, labels and table cells must be at least 18px');
+      expect(prepared.system).toContain('exclusive foreground region');
+      expect(prepared.system).toContain('balanced padding');
+      expect(prepared.system).toContain('A required source image must be paired with this page');
+      expect(prepared.system).toContain('a teaching slide must not consist of the image alone');
+      expect(prepared.system).toContain('without a fixed word count or point count');
+      expect(prepared.system).toContain('Source captions and figure numbers are internal resource identities');
+      expect(prepared.system).toContain('do not add provenance headings such as "教材图" or "图5-1"');
+      expect(prepared.system).toContain('prioritize nearly the full available content width');
+      expect(prepared.system).toContain('arrange concise teaching points above or below');
+      expect(prepared.system).toContain('without cropping or redrawing it');
+      expect(prepared.system).toContain('do not fill space with additional mechanisms or exclusive claims');
+      expect(prepared.system).toContain('Arrows and schematic paths alone do not establish universal ordering or exclusivity');
+      expect(prepared.system).toContain('require explicit source support');
+      for (const rule of ['Rule 3: Element Alignment', 'Rule 4: Symmetry and Parallel Layout',
+        'Rule 5: Text with Background Shape', 'Rule 6: Decorative Lines', 'Rule 7: Spacing Standards', 'Rule 8: Font Size Guidelines',
+        '## Pre-Output Checklist', '[text-bg-pair]', '[concise-text]', '[no-overlap]']) {
+        expect(prepared.system).toContain(rule);
+      }
+      expect(prepared.system).not.toContain('from lookup table');
+      expect(prepared.system).not.toContain('All text heights are from the lookup table');
+    } else {
+      expect(prepared.system).not.toContain('## Observation-led native composition');
+      expect(createHash('sha256').update(JSON.stringify(prepared)).digest('hex')).toBe('58a95f50c331293715067fb5c9519b0e940cbdbb7f15f14970a31231be8968c9');
+    }
+    if (nativePromptVersion === 'v15') expect(prepared.system).toContain('Only protectedTeachingMaterials require exact factual references');
+    else {
+      expect(prepared.system).toContain('Adopted teaching material facts remain authoritative');
+      expect(prepared.system).not.toContain('Only protectedTeachingMaterials require exact factual references');
+      expect(nativeContext(prompt)).toMatchObject({ adoptedTeachingMaterialFacts: { mode: 'fact-preserving-composition-v1' } });
+      expect(nativeContext(prompt)).not.toHaveProperty('protectedTeachingMaterials');
+    }
+    expect(prepared.system).toContain('fallback passages support factual checking, not additional coverage duties');
+    if (nativePromptVersion === 'v15') expect(prepared.system).not.toContain('Exact contentRef/paragraphRefs remain accepted for convenient unchanged quotations, but are not required');
+    expect(prepared.system).not.toContain('sole factual display text');
+    if (nativePromptVersion === 'v17') {
+      expect(nativeContext(prompt).coreVisibleResponsibilities).not.toHaveProperty('entryPoint');
+      expect(prepared.system.match(/## Observation-led native composition/g)).toHaveLength(1);
+      expect(prepared.system).not.toContain('EntryPoint, sharedContext, taskConnection and learningBoundary establish scope and continuity, not extra visible copy');
+      expect(prepared.system).toContain('The adopted entryPoint in coreVisibleResponsibilities establishes a visible learning duty');
+      expect(prepareRestoredSlidePrompt(prepared.system, prepared.prompt)).toEqual(prepared);
+    }
+    expect(JSON.stringify(result.elements)).toContain('当前数量2株');
+    expect(call).toHaveBeenCalledOnce();
+  });
+  it.each(['v16', 'v17'] as const)('separates %s visible entry duties from intact source mechanisms in the actual prepared request', async nativePromptVersion => {
+    const implementation = '土壤探针采集电信号，控制器经过滤波与标定得到湿度，再结合环境传感器判断当前温室状态。';
+    const groups: NonNullable<SceneOutline['displayGroups']> = [
+      { kind: 'statement', text: '已知土壤偏干，仍需依据目标与允许条件选择是否启动灌溉。' },
+      { kind: 'labeled-rows', rows: [{ label: '状态形成过程', content: implementation },
+        { label: '目标与条件', content: '恢复合适湿度；仅在人员离开作业区后启动灌溉。' }] },
+    ];
+    const entryPoint = { kind: 'direct-explanation' as const, object: '温室土壤偏干，人员尚未离开作业区。',
+      bridge: '为了恢复合适湿度，此时能否选择启动灌溉？' };
+    const page: SceneOutline = { ...nativeVersionPage(false), title: '温室里该不该启动灌溉',
+      description: '通过已知状态、目标、可选行动及启动条件建立当前选择情境。',
+      teachingObjective: '看清当前已知状态、目标及允许条件，区分获得信息与作出行动选择。',
+      displayGroups: groups, teachingMaterialDisplayGroups: [groups[1]!], keyPoints: projectPageDisplayGroups(groups),
+      teachingBrief: { schemaVersion: 1, explanation: '解释当前选择', examples: [], conditions: [], evidence: [], assessmentFocus: '判断启动条件',
+        teachingPlan: { purpose: '理解选择', priorKnowledge: '', newContent: '', learnerQuestion: '',
+          reasoningSteps: [], takeaway: '', narrationFocus: [], visibleContent: [], entryPoint },
+        sharedContext: { learningPurpose: '理解已知状态与行动选择', caseId: 'greenhouse', caseFacts: [implementation],
+          fixedWording: [], stableTerms: [], conceptBoundaries: [] } } };
+    const before = structuredClone(page);
+    const concise = '土壤偏干；目标是恢复合适湿度。人员离开作业区后，才能选择启动灌溉。';
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: [{
+      ...text(concise).elements[0], sourceContentIds: ['display-group-1-statement', 'display-group-2-row-2'],
+    }] }));
+    const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true,
+      adoptedDisplayText: 'references-v1', nativePromptVersion,
+      textMeasure: async input => ({ naturalWidth: 250, height: 70, lines: [input.text] }) }) as GeneratedSlideContent;
+    const prepared = prepareRestoredSlidePrompt(...call.mock.calls[0]!);
+    const context = nativeContext(prepared.prompt);
+    expect(context.coreVisibleResponsibilities).toMatchObject({ teachingObjective: page.teachingObjective,
+      coreMeanings: [groups[0]!.kind === 'statement' ? groups[0]!.text : ''] });
+    expect(context).not.toHaveProperty('displayResponsibilities');
+    expect(context.pageContract).not.toHaveProperty('displayGroupReferences');
+    expect(context.pageContract).toHaveProperty('visibleResponsibilities');
+    expect(context.sourceEvidenceGroups.groups).toEqual(groups);
+    expect(context.sourceEvidenceCatalog).toContainEqual(expect.objectContaining({ text: implementation, required: false }));
+    const keyPoints = prepared.prompt.split('- **Key Points**:')[1]!.split('- **Visual Intent**:')[0]!;
+    expect(keyPoints).toContain(page.teachingObjective);
+    expect(keyPoints).not.toContain(implementation);
+    if (nativePromptVersion === 'v17') {
+      expect(context.coreVisibleResponsibilities.entryPoint).toEqual(entryPoint);
+      expect(prepared.system.match(/## Observation-led native composition/g)).toHaveLength(1);
+      expect(prepared.system).toContain('preserve its actual object, current conditions and question');
+      expect(prepared.system).not.toContain('EntryPoint, sharedContext, taskConnection and learningBoundary establish scope and continuity, not extra visible copy');
+      expect(context.pageContract.visibleResponsibilities.entryPoint).toEqual(entryPoint);
+      expect(keyPoints).toContain(entryPoint.object);
+      expect(keyPoints).toContain(entryPoint.bridge);
+      expect(prepared.system).toContain('Concrete entry facts remain teaching duties');
+      expect(prepared.system).toContain('Do not replace the adopted event or problem with generic condition labels');
+      expect(prepared.system).toContain('Entry kind labels, including direct-explanation, do not establish concreteness');
+      expect(prepared.system).toContain('do not invent a new story, event or image');
+    } else {
+      expect(context.coreVisibleResponsibilities).not.toHaveProperty('entryPoint');
+      expect(keyPoints).not.toContain(entryPoint.object);
+      expect(prepared.system).not.toContain('Concrete entry facts remain teaching duties');
+    }
+
+    expect(prepared.system).toContain('not a requirement to display every source sentence or ID');
+    expect(prepared.system).not.toContain('Preserve every supplied fact and qualification');
+    expect(prepared.system).not.toContain('Accurately condense or combine source points, preserving facts');
+    expect(prepared.system).not.toContain('directly from the original sources and this page');
+    expect(prepared.system).not.toContain('Display groups organize meaning');
+    expect(prepared.system).toContain('Any fact you display must preserve its necessary quantities, conditions and real relationships');
+    expect(prepared.prompt).toContain('not a per-item visible coverage list');
+    expect(context.pageContract).not.toHaveProperty('sharedContext');
+    expect(context.continuityBackground).toEqual(page.teachingBrief!.sharedContext);
+    expect(prepared.system).toContain('sensor inventories, internal processing and full mechanisms stay in the unchanged lecture');
+    expect(prepared.system).toContain('ordinary diagram-node and edge text');
+    expect(prepared.prompt).not.toContain('Immutable adopted presentation-point catalog');
+    expect(result.elements).toHaveLength(1);
+    expect(JSON.stringify(result.elements)).toContain(concise);
+    expect(JSON.stringify(result.elements)).not.toContain(implementation);
+    expect(page).toEqual(before);
+    expect(call).toHaveBeenCalledOnce();
+  });
+
   it('composes native14 from source meanings without fixed reference coverage or inserted duplicate paragraphs', async () => {
     const page = nativeVersionPage(false);
     const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: [{

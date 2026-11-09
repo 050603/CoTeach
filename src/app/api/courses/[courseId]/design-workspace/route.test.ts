@@ -155,6 +155,22 @@ describe("course design workspace route", () => {
     return { full, selected };
   }
 
+  it('invalidates saved material selection when the teacher changes the knowledge responsibility', async () => {
+    const point = course.content.knowledgePoints[0]!;
+    point.teachingSelection = { schemaVersion: 1, purpose: '解释原范围', status: 'selected',
+      excerptRefs: [{ evidenceItemId: 'e', sourceBlockId: 'b', excerptId: 'whole' }] };
+    const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save', section: 'knowledge', expectedVersion: 10,
+        data: { knowledgePoints: [{ ...point, description: '扩大到新的比较与应用范围' }],
+          knowledgeGraph: { nodes: [{ id: point.id, label: point.name }], edges: [] } } }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(200);
+    expect(course.content.knowledgePoints[0]!.description).toBe('扩大到新的比较与应用范围');
+    expect(course.content.knowledgePoints[0]!.teachingSelection?.status).toBe('unresolved');
+    expect(course.content.knowledgePoints[0]!.teachingSelection?.purpose).toBe('解释原范围');
+  });
+
   it('queues only the adopted test section with its model, sources, budget and classroom revision', async () => {
     const { selected } = testLessonCourse();
     const previous = { requirement: '原要求', generationModelString: 'provider:original-model',

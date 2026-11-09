@@ -15,7 +15,7 @@
  * each field's value shape. Both describe the same contract. No runtime
  * dependencies.
  */
-import { isActionType, MAX_LASER_WAYPOINTS, WHITEBOARD_ACTION_TYPES } from './action.js';
+import { isActionType, isImageRegionVisualTargetSelector, MAX_LASER_WAYPOINTS, WHITEBOARD_ACTION_TYPES } from './action.js';
 import type { ActionType } from './action.js';
 import { isWidgetType } from './interactive.js';
 import { isPBLProject } from './pbl.js';
@@ -421,6 +421,11 @@ function checkAction(doc: unknown, path: string, errors: ValidationIssue[]): voi
       const selectorPath = `${path}/selector`;
       if (!isObject(doc.selector)) {
         errors.push({ path: selectorPath, message: 'selector must be an object' });
+      } else if ('imageRegion' in doc.selector) {
+        if (!isImageRegionVisualTargetSelector(doc.selector)) {
+          errors.push({ path: `${selectorPath}/imageRegion`,
+            message: 'imageRegion requires exclusive finite x/y/width/height within the displayed image, with positive width/height' });
+        }
       } else if ('cellId' in doc.selector) {
         if (typeof doc.selector.cellId !== 'string' || !doc.selector.cellId.trim()) {
           errors.push({
@@ -467,7 +472,7 @@ function checkAction(doc: unknown, path: string, errors: ValidationIssue[]): voi
       } else {
         errors.push({
           path: selectorPath,
-          message: 'selector requires `cellId`, `rowIndex`, or `quote`',
+          message: 'selector requires `cellId`, `rowIndex`, `quote`, or `imageRegion`',
         });
       }
 
@@ -677,7 +682,22 @@ function checkScene(doc: unknown, path: string, errors: ValidationIssue[]): void
     if (!Array.isArray(doc.actions)) {
       errors.push({ path: `${path}/actions`, message: '`actions` must be an array' });
     } else {
-      doc.actions.forEach((a, i) => checkAction(a, `${path}/actions/${i}`, errors));
+      const elements = isObject(content) && content.type === 'slide' && isObject(content.canvas)
+        && Array.isArray(content.canvas.elements) ? content.canvas.elements : [];
+      doc.actions.forEach((a, i) => {
+        const actionPath = `${path}/actions/${i}`;
+        checkAction(a, actionPath, errors);
+        if (!isObject(a) || a.type !== 'spotlight' && a.type !== 'laser') return;
+        const targets = [{ value: a, path: actionPath }, ...(Array.isArray(a.waypoints)
+          ? a.waypoints.map((value, index) => ({ value, path: `${actionPath}/waypoints/${index}` })) : [])];
+        for (const target of targets) {
+          if (!isObject(target.value) || !isObject(target.value.selector) || !('imageRegion' in target.value.selector)) continue;
+          const element = elements.find((candidate) => isObject(candidate) && candidate.id === target.value.elementId);
+          if (!isObject(element) || element.type !== 'image') {
+            errors.push({ path: `${target.path}/selector/imageRegion`, message: 'imageRegion must reference an actual image element' });
+          }
+        }
+      });
     }
   }
 }

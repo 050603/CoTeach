@@ -2,7 +2,56 @@ import { describe, expect, it } from "vitest";
 import { prepareExperiment, validateExperiment } from "@/components/platform/experiment-question-builder";
 import { EXPERIMENT_QUESTION_LIMIT, ExperimentConfigSchema, composeExperimentForms, gradeExperimentAnswers, groupExperimentQuestions, publicExperimentQuestions } from "./experiment";
 import { exportExperimentConfigJson, importExperimentConfigJson, parseExperimentQuestionRows } from "./experiment-bulk";
-import { COTEACH_COMMUNITY_REFERENCE, COTEACH_SYSTEM_REFERENCE, COTEACH_TEACHER_REFERENCE, createCoTeachAssessmentTemplate } from "./experiment-templates";
+import { COTEACH_COMMUNITY_REFERENCE, COTEACH_SYSTEM_REFERENCE, COTEACH_TEACHER_REFERENCE, EXPERIMENT_ASSESSMENT_TEMPLATES, createAgentDecisionAssessmentTemplate, createCoTeachAssessmentTemplate } from "./experiment-templates";
+
+describe("实验课程2：智能体决策知识前后测", () => {
+  it("uses the same nine required knowledge questions and supplied answer key in both phases", () => {
+    const config = prepareExperiment(createAgentDecisionAssessmentTemplate());
+    expect(validateExperiment(config)).toBeNull();
+    expect(config.pretest).toEqual([]);
+    expect(config.posttest).toEqual([]);
+    expect(config.scenarioPair).toBeUndefined();
+    expect(config.pretestMinutes).toBeUndefined();
+    expect(config.posttestMinutes).toBeUndefined();
+    const forms = composeExperimentForms(config, "none", () => { throw new Error("Keep source order"); });
+    expect(forms.pretest).toHaveLength(9);
+    expect(forms.posttest).toEqual(forms.pretest);
+    expect(forms.pretest[0].prompt).toBe("智能体决策在系统中的主要作用是什么？");
+    expect(forms.pretest.at(-1)?.prompt).toBe("在教育智能体应用中，保留教师审校与调整权限的主要作用是什么？");
+    expect(forms.pretest.every((question) => question.type === "single-choice" && question.category === "knowledge" && !question.optional && question.options?.length === 5 && question.options[4] === "我不知道")).toBe(true);
+    expect(forms.pretest.map((question) => String.fromCharCode(65 + question.options!.indexOf(question.correctAnswer as string)))).toEqual(["C", "B", "D", "A", "B", "A", "D", "C", "B"]);
+    const correct = Object.fromEntries(forms.pretest.map((question) => [question.id, question.correctAnswer]));
+    const unknown = Object.fromEntries(forms.pretest.map((question) => [question.id, "我不知道"]));
+    for (const phase of ["pretest", "posttest"] as const) {
+      expect(gradeExperimentAnswers(forms[phase], correct)).toMatchObject({ objectiveScore: 9, objectiveTotal: 9 });
+      expect(gradeExperimentAnswers(forms[phase], unknown)).toMatchObject({ objectiveScore: 0, objectiveTotal: 9 });
+      expect(gradeExperimentAnswers(forms[phase], {})).toBeNull();
+      expect(publicExperimentQuestions(forms[phase]).every((question) => !Object.hasOwn(question, "correctAnswer"))).toBe(true);
+    }
+  });
+
+  it("preserves the knowledge-only forms and scoring when copied or exported for another course", () => {
+    const template = createAgentDecisionAssessmentTemplate();
+    let id = 0;
+    const restored = importExperimentConfigJson(exportExperimentConfigJson(template), () => `copied-${++id}`);
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) return;
+    expect(validateExperiment(restored.config)).toBeNull();
+    const content = (config: typeof template) => config.sharedQuestions.map((question) => ({ ...question, id: undefined, group: { ...question.group, id: undefined } }));
+    expect(content(restored.config)).toEqual(content(template));
+    expect(restored.config.sharedQuestions[0].id).not.toBe(template.sharedQuestions[0].id);
+    const forms = composeExperimentForms(restored.config, "none", () => 0);
+    expect(forms.posttest).toEqual(forms.pretest);
+    expect(forms.pretest).toHaveLength(9);
+    const answers = Object.fromEntries(forms.posttest.map((question) => [question.id, question.correctAnswer]));
+    expect(gradeExperimentAnswers(forms.posttest, answers)).toMatchObject({ objectiveScore: 9, objectiveTotal: 9 });
+    const original = structuredClone(template);
+    template.sharedQuestions[0].options![0] = "changed";
+    template.sharedQuestions[0].group!.title = "changed";
+    expect(createAgentDecisionAssessmentTemplate()).toEqual(original);
+    expect(EXPERIMENT_ASSESSMENT_TEMPLATES.map((template) => template.title)).toEqual(["实验课程1", "实验课程2"]);
+  });
+});
 
 describe("CoTeach knowledge, CoI and C-SUS template", () => {
   it("keeps the 53 required posttest questions in document order and appends separate optional feedback", () => {

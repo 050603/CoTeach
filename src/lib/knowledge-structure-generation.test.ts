@@ -61,6 +61,57 @@ const orderedTextbookEvidence: CourseEvidenceSnapshot = {
 };
 
 describe("reviewed knowledge structure generation", () => {
+  it('preserves unpinned v68/v69/v70 selection-v4 paid planning bytes', () => {
+    expect(createHash('sha256').update(JSON.stringify(buildKnowledgeGraphPrompt(input,
+      { instructionalDesignPolicy: 'teacher-led-selection-v4' }))).digest('hex'))
+      .toBe('c084eb24262aa2884cff7dbd3a81d7c9d7b60eeeb3ad5d483e31f692d36bbac1');
+  });
+
+  it.each([12, 40])('plans concrete material within the actual %s-minute content budget in the existing call', async explanationAndActivityMin => {
+    const textbookEvidence: CourseEvidenceSnapshot = { ...orderedTextbookEvidence,
+      items: [{ ...orderedTextbookEvidence.items[0]!, completeSourceBlocks: [
+        { sourceBlockId: 'definition', content: '分类依据约定类别判断归属，判断标准需保持一致。' },
+        { sourceBlockId: 'entry', content: '校园留言分为失物信息与活动通知。拾到雨伞的留言含有拾物线索，应归入失物信息。' },
+        { sourceBlockId: 'comparison', content: '邮件分类时先约定工作与私人类别，根据收件人与任务判断归属。' },
+        { sourceBlockId: 'excluded', content: '教师排除的新闻分类旁例。' },
+      ] }] };
+    const catalog = buildAuthoringExcerptCatalog(textbookEvidence);
+    const selected = catalog.evidenceItems[0]!.blocks.slice(0, explanationAndActivityMin === 12 ? 2 : 3)
+      .map(block => ({ evidenceItemId: 'ev-1', sourceBlockId: block.sourceBlockId, excerptId: block.wholeBlockExcerptId }));
+    const context = { instructionalDesignPolicy: 'teacher-led-selection-v4' as const,
+      learningEntryPolicy: 'budgeted-concrete-learning-entry-v1' as const, textbookEvidence,
+      teachingCapacity: { durationRangeMin: 20, durationRangeMax: 60, planningDurationMin: explanationAndActivityMin + 8,
+        durationSource: 'collaborative-preparation' as const, assessmentReserveMin: 8, explanationAndActivityMin } };
+    const raw = JSON.stringify({ ...candidate, authoringContract: 'knowledge-plan-v1',
+      knowledgePoints: candidate.knowledgePoints.map(point => ({ ...point, evidenceItemIds: ['ev-1'], teachingDepth: 'detailed',
+        teachingSelection: { schemaVersion: 1, purpose: '校园留言引入分类，预算允许时比较邮件分类；不采用新闻旁例', excerptRefs: selected } })) });
+    const aiCall = vi.fn().mockResolvedValue(raw);
+    const result = await generateKnowledgeStructureOnce({ ...input, summary: '教师明确排除新闻分类例子' }, context, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    const prompt = aiCall.mock.calls[0]![1] as string;
+    expect(prompt).toContain('时间有限时少选代表例并完整讲透，时间充足时充分采用适用的多个教材例子');
+    expect(prompt).toContain('具体学习入口属于本次选材责任');
+    expect(prompt).toContain('不强制故事');
+    expect(prompt).toContain('教师明确排除的例子或教学安排优先遵守');
+    expect(prompt).toContain('跨原文块时选择全部必要片段');
+    expect(prompt).toContain('不依赖后续追加整段上下文补回漏选内容');
+    expect(result.knowledgePoints[0]!.teachingSelection).toMatchObject({ status: 'selected', excerptRefs: selected });
+    expect(result.knowledgePoints[0]!.teachingSelection!.excerptRefs.some(ref => ref.sourceBlockId === 'excluded')).toBe(false);
+    const replayCall = vi.fn();
+    const replay = await generateKnowledgeStructureOnce({ ...input, summary: '教师明确排除新闻分类例子' }, context,
+      { initialResponse: raw, responseContract: 'knowledge-plan-v1', aiCall: replayCall });
+    expect(replayCall).not.toHaveBeenCalled();
+    expect(replay.knowledgePoints).toEqual(result.knowledgePoints);
+  });
+
+  it('preserves the paid v67 selection-v3 planning bytes', () => {
+    const context = { instructionalDesignPolicy: 'teacher-led-selection-v3' as const };
+    expect(createHash('sha256').update(JSON.stringify(buildKnowledgeGraphPrompt(input, context))).digest('hex'))
+      .toBe('809ec20c49382f43aa3acf92eb80d622685accd9823073db4a67ce3bd490d1ef');
+    expect(createHash('sha256').update(JSON.stringify(buildAuthoritativeCourseBasisPrompt(input, context))).digest('hex'))
+      .toBe('e39a11f397108725a4f274f41dab1fcd1001c147b853d474d19e4313b4b0a1f0');
+  });
+
   it('preserves the paid v66 selection-v2 planning bytes', () => {
     const context = { instructionalDesignPolicy: 'teacher-led-selection-v2' as const };
     expect(createHash('sha256').update(JSON.stringify(buildKnowledgeGraphPrompt(input, context))).digest('hex'))
@@ -69,7 +120,25 @@ describe("reviewed knowledge structure generation", () => {
       .toBe('e39a11f397108725a4f274f41dab1fcd1001c147b853d474d19e4313b4b0a1f0');
   });
 
-  it.each(['valid', 'invalid'] as const)('persists executable %s source selection in the existing knowledge call and saved replay', async state => {
+  it.each([false, true])('keeps source-case fidelity separate from constructed teaching cases in v4 (textbook=%s)', async textbook => {
+    const context = { instructionalDesignPolicy: 'teacher-led-selection-v4' as const,
+      ...(textbook ? { textbookEvidence: orderedTextbookEvidence } : {}) };
+    const prompt = buildKnowledgeGraphPrompt(input, context).user;
+    expect(prompt).toContain('选作教材原例的对象、前提、过程、依据与结果须有完整来源支持');
+    expect(prompt).toContain('后续正文可依据教学目标创设或改编案例');
+    expect(prompt).toContain('不要求在PPT或讲稿声明假设、虚构或改编');
+    expect(prompt).not.toContain('；所选例子的对象');
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ ...candidate, authoringContract: 'knowledge-plan-v1' }));
+    const result = await generateKnowledgeStructureOnce(input, context, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(result.knowledgePoints.every(point => point.teachingDepth === 'brief')).toBe(true);
+    if (!textbook) expect(result.knowledgePoints.every(point => point.teachingSelection === undefined)).toBe(true);
+  });
+
+  it.each([
+    ['teacher-led-selection-v3', 'valid'], ['teacher-led-selection-v3', 'invalid'],
+    ['teacher-led-selection-v4', 'valid'], ['teacher-led-selection-v4', 'invalid'],
+  ] as const)('persists executable %s / %s source selection in the existing knowledge call and saved replay', async (instructionalDesignPolicy, state) => {
     const textbookEvidence: CourseEvidenceSnapshot = {
       ...orderedTextbookEvidence,
       mappings: [{ sourceKnowledgePointId: 'upstream', sourceKnowledgePointName: '分类', status: 'direct',
@@ -84,7 +153,7 @@ describe("reviewed knowledge structure generation", () => {
     const selected = catalog.evidenceItems[0]!.blocks.slice(0, 2).map(block => ({ evidenceItemId: 'ev-1',
       sourceBlockId: block.sourceBlockId, excerptId: block.wholeBlockExcerptId }));
     if (state === 'invalid') selected.push({ evidenceItemId: 'ev-1', sourceBlockId: 'optional', excerptId: 'invented' });
-    const context = { instructionalDesignPolicy: 'teacher-led-selection-v3' as const, textbookEvidence };
+    const context = { instructionalDesignPolicy, textbookEvidence };
     const raw = JSON.stringify({ ...candidate, authoringContract: 'knowledge-plan-v1',
       knowledgePoints: candidate.knowledgePoints.map(point => ({ ...point, evidenceItemIds: ['ev-1'], teachingDepth: 'detailed',
         teachingSelection: { schemaVersion: 1, purpose: '完整解释分类含义并用校园留言示范判断', excerptRefs: selected } })),
@@ -95,7 +164,9 @@ describe("reviewed knowledge structure generation", () => {
     const prompt = aiCall.mock.calls[0]![1] as string;
     expect(prompt).toContain('本次知识规划同时决定实际选材');
     expect(prompt).toContain('为概念或判据引用原段不等于采用同段所有说明例子');
-    expect(prompt).toContain('所选例子的对象、前提、过程、依据与结果须有完整来源支持');
+    expect(prompt).toContain(instructionalDesignPolicy === 'teacher-led-selection-v4'
+      ? '选作教材原例的对象、前提、过程、依据与结果须有完整来源支持'
+      : '所选例子的对象、前提、过程、依据与结果须有完整来源支持');
     expect(prompt).toContain(selected[0]!.excerptId);
     const saved = JSON.parse(JSON.stringify(result));
     expect(saved.knowledgePoints[0].teachingSelection.status).toBe(state === 'valid' ? 'selected' : 'unresolved');

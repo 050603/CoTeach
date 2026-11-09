@@ -1,9 +1,11 @@
 /** Explicit, resumable course speech update. Runtime artifacts never enter Git.
- * NODE_OPTIONS=--conditions=import pnpm exec tsx scripts/update-course-audio.ts \
+ * node scripts/run-course-audio-update.mjs \
  *   --course-id <id> --source-version <number> --output .openpbl-runtime/course-audio/<run> \
  *   --deployment-secrets [--generate] [--apply]
  * Default: snapshot only. --generate prepares complete audio/actions without switching entries.
  * --apply publishes the prepared candidate; existing classroom instances retain their versions.
+ * --fixed-manuscript keeps every spoken word and only regenerates audio/cue timing.
+ * That mode also accepts the latest DRAFT and applies it as a new DRAFT version.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -23,6 +25,7 @@ type Manifest = {
   schemaVersion: 1; courseId: string; sourceVersion: number; sourceVersionId: string;
   sourceSnapshotFingerprint: string; expectedCourseUpdatedAt: string; sourceClassroomFingerprint: string;
   sourceClassroomId: string; candidateClassroomId: string; jobId: string;
+  fixedManuscript?: boolean; sourceStatus?: string;
   policy: { modelString: string; thinking?: ThinkingConfig; outputWindow?: number; budgetVersion: string };
 };
 function argument(name: string): string | undefined {
@@ -46,16 +49,70 @@ function safeError(error: unknown): string {
   return message.replace(/(?:postgres(?:ql)?|https?):\/\/[^\s/@]+:[^\s/@]+@/giu, '[redacted-url]@');
 }
 
+async function generateFixedAudio(output: string, manifest: Manifest, snapshot: PblTemplateSnapshot,
+  original: PersistedClassroomData, sceneLimit?: number): Promise<void> {
+  const { prepareFixedManuscriptAudioCandidate, recalibrateFixedManuscriptAudioScene } = await import('../src/lib/course-generation/course-audio-update');
+  const { generateTTSForClassroom } = await import('../src/lib/openmaic/server/classroom-media-generation');
+  const { summarizeTeachingTimingAudit } = await import('../src/lib/openmaic/server/classroom-asset-generation');
+  const { CLASSROOMS_DIR, writeJsonFileAtomic } = await import('../src/lib/openmaic/server/classroom-storage');
+  const { mapWithConcurrency } = await import('../src/lib/openmaic/utils/concurrency');
+  const { TEACHING_TTS_INSTRUCTION } = await import('../src/lib/openmaic/audio/teaching-tts');
+  const contractFile = path.join(output, 'fixed-delivery.json');
+  const contract = { policy: 'fixed-manuscript-audio-v1', speed: 1, instruction: TEACHING_TTS_INSTRUCTION };
+  if (await exists(contractFile) && sha(await readJson(contractFile)) !== sha(contract)) throw new Error('候选语音合同已变化，保留原目录');
+  await save(contractFile, contract);
+  const candidateFile = path.join(output, 'candidate-classroom.json');
+  const candidate = await exists(candidateFile) ? await readJson<PersistedClassroomData>(candidateFile)
+    : prepareFixedManuscriptAudioCandidate(original, manifest.candidateClassroomId);
+  if (candidate.id !== manifest.candidateClassroomId) throw new Error('候选课堂身份冲突');
+  const outlines = snapshot.design.content._openmaicSceneOutlines as SceneOutline[];
+  let saveTail = Promise.resolve();
+  const persist = () => { saveTail = saveTail.catch(() => undefined).then(() => save(candidateFile, candidate)); return saveTail; };
+  await persist();
+  const scenes = sceneLimit ? candidate.scenes.slice(0, sceneLimit) : candidate.scenes;
+  const failures: unknown[] = [];
+  // Settle every started request before leaving the resumable candidate.
+  await mapWithConcurrency(scenes, 3, async (scene) => {
+    try {
+      await generateTTSForClassroom([scene], candidate.id, '', undefined, { speed: 1 }, { durableCheckpoint: true });
+      const outline = outlines.find(page => page.id === scene.outlineId);
+      if (!outline) throw new Error(`页面 ${scene.id} 缺少已保存大纲`);
+      recalibrateFixedManuscriptAudioScene(scene, outline);
+      console.log(JSON.stringify({ event: 'fixed-audio-page-ready', sceneId: scene.id, title: scene.title }));
+    } catch (error) { failures.push(error); }
+    finally { try { await persist(); } catch (error) { failures.push(error); } }
+  });
+  if (failures.length) throw failures[0];
+  if (sceneLimit) { console.log(`固定讲稿样本已保存：${scenes.length} 页，尚未应用`); return; }
+  const speeches = candidate.scenes.flatMap(scene => scene.actions ?? []).filter(action => action.type === 'speech' && action.text.trim());
+  candidate.assetGeneration = { status: 'completed', requested: speeches.length, completed: speeches.length,
+    failures: [], updatedAt: new Date().toISOString() };
+  await persist();
+  const next = structuredClone(snapshot);
+  next.design.aiLearningClassroomId = candidate.id;
+  next.design.content._openmaicClassroomId = candidate.id;
+  next.design.content.teachingTimingAudit = summarizeTeachingTimingAudit({ outlines, studentScenes: candidate.scenes, enableTTS: true });
+  next.design.content.teachingRevisionState = { schemaVersion: 1, baseClassroomRevision: original.revision ?? 1,
+    classroomRevision: 1, changeType: 'narration', affectedSceneIds: candidate.scenes.map(scene => scene.id),
+    invalidated: [], updatedAt: new Date().toISOString() };
+  await save(path.join(output, 'candidate-snapshot.json'), next);
+  await writeJsonFileAtomic(path.join(CLASSROOMS_DIR, `${candidate.id}.json`), candidate);
+  console.log(`Fixed manuscript candidate complete: ${candidate.id}, spoken clips=${speeches.length}`);
+}
+
 async function main(): Promise<void> {
   if (process.argv.includes('--help')) {
-    console.log('Snapshot, generate and publish an explicitly requested audio update. See this script header and docs/agent-workflow.md.');
+    console.log('Snapshot, generate and apply an explicitly requested audio update. See this script header and docs/course-generation.md.');
     return;
   }
-  const allowed = new Set(['--course-id', '--source-version', '--output', '--deployment-secrets', '--generate', '--apply']);
+  const allowed = new Set(['--course-id', '--source-version', '--output', '--deployment-secrets', '--generate', '--apply', '--fixed-manuscript', '--scene-limit']);
   for (const arg of process.argv.slice(2)) if (arg.startsWith('--') && !allowed.has(arg)) throw new Error(`未知参数 ${arg}`);
   const courseId = argument('--course-id');
   const sourceVersion = Number(argument('--source-version'));
   const outputArg = argument('--output');
+  const fixedManuscript = process.argv.includes('--fixed-manuscript');
+  const sceneLimit = argument('--scene-limit') === undefined ? undefined : Number(argument('--scene-limit'));
+  if (sceneLimit !== undefined && (!fixedManuscript || !Number.isInteger(sceneLimit) || sceneLimit < 1 || process.argv.includes('--apply'))) throw new Error('scene-limit 仅用于固定讲稿候选的有界生成，不可同时应用');
   if (!courseId || !Number.isInteger(sourceVersion) || sourceVersion < 1 || !outputArg) throw new Error('需要 course-id、source-version 和 output');
   const output = path.resolve(outputArg);
   if (!output.startsWith(path.join(repository, '.openpbl-runtime') + path.sep)) throw new Error('运行产物必须位于 .openpbl-runtime');
@@ -83,10 +140,12 @@ async function main(): Promise<void> {
     if (await exists(manifestFile)) {
       manifest = await readJson<Manifest>(manifestFile);
       if (manifest.courseId !== courseId || manifest.sourceVersion !== sourceVersion) throw new Error('恢复目录属于不同课程或来源版本');
+      if (Boolean(manifest.fixedManuscript) !== fixedManuscript) throw new Error('恢复目录的讲稿更新模式不一致');
     } else {
       const template = await db.classroomTemplate.findUnique({ where: { id: courseId }, include: { versions: { orderBy: { version: 'desc' }, take: 1 } } });
       const version = template?.versions[0];
-      if (!template || version?.version !== sourceVersion || version.status !== 'PUBLISHED') throw new Error('指定来源必须是当前最新发布版');
+      if (!template || version?.version !== sourceVersion || (fixedManuscript
+        ? !['DRAFT', 'PUBLISHED'].includes(version.status) : version.status !== 'PUBLISHED')) throw new Error('指定来源必须是当前最新版本；表达更新要求已发布版本');
       const snapshot = version.snapshot as unknown as PblTemplateSnapshot;
       const sourceClassroomId = snapshot.design.aiLearningClassroomId ?? snapshot.design.content._openmaicClassroomId;
       const classroom = sourceClassroomId && await readClassroom(sourceClassroomId);
@@ -101,6 +160,7 @@ async function main(): Promise<void> {
         sourceSnapshotFingerprint: sha(snapshot), expectedCourseUpdatedAt: template.updatedAt.toISOString(),
         sourceClassroomFingerprint: sha(classroom), sourceClassroomId: classroom.id,
         candidateClassroomId: `${classroom.id}-audio-${randomUUID().slice(0, 8)}`, jobId: job.id,
+        ...(fixedManuscript ? { fixedManuscript: true, sourceStatus: version.status } : {}),
         policy: { modelString: model.modelString, outputWindow: model.modelInfo?.outputWindow,
           thinking: resolveServerThinkingConfig(model.providerId, 'scene-content') ?? model.thinkingConfig,
           budgetVersion: COURSE_OUTPUT_BUDGET_VERSION } };
@@ -112,7 +172,11 @@ async function main(): Promise<void> {
     const snapshot = await readJson<PblTemplateSnapshot>(path.join(output, 'source-snapshot.json'));
     const original = await readJson<PersistedClassroomData>(path.join(output, 'source-classroom.json'));
     if (sha(snapshot) !== manifest.sourceSnapshotFingerprint || sha(original) !== manifest.sourceClassroomFingerprint) throw new Error('来源快照发生变化');
-    if (process.argv.includes('--generate')) {
+    if (process.argv.includes('--generate') && fixedManuscript) {
+      await initializeServerProviderConfig();
+      await generateFixedAudio(output, manifest, snapshot, original, sceneLimit);
+    }
+    if (process.argv.includes('--generate') && !fixedManuscript) {
       const { buildCourseAudioSectionRequest, parseCourseAudioSectionResponse, replaceCoursePageSpeech, updateCourseAudioManuscript, COURSE_AUDIO_UPDATE_POLICY } = await import('../src/lib/course-generation/course-audio-update');
       const { createCourseGenerationAiCall, withCourseGenerationAiCallContext } = await import('../src/lib/openmaic/server/course-generation-ai-call');
       const { runWithCourseGenerationLlmContext } = await import('../src/lib/course-generation/llm-concurrency');
@@ -241,8 +305,9 @@ async function main(): Promise<void> {
     }
     if (process.argv.includes('--apply')) {
       if (await exists(path.join(output, 'publication.json'))) { console.log(JSON.stringify(await readJson(path.join(output, 'publication.json')))); return; }
-      const { publishCourseAudioVersion, hashJson } = await import('../src/lib/platform/course-audio-publication');
-      const result = await publishCourseAudioVersion({ courseId, sourceVersionId: manifest.sourceVersionId,
+      const { publishCourseAudioVersion, applyCourseAudioDraft, hashJson } = await import('../src/lib/platform/course-audio-publication');
+      const apply = fixedManuscript && manifest.sourceStatus === 'DRAFT' ? applyCourseAudioDraft : publishCourseAudioVersion;
+      const result = await apply({ courseId, sourceVersionId: manifest.sourceVersionId,
         sourceSnapshotFingerprint: hashJson(snapshot), expectedCourseUpdatedAt: manifest.expectedCourseUpdatedAt,
         sourceClassroom: original, candidate: await readJson(path.join(output, 'candidate-classroom.json')),
         snapshot: await readJson(path.join(output, 'candidate-snapshot.json')) });
@@ -253,6 +318,8 @@ async function main(): Promise<void> {
   } finally {
     await db.$disconnect();
     if (globalThis.__openPblProviderPrisma && globalThis.__openPblProviderPrisma !== db) await globalThis.__openPblProviderPrisma.$disconnect();
+    const { closeRedisClient } = await import('../src/lib/redis/client');
+    await closeRedisClient();
   }
 }
 main().catch((error) => { console.error(safeError(error)); process.exitCode = 1; });

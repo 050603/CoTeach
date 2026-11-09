@@ -351,9 +351,9 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     await expect(scope.getByRole('radio', { name: '完整课程', exact: true })).toBeChecked();
     await expect(assessment.getByRole('radio', { name: '普通检测', exact: true })).toBeChecked();
     await expect(interaction.getByRole('radio', { name: '讲授模式', exact: true })).toBeChecked();
-    await scope.getByRole('radio', { name: '单节测试', exact: true }).check();
+    await scope.getByRole('radio', { name: '测试首小节', exact: true }).check();
     await expect(scope.getByRole('radio', { name: '完整课程', exact: true })).not.toBeChecked();
-    await expect(settings).toContainText('测试一节');
+    await expect(settings).toContainText('测试首小节');
     await scope.getByRole('radio', { name: '完整课程', exact: true }).check();
     await assessment.getByRole('radio', { name: '综合简答', exact: true }).check();
     await interaction.getByRole('radio', { name: '深度交互', exact: true }).check();

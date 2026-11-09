@@ -17,6 +17,7 @@ export function QuickOutlineReviewDialog({
   refreshing = false,
   refreshError,
   testMode = false,
+  testLessonPlanning,
   onClose,
   onConfirm,
 }: {
@@ -26,6 +27,7 @@ export function QuickOutlineReviewDialog({
   refreshing?: boolean;
   refreshError?: string;
   testMode?: boolean;
+  testLessonPlanning?: "first-section-v1";
   onClose: () => void;
   onConfirm?: (outlines: SceneOutline[], testSectionId?: string) => Promise<void>;
 }) {
@@ -88,7 +90,8 @@ export function QuickOutlineReviewDialog({
   const filteredSections = sectionSummaries.filter((section) =>
     `${section.title} ${section.stage ?? ""} ${section.pages.map((page) => `${page.title} ${(page.keyPoints ?? []).join(" ")}`).join(" ")}`
       .toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
-  const choosingTest = testMode && !readOnly;
+  const firstSectionTest = testMode && testLessonPlanning === "first-section-v1";
+  const choosingTest = testMode && !firstSectionTest && !readOnly;
 
   function browseSection(id: string) {
     setActiveSectionId(id);
@@ -120,14 +123,14 @@ export function QuickOutlineReviewDialog({
 
   async function confirm() {
     if (readOnly || !onConfirm || saving || outlines.length === 0 || blockingCount > 0) return;
-    if (testMode && !sectionSummaries.some((section) => section.id === selectedSectionId && section.selectable)) {
+    if (choosingTest && !sectionSummaries.some((section) => section.id === selectedSectionId && section.selectable)) {
       setError("请先选择一个包含讲授页面和节末检测的完整知识小节。");
       return;
     }
     setSaving(true);
     setError(undefined);
     try {
-      if (testMode) await onConfirm(outlines, selectedSectionId);
+      if (choosingTest) await onConfirm(outlines, selectedSectionId);
       else await onConfirm(outlines);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "无法保存大纲，请稍后重试。");
@@ -146,12 +149,14 @@ export function QuickOutlineReviewDialog({
   }
 
   return (
-    <motion.div animate={{ opacity: 1 }} className="fixed inset-0 z-[90] bg-stone-950/45 p-2 backdrop-blur-sm sm:p-4" exit={{ opacity: 0 }} initial={{ opacity: 0 }} role="dialog" aria-modal="true" aria-label={readOnly ? "查看课程大纲与教学蓝图" : "审阅课程页面大纲"}>
+    <motion.div animate={{ opacity: 1 }} className="fixed inset-0 z-[90] bg-stone-950/45 p-2 backdrop-blur-sm sm:p-4" exit={{ opacity: 0 }} initial={{ opacity: 0 }} role="dialog" aria-modal="true" aria-label={firstSectionTest ? "查看首小节大纲与教学蓝图" : readOnly ? "查看课程大纲与教学蓝图" : "审阅课程页面大纲"}>
       <motion.div className="mx-auto flex h-full max-w-[1180px] flex-col overflow-hidden rounded-[18px] border border-white/70 bg-[#f8f7f3] shadow-[0_32px_90px_rgba(28,25,23,.28)]" layoutId="quick-course-outline-surface" transition={{ type: "spring", stiffness: 155, damping: 24, mass: .9 }}>
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-stone-200 bg-white px-4 py-3 sm:px-5">
           <div className="min-w-0">
-            <h2 className="font-editorial text-lg font-semibold text-stone-950">{readOnly ? "课程大纲与教学蓝图" : "课程详细大纲"}</h2>
-            <p className="mt-1 text-xs text-stone-500">{readOnly
+            <h2 className="font-editorial text-lg font-semibold text-stone-950">{firstSectionTest ? "首小节大纲与教学蓝图" : readOnly ? "课程大纲与教学蓝图" : "课程详细大纲"}</h2>
+            <p className="mt-1 text-xs text-stone-500">{firstSectionTest
+              ? "仅展开首个知识小节。满意后可保留首节，继续补齐全课。"
+              : readOnly
               ? "按小节查看页面安排与讲授内容。后台生成会继续进行。"
               : testMode
               ? "从目录选择一个完整知识小节，生成后预览。"
@@ -279,7 +284,7 @@ export function QuickOutlineReviewDialog({
               type="button"
             >
               <Check size={16} />
-              {saving ? "正在保存并继续生成…" : testMode ? "生成所选小节" : "确认大纲并继续生成"}
+              {saving ? "正在保存并继续生成…" : choosingTest ? "生成所选小节" : "确认大纲并继续生成"}
             </button>
           </div>
         </footer>}

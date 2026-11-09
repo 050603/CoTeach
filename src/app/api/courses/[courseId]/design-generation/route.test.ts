@@ -374,6 +374,7 @@ describe("resource-package design generation admission", () => {
     expect(mocks.resolve).not.toHaveBeenCalled();
     expect(mocks.create.mock.calls[0][0].data.request).toMatchObject({ confirmedPreparation, teacherBrief: '保留推理过程', generationContractVersion: 3,
       outputBudgetPolicy: 'course-output-budget-v3', generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION,
+      learningEntryPolicy: 'budgeted-concrete-learning-entry-v1',
       studentTimeReservePercent: 15 });
     expect(mocks.create.mock.calls[0][0].data.request.resourcePackage).toBeUndefined();
     expect(await response.json()).toMatchObject({ job: { requestPreview: { preparationSessionId: 'preparation-1', preparationRevision: 4, confirmedPreparation } } });
@@ -531,6 +532,7 @@ describe("resource-package design generation admission", () => {
       whiteboardTeachingPolicy: "reasoning-board-v1",
       teachingAnimationPolicy: policy,
       teachingAnimationAuthoringVersion: authoringVersion,
+      imageGuidanceVersion: 'image-grounded-guidance-v1',
       generationModelString: "deepseek:deepseek-v4-flash",
       resourcePackage,
       referenceMaterials: [material],
@@ -633,8 +635,27 @@ describe("resource-package design generation admission", () => {
 
     const accepted = await POST(request({ resourcePackageId: "package-1", resourcePackageRevision: 3, generationScope: "test-lesson" }), context);
     expect(accepted.status).toBe(202);
-    expect(mocks.create.mock.calls[0][0].data.request).toMatchObject({ generationScope: "test-lesson" });
-    expect(await accepted.json()).toMatchObject({ job: { requestPreview: { generationScope: "test-lesson" } } });
+    expect(mocks.create.mock.calls[0][0].data.request).toMatchObject({ generationScope: "test-lesson", testLessonPlanning: 'first-section-v1' });
+    expect(await accepted.json()).toMatchObject({ job: { requestPreview: { generationScope: "test-lesson", testLessonPlanning: 'first-section-v1' } } });
+
+    const savedRequest = { ...mocks.create.mock.calls[0][0].data.request };
+    delete savedRequest.testLessonPlanning;
+    mocks.find.mockResolvedValue(storedJob(savedRequest));
+    const historical = await POST(request({ resourcePackageId: 'package-1', resourcePackageRevision: 3,
+      generationScope: 'test-lesson' }), context);
+    expect(historical.status).toBe(202);
+    expect((await historical.json()).job.requestPreview.testLessonPlanning).toBeUndefined();
+    expect(mocks.replace).not.toHaveBeenCalled();
+
+    delete savedRequest.generationContractVersion;
+    mocks.find.mockResolvedValue(storedJob(savedRequest));
+    mocks.replace.mockImplementation(({ data }) => Promise.resolve(storedJob(data.request, 'queued')));
+    const replacement = await POST(request({ resourcePackageId: 'package-1', resourcePackageRevision: 3,
+      generationScope: 'test-lesson', teacherBrief: '新的首节生成要求' }), context);
+    expect(replacement.status).toBe(202);
+    expect(mocks.replace.mock.lastCall?.[0].data.request).toMatchObject({
+      generationContractVersion: 3, testLessonPlanning: 'first-section-v1',
+    });
 
     const rejected = await POST(request({ resourcePackageId: "package-1", resourcePackageRevision: 3, generationScope: "shortcut" }), context);
     expect(rejected.status).toBe(400);
@@ -656,6 +677,21 @@ describe("resource-package design generation admission", () => {
     expect(await response.json()).toMatchObject({
       job: { requestPreview: { generationScope: "full-course" } },
     });
+  });
+
+  it('starts queued trial expansion through the atomic claim when the background worker is disabled', async () => {
+    mocks.background.mockReturnValue(false);
+    const queued = storedJob({ courseId: 'course-1', generationScope: 'full-course',
+      testLessonPlanning: 'first-section-v1' }, 'queued');
+    const claimed = { ...queued, status: 'running', executionId: 'expansion-winner' };
+    mocks.promote.mockResolvedValue({ designJob: queued, contentJob: { id: 'trial-content' } });
+    mocks.claim.mockResolvedValueOnce(claimed).mockResolvedValueOnce(null);
+    const responses = await Promise.all([PATCH(patchRequest({ action: 'promote-test-lesson' }), context),
+      PATCH(patchRequest({ action: 'promote-test-lesson' }), context)]);
+    expect(responses.every((response) => response.status === 202)).toBe(true);
+    expect(mocks.after).toHaveBeenCalledTimes(1);
+    await mocks.after.mock.calls[0][0]();
+    expect(mocks.run).toHaveBeenCalledExactlyOnceWith(claimed);
   });
 
   it("keeps the test lesson unchanged when it is not ready for full-course promotion", async () => {
@@ -706,6 +742,32 @@ describe("resource-package design generation admission", () => {
     expect(mocks.create).not.toHaveBeenCalled();
     expect(saved.request).toEqual(original);
     expect(Object.hasOwn(saved.request as object, 'teachingAnimationAuthoringVersion')).toBe(Boolean(teachingAnimationAuthoringVersion));
+  });
+  it.each([undefined, 'budgeted-concrete-learning-entry-v1'] as const)('preserves saved v70 learning entry policy %s on identical resume', async learningEntryPolicy => {
+    const original = { courseId: 'course-1', teacherBrief: '保留已付费知识规划',
+      generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION,
+      generationModelString: 'deepseek:deepseek-v4-flash', ...(learningEntryPolicy ? { learningEntryPolicy } : {}) };
+    const saved = storedJob(original, 'failed');
+    mocks.find.mockResolvedValue(saved);
+    mocks.managedRecover.mockResolvedValue({ ...saved, status: 'queued' });
+    const response = await POST(request({ teacherBrief: original.teacherBrief, learningEntryPolicy: 'client-contract' }), context);
+    expect(response.status).toBe(202);
+    expect(mocks.managedRecover).toHaveBeenCalledOnce();
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(saved.request).toEqual(original);
+  });
+
+  it.each([undefined, 'image-grounded-guidance-v1'] as const)('preserves saved image guidance %s on identical resume', async imageGuidanceVersion => {
+    const original = { courseId: 'course-1', teacherBrief: '保留图与已保存动作',
+      generationModelString: 'deepseek:deepseek-v4-flash', ...(imageGuidanceVersion ? { imageGuidanceVersion } : {}) };
+    const saved = storedJob(original, 'failed');
+    mocks.find.mockResolvedValue(saved);
+    mocks.managedRecover.mockResolvedValue({ ...saved, status: 'queued' });
+    const response = await POST(request({ teacherBrief: original.teacherBrief, imageGuidanceVersion: 'client-contract' }), context);
+    expect(response.status).toBe(202);
+    expect(mocks.managedRecover).toHaveBeenCalledOnce();
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(saved.request).toEqual(original);
   });
   it.each(["queued", "running", "needs_selection", "failed", "ready"])("refuses old free-form input once a resource package import exists (%s)", async (status) => {
     mocks.find.mockResolvedValue(storedJob({ courseId: "course-1", teacherBrief: "旧课程要求" }, "failed"));

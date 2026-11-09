@@ -506,6 +506,66 @@ describe('PlaybackEngine speech navigation', () => {
     }));
   });
 
+  it('advances and restores distinct regions of one image on the audio clock and seek', async () => {
+    vi.useFakeTimers();
+    let currentTime = 0;
+    const left = { imageRegion: { x: 0.1, y: 0.2, width: 0.2, height: 0.2 } };
+    const right = { imageRegion: { x: 0.7, y: 0.2, width: 0.2, height: 0.2 } };
+    const actionEngine = {
+      clearEffects: vi.fn(), execute: vi.fn().mockResolvedValue(undefined),
+      restoreWhiteboard: vi.fn().mockResolvedValue(undefined),
+    } as unknown as ActionEngine;
+    const audioPlayer = {
+      play: vi.fn().mockResolvedValue(true), onEnded: vi.fn(),
+      getDuration: vi.fn().mockReturnValue(3000), getCurrentTime: vi.fn(() => currentTime),
+      pause: vi.fn(), resume: vi.fn(), stop: vi.fn(),
+      isPlaying: vi.fn().mockReturnValue(true), hasActiveAudio: vi.fn().mockReturnValue(true),
+    } as unknown as AudioPlayer;
+    const scene = {
+      id: 'lesson', stageId: 'stage', order: 0, title: 'Lesson', type: 'slide',
+      content: { type: 'slide', elements: [] },
+      actions: [{
+        id: 'image-tour', type: 'laser', elementId: 'figure', selector: left, speechId: 'speech',
+        speechAnchor: { quote: '入口' }, speechOffsetMs: 400,
+        waypoints: [{ elementId: 'figure', selector: right, speechAnchor: { quote: '出口' }, speechOffsetMs: 1800 }],
+      }, {
+        id: 'speech', type: 'speech', text: '先看入口，再看出口。', audioUrl: '/speech.mp3',
+        speechAlignment: { version: 'test', status: 'aligned', textHash: 'text', audioHash: 'audio',
+          spans: [
+            { text: '先看', startChar: 0, endChar: 2, startMs: 0, endMs: 400 },
+            { text: '入口', startChar: 2, endChar: 4, startMs: 400, endMs: 1000 },
+            { text: '，再看', startChar: 4, endChar: 7, startMs: 1000, endMs: 1800 },
+            { text: '出口', startChar: 7, endChar: 9, startMs: 1800, endMs: 2500 },
+            { text: '。', startChar: 9, endChar: 10, startMs: 2500, endMs: 3000 },
+          ] },
+      }] as Action[],
+    } as unknown as Scene;
+    const engine = new PlaybackEngine([scene], actionEngine, audioPlayer);
+    engine.start();
+    currentTime = 400;
+    await vi.advanceTimersByTimeAsync(40);
+    expect(actionEngine.execute).toHaveBeenLastCalledWith(expect.objectContaining({
+      elementId: 'figure', selector: left, waypoints: undefined,
+    }));
+    currentTime = 1800;
+    await vi.advanceTimersByTimeAsync(40);
+    expect(actionEngine.execute).toHaveBeenLastCalledWith(expect.objectContaining({
+      elementId: 'figure', selector: right, waypoints: undefined,
+    }));
+    expect(actionEngine.execute).toHaveBeenCalledTimes(2);
+
+    currentTime = 750;
+    expect(engine.playSpeechAt(1, 0.25)).toBe(true);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(actionEngine.execute).toHaveBeenLastCalledWith(expect.objectContaining({ elementId: 'figure', selector: left }));
+    currentTime = 2400;
+    expect(engine.playSpeechAt(1, 0.8)).toBe(true);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(actionEngine.execute).toHaveBeenLastCalledWith(expect.objectContaining({ elementId: 'figure', selector: right }));
+    expect(audioPlayer.play).toHaveBeenLastCalledWith('', '/speech.mp3', 0.8);
+    engine.stop();
+  });
+
   it('keeps each cross-sentence laser target active through its own spoken sentence', () => {
     const text = '先看标题。接着看图表。最后看结论。';
     const speech = {

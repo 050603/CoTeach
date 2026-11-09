@@ -31,6 +31,7 @@ import { findBlueprintFigureSequenceIssues, findKnowledgeSourceSequenceIssues,
 import { sourceSequenceSlideContent } from "./source-content-acceptance";
 import { teachingAnimationRepairDiagnostics } from './teaching-animation-resource-state';
 import { userFacingName } from "@/lib/user-facing-labels";
+import { readSourceSvgImage } from "@/lib/course-design/source-svg-resource";
 
 export type CourseResourceIssue = {
   id: string;
@@ -373,7 +374,8 @@ async function auditRequiredTextbookImages(
   })), ...sourceContracts];
   const declared = pages.flatMap((page) => (page.resourceNeeds ?? []).flatMap((need) => (
     need.required && need.kind === "source-image" && need.assetId
-      ? [{ pageId: page.outlineId ?? page.id, assetId: need.assetId }]
+      ? [{ pageId: page.outlineId ?? page.id, assetId: need.assetId,
+        ...(need.sourceImage !== undefined ? { sourceImage: need.sourceImage } : {}) }]
       : []
   )));
   const required = [...declared];
@@ -437,7 +439,7 @@ async function auditRequiredTextbookImages(
     }
   }
 
-  const imageIssues = (await Promise.all(required.map(async ({ pageId, assetId }): Promise<CourseResourceIssue | null> => {
+  const imageIssues = (await Promise.all(required.map(async ({ pageId, assetId, sourceImage }): Promise<CourseResourceIssue | null> => {
     const outlineIds = outlineIdsByParent.get(pageId);
     // An actually selected source image still needs its executing page.
     if (!outlineIds?.size) return {
@@ -449,6 +451,24 @@ async function auditRequiredTextbookImages(
       id: `media:source-image:${pageId}:${assetId}`, type: "media", title: "指定教材图片",
       detail: "指定教材原图的课堂页面尚未生成",
     };
+    if (sourceImage !== undefined) {
+      // Inline adopted originals have no TextbookFigure or uploaded file.
+      // Verify their source-bound bytes before checking the executing page.
+      const original = readSourceSvgImage(sourceImage, assetId);
+      if (!original) return {
+        id: `media:source-image:${pageId}:${assetId}`, type: "media", title: "指定教材图片",
+        detail: "绑定的原文图片来源身份或静态 SVG 内容无效",
+      };
+      const present = pageScenes.some((scene) => scene.content?.type === "slide"
+        && scene.content.canvas.elements.some((element) => element.type === "image" && element.src === original.src));
+      const integrity = present ? await checkResourceIntegrity(original.src, "image") : undefined;
+      if (integrity?.ok) return null;
+      return {
+        id: `media:source-image:${pageId}:${assetId}`, type: "media", title: "指定教材图片",
+        detail: !present ? "指定的教材原图未进入对应课堂页面"
+          : integrity && !integrity.ok ? integrity.detail : "指定教材原图文件无法读取",
+      };
+    }
     const figure = figureByResourceId.get(assetId);
     const expectedSrc = figure ? `${UPLOAD_MEDIA_PREFIX}${figure.fileAssetId}` : undefined;
     const present = expectedSrc && pageScenes.some((scene) => scene.content?.type === "slide"

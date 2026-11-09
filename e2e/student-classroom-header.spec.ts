@@ -14,6 +14,7 @@ test.use({ baseURL, serviceWorkers: "block", reducedMotion: "reduce" });
 
 async function fixture(page: Page, mode: "classroom" | "document" | "python") {
   const courseId = "student-header-example", studentId = "student-header-example-student";
+  await page.addInitScript(id => localStorage.setItem(`openpbl.learning-introduction.v1:${id}`, "seen"), studentId);
   const at = new Date().toISOString();
   const secret = readFileSync(process.env.OPENPBL_E2E_JWT_SECRET_FILE || "deploy/secrets/jwt_secret.txt", "utf8").trim();
   const token = await new SignJWT({ role: "student", sv: 1, userId: studentId, studentName: "界面验收学生" })

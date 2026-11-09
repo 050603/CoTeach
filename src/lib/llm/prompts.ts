@@ -164,7 +164,7 @@ function personalProjectConfigText(input: GenerateInput): string {
 export function buildAuthoritativeCourseBasisPrompt(input: GenerateInput, options?: {
   timeIsReference?: boolean;
   contentSelectionPolicy?: 'duration-first-clear-explanation-v1';
-  instructionalDesignPolicy?: 'goal-led-reference-grounded-v1' | 'teacher-priority-textbook-progression-v1' | 'teacher-led-material-library-v1' | 'teacher-led-selection-v2' | 'teacher-led-selection-v3';
+  instructionalDesignPolicy?: 'goal-led-reference-grounded-v1' | 'teacher-priority-textbook-progression-v1' | 'teacher-led-material-library-v1' | 'teacher-led-selection-v2' | 'teacher-led-selection-v3' | 'teacher-led-selection-v4';
   teachingCapacity?: {
     durationRangeMin: number;
     durationRangeMax: number;
@@ -179,7 +179,8 @@ export function buildAuthoritativeCourseBasisPrompt(input: GenerateInput, option
   const textbookProgression = options?.instructionalDesignPolicy === 'teacher-priority-textbook-progression-v1';
   const materialLibrary = options?.instructionalDesignPolicy === 'teacher-led-material-library-v1';
   const selectionV2 = options?.instructionalDesignPolicy === 'teacher-led-selection-v2'
-    || options?.instructionalDesignPolicy === 'teacher-led-selection-v3';
+    || options?.instructionalDesignPolicy === 'teacher-led-selection-v3'
+    || options?.instructionalDesignPolicy === 'teacher-led-selection-v4';
   const plannedDesign = goalLed || textbookProgression || materialLibrary || selectionV2;
   const timeIsReference = !plannedDesign && options?.timeIsReference !== false;
   const durationFirst = plannedDesign || options?.contentSelectionPolicy === 'duration-first-clear-explanation-v1';
@@ -376,9 +377,10 @@ function knowledgeSourceListContext(snapshot?: CourseEvidenceSnapshot): string {
 }
 
 export function buildKnowledgeGraphPrompt(input: GenerateInput, context?: {
+  learningEntryPolicy?: 'budgeted-concrete-learning-entry-v1';
   sectionNamingPolicy?: 'concise-knowledge-topics-v1';
   contentSelectionPolicy?: 'duration-first-clear-explanation-v1';
-  instructionalDesignPolicy?: 'goal-led-reference-grounded-v1' | 'teacher-priority-textbook-progression-v1' | 'teacher-led-material-library-v1' | 'teacher-led-selection-v2' | 'teacher-led-selection-v3';
+  instructionalDesignPolicy?: 'goal-led-reference-grounded-v1' | 'teacher-priority-textbook-progression-v1' | 'teacher-led-material-library-v1' | 'teacher-led-selection-v2' | 'teacher-led-selection-v3' | 'teacher-led-selection-v4';
   pblOutline?: string;
   teacherRequiredKnowledgePoints?: string[];
   teacherKnowledgePoints?: Array<{ id: string; name: string; description: string; groupId?: string; groupName?: string;
@@ -400,7 +402,8 @@ export function buildKnowledgeGraphPrompt(input: GenerateInput, context?: {
   const goalLed = context?.instructionalDesignPolicy === 'goal-led-reference-grounded-v1';
   const textbookProgression = context?.instructionalDesignPolicy === 'teacher-priority-textbook-progression-v1';
   const materialLibrary = context?.instructionalDesignPolicy === 'teacher-led-material-library-v1';
-  const selectionV3 = context?.instructionalDesignPolicy === 'teacher-led-selection-v3';
+  const selectionV4 = context?.instructionalDesignPolicy === 'teacher-led-selection-v4';
+  const selectionV3 = context?.instructionalDesignPolicy === 'teacher-led-selection-v3' || selectionV4;
   const selectionV2 = context?.instructionalDesignPolicy === 'teacher-led-selection-v2' || selectionV3;
   const plannedDesign = goalLed || textbookProgression || materialLibrary || selectionV2;
   const durationFirst = plannedDesign || context?.contentSelectionPolicy === 'duration-first-clear-explanation-v1';
@@ -521,14 +524,18 @@ export function buildKnowledgeGraphPrompt(input: GenerateInput, context?: {
     : goalLed
     ? "已选择永久教材：按本课目标、学情和理解推进组织 knowledgePoints，参考教材核对权威事实和边界，允许跨段落重组，不按教材目录逐条翻译成节点。允许把一个上游知识责任拆成多个课程节点，也允许一个课程节点覆盖多个上游责任。每个课程节点通过 sourceKnowledgePointIds 保留全部对应的上游 ID，通过 evidenceItemIds 只引用实际采用的合法教材证据 ID；全部上游责任必须至少被一个本课节点映射并获得完整教学。自建情境与无法获得教材支持的内容保留其真实补充身份，不得伪造教材出处。每项填写 teachingDepth（detailed|brief|extension）。"
     : "已选择永久教材：按教材概念体系组织本课 knowledgePoints，允许把一个上游知识责任拆成多个教材节点，也允许一个教材节点覆盖多个上游责任。每个课程节点通过 sourceKnowledgePointIds 保留全部对应的上游 ID，并通过 evidenceItemIds 只引用上面提供的合法教材证据 ID；全部上游责任必须至少被一个本课节点映射。无法获得教材支持的内容必须明确作为 AI 补充，不得伪造教材出处。每项填写 teachingDepth（detailed|brief|extension）。";
+  const learningEntryRule = context?.learningEntryPolicy === 'budgeted-concrete-learning-entry-v1' ? `
+按实际内容预算选材：先扣除检测、操作和转换，再为具体引入、核心解释和必要条件分配讲授时间；时间有限时少选代表例并完整讲透，时间充足时充分采用适用的多个教材例子，用于深入例析、必要对比和迁移，不固定案例数量，不把同类例子一律删去。减少同作用例子不能只剩抽象共性，也不能用缩句或加速代替完整理解。
+具体学习入口属于本次选材责任：从适用的教材引入材料中选择能让学生开始观察或判断的具体对象及必要条件。对象可以是学科实例、问题、现象、数据或操作对象，不强制故事、贯穿案例或固定页面结构；已有适用引入应保留其解释价值，不因它独立于定义原文块而漏选。教师明确排除的例子或教学安排优先遵守，改用允许的具体对象；没有适用教材材料时如实说明依据不足，不编造教材出处。
+用 teachingSelection.purpose 说明所选材料承担的具体引入、核心解释或深入比较职责及时间取舍，不写案例全文。将实际选中的引入和例析材料连同理解它们必需的对象、前提、过程、判断依据及结果绑定到真实 evidenceItemIds 和 excerptRefs，跨原文块时选择全部必要片段；未选旁例不传下游，不依赖后续追加整段上下文补回漏选内容。` : '';
   const materialSelectionRule = selectionV3 ? `
 本次知识规划同时决定实际选材，直接在已有回答中为每个 knowledgePoint 返回 teachingSelection:{schemaVersion:1,purpose:"材料承担的解释责任与深度，不写事实答案",excerptRefs:[{evidenceItemId,sourceBlockId,excerptId}]}。选材引用只能来自下方稳定目录，并属于该节点 evidenceItemIds；不另写案例全文，不新增选例、审校或重写阶段。
-先保留必教定义、严谨条件、核心解释与教师指定材料，再按时间选择讲透的代表例和必要比较；所选例子的对象、前提、过程、依据与结果须有完整来源支持。完整原文块用 wholeBlockExcerptId；同块混有多个独立例子、旁支时才用目录中的句段编号，连续解释或跨段案例需选择全部必要片段，不按行数、词数、页数机械裁剪。为概念或判据引用原段不等于采用同段所有说明例子；不准备讲解的旁例不进入 excerptRefs，不能为保持原段引用而默认全部选择。
+先保留必教定义、严谨条件、核心解释与教师指定材料，再按时间选择讲透的代表例和必要比较；${selectionV4 ? '选作教材原例的对象、前提、过程、依据与结果须有完整来源支持。后续正文可依据教学目标创设或改编案例，直接建立必要条件并在后台保留真实身份，不将新增条件归为原文事实，也不要求在PPT或讲稿声明假设、虚构或改编。' : '所选例子的对象、前提、过程、依据与结果须有完整来源支持。'}完整原文块用 wholeBlockExcerptId；同块混有多个独立例子、旁支时才用目录中的句段编号，连续解释或跨段案例需选择全部必要片段，不按行数、词数、页数机械裁剪。为概念或判据引用原段不等于采用同段所有说明例子；不准备讲解的旁例不进入 excerptRefs，不能为保持原段引用而默认全部选择。
 稳定片段编号中的位置是原文UTF-16字符位置，全文仍在原文目录中；只复制目录给出的准确引用，不自己计算或编造。选材状态由系统验证引用派生，不输出“已通过质量”。没有采用教材证据时可以省略 teachingSelection 或使用 excerptRefs:[]，不虚构教材出处；教师原始资料与准确学科知识仍按自身身份使用。当前资料不足以支持必要责任时，在 purpose 如实写明不足，保留真实依据，不补造事实或用空引用伪称选材完成。
 原文选材目录（全文选择和原文句段均可引用，文字仍以完整原文为准）：
 ${JSON.stringify(teachingSelectionCatalog(evidenceSnapshot))}` : '';
   const user = `请基于以下课程信息，生成 authoringContract=knowledge-plan-v1 的“课程体系先修 → 本课知识建构 → 应用迁移”知识规划。确认本课范围、顺序和目标，通过 evidenceItemIds 定位原文，并逆向分析学生进入本课前必须已经掌握什么；不得把本课目标与课前能力混为一谈。
-${timeRule}${instructionalDesignRule}
+${timeRule}${instructionalDesignRule}${learningEntryRule}
 
 任务与规划输入（确定必授范围、学生基础和教学安排，不提供事实答案）：
 课程名称：${input.name}

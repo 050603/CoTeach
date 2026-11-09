@@ -156,7 +156,7 @@ for (const entry of ['detail', 'generation'] as const) {
       }
       const map = host.getByLabel('课程思维导图缩略图', { exact: true });
       await expect(map).toBeVisible();
-      if (viewport.width >= 1280 && !(entry === 'generation' && viewport.height < 650)) {
+      if (viewport.width >= 1280 && viewport.height >= 650) {
         await expect(map.locator('[data-active-concept][data-concept-id="duration"]')).toBeVisible();
       } else {
         await map.getByRole('button', { name: '完整浏览课程思维导图', exact: true }).click();
@@ -177,6 +177,10 @@ for (const entry of ['detail', 'generation'] as const) {
       await host.getByRole('button', { name: '收起答疑', exact: true }).click();
       await page.screenshot({ path: info.outputPath('student-map-and-chat.png') });
 
+      if (entry === 'detail') {
+        await page.getByRole('button', { name: '全屏预览', exact: true }).click();
+        await expect.poll(() => page.evaluate(() => document.fullscreenElement === document.documentElement)).toBe(true);
+      }
       const directory = host.getByRole('button', { name: '展开页面目录', exact: true });
       if (await directory.isVisible()) await directory.click();
       await host.getByRole('button', { name: /观察小测/ }).click();
@@ -194,6 +198,7 @@ for (const entry of ['detail', 'generation'] as const) {
       await expect(board.getByText('把两处的观察时长统一，再比较记录的数量。', { exact: true })).toBeVisible();
       await page.screenshot({ path: info.outputPath('quiz-explanation.png') });
       await board.getByRole('button', { name: '关闭讲解', exact: true }).click();
+      if (entry === 'detail') await page.getByRole('button', { name: '退出全屏预览', exact: true }).click();
       expect(fixture.chatPosts).toHaveLength(2);
       expect(fixture.explanationPosts).toHaveLength(1);
       expect(fixture.learningWrites).toEqual([]);
@@ -202,4 +207,66 @@ for (const entry of ['detail', 'generation'] as const) {
       expect(fixture.unexpected).toEqual([]);
     });
   }
+}
+
+for (const viewport of [
+  { width: 1920, height: 1080 }, { width: 1366, height: 768 },
+  { width: 1024, height: 768 }, { width: 768, height: 1024 },
+  { width: 390, height: 844 }, { width: 844, height: 390 },
+  { width: 1280, height: 480 }, { width: 390, height: 640 },
+]) {
+  test(`detail preview adapts and retains its player in fullscreen at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize(viewport);
+    const fixture = await mountPreview(page, 'detail');
+    const host = page.locator('[data-stage-host-mode="teacher-preview"]');
+    const input = host.getByRole('textbox', { name: '向这页 PPT 提问', exact: true });
+    await expect(input).toBeVisible();
+    const originalHost = await host.elementHandle();
+    const normal = (await host.boundingBox())!;
+    expect(normal.width).toBeLessThanOrEqual(viewport.width);
+    expect(normal.height).toBeGreaterThan(Math.min(560, viewport.height * 0.8) - 110);
+    if (viewport.width >= 1280 && viewport.height >= 768) {
+      const workspace = (await page.locator('[data-course-detail-workspace]').boundingBox())!;
+      expect(normal.y + normal.height).toBeCloseTo(workspace.y + workspace.height, -1);
+    }
+    await input.fill('保留这条预览草稿');
+    await page.screenshot({ path: info.outputPath('normal-preview.png') });
+    await page.getByRole('button', { name: '全屏预览', exact: true }).click();
+    const expanded = page.locator('[data-course-preview-fullscreen]');
+    await expect(expanded).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement === document.documentElement)).toBe(true);
+    const frame = (await expanded.boundingBox())!;
+    expect(frame.x).toBe(0);
+    expect(frame.y).toBe(0);
+    expect(frame.width).toBe(viewport.width);
+    expect(frame.height).toBe(viewport.height);
+    const fullscreenHost = (await host.boundingBox())!;
+    expect(fullscreenHost.height).toBeGreaterThanOrEqual(viewport.height - 110);
+    expect(fullscreenHost.y + fullscreenHost.height).toBeCloseTo(viewport.height, 0);
+    await expect(input).toHaveValue('保留这条预览草稿');
+    expect(await originalHost!.evaluate(node => node === document.querySelector('[data-stage-host-mode="teacher-preview"]'))).toBe(true);
+    // Player dialogs portal to the body and must stay usable in fullscreen.
+    await host.getByRole('button', { name: '完整浏览课程思维导图', exact: true }).click();
+    const graph = page.getByRole('dialog', { name: '课程思维导图', exact: true });
+    await expect(graph).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(graph).toBeHidden();
+    await expect(expanded).toBeVisible();
+    await page.screenshot({ path: info.outputPath('fullscreen-preview.png') });
+    await page.getByRole('button', { name: '退出全屏预览', exact: true }).click();
+    await expect(expanded).toHaveCount(0);
+    await expect(input).toHaveValue('保留这条预览草稿');
+    await expect(page.getByRole('tab', { name: '课程总览', exact: true })).toBeVisible();
+    // Native exit (including browser Esc) also restores the ordinary layout.
+    await page.getByRole('button', { name: '全屏预览', exact: true }).click();
+    await expect(expanded).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement === document.documentElement)).toBe(true);
+    await page.evaluate(() => document.exitFullscreen());
+    await expect(expanded).toHaveCount(0);
+    expect(await originalHost!.evaluate(node => node === document.querySelector('[data-stage-host-mode="teacher-preview"]'))).toBe(true);
+    expect(fixture.learningWrites).toEqual([]);
+    expect(fixture.errors).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+  });
 }

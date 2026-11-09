@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { TeachingResourceNeed } from '@/lib/course-quality-review/types';
+import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
+import { authoringEvidenceBlocks, type AuthoringEvidenceBlock } from './knowledge-authoring';
+import type { SpokenSourceBlock } from './spoken-source-bindings';
 
 type SourceImage = NonNullable<TeachingResourceNeed['sourceImage']>;
 type SourceBlock = { id: string; text?: string; textRef?: string; source?: {
@@ -87,6 +90,62 @@ export function passiveSourceSvg(source: string): { src: string; width: number; 
 }
 
 const imageId = (sourceRef: string, src: string) => `source_svg_${createHash('sha256').update(JSON.stringify([sourceRef, src])).digest('hex').slice(0, 20)}`;
+
+/** A selected paragraph's explicit figure address can retain its original
+ * inline asset without adopting unrelated prose from the same source item. */
+export function projectReferencedSourceSvgFigures(selected: readonly SpokenSourceBlock[], evidence?: CourseEvidenceSnapshot) {
+  const sourceBlocks = [...selected];
+  const sourceFigures: Array<{ sourceRef: string; captionSourceRef: string; caption: string;
+    referencedBy: string[]; width: number; height: number; required: true;
+    resourceNeed: { kind: 'source-image'; sourceRef: string; captionSourceRef: string;
+      preserveOriginal: true; purpose: string; required: true } }> = [];
+  const number = (value: string) => value.replace(/\s/gu, '').replace(/[－–—]/gu, '-').toLowerCase();
+  const references = (value: string) => [...value.matchAll(/(?:图\s*|figure\s+)(\d+(?:\s*[-－–—.]\s*\d+)*)(?!\d)/giu)]
+    .map(match => number(match[1]!));
+  const sameSection = (a: AuthoringEvidenceBlock, b: AuthoringEvidenceBlock) => Boolean(a.source.sectionId)
+    && a.source.sectionId === b.source.sectionId && a.source.textbookId === b.source.textbookId
+    && a.source.revisionId === b.source.revisionId;
+  const append = (block: AuthoringEvidenceBlock, evidenceItemId: string) => {
+    const id = `${evidenceItemId}:${block.id}`;
+    if (!sourceBlocks.some(existing => existing.id === id)) sourceBlocks.push({ id, text: block.content,
+      source: { evidenceItemId, sourceBlockIds: [block.id], textbookId: block.source.textbookId,
+        revisionId: block.source.revisionId, quote: block.content } });
+    return id;
+  };
+  for (const chosen of selected) {
+    const item = evidence?.items.find(candidate => candidate.id === chosen.source.evidenceItemId
+      && candidate.source.textbookId === chosen.source.textbookId && candidate.source.revisionId === chosen.source.revisionId);
+    if (!item) continue;
+    const blocks = authoringEvidenceBlocks(item);
+    const owners = blocks.filter(block => chosen.source.sourceBlockIds.includes(block.id));
+    if (owners.length !== 1) continue;
+    const owner = owners[0]!;
+    if (!chosen.text || !owner.content.includes(chosen.text)) continue;
+    for (const label of new Set(references(chosen.text))) {
+      const matches = blocks.flatMap((svg, index) => {
+        const caption = blocks[index + 1];
+        if (!caption || !sameSection(owner, svg) || !sameSection(svg, caption)
+          || svg.position === undefined || caption.position !== svg.position + 1) return [];
+        const captionLabel = /^(?:图\s*|figure\s+)(\d+(?:\s*[-－–—.]\s*\d+)*)(?!\d)/iu.exec(caption.content.trim());
+        if (!captionLabel || number(captionLabel[1]!) !== label) return [];
+        const safe = passiveSourceSvg(svg.content);
+        return safe ? [{ svg, caption, safe }] : [];
+      });
+      // The reference has to resolve to one actual asset, not a caption keyword
+      // guess or a choice between repeated figure numbers.
+      if (matches.length !== 1) continue;
+      const { svg, caption, safe } = matches[0]!;
+      const sourceRef = append(svg, item.id), captionSourceRef = append(caption, item.id);
+      const existing = sourceFigures.find(figure => figure.sourceRef === sourceRef);
+      if (existing) { if (!existing.referencedBy.includes(chosen.id)) existing.referencedBy.push(chosen.id); continue; }
+      sourceFigures.push({ sourceRef, captionSourceRef, caption: caption.content, referencedBy: [chosen.id],
+        width: safe.width, height: safe.height, required: true,
+        resourceNeed: { kind: 'source-image', sourceRef, captionSourceRef, preserveOriginal: true,
+          purpose: caption.content, required: true } });
+    }
+  }
+  return { sourceBlocks, sourceFigures };
+}
 
 /** Recheck saved runtime artifacts before giving bytes to a renderer or rasterizer. */
 export function readSourceSvgImage(value: unknown, assetId: string | undefined): SourceImage | undefined {

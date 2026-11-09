@@ -1,4 +1,5 @@
 import { nanoid } from 'nanoid';
+import { isImageRegionVisualTargetSelector } from '@openmaic/dsl';
 import type {
   PPTElement,
   PPTTableElement,
@@ -440,6 +441,9 @@ function validateTarget(
   const inventoryTarget = inventoryById.get(targetValue.elementId);
   if (!inventoryTarget) return false;
   if (!targetValue.selector) return true;
+  if ('imageRegion' in targetValue.selector) {
+    return inventoryTarget.type === 'image' && isImageRegionVisualTargetSelector(targetValue.selector);
+  }
   if ('cellId' in targetValue.selector) {
     const cellId = targetValue.selector.cellId;
     if (inventoryTarget.type !== 'table') return false;
@@ -483,6 +487,10 @@ function targetKey(cue: ValidFocusCue): string {
   const selector = cue.target.selector;
   const primary = !selector
     ? `${cue.target.elementId}:whole`
+    : 'imageRegion' in selector
+    ? `${cue.target.elementId}:image:${JSON.stringify([
+      selector.imageRegion.x, selector.imageRegion.y, selector.imageRegion.width, selector.imageRegion.height,
+    ])}`
     : 'cellId' in selector
     ? `${cue.target.elementId}:cell:${selector.cellId}:${selector.quote ?? ''}:${selector.occurrence ?? 0}`
     : 'rowIndex' in selector
@@ -533,6 +541,9 @@ function intervalsOverlap(left: ValidFocusCue, right: ValidFocusCue): boolean {
 function preferPreciseTargets(cues: readonly ValidFocusCue[]): ValidFocusCue[] {
   return cues.filter((cue) => !cues.some((candidate) => {
     if (candidate === cue || !candidate.target?.selector || cue.target?.selector || cue.target?.targetElementIds) return false;
+    // Precision resolves simultaneous alternatives. A later detail is a new
+    // authored attention shift, not grounds to erase the earlier whole view.
+    if (candidate.startIndex !== cue.startIndex || candidate.startOffsetMs !== cue.startOffsetMs) return false;
     if (candidate.target.elementId !== cue.target?.elementId || !intervalsOverlap(candidate, cue)) return false;
     return comparePriority(candidate, cue) >= 0;
   }));
@@ -689,6 +700,7 @@ function isTextualTarget(
   inventory: ReadonlyMap<string, SlideTargetInventoryItem>,
 ): boolean {
   const item = inventory.get(target.elementId);
+  if (target.selector && 'imageRegion' in target.selector) return false;
   return Boolean(
     target.selector
     || item?.type === 'text'

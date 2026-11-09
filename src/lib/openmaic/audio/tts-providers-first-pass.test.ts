@@ -20,7 +20,7 @@ describe('TTS provider first-pass requests', () => {
       { headers: { 'Content-Type': 'text/event-stream' } },
     ));
     const text = '它指基于感知信息与认知结果作出选择。这个定义里有几个不能丢的条件。';
-    const delivery = teachingTtsDelivery('qwen-tts', 'longanlingxin', text, 0.95);
+    const delivery = teachingTtsDelivery('qwen-tts');
     const result = await generateTTS({ providerId: 'qwen-tts', apiKey: 'test',
       modelId: 'qwen-audio-3.0-tts-plus', voice: 'longanlingxin', speed: 0.95,
       ...delivery }, text);
@@ -28,8 +28,9 @@ describe('TTS provider first-pass requests', () => {
     expect(mocks.proxyFetch).toHaveBeenCalledTimes(1);
     expect(JSON.parse(mocks.proxyFetch.mock.calls[0][1].body)).toMatchObject({
       model: 'qwen-audio-3.0-tts-plus',
-      input: { text: delivery.ssml, enable_ssml: true, voice: 'longanlingxin', rate: 0.95, instruction: TEACHING_TTS_INSTRUCTION },
+      input: { text, voice: 'longanlingxin', rate: 0.95, instruction: TEACHING_TTS_INSTRUCTION },
     });
+    expect(JSON.parse(mocks.proxyFetch.mock.calls[0][1].body).input).not.toHaveProperty('enable_ssml');
   });
 
   it('marks an empty Qwen stream for the bounded caller retry without issuing a second request itself', async () => {

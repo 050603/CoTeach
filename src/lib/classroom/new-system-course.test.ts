@@ -239,6 +239,31 @@ describe("new-system course contract", () => {
     delete course.content.teacherReview;
     expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review")?.ok).toBe(false);
   });
+  it.each([false, true])("keeps authorized wording publication ready with its original review (teaching run: %s)", (teachingRun) => {
+    const course = readyCourse();
+    course.content.qualityReviewRequired = true;
+    course.content.teacherReview = { schemaVersion: 1, courseId: course.id, classroomId: "old-classroom", signature: "a".repeat(64),
+      teacherId: "teacher", confirmedAt: "2026-09-14", acceptedIssueIds: [], seal: "b".repeat(64) };
+    course.content.teachingRevisionState = { schemaVersion: 1, changeType: "mixed", baseClassroomRevision: 1,
+      classroomRevision: 1, affectedSceneIds: [], invalidated: [], updatedAt: "2026-11-09", wordingPublication: {
+        schemaVersion: 1, kind: "course-wording-publication", courseId: course.id, teacherId: "teacher", classroomId: "classroom-ai",
+        teacherReviewSeal: course.content.teacherReview.seal, seal: "c".repeat(64),
+      } as never };
+    if (teachingRun) {
+      course.platformContext = { offeringId: "offering", activityId: "activity", templateId: course.id, templateVersionId: "published-version" };
+      course.id = "teaching-run";
+    }
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review"))
+      .toMatchObject({ ok: true, message: "已完成授权的局部措辞修订，保留原终审依据。" });
+    expect(isNewSystemCourseReady(course)).toBe(true);
+    const publication = course.content.teachingRevisionState.wordingPublication!;
+    publication.classroomId = "another-classroom";
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review")?.ok).toBe(false);
+    publication.classroomId = "classroom-ai"; publication.teacherReviewSeal = "another-review";
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review")?.ok).toBe(false);
+    publication.teacherReviewSeal = course.content.teacherReview.seal; publication.courseId = "another-template";
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review")?.ok).toBe(false);
+  });
   it("keeps a single-lesson production sample out of the publishable state", () => {
     const course = readyCourse();
     course.content.classroomGenerationRun = {

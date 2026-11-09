@@ -4,6 +4,7 @@ import type { Action } from '@openmaic/lib/types/action';
 import type { SceneOutline } from '@openmaic/lib/types/generation';
 import { generateSceneActions } from './scene-generator';
 import { splitLongSpeechActions } from '../audio/tts-utils';
+import { speechCueSentenceEnd } from './speech-cue-boundaries';
 import {
   buildSlideTargetInventory,
   calibrateGeneratedVisualCues,
@@ -159,6 +160,85 @@ describe('whiteboard narration anchor calibration', () => {
 });
 
 describe('OpenMAIC interleaved visual cue calibration', () => {
+  it.each(['观察整图。', '“观察整图。”', 'Inspect the figure.', '“Inspect the figure.”'])
+  ('ends a complete spoken anchor at its own sentence boundary: %s', (quote) => {
+    const text = `${quote} 下一句讲图中细节。`;
+    expect(speechCueSentenceEnd(text, quote.length)).toBe(quote.length);
+  });
+
+  it('retains a saved whole-image sentence before a later image-detail cue using actual alignment', () => {
+    const image: PPTElement = { id: 'figure', type: 'image', left: 50, top: 50, width: 700, height: 350,
+      rotate: 0, fixedRatio: true, src: '/figure.png' };
+    // Minimal saved failure slice: the aligner omits punctuation, and the first
+    // authored anchor includes its final period. Times come from that alignment.
+    const text = '图中的闭环就有了具体含义。感知采集信号。';
+    const spans: Array<[string, number, number, number, number]> = [
+      ['图', 0, 1, 1760, 1840], ['中', 1, 2, 1840, 2000], ['的', 2, 3, 2000, 2080],
+      ['闭', 3, 4, 2080, 2240], ['环', 4, 5, 2240, 2560], ['就', 5, 6, 2560, 2720],
+      ['有', 6, 7, 2720, 2880], ['了', 7, 8, 2880, 2960], ['具', 8, 9, 2960, 3120],
+      ['体', 9, 10, 3120, 3280], ['含', 10, 11, 3280, 3520], ['义', 11, 12, 3520, 3760],
+      ['感', 13, 14, 4000, 4240], ['知', 14, 15, 4240, 4480], ['采', 15, 16, 4480, 4720],
+      ['集', 16, 17, 4720, 4800], ['信', 17, 18, 4800, 5040], ['号', 18, 19, 5040, 5360],
+    ];
+    const narration: Action = { id: 's1', type: 'speech', text, audioDurationSec: 56.8,
+      speechAlignment: { version: 'saved-alignment', status: 'aligned', textHash: 'text', audioHash: 'audio',
+        spans: spans.map(([text, startChar, endChar, startMs, endMs]) => ({ text, startChar, endChar, startMs, endMs })) } };
+    const actions = [cue('whole-image', 's1', 'figure', { necessity: 'helpful',
+      speechAnchor: { quote: '图中的闭环就有了具体含义。', occurrence: 0 } }),
+    cue('image-detail', 's1', 'figure', { type: 'laser', necessity: 'helpful',
+      selector: { imageRegion: { x: 0.027, y: 0.312, width: 0.156, height: 0.212 } },
+      speechAnchor: { quote: '感知采集信号', occurrence: 0 } }), narration];
+    const result = calibrate(actions, [image]);
+    expect(visualActions(result)).toMatchObject([
+      { id: 'whole-image', type: 'spotlight', speechOffsetMs: 1760, endSpeechOffsetMs: 3760,
+        speechAnchor: actions[0].type === 'spotlight' ? actions[0].speechAnchor : undefined },
+      { id: 'image-detail', type: 'laser', speechOffsetMs: 4000, endSpeechOffsetMs: 5360 },
+    ]);
+    expect(result.at(-1)).toEqual(narration);
+    expect(visualActions(result)[0]).not.toHaveProperty('endSpeechAnchor');
+  });
+
+  it('keeps an earlier whole view before a later detail in the same spoken sentence', () => {
+    const image: PPTElement = { id: 'figure', type: 'image', left: 50, top: 50, width: 700, height: 350,
+      rotate: 0, fixedRatio: true, src: '/figure.png' };
+    const text = '观察整图，接着看左侧入口。';
+    const result = visualActions(calibrate([
+      cue('overview', 's1', 'figure', { speechAnchor: { quote: '观察整图' } }),
+      cue('detail', 's1', 'figure', { type: 'laser', speechAnchor: { quote: '左侧入口' },
+        selector: { imageRegion: { x: 0.1, y: 0.2, width: 0.2, height: 0.3 } } }),
+      speech('s1', text),
+    ], [image]));
+    expect(result.map(action => action.id)).toEqual(['overview', 'detail']);
+    expect(result[0].endSpeechOffsetMs).toBe(result[1].speechOffsetMs);
+  });
+
+  it('preserves distinct image regions and a stationary image laser through audio alignment', () => {
+    const image: PPTElement = { id: 'figure', type: 'image', left: 50, top: 50, width: 700, height: 350,
+      rotate: 0, fixedRatio: true, src: '/figure.png' };
+    const pageElements = [...elements, image];
+    const text = '观察左侧入口。再看右侧出口。最后指示上方细节。';
+    const left = { imageRegion: { x: 0.1, y: 0.4, width: 0.1, height: 0.2 } };
+    const right = { imageRegion: { x: 0.7, y: 0.4, width: 0.1, height: 0.2 } };
+    const actions = [cue('left', 's1', 'figure', { selector: left, speechAnchor: { quote: '观察左侧入口' } }),
+      cue('right', 's1', 'figure', { selector: right, speechAnchor: { quote: '再看右侧出口' } }),
+      cue('detail', 's1', 'figure', { type: 'laser', selector: left, speechAnchor: { quote: '最后指示上方细节' } }),
+      speech('s1', text)];
+    expect(visualActions(refineVisualCueDesign({ elements: pageElements, actions }))).toMatchObject([
+      { id: 'left', selector: left }, { id: 'right', selector: right }, { id: 'detail', type: 'laser', selector: left },
+    ]);
+    const timed = visualActions(calibrate(actions, pageElements));
+    expect(timed.map(action => [action.id, action.type, action.selector])).toEqual([
+      ['left', 'spotlight', left], ['right', 'spotlight', right], ['detail', 'laser', left],
+    ]);
+    expect(timed.map(action => action.speechOffsetMs)).toEqual([
+      0, text.indexOf('再看右侧出口') * 100, text.indexOf('最后指示上方细节') * 100,
+    ]);
+    expect(visualActions(calibrate([
+      cue('invalid', 's1', 'pbl-title', { type: 'laser', selector: left, speechAnchor: { quote: '观察左侧入口' } }),
+      speech('s1', text),
+    ], pageElements))).toEqual([]);
+  });
+
   it('retains the authored whole-block scope through timing and avoids synthetic replacement', () => {
     const text = '先看小学的内容，再比较项目式学习 PBL 的要求。';
     const actions = [cue('whole', 's1', 'stage-table', {

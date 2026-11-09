@@ -5,8 +5,9 @@ import type { TeachingExplanationNode, TeachingPresentationItem } from '@/lib/se
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import { measureAuthoredSlideText, isSpatialMeasurementUnavailableError } from './slide-spatial-measurement';
 import { compactSourceSequenceText, sourceSequenceLabelKey } from '@/lib/textbook/source-sequence-label';
-import { hasReferenceLectureTypography, REFERENCE_LECTURE_TYPOGRAPHY, slideBodyFontSizes, slideTitleFontSizes } from './slide-presentation-typography';
+import { hasReferenceLectureTypography, REFERENCE_LECTURE_TYPOGRAPHY, slideBodyFontSizes, slideTitleFontSizes, type SlidePresentationTypography } from './slide-presentation-typography';
 import { pageDisplayComparisonCells, pageDisplayPoints, projectPageDisplayGroups, type AdoptedDisplayTextPolicy } from '@/lib/course-design/page-display-groups';
+import { readSourceSvgImage } from '@/lib/course-design/source-svg-resource';
 
 export const SEMANTIC_PAGE_CAPACITY_VERSION = 'semantic-page-capacity-v4-structured-display' as const;
 export const ADOPTED_REFERENCE_PAGE_CAPACITY_VERSION = 'semantic-page-capacity-v5-adopted-references' as const;
@@ -155,10 +156,14 @@ export type SemanticPageCapacityAssessment = {
 };
 
 export type SemanticPageCapacityOptions = {
+  /** Same minimum as the versioned native diagram compiler. */
+  minimumDiagramFontSize?: number;
   /** Same explicit native8 pin as the content call; missing retains native7. */
   adoptedDisplayText?: AdoptedDisplayTextPolicy;
   /** Runtime authoring typography affects measurement only, never saved outlines. */
   useReferenceLectureTypography?: (outline: SceneOutline) => boolean;
+  /** Applied only to eligible runtime native pages; never changes saved typography. */
+  referenceLectureTypography?: SlidePresentationTypography;
   /** Whole-page native authoring may select/condense a source annotation. */
   useRestoredNativeDisplay?: (outline: SceneOutline) => boolean;
   measure?: TextMeasure;
@@ -229,6 +234,11 @@ function mediaRatio(outline: SceneOutline, resourceId: string, dimensions?: Sema
   const source = dimensions?.[resourceId];
   if (source && Number.isFinite(source.width) && Number.isFinite(source.height) && source.width > 0 && source.height > 0) {
     return source.width / source.height;
+  }
+  for (const need of outline.teachingBrief?.resourceNeeds ?? []) {
+    if (need.kind !== 'source-image' || need.assetId !== resourceId) continue;
+    const inline = readSourceSvgImage(need.sourceImage, need.assetId);
+    if (inline) return inline.width / inline.height;
   }
   const request = outline.mediaGenerations?.find((item) => item.elementId === resourceId);
   const ratio = request?.aspectRatio ?? '4:3';
@@ -870,6 +880,7 @@ function indivisibleGroupSpans(groups: readonly SemanticCapacityGroup[]): Semant
 
 function selectedSemanticLayout(
   outline: SceneOutline, groups: readonly SemanticCapacityGroup[], layouts: readonly SemanticCapacityLayout[],
+  typography?: SlidePresentationTypography,
 ): SemanticCapacityLayout | undefined {
   const feasible = layouts.filter((layout) => layout.fits);
   if (!hasReferenceLectureTypography(outline)) return feasible[0];
@@ -895,7 +906,7 @@ function selectedSemanticLayout(
   else preference = visible.length > 1
     ? ['two-column', 'full-width', 'three-column', 'semantic-units']
     : ['full-width', 'semantic-units', 'two-column', 'three-column'];
-  const [bodyFont] = slideBodyFontSizes(outline);
+  const [bodyFont] = slideBodyFontSizes(outline, typography);
   const rank = (layout: SemanticCapacityLayout) => {
     const index = preference.indexOf(layout.kind);
     return index < 0 ? preference.length : index;
@@ -910,6 +921,7 @@ function selectedSemanticLayout(
 async function measureSemanticUnits(
   outline: SceneOutline, groups: readonly SemanticCapacityGroup[], availableHeight: number,
   diagramAllocations: readonly DiagramAllocation[], measure: TextMeasure, dimensions?: SemanticPageCapacityOptions['resourceDimensions'],
+  typography?: SlidePresentationTypography,
 ): Promise<SemanticCapacityUnit[]> {
   return Promise.all(indivisibleGroupSpans(groups).map(async (members) => {
     const id = stableGroupId(`${outline.id}:${members.map((group) => group.id).join(':')}`);
@@ -927,7 +939,7 @@ async function measureSemanticUnits(
         ...(visualWidth ? { mediaWidth: visualWidth } : {}), ...(mediaColumnWidths ? { mediaColumnWidths } : {}),
         fits: usedHeight <= availableHeight });
     };
-    for (const font of slideBodyFontSizes(outline)) {
+    for (const font of slideBodyFontSizes(outline, typography)) {
       if (!visuals.length) {
         await add('full-width', [BODY.width], font);
         // Related conditions and comparison sides may share columns, but the
@@ -972,7 +984,7 @@ async function measureSemanticUnits(
       }
       if (!hasReferenceLectureTypography(outline) && layouts.some((layout) => layout.fits)) break;
     }
-    const selectedLayout = selectedSemanticLayout(outline, members, layouts);
+    const selectedLayout = selectedSemanticLayout(outline, members, layouts, typography);
     const measuredHeight = selectedLayout?.usedHeight ?? Math.min(...layouts.map((layout) => layout.usedHeight));
     return { id, groupIds: members.map((group) => group.id), layouts,
       ...(Number.isFinite(measuredHeight) ? { measuredHeight } : {}),
@@ -986,6 +998,7 @@ export async function evaluateSemanticPageCapacity(
   options: SemanticPageCapacityOptions = {},
 ): Promise<SemanticPageCapacityAssessment> {
   const measurementNotes: string[] = [];
+  const typography = options.useReferenceLectureTypography?.(outline) ? options.referenceLectureTypography : undefined;
   const displayGroups = outline.displayGroups ?? outline.teachingBrief?.teachingPlan?.displayGroups;
   // An explicit empty body is a complete diagram page, not permission to
   // reconstruct display prose from its description or continuous manuscript.
@@ -1040,8 +1053,8 @@ export async function evaluateSemanticPageCapacity(
     return pending;
   };
   try {
-    const [bodyFont] = slideBodyFontSizes(outline);
-    const [titleFont, minimumTitleFont] = slideTitleFontSizes(outline);
+    const [bodyFont] = slideBodyFontSizes(outline, typography);
+    const [titleFont, minimumTitleFont] = slideTitleFontSizes(outline, typography);
     const measuredNativeHeading = referenceDisplay
       ? await measure({ ...measurementInput(outline.title, TITLE.width, titleFont, true),
         html: `<p style="font-size:${titleFont}px;font-weight:700;line-height:1.5">${escapeHtml(outline.title)}</p>`,
@@ -1065,7 +1078,8 @@ export async function evaluateSemanticPageCapacity(
       try {
         diagramAllocations = await measureDiagramAllocations(outline.visualIntent.diagram, measure, {
           top: BODY.bottom - availableHeight, maxWidth: BODY.width, maxHeight: availableHeight,
-        }, options.useReferenceLectureTypography?.(outline) ? { nodeFontSize: bodyFont } : {});
+        }, { ...(options.useReferenceLectureTypography?.(outline) ? { nodeFontSize: bodyFont } : {}),
+          ...(options.minimumDiagramFontSize !== undefined ? { minimumDiagramFontSize: options.minimumDiagramFontSize } : {}) });
       } catch (error) {
         if (!(error instanceof Error) || !/planned diagram has no feasible|Invalid diagram component|Text layout:/i.test(error.message)) throw error;
       }
@@ -1082,7 +1096,7 @@ export async function evaluateSemanticPageCapacity(
         ...(mediaWidth ? { mediaWidth } : {}),
         availableHeight, fits: usedHeight <= availableHeight && titleHeight <= TITLE.height });
     };
-    for (const font of slideBodyFontSizes(outline)) {
+    for (const font of slideBodyFontSizes(outline, typography)) {
       if (mediaGroups.length) {
         for (const mediaWidth of hasReferenceLectureTypography(outline) ? [440, 328, 240, 180, 600, 700] : [328, 240, 180]) {
           const textWidth = BODY.width - mediaWidth - GAP;
@@ -1109,14 +1123,14 @@ export async function evaluateSemanticPageCapacity(
       }
       if (!hasReferenceLectureTypography(outline) && layouts.at(-1)?.fits) break;
     }
-    const units = await measureSemanticUnits(outline, groups, availableHeight, diagramAllocations, measure, options.resourceDimensions);
+    const units = await measureSemanticUnits(outline, groups, availableHeight, diagramAllocations, measure, options.resourceDimensions, typography);
     const unitHeight = units.reduce((sum, unit) => sum + (unit.measuredHeight ?? Infinity), 0) + GAP * Math.max(0, units.length - 1);
     if (Number.isFinite(unitHeight)) layouts.push({ kind: 'semantic-units', columnWidths: [BODY.width],
       bodyFontSize: Math.min(bodyFont, ...units.map((unit) => unit.selectedLayout?.bodyFontSize ?? bodyFont)),
       usedHeight: unitHeight, availableHeight, fits: unitHeight <= availableHeight && titleHeight <= TITLE.height,
       unitLayouts: units.flatMap((unit) => unit.selectedLayout ? [{ unitId: unit.id, groupIds: unit.groupIds, layout: unit.selectedLayout }] : []),
     });
-    const best = selectedSemanticLayout(outline, groups, layouts);
+    const best = selectedSemanticLayout(outline, groups, layouts, typography);
     // A local title problem must not hide an independently overloaded body.
     const bodyFitsNormalTitleSpace = layouts.some((layout) =>
       layout.usedHeight <= BODY.bottom - (referenceDisplay ? contentTop : 130) - verticalReserve);

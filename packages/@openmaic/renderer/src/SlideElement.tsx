@@ -112,6 +112,7 @@ export function SlideElement({
       className="slide-element"
       id={`${idPrefix}${elementInfo.id}`}
       data-slide-element-id={elementInfo.id}
+      data-slide-element-type={elementInfo.type}
       style={{
         position: 'absolute',
         inset: 0,

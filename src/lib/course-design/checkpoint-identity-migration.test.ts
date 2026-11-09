@@ -18,6 +18,23 @@ const modelFingerprint = "same-model-and-output-budget";
 const malformedRaw = '{"knowledgePoints":[';
 
 describe("course design checkpoint identity migration", () => {
+  it('does not migrate a paid selection-v4 response into the newly pinned budgeted entry policy', () => {
+    const input: GenerateInput = { name: '分类', subject: '信息科技', grade: '七年级', hours: 1,
+      summary: '保留已确认教学范围', drivingQuestion: '', stages: [] };
+    const previousContext = { instructionalDesignPolicy: 'teacher-led-selection-v4' as const,
+      teachingCapacity: buildKnowledgePlanningCapacity({ courseHours: 1 }) };
+    const previousIdentities = compatibleCourseDesignKnowledgeFingerprints(input, previousContext);
+    const context = { ...previousContext, learningEntryPolicy: 'budgeted-concrete-learning-entry-v1' as const };
+    const identities = compatibleCourseDesignKnowledgeFingerprints(input, context,
+      { ...context, teachingCapacity: buildKnowledgePlanningCapacity({ courseHours: 1 }, { legacyStageTime: true }) });
+    expect(identities.some(identity => previousIdentities.includes(identity))).toBe(false);
+    const saved = { schemaVersion: 1, status: 'response-complete', inputFingerprint: previousIdentities[0],
+      modelFingerprint, rawResponse: '已付费的原选材', attemptsStarted: 1 };
+    expect(migrateCourseDesignCheckpointIdentity(saved, identities[0], modelFingerprint, identities)).toBe(saved);
+    expect(restoreCourseDesignStageResponse(saved, previousIdentities[0], modelFingerprint)).toBe(saved.rawResponse);
+    expect(restoreCourseDesignStageResponse(saved, identities[0], modelFingerprint)).toBeNull();
+  });
+
   it('keeps goal-led design separate from paid v62 scopes without changing their saved response', () => {
     const input: GenerateInput = { name: '分类', subject: '信息科技', grade: '七年级', hours: 2,
       summary: '保留确认范围', drivingQuestion: '', stages: [] };

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Scene } from '@/lib/openmaic/types/stage';
 import type { PblTemplateSnapshot } from '@/lib/platform/pbl-template';
-import { buildCourseAudioSectionRequest, parseCourseAudioSectionResponse, replaceCoursePageSpeech, updateCourseAudioManuscript } from './course-audio-update';
+import { buildCourseAudioSectionRequest, parseCourseAudioSectionResponse, replaceCoursePageSpeech, updateCourseAudioManuscript, prepareFixedManuscriptAudioCandidate } from './course-audio-update';
+import type { PersistedClassroomData } from '@/lib/openmaic/server/classroom-storage';
 import { splitLongSpeechActions } from '@/lib/openmaic/audio/tts-utils';
 
 const scene = {
@@ -22,6 +23,30 @@ const snapshot = {
 const page = { sceneId: scene.id, segments: [{ id: 'intro', text: '我们来看这个例子。' }, { id: 'feedback', text: '现在把这几个概念联系起来。' }] };
 
 describe('explicit course audio update', () => {
+  it('revoices an immutable manuscript while preserving quiz gates, visual cues and the source', () => {
+    const cue = { id: 'cue', type: 'spotlight', elementId: 'label', speechId: 'intro', speechAnchor: { quote: '讲解' }, speechOffsetMs: 600 };
+    const source = { id: 'old', revision: 5, stage: { id: 'old', name: '课程' }, scenes: [{ ...scene, actions: [cue, ...scene.actions!] }] } as unknown as PersistedClassroomData;
+    const before = structuredClone(source);
+    const candidate = prepareFixedManuscriptAudioCandidate(source, 'new');
+    expect(source).toEqual(before);
+    expect(candidate.stage.id).toBe('new');
+    expect(candidate.scenes[0]!.content).toEqual(source.scenes[0]!.content);
+    expect(candidate.scenes[0]!.actions![0]).toEqual(cue);
+    expect(candidate.scenes[0]!.actions!.map(action => ({ id: action.id, type: action.type, text: action.type === 'speech' ? action.text : undefined })))
+      .toEqual(source.scenes[0]!.actions!.map(action => ({ id: action.id, type: action.type, text: action.type === 'speech' ? action.text : undefined })));
+    expect(candidate.scenes[0]!.actions![1]).toMatchObject({ id: 'intro', text: '原文举例：讲解。', quizNarrationPhase: 'intro', audioInvalidated: true });
+    expect(candidate.scenes[0]!.actions![1]).not.toHaveProperty('audioUrl');
+    expect(candidate.scenes[0]!.actions![1]).not.toHaveProperty('speechAlignment');
+    expect(candidate.scenes[0]!.actions![2]).toEqual(source.scenes[0]!.actions![2]);
+    expect(candidate.assetGeneration).toMatchObject({ status: 'running', requested: 2, completed: 0 });
+    expect(() => prepareFixedManuscriptAudioCandidate(source, 'old')).toThrow('独立候选');
+  });
+
+  it('rejects a varying base speed before requesting replacement speech', () => {
+    const source = { id: 'old', stage: { id: 'old' }, scenes: [{ ...scene, timingPlan: { speed: 0.7 } }] } as unknown as PersistedClassroomData;
+    expect(() => prepareFixedManuscriptAudioCandidate(source, 'new')).toThrow('自然语速 1.0');
+  });
+
   it('uses adopted sources and exact existing ownership; parses one authored response without rewriting it', () => {
     const request = buildCourseAudioSectionRequest(snapshot, [scene]);
     const prompt = JSON.parse(request.prompt);

@@ -62,7 +62,7 @@ describe('legacy course generation durable forwarding', () => {
     expect(response.headers.get('content-type')).toContain('text/event-stream');
     await response.text(); expect(mocks.generate).toHaveBeenCalledOnce();
     expect(mocks.generate.mock.lastCall?.[0]).toMatchObject({ teachingAnimationPolicy: policy,
-      teachingAnimationAuthoringVersion: authoringVersion });
+      teachingAnimationAuthoringVersion: authoringVersion, imageGuidanceVersion: 'image-grounded-guidance-v1' });
   });
   it.each([undefined, false])('passes the standalone whiteboard selection %s to generation', async (enabled) => {
     mocks.generate.mockRejectedValue(new Error('isolated-stop-before-model'));

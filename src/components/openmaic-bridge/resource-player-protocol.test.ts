@@ -11,6 +11,8 @@ describe("embedded resource boundary", () => {
     expect(isResourcePlayback({ ...state, snapshot: { ...state.snapshot, actionIndex: Infinity } })).toBe(false);
     expect(isResourcePlayback({ ...state, snapshot: { ...state.snapshot, consumedDiscussions: [null] } })).toBe(false);
     expect(isResourceConfiguration({ classroomId: "room", experience: "teacher-resource", playbackState: {} })).toBe(false);
+    expect(isResourceConfiguration({ classroomId: "room", experience: "projected-readonly", learningDisplayBlocked: true })).toBe(true);
+    expect(isResourceConfiguration({ classroomId: "room", experience: "projected-readonly", learningDisplayBlocked: "true" })).toBe(false);
   });
 
   it("keeps full-classroom preview teacher-only and distinct from the default single-resource identity", () => {

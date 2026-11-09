@@ -3,7 +3,7 @@ import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-type
 import { deriveTeachingConstraints } from '@/lib/openmaic/pedagogy/teaching-constraints';
 import { buildAuthoringExcerptCatalog } from './knowledge-authoring';
 import { createSpokenSourceResolver, type SpokenSourceBlock } from './spoken-source-bindings';
-import { normalizeTeachingMaterialSelection, projectSelectionLearnerConstraints,
+import { normalizeTeachingMaterialSelection, reconcileReviewedTeachingSelections, projectSelectionLearnerConstraints,
   projectTeachingSelectionSources, teachingSelectionCatalog } from './teaching-material-selection';
 
 const definition = '分类依据约定类别判断对象的归属。分类标准须保持一致。';
@@ -31,6 +31,32 @@ function fallback(snapshot: CourseEvidenceSnapshot): SpokenSourceBlock[] {
 }
 
 describe('executable teaching-material selection', () => {
+  it('invalidates a stale choice after a teacher changes responsibility and retains the adopted fallback', () => {
+    const snapshot = evidence();
+    const teachingSelection = normalizeTeachingMaterialSelection({ schemaVersion: 1, purpose: '解释定义',
+      excerptRefs: [whole(snapshot, 0)] }, snapshot, ['evidence']);
+    const saved = { id: 'point', name: '分类', description: '解释定义', evidenceItemIds: ['evidence'], teachingSelection };
+    const original = structuredClone(saved);
+    const [edited] = reconcileReviewedTeachingSelections([{ ...saved, description: '用校园留言完整解释判断过程' }], [saved]);
+    expect(edited!.teachingSelection?.status).toBe('unresolved');
+    const projected = projectTeachingSelectionSources([edited!], snapshot, fallback(snapshot));
+    expect(projected.sourceBlocks).toEqual(fallback(snapshot));
+    expect(projected.diagnostics.join('')).toContain('教师已修改教学责任');
+    expect(saved).toEqual(original);
+  });
+
+  it('preserves server-owned selections for unchanged responsibilities and ignores submitted or reassigned metadata', () => {
+    const snapshot = evidence();
+    const teachingSelection = normalizeTeachingMaterialSelection({ schemaVersion: 1, purpose: '解释定义',
+      excerptRefs: [whole(snapshot, 0)] }, snapshot, ['evidence']);
+    const saved = { id: 'point', name: '分类', description: '解释定义', evidenceItemIds: ['evidence'], teachingSelection };
+    const submitted = { ...saved, groupName: '新显示分组', teachingSelection: { ...teachingSelection, purpose: '浏览器伪造目的', excerptRefs: [] } };
+    const [same, added] = reconcileReviewedTeachingSelections([submitted, { ...submitted, id: 'new-point' }], [saved]);
+    expect(same!.teachingSelection).toEqual(teachingSelection);
+    expect(same!.groupName).toBe('新显示分组');
+    expect(added!.teachingSelection).toBeUndefined();
+  });
+
   it('sends selected definition and complete multi-block example, excluding parallel examples', () => {
     const snapshot = evidence(), before = structuredClone(snapshot);
     const selection = normalizeTeachingMaterialSelection({ schemaVersion: 1, purpose: '建立概念并用校园留言说明判断依据',

@@ -22,6 +22,41 @@ const options = { componentAuthoring: true, adoptedDisplayText: 'references-v1' 
   textMeasure: async (input: { text: string }) => ({ naturalWidth: 300, height: 40, lines: [input.text] }) };
 
 describe('protected native teaching materials', () => {
+  it('keeps native16 condensed material prose and provenance without restoring or appending the source paragraph', async () => {
+    const material: PageDisplayGroup = { kind: 'statement', text: '本次比较中，只有设备已经完成校准，测得的读数才可以作为比较依据；每组需要测量3次，每次等待2分钟。' };
+    const compact = '校准后方可比较；每组3次，每次等2分钟。';
+    const page: SceneOutline = { ...outline(), keyPoints: projectPageDisplayGroups([material]), displayGroups: [material],
+      teachingMaterialDisplayGroups: [material] };
+    const ai = vi.fn(async () => JSON.stringify({ elements: [{ ...textElement('material', compact), sourceContentIds: ['display-group-1-statement'] }] }));
+    const result = await generateOpenMaicBaselineContent(page, ai, { ...options, nativePromptVersion: 'v16' }) as GeneratedSlideContent;
+    expect(ai).toHaveBeenCalledOnce();
+    expect(result.elements).toHaveLength(1);
+    expect(JSON.stringify(result.elements)).toContain(compact);
+    expect(JSON.stringify(result.elements)).not.toContain(material.text);
+    expect(result.contentBindings).toContainEqual({ sourceContentId: 'display-group-1-statement', elementId: 'material' });
+    expect(result.qualityDiagnostics).not.toContainEqual(expect.stringMatching(/Missing adopted display unit|display quantity/u));
+  });
+
+  it.each(['v15', 'v16'] as const)('retains explicit exact material quotations in %s', async nativePromptVersion => {
+    const page = { ...outline(), keyPoints: projectPageDisplayGroups([condition]), displayGroups: [condition], teachingMaterialDisplayGroups: [condition] };
+    const ai = vi.fn(async () => JSON.stringify({ elements: [{ ...textElement('quotation', ''), contentRef: 'display-group-1-statement' }] }));
+    const result = await generateOpenMaicBaselineContent(page, ai, { ...options, nativePromptVersion }) as GeneratedSlideContent;
+    expect(JSON.stringify(result.elements)).toContain(condition.kind === 'statement' ? condition.text : '');
+    expect(result.contentBindings).toContainEqual({ sourceContentId: 'display-group-1-statement', elementId: 'quotation' });
+    expect(ai).toHaveBeenCalledOnce();
+  });
+
+  it('reports a native16 missing quantity without rewriting the authored material or inserting its original paragraph', async () => {
+    const material: PageDisplayGroup = { kind: 'statement', text: '每组测量3次，每次等待2分钟。' };
+    const page = { ...outline(), keyPoints: projectPageDisplayGroups([material]), displayGroups: [material], teachingMaterialDisplayGroups: [material] };
+    const ai = vi.fn(async () => JSON.stringify({ elements: [{ ...textElement('material', '每组测量3次。'), sourceContentIds: ['display-group-1-statement'] }] }));
+    const result = await generateOpenMaicBaselineContent(page, ai, { ...options, nativePromptVersion: 'v16' }) as GeneratedSlideContent;
+    expect(result.elements).toHaveLength(1);
+    expect(JSON.stringify(result.elements)).not.toContain('2分钟');
+    expect(result.qualityDiagnostics).toContain('Restored native display quantity: display-group-1-statement omits 2分钟 from the actual canvas');
+    expect(ai).toHaveBeenCalledOnce();
+  });
+
   it('restores concrete conditions from exact slots while retaining condensed concept prose', () => {
     const materials = plan();
     const raw = { elements: [

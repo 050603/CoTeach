@@ -386,7 +386,10 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
       diagram: { ...diagram, edges: [{ from: 'a', to: 'unknown' }] } } }])).toThrow();
   });
   it.each([
-    { generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION, nativePromptVersion: 'v14' as const },
+    { generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION, nativePromptVersion: 'v17' as const },
+    { generationPolicyVersion: 'course-first-pass-v69-observation-led-ppt-composition', nativePromptVersion: 'v16' as const },
+    { generationPolicyVersion: 'course-first-pass-v68-coherent-source-and-presentation-contracts', nativePromptVersion: 'v15' as const },
+    { generationPolicyVersion: 'course-first-pass-v67-selected-materials-and-visible-grounding', nativePromptVersion: 'v14' as const },
     { generationPolicyVersion: 'course-first-pass-v55-relation-led-visual-teaching', nativePromptVersion: 'v13' as const },
     { generationPolicyVersion: 'course-first-pass-v54-case-image-state-consistency', nativePromptVersion: 'v12' as const },
     { generationPolicyVersion: PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION, nativePromptVersion: 'v11' as const },
@@ -432,6 +435,9 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
       .toBe(`${old}:continuous-lecture-process-guidance-v1:teacher-explanation-guidance-v1`);
     expect(resolveManuscriptVisualActionVersion({ ...capability, generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION }))
       .toBe(`${old}:continuous-lecture-process-guidance-v1:teacher-explanation-guidance-v1`);
+    expect(resolveManuscriptVisualActionVersion({ ...capability, generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION,
+      imageGuidanceVersion: 'image-grounded-guidance-v1' }))
+      .toBe(`${old}:continuous-lecture-process-guidance-v1:teacher-explanation-guidance-v1:image-grounded-guidance-v1`);
   });
 
   it('pins demonstration checkpoints only for explicitly new demonstration jobs', () => {
@@ -2760,9 +2766,15 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(mocks.persist).toHaveBeenCalledOnce();
   });
 
-  it.each(['page', 'stage', 'raw', 'changed-next-page', 'changed-budget', 'changed-model', 'incomplete-raw'] as const)(
+  it.each(['page', 'stage', 'raw', 'changed-next-page', 'changed-budget', 'changed-model', 'incomplete-raw',
+    'first-section-page', 'first-section-stage', 'first-section-raw', 'first-section-finalized-only', 'first-section-changed-budget'] as const)(
     'promotes the finalized manuscript quiz without repurchasing its first draft (%s)', async (recovery) => {
+      const firstSectionPlanning = recovery.startsWith('first-section-');
+      const recoveryKind = firstSectionPlanning ? recovery.slice('first-section-'.length) : recovery;
+      const planning = firstSectionPlanning ? { testLessonPlanning: 'first-section-v1' as const,
+        ...(recoveryKind === 'finalized-only' ? { resourcePipelineVersion: 'section-resource-pipeline-v1' as const, enableTTS: true } : {}) } : {};
       const first: SceneOutline = { ...outline, id: 'native-trial-teaching', order: 0,
+        ...(firstSectionPlanning ? { spatialParentId: undefined } : {}),
         lectureSectionId: 'native-trial-section' };
       const quiz: SceneOutline = { id: 'native-trial-check', type: 'quiz', title: '试课小测',
         description: '检查抽样依据', keyPoints: ['识别抽样偏差'], order: 1,
@@ -2786,6 +2798,9 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
           viewportRatio: 0.5625, elements: content.elements } },
         actions: [{ id: `speech-${page.id}`, type: 'speech', text: '抽样方式决定谁能进入样本。',
           audioUrl: `/saved-${page.id}.mp3`, audioId: `audio-${page.id}` }], createdAt: 1, updatedAt: 1,
+        ...(recoveryKind === 'finalized-only' && page.id === first.id ? { teachingToolPlan: [
+          { tool: 'laser-pointer', trigger: '讲解时', purpose: '定位证据', content: ['证据'], required: false },
+        ] } : {}),
       } as Scene);
       const callbacks: GenerateClassroomOptions = { ...stages.callbacks, ...complete.callbacks, ...raws.callbacks,
         teachingManuscripts: [{ sectionId: first.lectureSectionId!, segments: [{ id: 'canonical-trial', text: '抽样方式决定谁能进入样本。' }] }],
@@ -2805,43 +2820,55 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
           knowledgePointIds: ['sampling'], analysis: '随机抽取让总体成员获得入样机会。' })),
         phaseNarration: [{ type: 'text', phase: 'intro', content: '请独立完成小测。' },
           { type: 'text', phase: 'review-guidance', content: '核对解析依据。' },
-          { type: 'text', phase: 'handoff', content: '接下来学习对照条件。' }],
+          { type: 'text', phase: 'handoff', content: firstSectionPlanning ? '回顾本节要点，再按课堂安排继续。' : '接下来学习对照条件。' }],
       }));
-      const trial = await generateClassroom({ ...input, sceneOutlines: full }, {
-        ...callbacks, preparedOutlines: full, generationOutlineIds: [first.id, quiz.id],
+      const trialPlan = firstSectionPlanning ? full.slice(0, 2) : full;
+      const trial = await generateClassroom({ ...input, ...planning, sceneOutlines: trialPlan }, {
+        ...callbacks, ...(recoveryKind === 'finalized-only' ? {} : { preparedOutlines: trialPlan }), generationOutlineIds: [first.id, quiz.id],
       });
       expect(mocks.ai).toHaveBeenCalledOnce();
+      if (firstSectionPlanning) {
+        expect(trial.assetContext.narrationProgression).toHaveLength(2);
+        expect(JSON.stringify(mocks.ai.mock.calls)).toContain('section-complete');
+      }
       expect(trial.assetContext.outlines[1].quizConfig).toMatchObject({ questionCount: 3, generatedQuestionCount: 3 });
       const quizPage = complete.pages.get(quiz.id)!;
       for (const action of quizPage.scene.actions ?? []) if (action.type === 'speech' && action.text) {
         action.audioUrl = `/saved-${action.id}.mp3`; action.audioId = `audio-${action.id}`;
       }
       const paidQuiz = structuredClone(quizPage.scene);
+      const paidScenes = trial.scenes.map((scene) => scene.outlineId === quiz.id ? paidQuiz : structuredClone(scene));
       const originalRaw = structuredClone([...raws.raw]);
-      if (recovery !== 'page') complete.pages.delete(quiz.id);
-      if (recovery === 'raw' || recovery === 'incomplete-raw') {
+      if (recoveryKind === 'finalized-only') {
+        complete.pages.clear(); stages.stages.clear(); raws.raw.clear(); attempts.clear();
+      }
+      if (recoveryKind !== 'page') complete.pages.delete(quiz.id);
+      if (recoveryKind === 'raw' || recoveryKind === 'incomplete-raw') {
         stages.stages.delete(`${quiz.id}:content`); stages.stages.delete(`${quiz.id}:actions`);
       }
-      if (recovery === 'changed-model') {
+      if (recoveryKind === 'changed-model') {
         for (const stage of stages.stages.values()) if (stage.pageKey === quiz.id) stage.modelFingerprint = 'different-model';
         for (const raw of raws.raw.values()) if (raw.pageKey === quiz.id) raw.modelFingerprint = 'different-model';
       }
-      if (recovery === 'incomplete-raw') for (const raw of raws.raw.values()) if (raw.pageKey === quiz.id) raw.complete = false;
+      if (recoveryKind === 'incomplete-raw') for (const raw of raws.raw.values()) if (raw.pageKey === quiz.id) raw.complete = false;
       // Use the actual finalized outline, as promotion does; preparation may
       // recompute advice from its recorded three questions, never its real budget.
-      const promoted = [first, { ...trial.assetContext.outlines[1], timingPlan: {
+      const promoted = [firstSectionPlanning ? trial.assetContext.outlines[0] : first, { ...trial.assetContext.outlines[1], timingPlan: {
         ...trial.assetContext.outlines[1].timingPlan!, recommendedStudentActivitySec: 160,
-      } }, recovery === 'changed-next-page' ? { ...next, id: 'different-next-page' } : next];
-      if (recovery === 'changed-budget') promoted[1].plannedTiming = { ...promoted[1].plannedTiming!, learnerActivitySec: 20 };
+      } }, recoveryKind === 'changed-next-page' ? { ...next, id: 'different-next-page' } : next];
+      if (recoveryKind === 'changed-budget') promoted[1].plannedTiming = { ...promoted[1].plannedTiming!, learnerActivitySec: 20 };
       mocks.ai.mockClear();
-      const generate = generateClassroom({ ...input, sceneOutlines: promoted }, {
-        ...callbacks, preparedOutlines: promoted,
+      mocks.mediaGeneration.mockClear();
+      mocks.speechGeneration.mockClear();
+      const generate = generateClassroom({ ...input, ...planning, sceneOutlines: promoted }, {
+        ...callbacks, ...(recoveryKind === 'finalized-only' ? {} : { preparedOutlines: promoted }),
         completedTestLesson: { target: { sectionId: first.lectureSectionId!, sectionTitle: '试生成小节',
           sceneOutlineIds: [first.id, quiz.id], durationSeconds: 36 }, outlines: trial.assetContext.outlines,
-          progression: trial.assetContext.narrationProgression },
+          progression: trial.assetContext.narrationProgression,
+          ...(recoveryKind === 'finalized-only' ? { scenes: paidScenes } : {}) },
       });
-      if (recovery.startsWith('changed-')) await expect(generate).rejects.toThrow('already started');
-      else if (recovery === 'incomplete-raw') await expect(generate).rejects.toThrow('截断');
+      if (recoveryKind.startsWith('changed-')) await expect(generate).rejects.toThrow('already started');
+      else if (recoveryKind === 'incomplete-raw') await expect(generate).rejects.toThrow('截断');
       else {
         const restored = await generate;
         const restoredQuiz = restored.scenes.find((scene) => scene.outlineId === quiz.id)!;
@@ -2850,18 +2877,27 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
           expect(restoredQuiz.content.questions.reduce((sum, question) => sum + (question.points ?? 0), 0)).toBe(100);
           expect(restoredQuiz.content.scoring?.courseTotal).toBe(100);
         }
-        if (recovery === 'page') expect(restoredQuiz.actions).toEqual(paidQuiz.actions);
+        if (recoveryKind === 'page' || recoveryKind === 'finalized-only') expect(restoredQuiz.actions).toEqual(paidQuiz.actions);
         expect(restored.scenes[0].actions).toEqual(trial.scenes[0].actions);
-        expect([...raws.raw]).toEqual(originalRaw);
+        expect([...raws.raw]).toEqual(recoveryKind === 'finalized-only' ? [] : originalRaw);
+        if (recoveryKind === 'finalized-only') {
+          expect(mocks.mediaGeneration).not.toHaveBeenCalled();
+          expect(mocks.speechGeneration).not.toHaveBeenCalled();
+          expect(stages.stages.size).toBe(0);
+          expect(restored.assetContext.outlines[0].timingPlan).toEqual(trial.assetContext.outlines[0].timingPlan);
+          expect(restored.assetContext.outlines[0].teachingToolPlan).toEqual(trial.assetContext.outlines[0].teachingToolPlan);
+        }
       }
       expect(mocks.ai).not.toHaveBeenCalled();
-      expect(attempts.get(`${quiz.id}:content`)).toBe(1);
+      expect(attempts.get(`${quiz.id}:content`)).toBe(recoveryKind === 'finalized-only' ? undefined : 1);
     },
   );
 
   it.each(['course-first-pass-v63-goal-led-instructional-design', 'course-first-pass-v64-teacher-priority-textbook-progression',
     'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection',
-    'course-first-pass-v67-selected-materials-and-visible-grounding'] as const)
+    'course-first-pass-v67-selected-materials-and-visible-grounding',
+    'course-first-pass-v68-coherent-source-and-presentation-contracts',
+    'course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry'] as const)
     ('pins a bounded quiz knowledge handoff in the production request (%s)', async (generationPolicyVersion) => {
       const first: SceneOutline = { ...outline, id: 'bounded-teaching', order: 0, lectureSectionId: 'bounded-section' };
       const check: SceneOutline = { id: 'bounded-check', type: 'quiz', title: '第一节 · 节末小测',
@@ -2890,7 +2926,10 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
       if (generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
         || generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
         || generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
-        || generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding') {
+        || generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding'
+        || generationPolicyVersion === 'course-first-pass-v68-coherent-source-and-presentation-contracts'
+        || generationPolicyVersion === 'course-first-pass-v69-observation-led-ppt-composition'
+        || generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry') {
         expect(prompt).toContain('"continuation":"continues-knowledge-teaching"');
         expect(prompt).toContain('"upcomingKnowledge":["实验中的对照条件"]');
         expect(prompt).toContain('"nextPage":null');

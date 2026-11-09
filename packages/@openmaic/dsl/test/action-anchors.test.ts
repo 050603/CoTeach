@@ -1,10 +1,49 @@
 import { describe, expect, it } from 'vitest';
-import { validateAction } from '../src/validate.js';
+import { validateAction, validateScene } from '../src/validate.js';
 import { isWhiteboardAction, type Action } from '../src/action.js';
 
 const line = { id: 'line', type: 'wb_draw_line', startX: 10, startY: 10, endX: 90, endY: 90 };
 
 describe('whiteboard attachment contract', () => {
+  it('requires image regions to reference real images when validating the scene', () => {
+    const scene = { id: 'page', stageId: 'stage', title: '图片', order: 0, type: 'slide',
+      content: { type: 'slide', canvas: { id: 'canvas', elements: [{ id: 'figure', type: 'image' }, { id: 'caption', type: 'text' }] } },
+      actions: [{ id: 'point', type: 'laser', elementId: 'figure', selector: {
+        imageRegion: { x: 0.2, y: 0.3, width: 0.1, height: 0.1 },
+      } }] };
+    expect(validateScene(scene).valid).toBe(true);
+    expect(validateScene({ ...scene, actions: [{ ...scene.actions[0], elementId: 'caption' }] }).valid).toBe(false);
+    expect(validateScene({ ...scene, actions: [{ ...scene.actions[0], waypoints: [{ elementId: 'caption', selector: scene.actions[0].selector }] }] }).valid).toBe(false);
+  });
+  it('accepts normalized image regions and validates every laser waypoint', () => {
+    const selector = { imageRegion: { x: 0.2, y: 0.1, width: 0.3, height: 0.2 } };
+    const laser = { id: 'image-detail', type: 'laser', elementId: 'image', selector,
+      waypoints: [{ elementId: 'image', selector: { imageRegion: { x: 0.8, y: 0.8, width: 0.2, height: 0.2 } } }] };
+    expect(validateAction(laser).valid).toBe(true);
+    expect(validateAction({ ...laser, type: 'spotlight', waypoints: undefined }).valid).toBe(true);
+    expect(validateAction({ ...laser, waypoints: [{ elementId: 'image', selector: {
+      imageRegion: { x: 0.9, y: 0, width: 0.2, height: 0.1 },
+    } }] }).valid).toBe(false);
+  });
+
+  it.each([
+    { imageRegion: { x: -0.1, y: 0, width: 0.1, height: 0.1 } },
+    { imageRegion: { x: 0, y: 1, width: 0.1, height: 0.1 } },
+    { imageRegion: { x: 0.9, y: 0, width: 0.2, height: 0.1 } },
+    { imageRegion: { x: 0, y: 0, width: 0, height: 0.1 } },
+    { imageRegion: { x: 0, y: 0, width: 0.1, height: Number.NaN } },
+    { imageRegion: { x: Number.POSITIVE_INFINITY, y: 0, width: 0.1, height: 0.1 } },
+    { imageRegion: { x: '0.2', y: 0, width: 0.1, height: 0.1 } },
+    { imageRegion: { x: 0, y: 0, width: 0.1, height: 0.1, arbitrary: true } },
+    { imageRegion: { x: 0, y: 0, width: 0.1, height: 0.1 }, quote: 'caption' },
+    { imageRegion: { x: 0, y: 0, width: 0.1, height: 0.1 }, rowIndex: 0 },
+    { imageRegion: { x: 0, y: 0, width: 0.1, height: 0.1 }, occurrence: 0 },
+  ])('rejects invalid or mixed image-region selectors %j', (selector) => {
+    const result = validateAction({ id: 'detail', type: 'laser', elementId: 'image', selector });
+    expect(result.valid).toBe(false);
+    if (!result.valid) expect(result.errors).toContainEqual(expect.objectContaining({ path: '/selector/imageRegion' }));
+  });
+
   it('preserves legacy text and accepts an explicit measured font while rejecting invalid font identities', () => {
     const text = { id: 'text', type: 'wb_draw_text', content: '推演条件', x: 40, y: 40 };
     expect(validateAction(text).valid).toBe(true);

@@ -3,7 +3,7 @@ import type { ThinkingConfig } from '@openmaic/lib/types/provider';
 import { buildPrompt as buildPackagedPrompt } from '../../../../packages/@openmaic/generation/src/prompts/loader';
 import { buildPrompt as buildAppPrompt } from '../prompts/loader';
 import { assertCourseContextCapacity, calculateCourseExecutionDurationMs, createCourseOutputBudget, resolveCourseExecutionBudgetOptions } from './course-output-budget';
-import { ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
+import { COHERENT_SOURCE_SLIDE_PROMPT_VERSION, OBSERVATION_LED_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
 
 describe('course total context capacity preflight', () => {
   it('reserves unchanged output as well as input and message framing', () => {
@@ -52,7 +52,7 @@ describe('course request output budgets', () => {
           const budget = createCourseOutputBudget({ resource: 'slide', policyVersion, thinking, modelOutputWindow });
           for (const length of [0, 1, 992, 1024, 5000]) {
             const originalSystem = `complete native schema\n## PPT_RESTORED_NATIVE_4615\n## ${ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION}`;
-            for (const version of [ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION]) {
+            for (const version of [ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION, COHERENT_SOURCE_SLIDE_PROMPT_VERSION, OBSERVATION_LED_SLIDE_PROMPT_VERSION]) {
               const currentSystem = originalSystem.replace(ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, version);
               const prompt = '完整采用正文与可见图式条件。'.repeat(length);
               expect(budget(currentSystem, prompt)).toBeGreaterThanOrEqual(budget(originalSystem, prompt));

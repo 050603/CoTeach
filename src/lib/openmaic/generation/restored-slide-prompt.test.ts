@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildPrompt, PROMPT_IDS } from '@openmaic/generation';
 import { restoredComponentAuthoringContract } from '../../../../packages/@openmaic/generation/src/restored-component-authoring-contract';
-import { ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION, prepareRestoredSlidePrompt,
+import { CONCRETE_ENTRY_SLIDE_PROMPT_VERSION, OBSERVATION_LED_SLIDE_PROMPT_VERSION, ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION, prepareRestoredSlidePrompt,
   referenceSlidePromptVersion, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION as RESTORED_SLIDE_PROMPT_VERSION,
   ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION as CURRENT_RESTORED_SLIDE_PROMPT_VERSION,
   RESTORED_SLIDE_PROMPT_VERSION as WHOLE_PAGE_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
@@ -56,6 +56,53 @@ function payload(prompt: string) {
 }
 
 describe('versioned restored native prompt preparation', () => {
+  it.each([OBSERVATION_LED_SLIDE_PROMPT_VERSION, CONCRETE_ENTRY_SLIDE_PROMPT_VERSION])('preserves %s design rules and resource checks while replacing only obsolete text estimates', version => {
+    const input = fixture();
+    const system = input.system.replace(RESTORED_SLIDE_PROMPT_VERSION, version);
+    const output = prepareRestoredSlidePrompt(system, input.prompt);
+    for (const rule of ['Rule 3: Element Alignment', 'Rule 4: Symmetry and Parallel Layout',
+      'Rule 5: Text with Background Shape', 'Rule 6: Decorative Lines', 'Rule 7: Spacing Standards', 'Rule 8: Font Size Guidelines',
+      '## Pre-Output Checklist', '[text-bg-pair]', '[concise-text]', '[no-overlap]', '[src-image-ratio]', '[gen-image-ratio]']) {
+      expect(output.system).toContain(rule);
+    }
+    expect(output.system).not.toContain('## Text Height Lookup Table');
+    expect(output.system).not.toContain('from lookup table');
+    expect(output.system).not.toContain('All text heights are from the lookup table');
+    expect(output.system).toContain('complete measured text height');
+    expect(output.system).toContain('exclusive foreground region');
+    expect(output.system).toContain('optional composition techniques');
+    expect(referenceSlidePromptVersion('v17')).toBe(CONCRETE_ENTRY_SLIDE_PROMPT_VERSION);
+    expect(output.system.match(/## Observation-led native composition/g)).toHaveLength(1);
+    expect(output.prompt.endsWith(suffix)).toBe(true);
+    expect(payload(output.prompt).originalTeachingSources).toEqual(context.originalTeachingSources);
+    expect(prepareRestoredSlidePrompt(output.system, output.prompt)).toEqual(output);
+  });
+
+  it.each([
+    [{ left: 50, top: 126, width: 900, height: 360 }, [{ position: 'below', left: 50, top: 510, width: 900, height: 2.5, fitsOne20pxLineByHeight: false }]],
+    [{ left: 510, top: 126, width: 440, height: 300 }, [
+      { position: 'left', left: 50, top: 126, width: 436, height: 386.5, fitsOne20pxLineByHeight: true },
+      { position: 'below', left: 50, top: 450, width: 900, height: 62.5, fitsOne20pxLineByHeight: true },
+    ]],
+  ] as const)('publishes only actual body space outside the measured component %j', (reserved, outsideRegions) => {
+    const input = fixture();
+    const diagram = { topology: 'sequence' as const, nodes: [{ id: 'a', label: '观察' }, { id: 'b', label: '解释' }] };
+    const contract = restoredComponentAuthoringContract({ visualIntent: { representation: 'native-diagram', observationGoal: '读出关系', diagram } },
+      [{ width: reserved.width, height: reserved.height }], false, reserved);
+    const prompt = `${input.prompt}\n${contract.user}`;
+    const system = input.system.replace(RESTORED_SLIDE_PROMPT_VERSION, OBSERVATION_LED_SLIDE_PROMPT_VERSION);
+    const output = prepareRestoredSlidePrompt(system, prompt);
+    const geometry = JSON.parse(output.prompt.split('## Measured body space outside the reserved diagram\n')[1]!.split('\n')[0]!);
+    expect(geometry).toMatchObject({ reservedDiagram: reserved, outsideRegions, minimumOne20pxLineHeight: 50 });
+    expect(output.prompt).toContain('the compiler uses the full HOST_RESERVED_DIAGRAM_RECTANGLE');
+    expect(output.prompt).toContain(contract.user);
+    expect(prepareRestoredSlidePrompt(output.system, output.prompt)).toEqual(output);
+    expect(prepareRestoredSlidePrompt(input.system, prompt).prompt).not.toContain('## Measured body space outside the reserved diagram');
+    for (const invalid of [prompt + '\n' + contract.user, prompt.replace(`HOST_RESERVED_DIAGRAM_RECTANGLE: ${JSON.stringify(reserved)}`, `HOST_RESERVED_DIAGRAM_RECTANGLE: ${JSON.stringify({ ...reserved, width: null })}`)]) {
+      expect(prepareRestoredSlidePrompt(system, invalid).prompt).not.toContain('## Measured body space outside the reserved diagram');
+    }
+  });
+
   it('prepares native14 as whole-page source-grounded composition while retaining native13 replay identity', () => {
     const input = fixture();
     const system = input.system.replace(RESTORED_SLIDE_PROMPT_VERSION, WHOLE_PAGE_SLIDE_PROMPT_VERSION);

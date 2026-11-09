@@ -739,7 +739,7 @@ describe("StudentStageHost reporting modes", () => {
     expect(renderedStage.props?.autoplaySceneId).toBe("adaptive:run-1:resource-1");
   });
 
-  it.each([false, true])("returns from an adaptive segment unless lecture chat has paused it (%s)", async (asking) => {
+  it.each([null, 'lecture-chat', 'learning-display'])("returns from an adaptive segment unless an overlay has paused it (%s)", async (blocker) => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("resource-classroom")) {
@@ -810,13 +810,13 @@ describe("StudentStageHost reporting modes", () => {
       });
     });
 
-    if (asking) act(() => dispatchPlaybackModalBlock({ blocked: true, source: 'lecture-chat' }));
+    if (blocker) act(() => dispatchPlaybackModalBlock({ blocked: true, source: blocker }));
     await act(async () => { await vi.advanceTimersByTimeAsync(1_999); });
     expect(stageMock.state.currentSceneId).toBe("adaptive:run-after-quiz:resource-1");
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-    if (asking) {
+    if (blocker) {
       expect(stageMock.state.currentSceneId).toBe("adaptive:run-after-quiz:resource-1");
-      act(() => dispatchPlaybackModalBlock({ blocked: false, source: 'lecture-chat' }));
+      act(() => dispatchPlaybackModalBlock({ blocked: false, source: blocker }));
       await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
       expect(stageMock.state.currentSceneId).toBe("adaptive:run-after-quiz:resource-1");
       return;

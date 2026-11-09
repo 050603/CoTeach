@@ -2,12 +2,13 @@ import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import type { KnowledgePoint } from '@/lib/session/types';
 import type { CourseEvidenceItem, CourseEvidenceSnapshot, CourseEvidenceSource } from '@/lib/textbook/course-evidence-types';
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
-import { hasExplicitNativeSourceSequenceUse, usesSourceSequence } from '@/lib/textbook/source-sequence-use';
+import { hasExplicitNativeSourceSequenceUse, pageSourceSequenceUses, usesSourceSequence } from '@/lib/textbook/source-sequence-use';
 import { authoringEvidenceBlocks, normalizeAuthoringSourceBindings, type AuthoringSourceBinding } from '@/lib/course-design/knowledge-authoring';
 import { PPT_PAGE_PLANNING_VERSION } from '@/lib/course-design/ppt-page-planning-contract';
+import { normalizeTeachingMaterialSelection, projectTeachingSelectionSources } from '@/lib/course-design/teaching-material-selection';
 
 export type SourceGroundingKnowledgePoint = Pick<KnowledgePoint,
-  'id' | 'evidenceItemIds' | 'sourceId' | 'sourceKnowledgePointIds' | 'authoring'>;
+  'id' | 'evidenceItemIds' | 'sourceId' | 'sourceKnowledgePointIds' | 'authoring' | 'teachingSelection'>;
 
 function adoptedWholePassage(item: CourseEvidenceItem): boolean {
   const ids = item.source.sourceBlockIds;
@@ -91,6 +92,8 @@ export function pageOriginalTeachingSources(outline: SceneOutline, input: {
   sourceEvidence?: CourseEvidenceSnapshot;
   sourceKnowledgePoints?: readonly SourceGroundingKnowledgePoint[];
   sourceSequenceContracts?: readonly FigureSequenceContract[];
+  /** Only new requests narrow the catalog to the adopted teaching selection. */
+  sourceSelectionPolicy?: 'selected-materials-v1';
 }) {
   const knowledgeIds = new Set(outline.knowledgePointIds ?? []);
   const sourceKnowledgeIds = new Set([...knowledgeIds,
@@ -147,7 +150,7 @@ export function pageOriginalTeachingSources(outline: SceneOutline, input: {
     }
   }
   const primaryRevisionId = input.sourceEvidence?.selections.find((selection) => selection.primary)?.revisionId;
-  const originalSources = (input.sourceEvidence?.items ?? []).filter((item) => evidenceIds.has(item.id))
+  let originalSources = (input.sourceEvidence?.items ?? []).filter((item) => evidenceIds.has(item.id))
     .map((item) => {
       const originalBlocks = authoringEvidenceBlocks(sourceCatalog?.items.find((source) => source.id === item.id) ?? item);
       const blockLocations = new Map((item.completeSourceBlocks ?? []).map((block) => [block.sourceBlockId, block.source]));
@@ -180,8 +183,65 @@ export function pageOriginalTeachingSources(outline: SceneOutline, input: {
       };
     }).filter((source) => source.passages.length || source.originalSequences.length)
     .sort((left, right) => Number(right.primary) - Number(left.primary));
-  const originalText = originalSources.flatMap((source) => source.passages.map((passage) => passage.text)).join('\n');
   const nodeBindings = resolveBindings([...evidenceIds]);
+  const selectionDiagnostics: string[] = [];
+  if (input.sourceSelectionPolicy === 'selected-materials-v1') {
+    const selectedPoints = [...sourceKnowledgeIds].map(id => ({ ...pointsById.get(id), id, name: id,
+      evidenceItemIds: adoptedEvidenceIds(id) }));
+    const unresolvedIds = new Set(selectedPoints.flatMap(point => {
+      const selection = normalizeTeachingMaterialSelection(point.teachingSelection, input.sourceEvidence, point.evidenceItemIds);
+      return selection.status === 'unresolved' ? point.evidenceItemIds : [];
+    }));
+    const fallbackBlocks = originalSources.flatMap(source => source.passages.map((passage, index) => ({
+      id: `${source.evidenceId}:${passage.sourceBlockId ?? index}`, text: passage.text,
+      source: { evidenceItemId: source.evidenceId, sourceBlockIds: passage.sourceBlockId ? [passage.sourceBlockId] : [],
+        textbookId: input.sourceEvidence?.items.find(item => item.id === source.evidenceId)?.source.textbookId,
+        revisionId: source.revisionId, quote: passage.text },
+    })));
+    const selected = projectTeachingSelectionSources(selectedPoints, input.sourceEvidence, fallbackBlocks);
+    selectionDiagnostics.push(...selected.diagnostics);
+    originalSources = originalSources.map(source => {
+      // An unresolved responsibility retains its complete original fallback.
+      // It must never masquerade as a successful partial selection.
+      const selectedBlocks = selected.sourceBlocks.filter(block => block.source.evidenceItemId === source.evidenceId);
+      const passages: typeof source.passages = unresolvedIds.has(source.evidenceId) ? [...source.passages] : selectedBlocks.map(block => {
+        const original = source.passages.find(passage => passage.sourceBlockId === block.source.sourceBlockIds[0]);
+        return { sourceBlockId: block.source.sourceBlockIds[0], text: block.text,
+          ...(original?.source ? { source: { ...original.source, quote: block.text } } : {}) };
+      });
+      // Explicit, validated node bindings record what the accepted page actually
+      // adopted. They survive even when a teacher later narrowed the selector.
+      for (const binding of nodeBindings.filter(binding => binding.evidenceItemId === source.evidenceId)) {
+        const boundPassages = source.passages.filter(passage => passage.sourceBlockId
+          && binding.sourceBlockIds.includes(passage.sourceBlockId));
+        const quotedPassage = binding.quote ? boundPassages.find(passage => passage.text.includes(binding.quote!)) : undefined;
+        if (binding.quote && !quotedPassage) {
+          const sourceIdentity = input.sourceEvidence?.items.find(item => item.id === source.evidenceId)?.source;
+          passages.push({ text: binding.quote, ...(sourceIdentity ? { source: { ...sourceIdentity,
+            sourceBlockIds: [...binding.sourceBlockIds], quote: binding.quote } } : {}) });
+          continue;
+        }
+        for (const original of quotedPassage ? [quotedPassage] : boundPassages) {
+          const text = binding.quote ?? original.text;
+          passages.push({ ...original, text, ...(original.source ? { source: { ...original.source, quote: text } } : {}) });
+        }
+      }
+      const item = input.sourceEvidence?.items.find(item => item.id === source.evidenceId);
+      const sequences = [
+        ...(item?.sourceSequences ?? []).map(sequence => ({ resourceId: `source-sequence:${sequence.anchorSourceBlockId}`, sequence })),
+        ...(item?.figureSequences ?? []).map(sequence => ({ resourceId: `figure-sequence:${sequence.figureId}`, sequence })),
+      ];
+      const originalSequences = sequences.flatMap(({ resourceId, sequence }) => {
+        const use = pageSourceSequenceUses(outline).find(use => use.resourceId === resourceId);
+        if (!use) return [];
+        const steps = sequence.steps.filter(step => use.coverage === 'complete' || use.sourceStepIds?.includes(step.sourceBlockId));
+        return [{ coverage: use.coverage, steps: steps.map(step => ({ label: step.label, ...(step.excerpt ? { explanation: step.excerpt } : {}) })) }];
+      });
+      return { ...source, passages: [...new Map(passages.map(passage =>
+        [JSON.stringify([passage.sourceBlockId, passage.text]), passage])).values()], originalSequences };
+    }).filter(source => source.passages.length || source.originalSequences.length);
+  }
+  const originalText = originalSources.flatMap((source) => source.passages.map((passage) => passage.text)).join('\n');
   const verifiedQuotes = new Set(nodeBindings.flatMap((binding) => binding.quote ? [binding.quote] : []));
   const originalQuotes = [...new Set([
     ...(outline.teachingBrief?.evidence ?? []).map((item) => item.quote.trim()),
@@ -211,19 +271,26 @@ export function pageOriginalTeachingSources(outline: SceneOutline, input: {
     && (contract.knowledgePointIds.some((id) => knowledgeIds.has(id))
       || hasExplicitNativeSourceSequenceUse(outline, contract)))
     .map((contract) => ({ id: contract.resourceId, semantics: contract.sequenceSemantics ?? 'ordered-steps',
-      steps: (contract.orderedSteps ?? []).filter((step) => !contract.requiredStepLabels
-        || contract.requiredStepLabels.includes(step.label)).map((step) => {
+      ...(input.sourceSelectionPolicy ? { coverage: pageSourceSequenceUses(outline).find(use => use.resourceId === contract.resourceId)?.coverage } : {}),
+      steps: (contract.orderedSteps ?? []).filter((step) => {
+        if (input.sourceSelectionPolicy === 'selected-materials-v1') {
+          const use = pageSourceSequenceUses(outline).find(use => use.resourceId === contract.resourceId);
+          if (!use || use.coverage === 'selected' && !use.sourceStepIds?.includes(step.sourceBlockId ?? '')) return false;
+        }
+        return !contract.requiredStepLabels || contract.requiredStepLabels.includes(step.label);
+      }).map((step) => {
         // A source heading alone is not its explanation. Keep the actual
         // adopted list and item identity when attaching the source mechanism;
         // a similarly named item in another list cannot supply that meaning.
         const sourceDescriptions = [...new Set(adoptedSequences
           .filter((sequence) => sequence.resourceId === contract.resourceId)
           .flatMap((sequence) => sequence.steps)
-          .filter((original) => sameLabel(original.label) === sameLabel(step.label))
+          .filter((original) => input.sourceSelectionPolicy === 'selected-materials-v1'
+            ? original.sourceBlockId === step.sourceBlockId : sameLabel(original.label) === sameLabel(step.label))
           .flatMap((original) => original.excerpt?.trim() ? [original.excerpt] : []))];
         return { label: step.label, ...(sourceDescriptions.length ? { sourceDescriptions } : {}) };
       }),
-    }));
+    })).filter(list => list.steps.length || input.sourceSelectionPolicy === undefined);
   // The model places short source descriptions inside its own explanation.
   // Expanding an explicitly authored reference prevents a second paraphrase
   // from changing rigorous wording; it never inserts an unrequested passage.
@@ -246,7 +313,8 @@ export function pageOriginalTeachingSources(outline: SceneOutline, input: {
       id: `source-definition-${index + 1}`, text, sourceDefinitionKey,
     })),
   ];
-  return { originalSources, originalQuotes, requiredSourceLists, authoritativeAnchors };
+  return { originalSources, originalQuotes, requiredSourceLists, authoritativeAnchors,
+    ...(input.sourceSelectionPolicy ? { selectionDiagnostics } : {}) };
 }
 
 /** One request-local text/source catalog. IDs preserve provenance and page ownership;
@@ -262,6 +330,7 @@ export function buildAuthoringSourceCatalog(sourcesByPage: ReadonlyMap<string, R
   const sources: Record<string, unknown> = {};
   const sourceIds = new Map<string, string>();
   const pages = new Map([...sourcesByPage].map(([pageId, page]) => [pageId, {
+    ...(page.selectionDiagnostics ? { selectionDiagnostics: page.selectionDiagnostics } : {}),
     originalSourceRefs: page.originalSources.map((source) => {
       const { passages, originalSequences, ...metadata } = source;
       const projected = { ...metadata,
@@ -271,7 +340,8 @@ export function buildAuthoringSourceCatalog(sourcesByPage: ReadonlyMap<string, R
             source: { ...sourceLocation, ...(quote ? { quoteRef: intern(quote) } : {}) },
           } : {}) };
         }),
-        originalSequences: originalSequences.map((sequence) => ({ steps: sequence.steps.map((step) => ({
+        originalSequences: originalSequences.map((sequence) => ({
+          ...('coverage' in sequence ? { coverage: sequence.coverage } : {}), steps: sequence.steps.map((step) => ({
           labelRef: intern(step.label), ...(step.explanation ? { explanationRef: intern(step.explanation) } : {}),
         })) })),
       };

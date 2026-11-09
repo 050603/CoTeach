@@ -21,7 +21,9 @@ export function quizOriginalTeachingSources(outline: SceneOutline, input: Parame
   const original = pageOriginalTeachingSources(outline, input);
   const catalog = buildAuthoringSourceCatalog(new Map([[outline.id, original]]));
   return {
-    instruction: 'Resolve source refs in catalog.sources and all text refs in catalog.texts. These are complete adopted original passages, not summaries. Scope preserves original sources, quotes, required lists and authoritative anchors; primary and revision metadata remain attached to each source.',
+    instruction: input.sourceSelectionPolicy === 'selected-materials-v1'
+      ? 'Resolve source refs in catalog.sources and text refs in catalog.texts. The catalog preserves selected original excerpts and verified actual teaching bindings, with immutable source identities. selectionDiagnostics identify unresolved selections whose complete originals remain factual-checking fallback, not extra teaching or assessment duties. Assess the confirmed goals within actual completed teaching; omitted side examples and unselected source lists are not assessment responsibilities.'
+      : 'Resolve source refs in catalog.sources and all text refs in catalog.texts. These are complete adopted original passages, not summaries. Scope preserves original sources, quotes, required lists and authoritative anchors; primary and revision metadata remain attached to each source.',
     catalog: catalog.catalog,
     scope: catalog.pages.get(outline.id),
   };

@@ -45,6 +45,34 @@ describe('durable classroom synthesis result', () => {
     expect(restarted.generate).not.toHaveBeenCalled();
   });
 
+  it('replays paid dynamic-delivery bytes after the synthesis policy is retired', async () => {
+    const input = request();
+    const oldDelivery = { instruction: 'vary delivery', ssml: '<speak rate="0.7">原始授课正文</speak>' };
+    await restoreOrGenerateClassroomTts({ ...input, request: { ...input.request, ...oldDelivery } });
+    const restarted = request();
+    const retained = await resolveClassroomTtsDelivery({ ...restarted, delivery: { instruction: 'fixed rate' } });
+    expect(retained).toEqual(oldDelivery);
+    expect((await restoreOrGenerateClassroomTts({ ...restarted,
+      request: { ...restarted.request, ...retained }, currentDelivery: { instruction: 'fixed rate' },
+    })).audio.toString()).toBe('paid-original-audio');
+    expect(restarted.generate).not.toHaveBeenCalled();
+  });
+
+  it('prevents an unsubmitted retired delivery contract from starting a new synthesis', async () => {
+    const input = request();
+    const oldDelivery = { instruction: 'vary delivery', ssml: '<speak rate="0.7">原始授课正文</speak>' };
+    const oldRequest = { ...input.request, ...oldDelivery };
+    const fingerprint = fingerprintGenerationValue({ schemaVersion: 1, ...input.identity, request: oldRequest });
+    const identityFile = path.join(directory, `.tts-${fingerprintGenerationValue(input.identity)}.request.json`);
+    await fs.writeFile(identityFile, JSON.stringify({ fingerprint, ...oldDelivery }));
+    const retained = await resolveClassroomTtsDelivery({ ...input, delivery: { instruction: 'fixed rate' } });
+    await expect(restoreOrGenerateClassroomTts({ ...input,
+      request: { ...input.request, ...retained }, currentDelivery: { instruction: 'fixed rate' },
+    })).rejects.toMatchObject({ code: 'CLASSROOM_TTS_REQUEST_CHANGED', isRetryable: false });
+    expect(input.generate).not.toHaveBeenCalled();
+    expect(await fs.readdir(directory)).toEqual([path.basename(identityFile)]);
+  });
+
   it('reuses paid bytes across a fresh caller without invoking the provider or slot', async () => {
     const first = request();
     expect(await restoreOrGenerateClassroomTts(first)).toEqual({ audio: Buffer.from('paid-original-audio'), format: 'wav' });
@@ -75,7 +103,8 @@ describe('durable classroom synthesis result', () => {
     await expect(restoreOrGenerateClassroomTts(input)).rejects.toMatchObject({ code: 'CLASSROOM_TTS_RESULT_UNKNOWN' });
     const restarted = request();
     expect(await resolveClassroomTtsDelivery({ ...restarted, delivery: { instruction: 'new teaching policy' } })).toEqual({});
-    await expect(restoreOrGenerateClassroomTts(restarted)).rejects.toMatchObject({ code: 'CLASSROOM_TTS_RESULT_UNKNOWN' });
+    await expect(restoreOrGenerateClassroomTts({ ...restarted, currentDelivery: { instruction: 'fixed rate' } }))
+      .rejects.toMatchObject({ code: 'CLASSROOM_TTS_RESULT_UNKNOWN' });
     expect(input.generate).toHaveBeenCalledTimes(1);
     expect(restarted.generate).not.toHaveBeenCalled();
   });
@@ -156,7 +185,8 @@ describe('expired successful provider URLs', () => {
   it('ordinary continuation only downloads the saved URL and never synthesizes again', async () => {
     const { originalFile } = await seedExpiredProviderResult(); const retained = await fs.readFile(path.join(directory, originalFile), 'utf8');
     const next = request(); const resumeProviderResult = vi.fn(async () => { throw downloadStatus(404); });
-    await expect(restoreOrGenerateClassroomTts({ ...next, resumeProviderResult })).rejects.toMatchObject({ code: 'CLASSROOM_TTS_PROVIDER_RESULT_EXPIRED' });
+    await expect(restoreOrGenerateClassroomTts({ ...next, resumeProviderResult, currentDelivery: { instruction: 'fixed rate' } }))
+      .rejects.toMatchObject({ code: 'CLASSROOM_TTS_PROVIDER_RESULT_EXPIRED' });
     expect(resumeProviderResult).toHaveBeenCalledExactlyOnceWith(originalUrl); expect(next.generate).not.toHaveBeenCalled();
     expect(await fs.readFile(path.join(directory, originalFile), 'utf8')).toBe(retained);
     expect((await fs.readdir(directory)).filter(name => /\.replacement-\d\.json$/u.test(name))).toEqual([]);

@@ -5,7 +5,8 @@ import type { CourseContent, StudentAiProgress } from '@/lib/session/types';
 import type { CourseEvidenceItem, CourseEvidenceSource } from '@/lib/textbook/course-evidence-types';
 import type { Scene } from '@openmaic/lib/types/stage';
 
-const mocks = vi.hoisted(() => ({ query: vi.fn(), read: vi.fn(), search: vi.fn(), records: vi.fn(), warn: vi.fn() }));
+const mocks = vi.hoisted(() => ({ query: vi.fn(), read: vi.fn(), search: vi.fn(), records: vi.fn(), warn: vi.fn(), qaSources: vi.fn() }));
+vi.mock('@/lib/textbook/course-qa-sources', () => ({ resolveCourseQaSources: mocks.qaSources }));
 vi.mock('@/lib/observability/logger', () => ({ logger: { warn: mocks.warn } }));
 vi.mock('@/lib/db/client', () => ({ prisma: {
   $queryRaw: mocks.query, textbookRetrievalItem: { findMany: mocks.records },
@@ -72,6 +73,36 @@ beforeEach(() => {
   mocks.read.mockImplementation(async (id: string) => ({ id, scenes: id === 'main-classroom' ? mainScenes : extraScenes }));
   mocks.search.mockResolvedValue({ hits: [], degraded: false, degradationReason: null });
   mocks.records.mockResolvedValue([]);
+  mocks.qaSources.mockImplementation(async (_courseId, selections) => ({ selections, updated: false }));
+});
+
+describe('updated course question sources', () => {
+  it('retrieves the opted-in revision without relabeling old adopted text or changing authored content', async () => {
+    const context = await loadLectureChatContext('course', 'student', page, position);
+    context.content.textbookSelections!.push({ revisionId: 'secondary', primary: false, sectionIds: [] });
+    for (let index = 0; index < 20; index++) {
+      const id = `secondary-${index}`;
+      context.content.knowledgePoints![0].evidenceItemIds!.push(id);
+      context.content.courseEvidence!.items.push(evidence({ id,
+        source: source({ revisionId: 'secondary', sourceBlockId: id, quote: `辅助原文${index}` }), completeSourceBlocks: [] }));
+    }
+    const before = structuredClone(context.content);
+    mocks.qaSources.mockResolvedValue({ updated: true,
+      selections: [{ revisionId: 'new-revision', primary: true, sectionIds: [] },
+        { revisionId: 'secondary', primary: false, sectionIds: [] }] });
+    mocks.search.mockResolvedValue({ hits: [{ revisionId: 'new-revision', retrievalItemId: 'new-item' }], degraded: false });
+    mocks.records.mockResolvedValue([{ id: 'new-item', revisionId: 'new-revision', sectionId: 'new-section',
+      revision: { textbookId: 'book', revision: 2, textbook: { title: '科学教材' } },
+      sourceBlock: { id: 'new-block', revisionId: 'new-revision', sectionId: 'new-section',
+        section: { path: '第一章 / 力与运动' }, content: '修订后的权威定义。' } }]);
+    const result = await resolveLectureChatEvidence(context, '修订后如何理解？');
+    expect(mocks.search).toHaveBeenCalledWith(expect.objectContaining({ revisionIds: ['new-revision'] }));
+    expect(result.citations[0]).toEqual(expect.objectContaining({ revisionId: 'new-revision', quote: '修订后的权威定义。' }));
+    expect(result.citations).toHaveLength(16);
+    expect(result.prompt).toContain('单独更新问答教材');
+    expect(result.prompt).not.toContain('惯性是物体保持原有运动状态的性质');
+    expect(context.content).toEqual(before);
+  });
 });
 
 describe('lecture chat authored context and access', () => {

@@ -23,6 +23,34 @@ const record = (value: unknown): Record<string, unknown> => value && typeof valu
   ? value as Record<string, unknown> : {};
 const text = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 
+/** A saved choice belongs to its teaching responsibility. Teacher edits may
+ * change that responsibility, but cannot certify a new source selection by
+ * copying or submitting planner metadata from the browser. */
+export function reconcileReviewedTeachingSelections(
+  reviewed: readonly KnowledgePoint[], saved: readonly KnowledgePoint[],
+): KnowledgePoint[] {
+  const previous = new Map(saved.map(point => [point.id, point]));
+  const responsibility = (point: KnowledgePoint) => JSON.stringify([
+    point.name, point.description, point.keyInfo, point.masteryBoundary,
+    point.teachingDepth, point.level, point.teachingRole,
+    point.sourceId, point.sourceKnowledgePointIds, point.evidenceItemIds,
+    point.objectiveIndexes, point.parentKnowledgePointIds,
+  ]);
+  return reviewed.map(point => {
+    const { teachingSelection: _submitted, ...rest } = point;
+    void _submitted;
+    const original = previous.get(point.id);
+    if (!original?.teachingSelection) return rest;
+    const selection = structuredClone(original.teachingSelection);
+    if (responsibility(point) !== responsibility(original)) {
+      selection.status = 'unresolved';
+      selection.diagnostics = [...new Set([...(selection.diagnostics ?? []),
+        '教师已修改教学责任或采用范围，旧选材仅保留为记录；后续依据当前采用原文重新组织，不按旧选材收窄内容。'])];
+    }
+    return { ...rest, teachingSelection: selection };
+  });
+}
+
 /** The existing source context carries the full text once. Selectors add only
  * offsets and identities, including a selector for each entire original block. */
 export function teachingSelectionCatalog(evidence?: CourseEvidenceSnapshot) {

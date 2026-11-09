@@ -3,6 +3,20 @@ import type { z } from 'zod';
 import { createNativeTeachingTools, getNativeTeachingToolNames } from './native-teaching-tools';
 
 describe('native classroom teaching tools', () => {
+  it('retains bounded picture regions for a laser and rejects mixed or out-of-frame selectors', () => {
+    const schema = createNativeTeachingTools(['laser']).laser.inputSchema as z.ZodType;
+    const selector = { imageRegion: { x: 0.2, y: 0.3, width: 0.15, height: 0.2 } };
+    const action = { elementId: 'actual-image', selector, waypoints: [{ elementId: 'actual-image',
+      selector: { imageRegion: { x: 0.7, y: 0.3, width: 0.15, height: 0.2 } } }] };
+    expect(schema.parse(action)).toEqual(action);
+    for (const invalid of [
+      { ...selector, quote: 'picture label' }, { ...selector, rowIndex: 1 },
+      { imageRegion: { ...selector.imageRegion, x: 0.95 } },
+      { imageRegion: { ...selector.imageRegion, width: 0 } },
+      { imageRegion: { ...selector.imageRegion, y: Number.NaN } },
+      { imageRegion: { ...selector.imageRegion, x: '0.2' } },
+    ]) expect(schema.safeParse({ ...action, selector: invalid }).success).toBe(false);
+  });
   it('preserves optional code typography through the native tool boundary', () => {
     const schema = createNativeTeachingTools(['wb_draw_code']).wb_draw_code.inputSchema as z.ZodType;
     const code = { language: 'python', code: 'value = 2', x: 40, y: 40 };

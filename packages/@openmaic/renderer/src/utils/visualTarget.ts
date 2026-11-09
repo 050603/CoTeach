@@ -1,4 +1,5 @@
 import type { VisualTargetSelector } from '@openmaic/dsl';
+import { isImageRegionVisualTargetSelector } from '@openmaic/dsl';
 import type { PercentageGeometry } from './geometry';
 
 export interface VisualTarget {
@@ -191,6 +192,23 @@ export function resolveVisualTarget(
 
   const element = findByDataAttribute(root, ELEMENT_ID_ATTRIBUTE, target.elementId);
   if (!element) return null;
+  if (target.selector && 'imageRegion' in target.selector) {
+    if (element.getAttribute('data-slide-element-type') !== 'image'
+      || !isImageRegionVisualTargetSelector(target.selector)) return null;
+    // The image viewport is the displayed rectangle; the inner img may be larger
+    // after crop and must not define the authored normalized coordinate system.
+    const viewport = element.querySelector<HTMLElement>('[data-slide-image-viewport]');
+    if (!viewport) return null;
+    const image = viewport.getBoundingClientRect();
+    if (image.width <= 0 || image.height <= 0) return null;
+    const region = target.selector.imageRegion;
+    return {
+      rect: new DOMRect(image.left + image.width * region.x, image.top + image.height * region.y,
+        image.width * region.width, image.height * region.height),
+      observeElement: viewport,
+      observeElements: [viewport],
+    };
+  }
 
   let targetElement: HTMLElement;
   if (target.selector && 'cellId' in target.selector) {
@@ -206,7 +224,9 @@ export function resolveVisualTarget(
     if (!row) return null;
     targetElement = row;
   } else {
-    targetElement = element.querySelector<HTMLElement>('.element-content') ?? element;
+    targetElement = (element.getAttribute('data-slide-element-type') === 'image'
+      ? element.querySelector<HTMLElement>('[data-slide-image-viewport]') : null)
+      ?? element.querySelector<HTMLElement>('.element-content') ?? element;
   }
 
   if (target.selector?.quote !== undefined) {
@@ -277,6 +297,10 @@ export function visualTargetKey(target: VisualTarget): string {
   }
   const selector = target.selector;
   if (!selector) return target.elementId;
+  if ('imageRegion' in selector) {
+    const { x, y, width, height } = selector.imageRegion;
+    return `${target.elementId}:image:${x}:${y}:${width}:${height}`;
+  }
   if ('cellId' in selector) {
     const quoteKey = selector.quote === undefined
       ? ''

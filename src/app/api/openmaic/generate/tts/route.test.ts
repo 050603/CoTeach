@@ -73,10 +73,11 @@ describe('POST /api/openmaic/generate/tts scenario routing', () => {
         modelId: 'qwen-audio-3.0-tts-plus',
         voice: 'longanlingxin',
         instruction: TEACHING_TTS_INSTRUCTION,
-        ssml: '<speak rate="0.700">测试语音</speak>',
+        speed: 1,
       }),
       '测试语音',
     );
+    expect(mocks.generateTTS.mock.calls[0][0]).not.toHaveProperty('ssml');
   });
 
   it('keeps a compatible agent voice in the realtime model', async () => {

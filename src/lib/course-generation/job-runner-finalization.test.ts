@@ -3,7 +3,7 @@ import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import type { Scene } from '@openmaic/lib/types/stage';
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
 import { fingerprintGenerationValue, fingerprintSceneOutline, type SceneStageCheckpointSnapshot } from './page-checkpoints';
-import { courseGenerationResourceClassroomId, testLessonGenerationEnvelopeSceneCount, hasExactTestLessonBudget, fingerprintCourseFinalizationRequest, restoreCourseFinalizationCheckpoint, restoreCompletedTestLessonContext, restoreOrGenerateFinalizedClassroom, type PersistedCourseGenerationRequest } from './job-runner';
+import { courseGenerationResourceClassroomId, testLessonGenerationEnvelopeSceneCount, hasExactTestLessonBudget, fingerprintCourseFinalizationRequest, restoreCourseFinalizationCheckpoint, restoreCompletedTestLessonContext, restoreOrGenerateFinalizedClassroom, assertTestLessonExpansionCanResume, type PersistedCourseGenerationRequest } from './job-runner';
 import type { TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
 import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
 
@@ -19,6 +19,47 @@ const expanded: SceneOutline[] = [
 const request = { courseId: 'isolated', courseTitle: 'Course', requirement: 'Confirmed input', sceneOutlines: original, enableTTS: true } as PersistedCourseGenerationRequest;
 const generated = { stage: { id: 'classroom' }, scenes: expanded.map((outline) => ({ id: outline.id, outlineId: outline.id, actions: [{ id: `${outline.id}:speech`, type: 'speech', text: '讲解', audioUrl: `/audio/${outline.id}.wav` }] })), assetContext: { outlines: expanded } };
 const checkpoint = (inputFingerprint: string) => ({ schemaVersion: 1, inputFingerprint, generated, split: { studentClassroomId: 'classroom', studentScenes: generated.scenes, teacherScenes: [] }, assetsCompletedAt: 'legacy-incorrect-completed-marker' });
+
+describe('accepted first-section expansion guard', () => {
+  const expansion: PersistedCourseGenerationRequest = { ...request, generationScope: 'full-course', testLessonPlanning: 'first-section-v1' };
+
+  it('stops an expansion without an authenticated trial instead of starting page authoring', () => {
+    const author = vi.fn();
+    const continueGeneration = () => {
+      assertTestLessonExpansionCanResume({ request: expansion, preparedOutlines: original,
+        finalization: null, completedTestLesson: undefined });
+      author();
+    };
+    expect(continueGeneration).toThrow(expect.objectContaining({ code: 'TEST_LESSON_REUSE_IDENTITY_CHANGED', isRetryable: false }));
+    expect(author).not.toHaveBeenCalled();
+  });
+
+  it('accepts the checked trial and allows a retry of an already finalized full course', () => {
+    const completedTestLesson = { target: { sectionId: 'section', sectionTitle: '首节',
+      sceneOutlineIds: ['a', 'b'], durationSeconds: 150 }, outlines: original,
+      scenes: original.map((outline) => ({ id: outline.id, outlineId: outline.id,
+        content: outline.type === 'quiz' ? { type: 'quiz', questions: [{ id: 'question', type: 'single', question: '检查理解' }] }
+          : { type: 'slide', canvas: { id: outline.id, elements: [{ id: 'body', type: 'text', content: '完整页面' }] } },
+        actions: [{ id: 'speech', type: 'speech', text: '已验收讲稿', audioUrl: '/accepted.wav' }] } as Scene)) };
+    expect(() => assertTestLessonExpansionCanResume({ request: expansion, preparedOutlines: original,
+      finalization: null, completedTestLesson })).not.toThrow();
+    expect(() => assertTestLessonExpansionCanResume({ request: expansion, preparedOutlines: original,
+      finalization: null, completedTestLesson: { ...completedTestLesson, scenes: undefined } })).toThrow();
+    const fullFinalization = checkpoint(fingerprintCourseFinalizationRequest(expansion));
+    expect(() => assertTestLessonExpansionCanResume({ request: expansion, preparedOutlines: expanded,
+      finalization: fullFinalization, completedTestLesson: undefined })).not.toThrow();
+    expect(() => assertTestLessonExpansionCanResume({ request: { ...expansion, requirement: 'Changed' },
+      preparedOutlines: expanded, finalization: fullFinalization, completedTestLesson: undefined })).toThrow();
+  });
+
+  it('preserves ordinary full-course generation and existing trial contracts', () => {
+    for (const ordinary of [request, { ...request, generationScope: 'full-course' as const },
+      { ...expansion, generationScope: 'test-lesson' as const }]) {
+      expect(() => assertTestLessonExpansionCanResume({ request: ordinary, preparedOutlines: original,
+        finalization: null, completedTestLesson: undefined })).not.toThrow();
+    }
+  });
+});
 
 describe('bounded candidate resource storage', () => {
   function testUpdate() {
