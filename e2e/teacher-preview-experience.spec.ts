@@ -21,6 +21,7 @@ function silentWav() {
 
 /** Real page and playback UI; API responses stay inside this fixture. */
 async function mountPreview(page: Page, entry: 'detail' | 'generation') {
+  await page.emulateMedia({ colorScheme: 'dark' });
   const errors: string[] = [], unexpected: string[] = [], learningWrites: string[] = [];
   const chatPosts: LectureChatInput[] = [], explanationPosts: Record<string, unknown>[] = [];
   const map: CourseMindMap = {
@@ -69,6 +70,7 @@ async function mountPreview(page: Page, entry: 'detail' | 'generation') {
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
   await page.context().addCookies([{ name: 'openpbl_teacher', value: token, url: baseURL }]);
   await page.addInitScript(() => {
+    localStorage.setItem('theme', 'dark');
     localStorage.setItem('quizAnswers:quiz', JSON.stringify({ question: 'student-original' }));
     localStorage.setItem('quizResults:quiz', JSON.stringify([{ questionId: 'question', status: 'incorrect', earned: 0 }]));
   });
@@ -136,6 +138,11 @@ async function mountPreview(page: Page, entry: 'detail' | 'generation') {
   });
   await page.goto(`/teacher/prepare/${courseId}/${entry === 'detail' ? 'preview?view=content&stage=ai-learning&sceneId=slide' : 'verify'}`);
   if (entry === 'generation') await page.getByRole('button', { name: '预览已生成 2 页', exact: true }).click();
+  const host = page.locator('[data-stage-host-mode="teacher-preview"]');
+  await expect(host).toBeVisible();
+  await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+  await expect(host).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  expect(await page.evaluate(() => localStorage.getItem('theme'))).toBe('dark');
   return { errors, unexpected, learningWrites, chatPosts, explanationPosts };
 }
 

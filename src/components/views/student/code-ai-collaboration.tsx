@@ -3,6 +3,7 @@
 import { queueAiInteractionEvent, flushAiInteractionEvents } from "@/lib/browser/ai-event-outbox";
 import { createAiRevisionSource } from "@/lib/browser/ai-revision-source";
 import { SubmissionSaveConflictPanel } from "./submission-save-conflict";
+import { getStudentPracticeCourse } from "@/lib/classroom/early-project-access";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import Editor, {
   DiffEditor,
@@ -174,9 +175,11 @@ export function CodeAiCollaboration({
 }) {
   const router = useRouter();
   const hydrated = useHydrated();
-  const course = useCourse(courseId);
+  const authoritativeCourse = useCourse(courseId);
   const session = useSession();
   const studentId = session.studentId ?? "";
+  const course = useMemo(() => authoritativeCourse ? getStudentPracticeCourse(authoritativeCourse, studentId) : undefined, [authoritativeCourse, studentId]);
+  const earlyPractice = Boolean(course && authoritativeCourse && course.currentStageIndex !== authoritativeCourse.currentStageIndex);
   const stage = course?.stages[course.currentStageIndex];
   useCoursePresence({
     courseId: course?.id,
@@ -1135,9 +1138,13 @@ export function CodeAiCollaboration({
     <main className="flex min-h-dvh flex-col bg-[var(--pbl-bg)] pt-16 text-[var(--pbl-text)]">
       <DashboardTopBar
         currentCourse={{ id: course.id, name: course.name, status: course.status }}
-        currentStage={{ index: course.currentStageIndex, total: course.stages.length, label: stage?.label ?? "项目实践" }}
+        currentStage={{ index: course.currentStageIndex, total: course.stages.length, label: earlyPractice ? "提前项目实践" : stage?.label ?? "项目实践" }}
         currentTask={stage?.description}
-        studentClassroomCourse={stage ? course : undefined}
+        studentClassroomCourse={stage && !earlyPractice ? course : undefined}
+        headerSlot={earlyPractice ? <div className="flex min-w-0 items-center gap-2">
+          <span className="hidden text-sm font-semibold text-[var(--pbl-student)] sm:inline" title="额外实践时间，正式项目计时尚未开始">提前项目实践</span>
+          <PrimaryButton className="min-h-9 px-2 text-xs" onClick={() => router.push(`/student/classroom/${course.id}#knowledge-review`)} type="button" variant="outline">返回知识讲授</PrimaryButton>
+        </div> : undefined}
         saveStatus={{
           state: session.saveState === "error" ? "error"
             : saveStatus === "saved" && session.saveState === "saving" ? "saving" : saveStatus,

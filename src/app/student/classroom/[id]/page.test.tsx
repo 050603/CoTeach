@@ -10,7 +10,7 @@ vi.mock("@/hooks/use-realtime-sync", () => ({ useRealtimeSync: vi.fn() }));
 vi.mock("@/hooks/use-course-presence", () => ({ useCoursePresence: vi.fn() }));
 vi.mock("@/lib/session/store", () => ({
   useCourse: () => course, useHydrated: () => true,
-  useSession: () => ({ user: { name: "Student" }, studentName: "Student", joinedCourseId: "course" }),
+  useSession: () => ({ user: { name: "Student" }, studentId: "student", studentName: "Student", joinedCourseId: "course" }),
 }));
 vi.mock("@/components/dashboard-shell", () => ({ DashboardShell: ({ children, headerSlot }: PropsWithChildren<{ headerSlot?: React.ReactNode }>) => <main>{headerSlot}{children}</main> }));
 vi.mock("@/components/ui", () => ({ Pill: ({ children }: PropsWithChildren) => <span>{children}</span>, PrimaryButton: ({ children, onClick }: PropsWithChildren<{ onClick?: () => void }>) => <button onClick={onClick}>{children}</button> }));
@@ -33,7 +33,13 @@ const projection = (mode: "forced" | "optional"): TeacherResourceProjection => (
 });
 
 describe("student classroom player ownership", () => {
-  beforeEach(() => { lifecycle.mounts = 0; lifecycle.unmounts = 0; course.uiState = {}; course.status = "teaching"; });
+  beforeEach(() => {
+    lifecycle.mounts = 0; lifecycle.unmounts = 0; lifecycle.replace.mockReset();
+    course.uiState = {}; course.status = "teaching"; course.currentStageIndex = 0;
+    course.stages = [{ key: "ai-learning", label: "知识讲授", description: "", view: "ai-learning" }];
+    course.earlyProjectAccess = undefined;
+    window.history.replaceState({}, "", "/");
+  });
   afterEach(cleanup);
 
   it("keeps knowledge learning available without public discussion overlays or polling", async () => {
@@ -115,5 +121,21 @@ describe("student classroom player ownership", () => {
     view.rerender(<StudentClassroomPage />);
     expect(screen.getByText("上传资源投屏")).toBeTruthy();
     expect(screen.queryByText("个人学习播放器")).toBeNull();
+  });
+
+  it.each([false, true])("restores an entered student's project unless they voluntarily return for review (%s)", reviewing => {
+    course.stages.push({ key: "make", label: "项目实践", description: "", view: "ai-collaboration" });
+    course.content = {} as Course["content"];
+    course.aiLearningClassroomId = "knowledge";
+    course.earlyProjectAccess = { enabled: true, windowId: "window" };
+    course.students = [{ id: "student", earlyProjectEntry: { windowId: "window", classroomId: "knowledge", enteredAt: "2026-11-09T01:00:00Z" } }] as Course["students"];
+    if (reviewing) window.history.replaceState({}, "", "/#knowledge-review");
+    render(<StudentClassroomPage />);
+    if (reviewing) {
+      expect(lifecycle.replace).not.toHaveBeenCalled();
+      expect(screen.getByText("个人学习播放器")).toBeVisible();
+    } else {
+      expect(lifecycle.replace).toHaveBeenCalledWith("/student/ai-collaboration/course");
+    }
   });
 });

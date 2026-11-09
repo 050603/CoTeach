@@ -30,6 +30,12 @@ export async function retireContentMonitorJobs() {
           AND u."sessionVersion"::text=task.input->>'sessionVersion'
           AND ci."templateVersionId"=task.input->>'templateVersionId'
           AND COALESCE(ci."runtimeConfig"->>'stageVersion','1')=task.input->>'stageVersion'
+          AND (task.input->'earlyProjectEntry' IS NULL OR (
+            ci."runtimeConfig"#>'{earlyProjectAccess,enabled}'='true'::jsonb
+            AND ci."runtimeConfig"#>>'{earlyProjectAccess,windowId}'=task.input#>>'{earlyProjectEntry,windowId}'
+            AND p."stageProgress"->'earlyProjectEntry'=task.input->'earlyProjectEntry'
+            AND COALESCE(tv.snapshot#>>'{design,aiLearningClassroomId}',tv.snapshot#>>'{design,content,_openmaicClassroomId}')=task.input#>>'{earlyProjectEntry,classroomId}'
+          ))
           AND ci."runtimeConfig"->'documentPasteMonitoringEnabled'='true'::jsonb
           AND COALESCE(ci."runtimeConfig"->>'makeArtifactMode',tv.snapshot->'design'->'pblConfig'->>'makeArtifactMode','document')='document'
       ))`;

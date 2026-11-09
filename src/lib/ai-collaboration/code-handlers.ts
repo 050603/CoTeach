@@ -1,3 +1,4 @@
+import { canStudentAccessStage } from "@/lib/classroom/early-project-access";
 import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
 import { randomUUID } from "node:crypto";
 import { after, NextRequest } from "next/server";
@@ -289,7 +290,7 @@ async function loadScope(input: {
   if (!course) return Response.json({ error: "COURSE_NOT_FOUND" }, { status: 404 });
   const student = course.students.find((item) => item.id === authentication.studentId);
   if (!student) return Response.json({ error: "STUDENT_NOT_IN_COURSE" }, { status: 403 });
-  if (course.stages[course.currentStageIndex]?.key !== input.stageKey) {
+  if (!canStudentAccessStage(course, authentication.studentId, input.stageKey)) {
     return Response.json({ error: "STAGE_CHANGED", message: "课堂阶段已经变化，请返回课堂后重新进入。" }, { status: 409 });
   }
   return { authentication, course, student };

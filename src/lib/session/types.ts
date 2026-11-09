@@ -1536,6 +1536,8 @@ export type StageTransitionRecord = {
 };
 
 export type Course = {
+  /** Per-classroom permission; only the dedicated server operation may change it. */
+  earlyProjectAccess?: { enabled: boolean; lockedAt?: string; windowId: string };
   /** Per-instance evaluation contract. Missing means the historical classroom workflow. */
   evaluationContractVersion?: 2;
   posttestAccess?: { status: "closed" | "open"; version: number; openedAt?: string; closedAt?: string };
@@ -2266,6 +2268,8 @@ export type Student = {
   name: string;
   joinedAt: string;
   stageProgress: Record<string, number>;
+  /** Server-issued opt-in for the current knowledge-lecture window. */
+  earlyProjectEntry?: { windowId: string; enteredAt: string; classroomId: string };
   /** ISO timestamp of the student's last heartbeat. Used to derive online status. */
   lastSeenAt?: string;
 };

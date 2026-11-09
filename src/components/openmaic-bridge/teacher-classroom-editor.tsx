@@ -315,7 +315,7 @@ export function TeacherClassroomEditor({
   }
 
   return (
-    <ThemeProvider>
+    <ThemeProvider fixedTheme="light">
       <I18nProvider locale="zh-CN">
         <ServerProvidersInit />
         <MediaStageProvider value={classroomId}>

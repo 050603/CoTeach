@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => {
     domainEvent: { create: vi.fn(), upsert: vi.fn() },
   };
   return { records, receipts, scope, tx, transaction: vi.fn(), lock: vi.fn(), load: vi.fn(),
-    mutate: vi.fn(), access: vi.fn(async () => true), publish: vi.fn() };
+    mutate: vi.fn(), access: vi.fn(async () => true), publish: vi.fn(), earlyAccess: vi.fn() };
 });
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: async (fn: (tx: typeof mocks.tx) => unknown, options: unknown) => {
   mocks.transaction(options); return fn(mocks.tx);
@@ -25,6 +25,7 @@ vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: async (fn
 vi.mock("@/lib/db/session-repository", () => ({ lockProjectedCourse: mocks.lock, loadCourse: mocks.load, mutateProjectedCourse: mocks.mutate }));
 vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.access }));
 vi.mock("@/lib/realtime/event-bus", () => ({ publishCourseEvent: mocks.publish }));
+vi.mock("./early-project-write-scope", () => ({ assertEarlyProjectWriteAccess: mocks.earlyAccess }));
 import { executeCourseAction } from "./action-service";
 
 const claims: AuthClaims = { role: "student", sub: "student", studentName: "学生", sv: 1 };

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db/client";
 import { hasCourseMutationAdmission } from "@/lib/db/transaction-retry";
 import { lockProjectedCourse } from "@/lib/db/session-repository";
 import { PlatformError } from "@/lib/platform/repository";
+import { assertEarlyProjectWriteAccess } from "@/lib/courses/early-project-write-scope";
 
 const MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -86,6 +87,7 @@ export async function commitDocumentArchive(tx: Prisma.TransactionClient, input:
   };
   let scopes: ArchiveScope[];
   if (hasCourseMutationAdmission(tx, input.courseId)) {
+    await assertEarlyProjectWriteAccess(tx, input.courseId, input.studentId, "make", input.receiptKey);
     const prepared = prepareDocumentArchiveWrite(input);
     const context = {
       courseId: input.courseId, studentId: input.studentId, participationId: input.participationId,
@@ -152,6 +154,7 @@ export async function commitDocumentArchive(tx: Prisma.TransactionClient, input:
     || scope.enrollmentStatus.toUpperCase() !== "ACTIVE" || scope.archivedAt) {
     throw new PlatformError("COURSE_LOCKED", "课堂已结束，无法提交", 409);
   }
+  await assertEarlyProjectWriteAccess(tx, input.courseId, input.studentId, "make");
   const { now, versionId, payload, nextPayload } = prepareDocumentArchiveWrite(input, scope.sequence);
   const auditPayload = JSON.stringify({ legacy: { stageKey: "make", source: "submission", actorId: input.studentId }, detail: payload, schemaVersion: 1 });
   // One parameterized statement avoids holding the shared course lock through

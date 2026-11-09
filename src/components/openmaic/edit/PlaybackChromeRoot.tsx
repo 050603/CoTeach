@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react';
 import { usePlaybackPreparation } from '@openmaic/lib/contexts/playback-preparation-context';
 import { useStageStore } from '@openmaic/lib/store';
@@ -100,6 +101,7 @@ interface PlaybackChromeRootProps {
   /** Teacher preview and students reviewing a course can browse its directory. */
   readonly allowSceneDirectory?: boolean;
   readonly onCourseReviewStart?: () => void;
+  readonly completionSlot?: ReactNode;
   /** When provided, controls the page-thumbnail rail without mutating the
    * persisted player preference. */
   readonly sidebarCollapsed?: boolean;
@@ -123,6 +125,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     interactionState,
     allowSceneDirectory = false,
     onCourseReviewStart,
+    completionSlot,
     sidebarCollapsed: controlledSidebarCollapsed,
     onSidebarCollapsedChange,
   }, ref) {
@@ -1561,6 +1564,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               integrated={isStudentCourse}
               isPendingScene={isPendingScene}
               isCourseComplete={isStudentCourse && isCourseComplete}
+              completionSlot={isStudentCourse ? completionSlot : undefined}
               isGenerationFailed={
                 isPendingScene && failedOutlines.some((f) => f.id === generatingOutlines[0]?.id)
               }

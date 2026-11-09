@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Prisma } from "@prisma/client";
 const mocks = vi.hoisted(() => ({ admitted: vi.fn(), query: vi.fn() }));
+const earlyGuard = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/courses/early-project-write-scope", () => ({ assertEarlyProjectWriteAccess: earlyGuard }));
 vi.mock("@/lib/db/client", () => ({ prisma: {} }));
 vi.mock("@/lib/db/transaction-retry", () => ({ hasCourseMutationAdmission: mocks.admitted }));
 vi.mock("@/lib/db/session-repository", () => ({ lockProjectedCourse: vi.fn() }));
@@ -22,6 +24,11 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 describe("atomic archive commit and delivery metadata", () => {
+  it("rejects an unapproved early archive before invoking the atomic commit", async () => {
+    earlyGuard.mockRejectedValueOnce(Object.assign(new Error("entry required"), { code: "EARLY_PROJECT_ENTRY_REQUIRED" }));
+    await expect(commitDocumentArchive(tx, input())).rejects.toMatchObject({ code: "EARLY_PROJECT_ENTRY_REQUIRED" });
+    expect(mocks.query).not.toHaveBeenCalled();
+  });
   it("passes original CAS and JS-prepared draft to the atomic helper, then records its exact locked version", async () => {
     const mark = vi.fn(); const original = input(); const result = await commitDocumentArchive(tx, original, mark);
     expect(mocks.query).toHaveBeenCalledTimes(2);

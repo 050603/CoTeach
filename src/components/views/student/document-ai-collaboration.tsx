@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { uploadMultipartWithReceipt } from '@/lib/browser/upload-request';
 import { getCourseStageRequirements } from "@/lib/resource-package/course-requirements";
+import { getStudentPracticeCourse } from "@/lib/classroom/early-project-access";
 import {
   ArrowLeft,
   Check,
@@ -220,10 +221,12 @@ export function DocumentAiCollaboration({
 }) {
   const router = useRouter();
   const hydrated = useHydrated();
-  const course = useCourse(courseId);
-  const resolvedCourseId = course?.id;
+  const authoritativeCourse = useCourse(courseId);
   const session = useSession();
   const studentId = session.studentId ?? "";
+  const course = useMemo(() => authoritativeCourse ? getStudentPracticeCourse(authoritativeCourse, studentId) : undefined, [authoritativeCourse, studentId]);
+  const earlyPractice = Boolean(course && authoritativeCourse && course.currentStageIndex !== authoritativeCourse.currentStageIndex);
+  const resolvedCourseId = course?.id;
   const stage = course?.stages[course.currentStageIndex];
   useCoursePresence({
     courseId: course?.id,
@@ -1629,9 +1632,13 @@ export function DocumentAiCollaboration({
       {contentMonitor.event && <DocumentContentReminder key={contentMonitor.event.id} event={contentMonitor.event} onDismiss={contentMonitor.dismiss} onExplain={contentMonitor.explain} />}
       <DashboardTopBar
         currentCourse={{ id: course.id, name: course.name, status: course.status }}
-        currentStage={{ index: course.currentStageIndex, total: course.stages.length, label: stage?.label ?? "项目实践" }}
+        currentStage={{ index: course.currentStageIndex, total: course.stages.length, label: earlyPractice ? "提前项目实践" : stage?.label ?? "项目实践" }}
         currentTask={stage?.description}
-        studentClassroomCourse={stage ? course : undefined}
+        studentClassroomCourse={stage && !earlyPractice ? course : undefined}
+        headerSlot={earlyPractice ? <div className="flex min-w-0 items-center gap-2">
+          <span className="hidden text-sm font-semibold text-[var(--pbl-student)] sm:inline" title="额外实践时间，正式项目计时尚未开始">提前项目实践</span>
+          <PrimaryButton className="min-h-9 px-2 text-xs" onClick={() => router.push(`/student/classroom/${course.id}#knowledge-review`)} type="button" variant="outline">返回知识讲授</PrimaryButton>
+        </div> : undefined}
         headerEndSlot={pasteMonitoringEnabled ? <DocumentContentMonitorStatus notice={contentMonitor.notice} /> : undefined}
         saveStatus={{
           detail: canSubmitFinal && hasUnsubmittedChanges ? "有未提交修改" : undefined,

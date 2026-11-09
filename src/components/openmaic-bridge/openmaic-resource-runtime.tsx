@@ -172,7 +172,7 @@ export function OpenMaicResourceRuntime({
   }, [assetGeneration?.status, loadResource, state]);
 
   return (
-    <ThemeProvider>
+    <ThemeProvider fixedTheme={experience === 'teacher-resource' ? 'light' : undefined}>
       <I18nProvider>
         <ServerProvidersInit />
         <MediaStageProvider value={classroomId}>

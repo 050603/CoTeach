@@ -32,6 +32,8 @@ import { KnowledgeLectureQuizLockProvider } from "@/components/openmaic-bridge/k
 import { firstKnowledgeLectureAttempts } from "@/lib/knowledge-lecture";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
 import { LearningIntroduction } from "@/components/classroom/learning-introduction";
+import { StudentEarlyProjectEntry } from "@/components/classroom/student-early-project-entry";
+import { getEarlyProjectAccess, isEarlyProjectWindow } from "@/lib/classroom/early-project-access";
 
 const QUIZ_REVIEWED_EVENT = "openpbl:knowledge-lecture-quiz-reviewed";
 const EXPLAIN_QUESTION_EVENT = "openpbl:knowledge-lecture-explain-question";
@@ -679,6 +681,8 @@ function AdaptiveAiLearningContent({
       <div className="min-h-0 flex-1">
         <KnowledgeLectureQuizLockProvider attemptsBySceneId={lockedLectureAttempts}>
         <StudentStageHost
+          completionSlot={!readOnly && getEarlyProjectAccess(course).enabled && isEarlyProjectWindow(course)
+            ? <StudentEarlyProjectEntry course={course} studentId={studentId} /> : undefined}
           readOnly={readOnly}
           adaptiveInsertions={adaptiveInsertions}
           backHref={backHref}

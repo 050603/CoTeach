@@ -16,6 +16,30 @@ import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
 import { getStagesForCourseStagePlan } from "@/lib/system-mode";
 
 describe("V2 classroom AI evidence readback", () => {
+  it("restores the server entry in full and personal read projections without changing the teacher stage", async () => {
+    const at = new Date("2026-11-09T01:00:00Z");
+    const access = { enabled: true, windowId: "window", lockedAt: at.toISOString() };
+    const entry = { windowId: "window", enteredAt: at.toISOString(), classroomId: "classroom" };
+    const instance = { id: "instance", createdAt: at, updatedAt: at, status: "TEACHING",
+      runtimeConfig: { currentStageIndex: 1, earlyProjectAccess: access },
+      templateVersionId: "version", templateVersion: { templateId: "template", snapshot: encodePblTemplate(createPblTemplateCourse("template", { aiLearningClassroomId: "classroom" })) },
+      activityId: "activity", activity: { title: "Project", config: {}, chapter: { offeringId: "offering", offering: { invitations: [] } } },
+      participations: [{ id: "participation", enrollmentId: "enrollment", firstEnteredAt: at, lastEnteredAt: at,
+        stageProgress: { progress: { "ai-learning": 100 }, earlyProjectEntry: entry },
+        enrollment: { userId: "student", joinedAt: at, user: { id: "student", displayName: "学生" } } }] };
+    mocks.loadAiEvents.mockResolvedValue([]);
+    const empty = { findMany: vi.fn(async () => []), count: vi.fn(async () => 1) };
+    const db = new Proxy({}, { get: (_, name) => typeof name === "symbol" || name === "then" ? undefined
+      : name === "$queryRaw" ? vi.fn(async () => [{ durationRows: [], sceneRows: [] }])
+        : name === "classroomInstance" ? { findUnique: vi.fn(async () => instance) } : empty }) as Prisma.TransactionClient;
+    for (const scope of [undefined, { studentId: "student" }]) {
+      const course = await loadInstanceCourse("instance", db, scope);
+      expect(course?.earlyProjectAccess).toEqual(access);
+      expect(course?.students[0]?.earlyProjectEntry).toEqual(entry);
+      expect(course?.students[0]?.stageProgress["ai-learning"]).toBe(100);
+      expect(course?.currentStageIndex).toBe(1);
+    }
+  });
   it.each([
     { label: "teacher-input AI only", source: "teacher-input", enabledKeys: ["ai-learning"], stageIndex: 0 },
     { label: "package launch, AI and practice", source: "resource-package", enabledKeys: ["launch", "ai-learning", "make"], stageIndex: 2 },

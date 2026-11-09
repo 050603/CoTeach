@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActionEnvelope } from "./contracts";
 import type { AuthClaims } from "@/lib/auth/session";
+import { PlatformError } from "@/lib/platform/repository";
 
 const mocks = vi.hoisted(() => ({
   load: vi.fn(), lock: vi.fn(), publish: vi.fn(), access: vi.fn(async () => true),
+  earlyAccess: vi.fn(),
   tx: {
     $queryRaw: vi.fn(),
     classroomParticipation: { findFirst: vi.fn() },
@@ -19,6 +21,7 @@ vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: (fn: (tx:
 vi.mock("@/lib/db/session-repository", () => ({ lockProjectedCourse: mocks.lock, loadCourse: mocks.load, mutateProjectedCourse: vi.fn() }));
 vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.access }));
 vi.mock("@/lib/realtime/event-bus", () => ({ publishCourseEvent: mocks.publish }));
+vi.mock("./early-project-write-scope", () => ({ assertEarlyProjectWriteAccess: mocks.earlyAccess }));
 import { executeCourseAction } from "./action-service";
 const claims: AuthClaims = { role: "student", sub: "student", studentName: "学生", sv: 1 };
 const submission = { id: "draft", courseId: "course", studentId: "student", stageKey: "make", type: "document" as const, title: "项目", content: "新内容", status: "draft" as const, version: 500, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
@@ -40,11 +43,18 @@ beforeEach(() => {
   mocks.tx.classroomSubmission.findUnique.mockResolvedValue(null);
 });
 describe("student draft receipts and versions", () => {
+  it("rejects an unapproved project save with the admission conflict before any write", async () => {
+    mocks.earlyAccess.mockRejectedValue(new PlatformError("EARLY_PROJECT_ENTRY_REQUIRED", "请先申请", 409));
+    await expect(executeCourseAction("course", envelope(), claims)).rejects.toMatchObject({ code: "EARLY_PROJECT_ENTRY_REQUIRED", status: 409 });
+    expect(mocks.tx.classroomSubmission.upsert).not.toHaveBeenCalled();
+    expect(mocks.tx.domainEvent.create).not.toHaveBeenCalled();
+  });
   it("assigns the server version and loads only the student's submission", async () => {
     const ack = await executeCourseAction("course", envelope(), claims);
     expect(ack).toMatchObject({ submissionVersion: 1, courseVersion: 5 });
     expect(mocks.load).not.toHaveBeenCalled();
     expect(mocks.access).not.toHaveBeenCalled();
+    expect(mocks.earlyAccess).toHaveBeenCalledWith(mocks.tx, "course", "student", "make");
     expect(mocks.tx.classroomSubmission.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ participationId: "participation", submittedAt: null, payload: expect.objectContaining({ view: expect.objectContaining({ version: 1, content: "新内容" }) }) }) }));
   });
   it("stores verified AI linkage only after scoped source and saved-version checks", async () => {
@@ -132,6 +142,7 @@ describe("student draft receipts and versions", () => {
     mocks.tx.domainEvent.findUnique.mockResolvedValue(receipt);
     expect(await executeCourseAction("course", envelope(), claims)).toEqual(first);
     expect(mocks.tx.classroomSubmission.upsert).toHaveBeenCalledTimes(1);
+    expect(mocks.earlyAccess).toHaveBeenCalledOnce();
   });
   it("rejects changed content using the same request id", async () => {
     await executeCourseAction("course", envelope(), claims);

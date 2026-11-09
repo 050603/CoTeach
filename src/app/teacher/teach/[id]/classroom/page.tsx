@@ -24,6 +24,7 @@ import { TeacherKnowledgeAnalytics, TeacherPresentationAnalytics } from "@/compo
 import { TeacherClassroomReview, type ClassroomReviewFocus } from "@/components/classroom/teacher-knowledge-review";
 import { TeacherPresentationControls, TeacherPresentationHeader } from "@/components/classroom/teacher-presentation-chrome";
 import { TeacherRandomPicker } from "@/components/classroom/teacher-random-picker";
+import { TeacherEarlyProjectControl } from "@/components/classroom/teacher-early-project-control";
 import type { EvaluationFormNavigation } from "@/components/evaluation/evaluation-form";
 import { TeacherStudentScreenStatus } from "@/components/classroom/teacher-student-screen-status";
 import { TeacherPresentationActionsProvider } from "@/components/classroom/teacher-presentation-actions";
@@ -445,6 +446,7 @@ function ClassroomPage({ courseId }: { courseId: string }) {
       </div>
 
       <TeacherPresentationControls
+        earlyProjectControl={<TeacherEarlyProjectControl course={course} disabled={Boolean(stageTransition) || ending} />}
         stageTransitionPending={Boolean(stageTransition) || ending || evaluationLeaving}
         stageActionsRef={setStageActionsTarget}
         leadingActionsRef={setStageLeadingActionsTarget}

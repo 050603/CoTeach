@@ -1,3 +1,4 @@
+import { canStudentAccessStage } from "@/lib/classroom/early-project-access";
 import { NextRequest } from "next/server";
 import { parseCodeArtifact, type CodeArtifactLanguage } from "@/lib/ai-collaboration/code-artifact";
 import {
@@ -50,7 +51,7 @@ export async function POST(request: NextRequest) {
   if (!course.students.some((item) => item.id === studentId)) {
     return Response.json({ error: "STUDENT_NOT_IN_COURSE" }, { status: 403 });
   }
-  if (course.stages[course.currentStageIndex]?.key !== stageKey) {
+  if (!canStudentAccessStage(course, studentId, stageKey)) {
     return Response.json({ error: "STAGE_CHANGED", message: "课堂阶段已经变化，请返回课堂后重新进入。" }, { status: 409 });
   }
   const serialized = typeof body.artifact === "string"

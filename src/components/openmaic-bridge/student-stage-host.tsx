@@ -15,7 +15,7 @@ import { browserRandomUUID } from '@/lib/browser/random-uuid';
  * 不修改 OpenMAIC 任何核心算法逻辑，仅作为适配层挂载 Stage。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import type { GenerationPreviewStatus } from '@/lib/course-generation/preview-status';
 import type { CourseMindMap } from '@/lib/course-mind-map/types';
@@ -210,6 +210,8 @@ interface StudentStageHostProps {
   onSidebarCollapsedChange?: (collapsed: boolean) => void;
   /** Parent job lifecycle changes wake a completed/failed preview without remounting it. */
   previewRefreshKey?: string;
+  /** Shown only below the final course completion report. */
+  completionSlot?: ReactNode;
 }
 
 export type AdaptiveSceneInsertion = {
@@ -367,6 +369,7 @@ export function StudentStageHost({
   sidebarCollapsed,
   onSidebarCollapsedChange,
   previewRefreshKey,
+  completionSlot,
 }: StudentStageHostProps) {
   const [state, setState] = useState<LoadState>('loading');
   const [errorMsg, setErrorMsg] = useState<string | undefined>();
@@ -456,8 +459,9 @@ export function StudentStageHost({
         keepalive: true,
       });
       if (!response.ok) throw new Error(`学习进度尚未同步（HTTP ${response.status}），恢复连接后将自动重试。`);
+      window.dispatchEvent(new CustomEvent('openpbl:learning-progress-saved', { detail: { courseId, studentId } }));
     });
-  }, [progressScope, trackingEnabled]);
+  }, [courseId, progressScope, studentId, trackingEnabled]);
   const prefetchClassroomKey = prefetchClassroomIds.join('|');
 
   useEffect(() => {
@@ -1280,7 +1284,7 @@ export function StudentStageHost({
       : undefined);
 
   return (
-    <ThemeProvider>
+    <ThemeProvider fixedTheme={mode === 'teacher-preview' ? 'light' : undefined}>
       <I18nProvider>
         <ServerProvidersInit />
         <MediaStageProvider value={activeMediaClassroomId}>
@@ -1338,6 +1342,7 @@ export function StudentStageHost({
                     experience="student-course"
                     allowSceneDirectory={readOnly || mode === 'teacher-preview' || (reviewAccess?.scope === reviewScope && reviewAccess.unlocked)}
                     onCourseReviewStart={beginCourseReview}
+                    completionSlot={mode === 'student' && !readOnly && !standalone ? completionSlot : undefined}
                     onPlaybackStateChange={handlePlaybackStateChange}
                     sidebarCollapsed={mode === 'student' ? reviewSidebarCollapsed : sidebarCollapsed}
                     onSidebarCollapsedChange={mode === 'student' ? setReviewSidebarCollapsed : onSidebarCollapsedChange}

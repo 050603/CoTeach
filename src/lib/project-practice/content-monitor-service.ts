@@ -1,3 +1,5 @@
+import { canStudentAccessStage, getStudentEarlyProjectEntry, normalizeEarlyProjectAccess, normalizeEarlyProjectEntry } from "@/lib/classroom/early-project-access";
+import type { Course } from "@/lib/session/types";
 import { readContentMonitorCounts, type ContentMonitorStudentCount } from "./content-monitor-counts";
 export type { ContentMonitorStudentCount } from "./content-monitor-counts";
 import { isTeacherRole } from "@/lib/auth/roles";
@@ -8,7 +10,7 @@ import { prisma } from "@/lib/db/client";
 import { authorizeLegacyAiScope } from "@/lib/ai-collaboration/legacy-scope";
 import { PlatformError } from "@/lib/platform/repository";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
-import { getStagesForSystemMode } from "@/lib/system-mode";
+import { getStagesForCourseStagePlan, getStagesForSystemMode } from "@/lib/system-mode";
 import { createPblTemplateCourse, decodePblTemplate } from "@/lib/platform/pbl-template";
 import { buildCourseStageRequirementsContext } from "@/lib/resource-package/course-requirements";
 import {
@@ -24,9 +26,10 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 export type MonitorSnapshot = {
   requestId: string; fingerprint: string; courseId: string; studentId: string; participationId: string;
   offeringId: string; researchKey: string | null; sessionVersion: number; stageVersion: number; templateVersionId: string;
+  stageIndex?: number; earlyProjectEntry?: { windowId: string; enteredAt: string; classroomId: string };
   studentName: string; submittedAt: string; fragments: Array<{ text: string; blockId?: string }>; documentText: string;
 };
-type MonitorScope = { runtimeConfig: unknown; snapshot: unknown; templateVersionId: string; instanceStatus: string;
+type MonitorScope = { runtimeConfig: unknown; stageProgress: unknown; snapshot: unknown; templateVersionId: string; instanceStatus: string;
   offeringStatus: string; enrollmentStatus: string; archivedAt: Date | null; userStatus: string; userRole: string;
   sessionVersion: number; studentName: string; researchKey: string | null; offeringId: string };
 
@@ -36,8 +39,8 @@ export class ContentMonitorScopeClosed extends Error {
 
 /** Lock the live authorization/configuration rows during the short enqueue/commit transaction. */
 export async function assertContentMonitorScope(db: Pick<Prisma.TransactionClient, "$queryRaw">,
-  input: Pick<MonitorSnapshot, "courseId" | "studentId" | "participationId" | "sessionVersion"> & Partial<Pick<MonitorSnapshot, "stageVersion" | "templateVersionId">>) {
-  const [scope] = await db.$queryRaw<MonitorScope[]>`SELECT ci."runtimeConfig", ci.status AS "instanceStatus", ci."templateVersionId", tv.snapshot,
+  input: Pick<MonitorSnapshot, "courseId" | "studentId" | "participationId" | "sessionVersion"> & Partial<Pick<MonitorSnapshot, "stageVersion" | "templateVersionId" | "stageIndex" | "earlyProjectEntry">>) {
+  const [scope] = await db.$queryRaw<MonitorScope[]>`SELECT ci."runtimeConfig", p."stageProgress", ci.status AS "instanceStatus", ci."templateVersionId", tv.snapshot,
     o.status AS "offeringStatus", o.id AS "offeringId", e.status AS "enrollmentStatus", e."researchKey", a."archivedAt",
     u.status AS "userStatus", u.role AS "userRole", u."sessionVersion", u."displayName" AS "studentName"
     FROM "ClassroomParticipation" p JOIN "Enrollment" e ON e.id=p."enrollmentId"
@@ -50,14 +53,25 @@ export async function assertContentMonitorScope(db: Pick<Prisma.TransactionClien
   const runtime = monitorObject(scope?.runtimeConfig);
   const design = monitorObject(monitorObject(scope?.snapshot).design);
   const mode = runtime.makeArtifactMode ?? monitorObject(design.pblConfig).makeArtifactMode ?? "document";
-  const stages = Array.isArray(design.stages) ? design.stages : getStagesForSystemMode();
+  const content = monitorObject(design.content) as Course["content"];
+  const stages = content.stagePlan ? getStagesForCourseStagePlan(content.stagePlan)
+    : Array.isArray(design.stages) ? design.stages : getStagesForSystemMode();
+  const stageIndex = Number(runtime.currentStageIndex ?? 0);
+  const course = { ...design, id: input.courseId, status: scope?.instanceStatus.toUpperCase() === "TEACHING" ? "teaching" : "finished",
+    currentStageIndex: stageIndex, stages, content,
+    earlyProjectAccess: normalizeEarlyProjectAccess(runtime.earlyProjectAccess),
+    students: [{ id: input.studentId, earlyProjectEntry: normalizeEarlyProjectEntry(monitorObject(scope?.stageProgress).earlyProjectEntry) }],
+  } as Course;
+  const earlyProjectEntry = getStudentEarlyProjectEntry(course, input.studentId);
   if (!scope || scope.instanceStatus.toUpperCase() !== "TEACHING" || scope.offeringStatus.toUpperCase() !== "OPEN"
     || scope.enrollmentStatus.toUpperCase() !== "ACTIVE" || scope.userStatus.toUpperCase() !== "ACTIVE" || scope.userRole.toUpperCase() !== "STUDENT"
     || scope.archivedAt || scope.sessionVersion !== input.sessionVersion || runtime.documentPasteMonitoringEnabled !== true
-    || monitorObject(stages[Number(runtime.currentStageIndex ?? 0)]).key !== "make" || mode !== "document"
+    || !canStudentAccessStage(course, input.studentId, "make") || mode !== "document"
+    || input.stageIndex !== undefined && stageIndex !== input.stageIndex
+    || input.stageVersion !== undefined && hash(earlyProjectEntry ?? null) !== hash(normalizeEarlyProjectEntry(input.earlyProjectEntry) ?? null)
     || input.stageVersion !== undefined && Number(runtime.stageVersion ?? 1) !== input.stageVersion
     || input.templateVersionId !== undefined && scope.templateVersionId !== input.templateVersionId) throw new ContentMonitorScopeClosed();
-  return { ...scope, runtime, design };
+  return { ...scope, runtime, design, stageIndex, earlyProjectEntry };
 }
 
 function taskId(participationId: string, requestId: string) { return `paste-monitor:${hash([participationId, requestId])}`; }
@@ -99,6 +113,7 @@ export async function submitContentMonitorCheck(claims: AuthClaims, body: Conten
     const live = await assertContentMonitorScope(tx, { courseId: body.courseId, participationId: participation.id, studentId: scope.user.id, sessionVersion: claims.sv });
     const snapshot: MonitorSnapshot = { ...body, fragments: body.fragments.map(({ text, blockId }) => ({ text, ...(blockId ? { blockId } : {}) })), fingerprint, studentId: scope.user.id, participationId: participation.id,
       offeringId: live.offeringId, researchKey: live.researchKey, sessionVersion: claims.sv, stageVersion: Number(live.runtime.stageVersion ?? 1),
+      stageIndex: live.stageIndex, ...(live.earlyProjectEntry ? { earlyProjectEntry: live.earlyProjectEntry } : {}),
       templateVersionId: live.templateVersionId, studentName: live.studentName, submittedAt: new Date().toISOString() };
     const eligible = body.fragments.some(f => nonWhitespaceLength(f.text) >= CONTENT_MONITOR_SINGLE_MIN)
       || body.fragments.reduce((sum, f) => sum + nonWhitespaceLength(f.text), 0) >= CONTENT_MONITOR_WINDOW_MIN;

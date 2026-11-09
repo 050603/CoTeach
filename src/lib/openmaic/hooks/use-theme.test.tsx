@@ -15,6 +15,30 @@ afterEach(() => {
 });
 
 describe('document theme ownership', () => {
+  it.each(['dark', 'system', null])('keeps teacher players light with saved preference %s and a dark system', (preference) => {
+    if (preference) localStorage.setItem('theme', preference);
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+    const preview = render(<ThemeProvider fixedTheme="light"><ThemeProvider><ThemeControl /></ThemeProvider></ThemeProvider>);
+    expect(screen.getByRole('button', { name: 'light' })).toBeVisible();
+    expect(document.documentElement).not.toHaveClass('dark');
+    fireEvent.click(screen.getByRole('button'));
+    expect(screen.getByRole('button', { name: 'light' })).toBeVisible();
+    expect(localStorage.getItem('theme')).toBe(preference);
+    preview.unmount();
+    expect(localStorage.getItem('theme')).toBe(preference);
+  });
+
+  it('restores the student preference after closing a fixed light teacher preview', () => {
+    localStorage.setItem('theme', 'dark');
+    const classroom = render(<ThemeProvider><ThemeControl /></ThemeProvider>);
+    const preview = render(<ThemeProvider fixedTheme="light"><ThemeControl /></ThemeProvider>);
+    expect(document.documentElement).not.toHaveClass('dark');
+    preview.unmount();
+    expect(document.documentElement).toHaveClass('dark');
+    expect(localStorage.getItem('theme')).toBe('dark');
+    classroom.unmount();
+  });
+
   it('shares a classroom choice with nested players without remounting them', () => {
     localStorage.setItem('theme', 'light');
     render(<ThemeProvider><ThemeControl /><ThemeProvider><ThemeControl /></ThemeProvider></ThemeProvider>);

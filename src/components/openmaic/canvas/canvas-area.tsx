@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { Maximize2, Play } from 'lucide-react';
 import { cn } from '@openmaic/lib/utils';
@@ -36,6 +36,7 @@ interface CanvasAreaProps extends CanvasToolbarProps {
   readonly minimalToolbar?: boolean;
   readonly integrated?: boolean;
   readonly autoAdvancePending?: boolean;
+  readonly completionSlot?: ReactNode;
 }
 
 export function CanvasArea({
@@ -69,6 +70,7 @@ export function CanvasArea({
   minimalToolbar = false,
   integrated = false,
   autoAdvancePending = false,
+  completionSlot,
 }: CanvasAreaProps) {
   const { t } = useI18n();
   const prefersReducedMotion = useReducedMotion();
@@ -227,7 +229,7 @@ export function CanvasArea({
                 transition={{ duration: prefersReducedMotion ? 0 : 0.3, ease: 'easeOut' }}
                 className="absolute inset-0"
               >
-                <ClassroomCompletePageConnected onReviewScene={onReviewScene} />
+                <ClassroomCompletePageConnected onReviewScene={onReviewScene} completionSlot={completionSlot} />
               </motion.div>
             )}
             {isPendingScene && !currentScene && !isCourseComplete && (

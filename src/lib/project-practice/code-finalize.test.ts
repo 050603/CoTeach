@@ -3,6 +3,8 @@ import type { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const lock = vi.hoisted(() => vi.fn());
+const earlyGuard = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/courses/early-project-write-scope", () => ({ assertEarlyProjectWriteAccess: earlyGuard }));
 vi.mock("@/lib/db/session-repository", () => ({ lockProjectedCourse: lock }));
 vi.mock("@/lib/platform/repository", () => ({ PlatformError: class extends Error { constructor(public code: string, message: string, public status: number) { super(message); } } }));
 import { finalizeCodeArtifact } from "./code-finalize";
@@ -17,6 +19,12 @@ beforeEach(() => {
   db.artifact.upsert.mockResolvedValue({ id: "code:db-submission" }); db.artifactVersion.findFirst.mockResolvedValue({ sequence: 2 }); db.artifactVersion.create.mockImplementation(async ({ data }) => data);
 });
 describe("formal code submission", () => {
+  it("rejects a new archive before changing the draft when early project entry is missing", async () => {
+    earlyGuard.mockRejectedValueOnce(Object.assign(new Error("entry required"), { code: "EARLY_PROJECT_ENTRY_REQUIRED" }));
+    await expect(finalizeCodeArtifact(tx, claims, input)).rejects.toMatchObject({ code: "EARLY_PROJECT_ENTRY_REQUIRED" });
+    expect(db.artifact.upsert).not.toHaveBeenCalled();
+    expect(db.classroomSubmission.update).not.toHaveBeenCalled();
+  });
   it("creates an immutable escaped version from the saved draft and persists a revision note and receipt atomically", async () => {
     const result = await finalizeCodeArtifact(tx, claims, input);
     expect(lock).toHaveBeenCalledWith(tx, "course");

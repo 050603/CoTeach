@@ -4,6 +4,7 @@ import type { AuthClaims } from "@/lib/auth/session";
 import { lockProjectedCourse } from "@/lib/db/session-repository";
 import { parseCodeArtifact } from "@/lib/ai-collaboration/code-artifact";
 import { PlatformError } from "@/lib/platform/repository";
+import { assertEarlyProjectWriteAccess } from "@/lib/courses/early-project-write-scope";
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -34,6 +35,7 @@ export async function finalizeCodeArtifact(tx: Prisma.TransactionClient, claims:
     return receipt;
   }
   if (instance.status.toUpperCase() !== "TEACHING" || enrollment.status.toUpperCase() !== "ACTIVE" || chapter.offering.status.toUpperCase() !== "OPEN" || activity.archivedAt || chapter.archivedAt) throw new PlatformError("COURSE_LOCKED", "课堂已结束或活动已关闭，无法提交", 409);
+  await assertEarlyProjectWriteAccess(tx, input.courseId, claims.sub, "make");
   const submission = await tx.classroomSubmission.findUnique({ where: { participationId_stageKey: { participationId: participation.id, stageKey: "make:code" } } });
   const original = object(submission?.payload);
   const draft = object(original.view ?? original);

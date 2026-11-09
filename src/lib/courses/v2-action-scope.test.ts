@@ -31,6 +31,21 @@ function action(type: SessionAction["type"], payload: Record<string, unknown>): 
 function check(type: SessionAction["type"], payload: Record<string, unknown>, course = fixture()) { return () => assertStudentActionScope(course, action(type, payload), studentId); }
 
 describe("authoritative V2 student action scopes", () => {
+  it("requires the student's current opt-in for personal and group practice writes during knowledge lecture", () => {
+    const course = fixture(); course.status = "teaching"; course.currentStageIndex = 1;
+    course.aiLearningClassroomId = "classroom"; course.earlyProjectAccess = { enabled: true, windowId: "window" };
+    const inputs: Array<[SessionAction["type"], Record<string, unknown>]> = [
+      ["UPSERT_SUBMISSION", { submission: { id: "new", courseId: "course", groupId: "self-group", stageKey: "make" } }],
+      ["UPSERT_UPLOAD", { upload: { id: "new", courseId: "course", studentId, stageKey: "make" } }],
+      ["UPDATE_STUDENT_PROGRESS", { studentId, stageKey: "make", value: 100 }],
+      ["UPSERT_COMPANION_TASK", { task: { id: "new", courseId: "course", studentId, stageKey: "make" } }],
+    ];
+    for (const [type, payload] of inputs) expect(check(type, payload, course)).toThrow(StudentActionScopeError);
+    course.students[0]!.earlyProjectEntry = { windowId: "window", enteredAt: at, classroomId: "classroom" };
+    for (const [type, payload] of inputs) expect(check(type, payload, course)).not.toThrow();
+    course.earlyProjectAccess.windowId = "returned-window";
+    for (const [type, payload] of inputs) expect(check(type, payload, course)).toThrow(StudentActionScopeError);
+  });
   it("reserves V2 evaluation progress for server records without blocking normal or legacy progress", () => {
     const course = fixture(); course.evaluationContractVersion = 2;
     expect(check("UPDATE_STUDENT_PROGRESS", { studentId, stageKey: "reflection", value: 100 }, course)).toThrow(StudentActionScopeError);

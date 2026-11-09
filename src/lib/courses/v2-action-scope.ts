@@ -1,6 +1,7 @@
 import type { Course } from "@/lib/session/types";
 import type { SessionAction } from "@/lib/session/actions";
 import { isActionAllowed, isStudentActionForSelf } from "@/lib/auth/action-permissions";
+import { canStudentAccessStage } from "@/lib/classroom/early-project-access";
 
 export class StudentActionScopeError extends Error {
   readonly code = "FORBIDDEN_ACTION_SCOPE";
@@ -8,7 +9,7 @@ export class StudentActionScopeError extends Error {
   constructor(message = "只能操作本人或所在小组的课堂记录") { super(message); this.name = "StudentActionScopeError"; }
 }
 function forbid(): never { throw new StudentActionScopeError(); }
-type Owned = { id: string; studentId?: string; groupId?: string; courseId?: string };
+type Owned = { id: string; studentId?: string; groupId?: string; courseId?: string; stageKey?: string };
 
 /**
  * Run against the authoritative Course projection inside the mutation transaction.
@@ -18,6 +19,10 @@ type Owned = { id: string; studentId?: string; groupId?: string; courseId?: stri
  */
 export function assertStudentActionScope(course: Course, action: SessionAction, studentId: string): void {
   if (!isActionAllowed("student", action.type) || !isStudentActionForSelf(action, studentId, course.id)) forbid();
+  const assertStage = (stageKey?: string) => {
+    if (stageKey === "make" && course.status === "teaching" && course.stages[course.currentStageIndex]?.key === "ai-learning"
+      && !canStudentAccessStage(course, studentId, "make")) throw new StudentActionScopeError("请先完成知识讲授，并主动申请提前开始项目");
+  };
   const ownGroup = (id: string) => {
     const group = course.groups?.find((group) => group.id === id);
     if (!group?.members.some((member) => member.studentId === studentId)) forbid();
@@ -30,6 +35,7 @@ export function assertStudentActionScope(course: Course, action: SessionAction, 
     if (row.groupId) ownGroup(row.groupId);
   };
   const writeOwned = <T extends Owned>(rows: readonly T[] | undefined, row: T, groupAllowed = false) => {
+    assertStage(row.stageKey);
     own(row, groupAllowed);
     const existing = rows?.find((item) => item.id === row.id);
     if (existing) {
@@ -53,6 +59,7 @@ export function assertStudentActionScope(course: Course, action: SessionAction, 
       if (action.payload.student.id !== studentId) forbid();
       return;
     case "UPDATE_STUDENT_PROGRESS":
+      assertStage(action.payload.stageKey);
       if (course.evaluationContractVersion === 2 && action.payload.stageKey === "reflection") throw new StudentActionScopeError("项目评价进度由已提交的自评和互评记录确定");
       if (action.payload.studentId !== studentId || !course.students.some((student) => student.id === studentId)) forbid();
       return;
@@ -111,6 +118,7 @@ export function assertStudentActionScope(course: Course, action: SessionAction, 
       return;
     case "UPSERT_AI_SUPPORT": {
       const support = action.payload.support;
+      assertStage(support.stageKey);
       const checkSupport = (row: typeof support) => {
         if (row.courseId !== course.id || (row.studentId && row.studentId !== studentId)) forbid();
         if (row.targetType === "student") { if (row.targetId !== studentId) forbid(); }
@@ -143,6 +151,7 @@ export function assertStudentActionScope(course: Course, action: SessionAction, 
     }
     case "RESOLVE_COMPANION_CONFIRMATION": {
       const confirmation = ownedReference(course.companionConfirmations, action.payload.confirmationId);
+      assertStage(confirmation.stageKey);
       if (!["confirmed", "rejected"].includes(action.payload.status)) forbid();
       if (confirmation.status !== "pending" && (confirmation.status !== action.payload.status || confirmation.resolvedAt !== action.payload.resolvedAt)) forbid();
       if (confirmation.taskId) ownedReference(course.companionTasks, confirmation.taskId);

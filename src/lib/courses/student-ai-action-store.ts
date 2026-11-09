@@ -9,6 +9,7 @@ import { projectGroupStorageId, projectGroupViewId } from "@/lib/platform/group-
 import { persistCompanionProcessRecord, projectCompanionProcessRecord } from "@/lib/companion/process-record-store";
 import type { ActionAck, ActionEnvelope } from "./contracts";
 import { assertStudentActionScope } from "./v2-action-scope";
+import { assertEarlyProjectWriteAccess } from "./early-project-write-scope";
 
 type StudentAiAction = Extract<SessionAction, { type: "UPSERT_AI_CONTRIBUTION" | "ADD_COMPANION_PROCESS_RECORD" }>;
 export function isStudentAiRecordAction(action: SessionAction): action is StudentAiAction {
@@ -65,6 +66,7 @@ export async function saveStudentAiRecord(
   const incoming = action.type === "UPSERT_AI_CONTRIBUTION" ? action.payload.contribution : action.payload.record;
   if (!incoming || typeof incoming.id !== "string" || !incoming.id || incoming.courseId !== courseId
     || incoming.studentId !== claims.sub) throw forbidden();
+  await assertEarlyProjectWriteAccess(tx, courseId, claims.sub, incoming.stageKey);
   const storageId = action.type === "UPSERT_AI_CONTRIBUTION" ? `${courseId}:aiContributions:${incoming.id}` : incoming.id;
   // Do not prefilter this lookup by the owner: a foreign record with the same
   // ID must be rejected, not treated as a new personal record.

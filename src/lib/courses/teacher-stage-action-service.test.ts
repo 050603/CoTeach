@@ -84,3 +84,18 @@ it("rejects a teacher without classroom access even when replaying an activity r
   expect(mocks.mutate).not.toHaveBeenCalled();
   expect(mocks.tx.domainEvent.findUnique).not.toHaveBeenCalled();
 });
+
+it.each(["UPDATE_COURSE", "UPDATE_COURSE_STUDENTS", "SET_UI_STATE", "JOIN_CLASS", "UPDATE_STUDENT_PROGRESS"])("protects early-entry authority against ordinary %s patches", async type => {
+  const at = "2026-11-09T01:00:00Z";
+  const entry = { windowId: "forged", classroomId: "classroom", enteredAt: at };
+  const action = type === "UPDATE_COURSE" ? { type, payload: { id: "course", patch: { earlyProjectAccess: { enabled: true, windowId: "forged" } } } }
+    : type === "UPDATE_COURSE_STUDENTS" ? { type: "UPDATE_COURSE", payload: { id: "course", patch: { students: [{ id: "student", name: "学生", joinedAt: at, stageProgress: {}, earlyProjectEntry: entry }] } } }
+      : type === "SET_UI_STATE" ? { type, payload: { courseId: "course", patch: { earlyProjectAccess: { enabled: true } } } }
+        : type === "JOIN_CLASS" ? { type, payload: { courseId: "course", student: { id: "student", name: "学生", joinedAt: at, stageProgress: {}, earlyProjectEntry: entry } } }
+          : { type, payload: { courseId: "course", studentId: "student", stageKey: "make", value: 100, earlyProjectEntry: entry } };
+  const identity: AuthClaims = type === "JOIN_CLASS" || type === "UPDATE_STUDENT_PROGRESS"
+    ? { role: "student", sub: "student", studentName: "学生", sv: 1 } : claims;
+  await expect(executeCourseAction("course", { requestId: "forged", action } as ActionEnvelope, identity))
+    .rejects.toMatchObject({ code: "EARLY_PROJECT_ACCESS_PROTECTED", status: 403 });
+  expect(mocks.mutate).not.toHaveBeenCalled(); expect(mocks.tx.domainEvent.create).not.toHaveBeenCalled();
+});

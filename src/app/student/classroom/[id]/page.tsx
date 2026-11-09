@@ -20,6 +20,7 @@ import { StageEmptyState } from "@/components/classroom/classroom-ui";
 import { normalizePblCourseConfig, type MakeArtifactMode } from "@/lib/pbl-course-config";
 import { StudentClassroomFinishedState } from "@/components/classroom/student-classroom-finished-state";
 import { StudentShowcaseProvider } from "@/components/showcase/student-showcase-projection";
+import { getStudentStageIndex } from "@/lib/classroom/early-project-access";
 
 export default function StudentClassroomPage() {
   const params = useParams<{ id: string }>();
@@ -33,7 +34,7 @@ function StudentClassroomContent() {
   const course = useCourse(params?.id);
   useRealtimeSync(params?.id);
   const hydrated = useHydrated();
-  const { user, studentName, joinedCourseId, readPendingSubmissionSaves } = useSession();
+  const { user, studentId, studentName, joinedCourseId, readPendingSubmissionSaves } = useSession();
   useCoursePresence({
     courseId: course?.id,
     role: "student",
@@ -68,10 +69,11 @@ function StudentClassroomContent() {
     if (
       !hydrated
       || course?.status !== "teaching"
-      || course.stages[course.currentStageIndex]?.view !== "ai-collaboration"
+      || course.stages[getStudentStageIndex(course, studentId ?? "")]?.view !== "ai-collaboration"
     ) return;
+    if (course.stages[course.currentStageIndex]?.key === "ai-learning" && window.location.hash === "#knowledge-review") return;
     router.replace(`/student/ai-collaboration/${course.id}`);
-  }, [course, hydrated, makeArtifactMode, router]);
+  }, [course, hydrated, makeArtifactMode, router, studentId]);
 
   const displayName = studentName || (user.name && user.name !== "教师" ? user.name : "学生");
 

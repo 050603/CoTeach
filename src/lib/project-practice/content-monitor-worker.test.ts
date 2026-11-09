@@ -107,7 +107,8 @@ describe("content monitor durable worker", () => {
     expect(sql).toContain("FOR UPDATE SKIP LOCKED"); expect(sql).toContain('"leaseUntil" < now()');
     await retireContentMonitorJobs();
     const retired = mocks.db.$executeRaw.mock.calls.map(call => call[0].join("?")).join("\n");
-    expect(retired).toContain("documentPasteMonitoringEnabled"); expect(retired).toContain('"sessionVersion"');
+    expect(retired).toContain("earlyProjectAccess"); expect(retired).toContain('p."stageProgress"');
+    expect(retired).toContain("earlyProjectEntry"); expect(retired).toContain("documentPasteMonitoringEnabled"); expect(retired).toContain('"sessionVersion"');
     expect(retired).toContain("jsonb_build_object"); expect(retired).not.toContain("'fragments'");
   });
 });

@@ -44,6 +44,20 @@ describe("document AI course context", () => {
     for (const fn of [mocks.groups, mocks.evaluations, mocks.directives, mocks.evidence, mocks.workspaces]) fn.mockResolvedValue([]);
   });
 
+  it("projects early access and only the requesting student's entry without changing the teacher stage", async () => {
+    const data = instance();
+    const entry = { windowId: "window", classroomId: "knowledge", enteredAt: time.toISOString() };
+    mocks.instance.mockResolvedValue({ ...data,
+      runtimeConfig: { ...data.runtimeConfig, earlyProjectAccess: { enabled: true, windowId: "window" }, stageVersion: 12 },
+      participations: data.participations.map(participation => ({ ...participation,
+        stageProgress: { ...participation.stageProgress, earlyProjectEntry: entry } })) });
+    const course = await getDocumentCourseContext("course", "self");
+    expect(course).toMatchObject({ currentStageIndex: 1, stageVersion: 12,
+      earlyProjectAccess: { enabled: true, windowId: "window" } });
+    expect(course?.students[0].earlyProjectEntry).toEqual(entry);
+    expect(course?.students[1].earlyProjectEntry).toBeUndefined();
+  });
+
   it("keeps frozen design, runtime overrides and live student identity without unrelated projections", async () => {
     const result = await getDocumentCourseContext("course", "self");
     expect(result).toMatchObject({ name: "实例标题", grade: "七年级", version: 9, status: "teaching", currentStageIndex: 1, pblConfig: { makeArtifactMode: "other" } });

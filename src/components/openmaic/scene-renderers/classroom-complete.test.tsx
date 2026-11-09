@@ -52,6 +52,15 @@ afterEach(() => {
 });
 
 describe("classroom completion review", () => {
+  it("places the next activity below the saved quiz recap and hides it in read-only review", () => {
+    saveQuiz();
+    const view = render(<I18nProvider locale="zh-CN"><ClassroomCompletePage scenes={[scene]} title="课程" completionSlot={<button>提前开始项目</button>} /></I18nProvider>);
+    const recap = screen.getByRole("group", { name: "小测回顾" });
+    const entry = screen.getByRole("button", { name: "提前开始项目" });
+    expect(recap.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    view.rerender(<I18nProvider locale="zh-CN"><StudentCourseReviewContext.Provider value={true}><ClassroomCompletePage scenes={[scene]} title="课程" completionSlot={<button>提前开始项目</button>} /></StudentCourseReviewContext.Provider></I18nProvider>);
+    expect(screen.queryByRole("button", { name: "提前开始项目" })).toBeNull();
+  });
   it("keeps ended-course summaries independent of browser answers and grading events", () => {
     saveQuiz();
     useStageStore.setState({ scenes: [scene], stage: { id: "course", name: "科学观察", createdAt: 1, updatedAt: 1 } });

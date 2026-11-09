@@ -1,3 +1,4 @@
+import { canStudentAccessStage, normalizeEarlyProjectAccess, normalizeEarlyProjectEntry } from "@/lib/classroom/early-project-access";
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, type AiTask } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
@@ -32,6 +33,7 @@ export type DocumentReviewSnapshot = {
   course: Course;
   paragraphs: Array<{ candidateId: string; blockId?: string; blockIndex: number; targetText: string }>;
   guard: { templateVersionId: string; stageVersion: number; stageIndex: number; offeringId: string;
+    earlyProjectEntry?: { windowId: string; enteredAt: string; classroomId: string };
     identity: { role: 'STUDENT'; status: 'ACTIVE'; sessionVersion: number } };
 };
 export type QueuedDocumentReview = {
@@ -51,7 +53,8 @@ export type QueuedBackgroundReview = Omit<QueuedDocumentReview, 'snapshot'> & { 
 export type QueuedCodeReview = Omit<QueuedDocumentReview, 'snapshot'> & { snapshot: CodeReviewSnapshot };
 export function codeReviewGenerationRequestId(baseRequestId: string, guard: DocumentReviewSnapshot['guard'], language: unknown): string {
   return `${baseRequestId}:scope:${digest([guard.offeringId, guard.templateVersionId, guard.stageIndex,
-    guard.stageVersion, guard.identity.sessionVersion, language])}`;
+    guard.stageVersion, guard.identity.sessionVersion, language,
+    ...(guard.earlyProjectEntry ? [guard.earlyProjectEntry.windowId, guard.earlyProjectEntry.enteredAt, guard.earlyProjectEntry.classroomId] : [])])}`;
 }
 export function codeReviewFingerprint(input: Pick<CodeReviewSnapshot, 'prompts' | 'context' | 'body'>): string {
   return createHash('sha256').update(codeReviewFingerprintSource(input)).digest('hex');
@@ -74,14 +77,14 @@ export type EnqueueReviewResult = { kind: 'existing' | 'queued'; state: Document
 type ReviewScopeRow = {
   instanceId: string; userId: string; offeringId: string; enrollmentStatus: string;
   instanceStatus: string; offeringStatus: string; archivedAt: Date | null;
-  templateVersionId: string; runtimeConfig: unknown;
+  templateVersionId: string; runtimeConfig: unknown; stageProgress: unknown;
   userRole: string; userStatus: string; userSessionVersion: number;
 };
 async function readReviewScope(db: Pick<Prisma.TransactionClient, '$queryRaw'>, task: DocumentRequestInput) {
   const [scope] = await db.$queryRaw<ReviewScopeRow[]>`
     SELECT p."instanceId", e."userId", e."offeringId", e.status AS "enrollmentStatus",
       i.status AS "instanceStatus", o.status AS "offeringStatus", a."archivedAt",
-      i."templateVersionId", i."runtimeConfig", u.role AS "userRole", u.status AS "userStatus", u."sessionVersion" AS "userSessionVersion"
+      i."templateVersionId", i."runtimeConfig", p."stageProgress", u.role AS "userRole", u.status AS "userStatus", u."sessionVersion" AS "userSessionVersion"
     FROM "ClassroomParticipation" p JOIN "Enrollment" e ON e.id = p."enrollmentId"
     JOIN "User" u ON u.id = e."userId"
     JOIN "ClassroomInstance" i ON i.id = p."instanceId" JOIN "Activity" a ON a.id = i."activityId"
@@ -97,6 +100,33 @@ async function readReviewScope(db: Pick<Prisma.TransactionClient, '$queryRaw'>, 
     throw new DocumentReviewScopeChanged('REVIEW_IDENTITY_CHANGED');
   }
   return scope;
+}
+
+// The task keeps the teacher's real phase. Only the recorded student entry
+// grants project access, and every execution/commit re-reads that exact entry.
+function reviewScopeCourse(scope: ReviewScopeRow, original: Course, studentId: string): Course {
+  const runtime = object(scope.runtimeConfig);
+  return { ...original, id: scope.instanceId, status: "teaching",
+    currentStageIndex: Number(runtime.currentStageIndex ?? 0),
+    content: original.content ?? {},
+    earlyProjectAccess: normalizeEarlyProjectAccess(runtime.earlyProjectAccess),
+    students: [{ id: studentId, name: "", joinedAt: "", stageProgress: {},
+      earlyProjectEntry: normalizeEarlyProjectEntry(object(scope.stageProgress).earlyProjectEntry) }],
+  };
+}
+function reviewEarlyEntry(course: Course, studentId: string, stageKey: string) {
+  return course.stages[course.currentStageIndex]?.key !== stageKey
+    && canStudentAccessStage(course, studentId, stageKey)
+    ? normalizeEarlyProjectEntry(course.students.find(student => student.id === studentId)?.earlyProjectEntry)
+    : undefined;
+}
+function reviewGuard(scope: ReviewScopeRow, course: Course, task: DocumentRequestInput): DocumentReviewSnapshot["guard"] {
+  const runtime = object(scope.runtimeConfig);
+  const earlyProjectEntry = reviewEarlyEntry(reviewScopeCourse(scope, course, task.studentId), task.studentId, task.stageKey);
+  return { templateVersionId: scope.templateVersionId, offeringId: scope.offeringId,
+    stageIndex: Number(runtime.currentStageIndex ?? 0), stageVersion: Number(runtime.stageVersion ?? 1),
+    ...(earlyProjectEntry ? { earlyProjectEntry } : {}),
+    identity: { role: 'STUDENT', status: 'ACTIVE', sessionVersion: scope.userSessionVersion } };
 }
 
 /** Rechecked before model work and inside the same course-admitted commit transaction. */
@@ -136,13 +166,22 @@ export async function assertDocumentReviewScope(db: Pick<Prisma.TransactionClien
   if (scope.userSessionVersion !== identity.sessionVersion) throw new DocumentReviewScopeChanged('REVIEW_IDENTITY_CHANGED');
   const runtime = object(scope.runtimeConfig);
   const mode = runtime.makeArtifactMode ?? normalizePblCourseConfig(snapshot.course.pblConfig).makeArtifactMode;
+  const liveCourse = reviewScopeCourse(scope, snapshot.course, snapshot.task.studentId);
+  const capturedCourse = { ...snapshot.course, id: snapshot.task.courseId, students: snapshot.course.students ?? [],
+    content: snapshot.course.content ?? {}, currentStageIndex: snapshot.course.currentStageIndex ?? snapshot.guard.stageIndex };
+  const liveEntry = reviewEarlyEntry(liveCourse, snapshot.task.studentId, snapshot.task.stageKey);
+  const capturedEntry = reviewEarlyEntry(capturedCourse, snapshot.task.studentId, snapshot.task.stageKey);
   if (scope.offeringId !== snapshot.guard.offeringId || scope.templateVersionId !== snapshot.guard.templateVersionId
     || (snapshot.course.platformContext?.templateVersionId !== undefined
       && snapshot.course.platformContext.templateVersionId !== snapshot.guard.templateVersionId)
     || (snapshot.course.stageVersion !== undefined && snapshot.course.stageVersion !== snapshot.guard.stageVersion)
     || Number(runtime.stageVersion ?? 1) !== snapshot.guard.stageVersion
     || Number(runtime.currentStageIndex ?? 0) !== snapshot.guard.stageIndex
-    || snapshot.course.stages[snapshot.guard.stageIndex]?.key !== snapshot.task.stageKey
+    || (snapshot.course.currentStageIndex !== undefined && snapshot.course.currentStageIndex !== snapshot.guard.stageIndex)
+    || !canStudentAccessStage(liveCourse, snapshot.task.studentId, snapshot.task.stageKey)
+    || !canStudentAccessStage(capturedCourse, snapshot.task.studentId, snapshot.task.stageKey)
+    || stableCodeDigest(snapshot.guard.earlyProjectEntry ?? null) !== stableCodeDigest(liveEntry ?? null)
+    || stableCodeDigest(snapshot.guard.earlyProjectEntry ?? null) !== stableCodeDigest(capturedEntry ?? null)
     || (snapshot.task.stageKey === 'make' && (snapshot.version === 2 ? mode !== snapshot.body.language
       : (mode === 'other') !== (snapshot.task.workspaceKind === 'external-artifact')))) {
     throw new DocumentReviewScopeChanged('REVIEW_STAGE_CHANGED');
@@ -174,10 +213,7 @@ async function enqueueReview(originalInput: Omit<DocumentReviewSnapshot, 'guard'
       if (oldSnapshot?.version === 2 && oldSnapshot.guard?.identity) {
         const scope = await readReviewScope(tx, input.task);
         if (scope.userSessionVersion !== authenticatedSessionVersion) throw new DocumentReviewScopeChanged('REVIEW_IDENTITY_CHANGED');
-        const runtime = object(scope.runtimeConfig);
-        const guard: DocumentReviewSnapshot['guard'] = { templateVersionId: scope.templateVersionId, offeringId: scope.offeringId,
-          stageIndex: Number(runtime.currentStageIndex ?? 0), stageVersion: Number(runtime.stageVersion ?? 1),
-          identity: { role: 'STUDENT', status: 'ACTIVE', sessionVersion: scope.userSessionVersion } };
+        const guard = reviewGuard(scope, input.course, input.task);
         if (codeReviewGenerationRequestId(input.task.requestId, oldSnapshot.guard, oldSnapshot.body.language)
           !== codeReviewGenerationRequestId(input.task.requestId, guard, input.body.language)) {
           const baseRequestId = input.task.requestId;
@@ -208,12 +244,7 @@ async function enqueueReview(originalInput: Omit<DocumentReviewSnapshot, 'guard'
     }
     const scope = await readReviewScope(tx, input.task);
     if (scope.userSessionVersion !== authenticatedSessionVersion) throw new DocumentReviewScopeChanged('REVIEW_IDENTITY_CHANGED');
-    const runtime = object(scope.runtimeConfig);
-    const snapshot: SharedReviewSnapshot = { ...input, guard: {
-      templateVersionId: scope.templateVersionId, offeringId: scope.offeringId,
-      stageVersion: Number(runtime.stageVersion ?? 1), stageIndex: Number(runtime.currentStageIndex ?? 0),
-      identity: { role: 'STUDENT', status: 'ACTIVE', sessionVersion: scope.userSessionVersion },
-    } };
+    const snapshot: SharedReviewSnapshot = { ...input, guard: reviewGuard(scope, input.course, input.task) };
     await assertDocumentReviewScope(tx, snapshot);
     // Serializes only admission/claim metadata; no model call or course write
     // waits while holding this lock. The bound applies across server restarts.

@@ -23,6 +23,33 @@ beforeEach(() => {
   db = delegates as unknown as Prisma.TransactionClient;
 });
 describe("V2 classroom projection writes", () => {
+  it("rotates the personal entry window only when the classroom returns to knowledge lecture, retaining its permanent lock", async () => {
+    const before = fixture(); before.currentStageIndex = 2;
+    before.earlyProjectAccess = { enabled: true, windowId: "previous", lockedAt: "2026-11-09T01:00:00Z" };
+    const instance = await db.classroomInstance.findUniqueOrThrow({ where: { id: before.id }, include: { participations: { include: { enrollment: true } } } });
+    delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ ...instance, runtimeConfig: { earlyProjectAccess: before.earlyProjectAccess } });
+    const after = { ...before, currentStageIndex: 1 };
+    await persistInstanceCourse(db, before, after, teacher);
+    const access = delegates.classroomInstance.update.mock.calls[0][0].data.runtimeConfig.earlyProjectAccess;
+    expect(access).toMatchObject({ enabled: true, lockedAt: before.earlyProjectAccess.lockedAt });
+    expect(access.windowId).not.toBe("previous");
+    delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ ...instance, runtimeConfig: { earlyProjectAccess: access } });
+    delegates.classroomInstance.update.mockClear();
+    await persistInstanceCourse(db, { ...after, earlyProjectAccess: access }, { ...after, earlyProjectAccess: access }, teacher);
+    expect(delegates.classroomInstance.update.mock.calls[0][0].data.runtimeConfig.earlyProjectAccess.windowId).toBe(access.windowId);
+  });
+  it("keeps server-owned early access and individual entries through arbitrary aggregate student/config patches", async () => {
+    const before = fixture(); before.currentStageIndex = 1;
+    const access = { enabled: true, windowId: "server-window", lockedAt: "2026-11-09T01:00:00Z" };
+    const entry = { windowId: "server-window", enteredAt: "2026-11-09T01:01:00Z", classroomId: "classroom" };
+    const instance = await db.classroomInstance.findUniqueOrThrow({ where: { id: before.id }, include: { participations: { include: { enrollment: true } } } });
+    delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ ...instance, runtimeConfig: { earlyProjectAccess: access },
+      participations: instance.participations.map(p => ({ ...p, stageProgress: { progress: {}, earlyProjectEntry: entry } })) });
+    await persistInstanceCourse(db, before, { ...before, earlyProjectAccess: { enabled: false, windowId: "forged" },
+      students: before.students.map(student => ({ ...student, earlyProjectEntry: { ...entry, windowId: "forged" }, stageProgress: { "ai-learning": 100 } })) }, teacher);
+    expect(delegates.classroomInstance.update.mock.calls[0][0].data.runtimeConfig.earlyProjectAccess).toEqual(access);
+    expect(delegates.classroomParticipation.update.mock.calls[0][0].data.stageProgress.earlyProjectEntry).toEqual(entry);
+  });
   it.each([undefined, 50])("preserves server-owned evaluation progress %s through generic classroom writes", async reflection => {
     const instance = await db.classroomInstance.findUniqueOrThrow({ where: { id: "instance" }, include: { participations: { include: { enrollment: true } } } });
     delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ ...instance, runtimeConfig: { evaluationContractVersion: 2 }, participations: instance.participations.map(p => ({ ...p, stageProgress: { progress: reflection === undefined ? {} : { reflection } } })) });

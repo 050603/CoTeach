@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useReducer, useRef, type CSSProperties } from 'react';
+import { useCallback, useEffect, useId, useReducer, useRef, type CSSProperties, type ReactNode } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { useKnowledgeLectureQuizAttempts } from '@/components/openmaic-bridge/knowledge-lecture-quiz-lock';
 import { useStudentCourseReview } from '@/components/openmaic-bridge/student-course-review-context';
@@ -56,9 +56,10 @@ interface ClassroomCompletePageProps {
   readonly title: string;
   readonly onReviewScene?: (sceneId: string) => void;
   readonly readSubmission?: SubmissionReader;
+  readonly completionSlot?: ReactNode;
 }
 
-export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmission: readSubmissionProp }: ClassroomCompletePageProps) {
+export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmission: readSubmissionProp, completionSlot }: ClassroomCompletePageProps) {
   const { quizStorageSceneId } = useTeacherPreviewLearning();
   const readPreviewSubmission = useCallback<SubmissionReader>((sceneId) => readSubmittedState(quizStorageSceneId(sceneId)), [quizStorageSceneId]);
   const readSubmission = readSubmissionProp ?? readPreviewSubmission;
@@ -134,6 +135,8 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
           </div>
         )}
 
+        {!readOnly && completionSlot ? <div className={styles.completionSlot}>{completionSlot}</div> : null}
+
         {onReviewScene && scenes.length > 0 && (
           <nav className={styles.actions}>
             {assessment && (
@@ -151,7 +154,7 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
   );
 }
 
-export function ClassroomCompletePageConnected({ onReviewScene }: { readonly onReviewScene?: (sceneId: string) => void }) {
+export function ClassroomCompletePageConnected({ onReviewScene, completionSlot }: { readonly onReviewScene?: (sceneId: string) => void; readonly completionSlot?: ReactNode }) {
   const { quizStorageSceneId } = useTeacherPreviewLearning();
   const readOnly = useStudentCourseReview();
   const stage = useStageStore((state) => state.stage);
@@ -172,5 +175,5 @@ export function ClassroomCompletePageConnected({ onReviewScene }: { readonly onR
       })),
     };
   }, [attempts, scenes, readOnly, quizStorageSceneId]);
-  return <ClassroomCompletePage scenes={scenes} title={stage?.name ?? ''} onReviewScene={onReviewScene} readSubmission={readSubmission} />;
+  return <ClassroomCompletePage scenes={scenes} title={stage?.name ?? ''} onReviewScene={onReviewScene} readSubmission={readSubmission} completionSlot={completionSlot} />;
 }

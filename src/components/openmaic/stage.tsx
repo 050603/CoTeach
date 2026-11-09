@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useStageStore } from '@openmaic/lib/store';
 import { isCurrentSceneEditable } from '@openmaic/lib/edit/stage-mode';
@@ -43,6 +43,7 @@ export function Stage({
   sidebarCollapsed,
   onSidebarCollapsedChange,
   editorCourseId,
+  completionSlot,
 }: {
   active?: boolean;
   onRetryOutline?: (outlineId: string) => Promise<void>;
@@ -66,6 +67,7 @@ export function Stage({
   onSidebarCollapsedChange?: (collapsed: boolean) => void;
   /** Authorizes AI editing when Stage is embedded in a teacher preparation route. */
   editorCourseId?: string;
+  completionSlot?: ReactNode;
 }) {
   const { mode, setMode, scenes, currentSceneId, generatingOutlines, stage } = useStageStore();
   const currentScene = useStageStore((s) => s.getCurrentScene());
@@ -200,6 +202,7 @@ export function Stage({
               interactionState={interactionState}
               allowSceneDirectory={allowSceneDirectory}
               onCourseReviewStart={onCourseReviewStart}
+              completionSlot={completionSlot}
               sidebarCollapsed={sidebarCollapsed}
               onSidebarCollapsedChange={onSidebarCollapsedChange}
             />

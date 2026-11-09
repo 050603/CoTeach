@@ -5,6 +5,8 @@ import { lockCourseMutation } from '@/lib/db/course-mutation-lock';
 import { hasCourseMutationAdmission, runMutationTransaction } from '@/lib/db/transaction-retry';
 import { encodeEventCursor } from '@/lib/realtime/event-cursor';
 import { getStagesForSystemMode } from '@/lib/system-mode';
+import { assertEarlyProjectWriteAccess } from '@/lib/courses/early-project-write-scope';
+import { PlatformError } from '@/lib/platform/repository';
 
 export class ArtifactUploadError extends Error {
   constructor(readonly code: string, message: string, readonly status: number) { super(message); }
@@ -157,9 +159,22 @@ export async function persistArtifactUpload(input: ArtifactUploadInput & { uploa
     const stages = Array.isArray(scope.runtimeStages) ? scope.runtimeStages
       : Array.isArray(scope.templateStages) ? scope.templateStages : getStagesForSystemMode();
     const keys = Array.isArray(stages) ? stages.map(stage => object(stage).key) : [];
+    const activeStage = String(keys[Number(scope.currentStageIndex ?? 0)]);
+    let earlyProject = false;
+    // The canonical stage plan can omit launch; do not infer the lecture
+    // boundary from a stale template's unfiltered stage array.
+    if (scope.status === 'TEACHING') {
+      try { earlyProject = await assertEarlyProjectWriteAccess(tx, input.courseId, input.studentId, 'make'); }
+      catch (error) {
+        if (error instanceof PlatformError && error.code === 'EARLY_PROJECT_ENTRY_REQUIRED') {
+          throw new ArtifactUploadError('ARTIFACT_SUBMISSION_INACTIVE', error.message, 409);
+        }
+        throw error;
+      }
+    }
     if (scope.status !== 'TEACHING' || scope.archivedAt || scope.offeringStatus !== 'OPEN'
-      || keys.join(',') !== 'launch,ai-learning,make,showcase,reflection'
-      || !['make', 'showcase'].includes(String(keys[Number(scope.currentStageIndex ?? 0)]))) {
+      || (!earlyProject && (keys.join(',') !== 'launch,ai-learning,make,showcase,reflection'
+        || !['make', 'showcase'].includes(activeStage)))) {
       throw new ArtifactUploadError('ARTIFACT_SUBMISSION_INACTIVE', '只能在项目实践或成果汇报阶段上传项目材料。', 409);
     }
     if (!scope.participationId || scope.enrollmentStatus !== 'ACTIVE') throw new ArtifactUploadError('STUDENT_NOT_FOUND', '学生尚未加入项目空间。', 404);

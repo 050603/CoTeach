@@ -28,6 +28,7 @@ import { ClassroomStageTransitionError, rebaseClassroomStageTransition } from ".
 import { ClassroomTimingInitializationError, classroomTimingInitializationIntent, resolveClassroomTimingInitialization } from "./classroom-timing-initialization";
 import { getStagesForSystemMode } from "@/lib/system-mode";
 import { verifySubmissionAiRevision } from "./submission-ai-revision";
+import { assertEarlyProjectWriteAccess } from "./early-project-write-scope";
 
 export class CourseActionError extends Error { constructor(readonly code: string, message: string, readonly status: number, readonly details?: unknown) { super(message); } }
 
@@ -89,6 +90,11 @@ async function savePersonalSubmission(
   if (participation.instanceStatus.toUpperCase() !== "TEACHING" || participation.enrollmentStatus.toUpperCase() !== "ACTIVE" || participation.offeringStatus.toUpperCase() !== "OPEN" || participation.archivedAt) {
     throw new CourseActionError("CLASSROOM_READ_ONLY", "课堂或选课状态已改变，当前仅可查看记录", 409);
   }
+  try { await assertEarlyProjectWriteAccess(tx, courseId, claims.sub!, submitted.stageKey); }
+  catch (error) {
+    if (error instanceof PlatformError) throw new CourseActionError(error.code, error.message, error.status);
+    throw error;
+  }
   if (!participation.groupAllowed || participation.identityConflict) throw new CourseActionError("FORBIDDEN_ACTION_SCOPE", "草稿小组或记录不属于当前学生", 403);
   const previousPayload = asRecord(participation.currentPayload);
   const current = participation.currentPayload ? asRecord(previousPayload.view ?? previousPayload) as ClassroomSubmission : undefined;
@@ -136,6 +142,15 @@ async function savePersonalSubmission(
 }
 export async function executeCourseAction(courseId: string, envelope: ActionEnvelope, claims: AuthClaims, mark?: (phase: string) => void): Promise<ActionAck> {
   if (!claims.sub || !isActionAllowed(claims.role, envelope.action.type)) throw new CourseActionError("FORBIDDEN_ACTION", "无权执行此操作", 403);
+  const action = envelope.action;
+  const protectedKeys = (value: object) => Object.hasOwn(value, "earlyProjectAccess") || Object.hasOwn(value, "earlyProjectEntry");
+  if (action.type === "UPDATE_COURSE" && (protectedKeys(action.payload.patch)
+    || action.payload.patch.students?.some(student => Object.hasOwn(student, "earlyProjectEntry")))
+    || action.type === "SET_UI_STATE" && protectedKeys(action.payload.patch)
+    || action.type === "JOIN_CLASS" && Object.hasOwn(action.payload.student, "earlyProjectEntry")
+    || action.type === "UPDATE_STUDENT_PROGRESS" && protectedKeys(action.payload)) {
+    throw new CourseActionError("EARLY_PROJECT_ACCESS_PROTECTED", "提前实践权限只能通过专用操作更新", 403);
+  }
   const personalAiRecord = claims.role === "student" && isStudentAiRecordAction(envelope.action);
   const personalSubmission = claims.role === "student" && envelope.action.type === "UPSERT_SUBMISSION"
     && envelope.action.payload.submission.studentId === claims.sub;

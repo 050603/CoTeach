@@ -1,3 +1,4 @@
+import { normalizeEarlyProjectAccess, normalizeEarlyProjectEntry } from "@/lib/classroom/early-project-access";
 import { Prisma } from "@prisma/client";
 import { isDatabaseConfigured, prisma } from "@/lib/db/client";
 import { readStudentCourseCommon } from "@/lib/db/student-read-coalescing";
@@ -6,6 +7,7 @@ import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
 import { loadPblTemplateCourse } from "@/lib/platform/pbl-template-repository";
 import { projectGroupViewId } from "@/lib/platform/group-identity";
 import { getCourse } from "@/lib/session/server-store";
+import { getStagesForCourseStagePlan } from "@/lib/system-mode";
 import type { Course, StudentAiProgress, TeacherAgentDirective } from "@/lib/session/types";
 
 const object = (value: unknown): Record<string, unknown> =>
@@ -73,8 +75,11 @@ export async function loadDocumentCourseContext(
     { createdAt: instance.createdAt.toISOString(), updatedAt: instance.updatedAt.toISOString() });
   return {
     ...base,
+    stages: base.content.stagePlan ? getStagesForCourseStagePlan(base.content.stagePlan) : base.stages,
     name: instance.activity.title,
     version: Number(runtime.version ?? 1),
+    stageVersion: Number(runtime.stageVersion ?? 1),
+    earlyProjectAccess: normalizeEarlyProjectAccess(runtime.earlyProjectAccess),
     status: instance.status.toUpperCase() === "TEACHING" ? "teaching" : instance.status.toUpperCase() === "FINISHED" ? "finished" : "ready",
     currentStageIndex: Number(runtime.currentStageIndex ?? 0),
     pblConfig: {
@@ -87,6 +92,9 @@ export async function loadDocumentCourseContext(
       joinedAt: (participation.firstEnteredAt ?? participation.enrollment.joinedAt).toISOString(),
       stageProgress: object(participation.stageProgress).progress as Record<string, number> ?? {},
       lastSeenAt: participation.lastEnteredAt?.toISOString(),
+      ...(participation.enrollment.userId === studentId
+        && normalizeEarlyProjectEntry(object(participation.stageProgress).earlyProjectEntry)
+        ? { earlyProjectEntry: normalizeEarlyProjectEntry(object(participation.stageProgress).earlyProjectEntry) } : {}),
     })),
     groups: groups.map(group => ({
       ...object(object(group.board?.snapshot).proposal), id: projectGroupViewId(offeringId, group.id), name: group.name,

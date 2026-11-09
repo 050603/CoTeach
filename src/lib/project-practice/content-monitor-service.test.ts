@@ -65,6 +65,47 @@ describe("content monitor scope and durable receipts", () => {
     mocks.db.$queryRaw.mockResolvedValue([{ ...live, ...delta }]);
     await expect(assertContentMonitorScope(mocks.db, snapshot)).rejects.toBeInstanceOf(ContentMonitorScopeClosed);
   });
+  it("captures the exact early entry and the real teacher phase when monitoring is enabled", async () => {
+    const entry = { windowId: "window", classroomId: "knowledge", enteredAt: "2026-09-27T08:00:00.000Z" };
+    const early = { ...live, runtimeConfig: { ...runtime, currentStageIndex: 1,
+      earlyProjectAccess: { enabled: true, windowId: "window" } }, stageProgress: { earlyProjectEntry: entry },
+      snapshot: { design: { ...live.snapshot.design, aiLearningClassroomId: "knowledge" } } };
+    mocks.db.$queryRaw.mockResolvedValue([early]);
+    await expect(submitContentMonitorCheck(claims, body)).resolves.toMatchObject({ status: "pending" });
+    const data = mocks.db.aiTask.create.mock.calls[0][0].data;
+    expect(data.input).toMatchObject({ stageIndex: 1, stageVersion: 4, earlyProjectEntry: entry });
+    await expect(assertContentMonitorScope(mocks.db, data.input)).resolves.toMatchObject({ earlyProjectEntry: entry });
+    // JSONB storage may reorder keys without changing the authorization.
+    await expect(assertContentMonitorScope(mocks.db, { ...data.input,
+      earlyProjectEntry: { enteredAt: entry.enteredAt, classroomId: entry.classroomId, windowId: entry.windowId } })).resolves.toBeDefined();
+    mocks.db.aiTask.findUnique.mockResolvedValue(data);
+    mocks.db.$queryRaw.mockRejectedValue(new Error("scope is no longer consulted for the original receipt"));
+    await expect(submitContentMonitorCheck(claims, body)).resolves.toMatchObject({ status: "pending" });
+  });
+  it("keeps early monitoring on the enabled lecture-to-project boundary when launch is disabled", async () => {
+    const entry = { windowId: "window", classroomId: "lecture", enteredAt: "2026-11-09T00:00:00Z" };
+    mocks.db.$queryRaw.mockResolvedValue([{ ...live, runtimeConfig: { ...runtime, currentStageIndex: 0,
+      earlyProjectAccess: { enabled: true, windowId: "window" } }, stageProgress: { earlyProjectEntry: entry },
+      snapshot: { design: { ...live.snapshot.design, aiLearningClassroomId: "lecture", content: {
+        stagePlan: { stageMode: "configurable", stages: [{ key: "launch", enabled: false }, { key: "ai-learning", enabled: true }, { key: "make", enabled: true }] },
+      } } },
+    }]);
+    await expect(assertContentMonitorScope(mocks.db, { ...snapshot, earlyProjectEntry: entry })).resolves.toMatchObject({ stageIndex: 0, earlyProjectEntry: entry });
+  });
+  it.each(["missing-entry", "old-window", "new-entry", "wrong-classroom", "disabled", "missing-guard", "teacher-advanced"])(
+    "rejects early content monitoring after %s", async state => {
+      const entry = { windowId: "window", classroomId: "knowledge", enteredAt: "2026-09-27T08:00:00.000Z" };
+      const early = { ...live, runtimeConfig: { ...runtime, currentStageIndex: 1,
+        earlyProjectAccess: { enabled: state !== "disabled", windowId: state === "old-window" ? "new-window" : "window" } },
+        stageProgress: { earlyProjectEntry: state === "missing-entry" ? undefined : {
+          ...entry, ...(state === "new-entry" ? { enteredAt: "2026-09-27T09:00:00.000Z" } : {}) } },
+        snapshot: { design: { ...live.snapshot.design, aiLearningClassroomId: state === "wrong-classroom" ? "other" : "knowledge" } } };
+      if (state === "teacher-advanced") early.runtimeConfig.currentStageIndex = 2;
+      mocks.db.$queryRaw.mockResolvedValue([early]);
+      await expect(assertContentMonitorScope(mocks.db, { ...snapshot, stageIndex: 1,
+        ...(state === "missing-guard" ? {} : { earlyProjectEntry: entry }) })).rejects.toBeInstanceOf(ContentMonitorScopeClosed);
+    });
+
   it("queues only the authenticated scope and omits client beforeText", async () => {
     await expect(submitContentMonitorCheck(claims, body)).resolves.toEqual({ requestId: "request", status: "pending" });
     const data = mocks.db.aiTask.create.mock.calls[0][0].data;

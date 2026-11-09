@@ -18,22 +18,24 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 const activeDocumentThemes = new Map<symbol, 'light' | 'dark'>();
 let originalDocumentDark = false;
 
-export function ThemeProvider({ children }: { children: ReactNode }) {
+export function ThemeProvider({ children, fixedTheme }: { children: ReactNode; fixedTheme?: 'light' | 'dark' }) {
   const inherited = useContext(ThemeContext);
-  // An embedded player shares the classroom preference and document owner.
-  // Standalone players still restore the host theme when they close.
-  return inherited ? children : <ThemeOwner>{children}</ThemeOwner>;
+  // Student players share their classroom preference. Teacher surfaces own a
+  // fixed theme without reading or changing the student's saved preference.
+  return inherited && !fixedTheme
+    ? children : <ThemeOwner fixedTheme={fixedTheme}>{children}</ThemeOwner>;
 }
 
-function ThemeOwner({ children }: { children: ReactNode }) {
+function ThemeOwner({ children, fixedTheme }: { children: ReactNode; fixedTheme?: 'light' | 'dark' }) {
   const [theme, setThemeState] = useState<Theme>('system');
   const [systemTheme, setSystemTheme] = useState<'light' | 'dark'>('light');
 
-  const resolvedTheme = theme === 'system' ? systemTheme : theme;
+  const resolvedTheme = fixedTheme ?? (theme === 'system' ? systemTheme : theme);
 
   // Hydrate from localStorage after mount (avoids SSR mismatch)
   /* eslint-disable react-hooks/set-state-in-effect -- Hydration from localStorage must happen in effect */
   useEffect(() => {
+    if (fixedTheme) return;
     try {
       const stored = localStorage.getItem('theme') as Theme | null;
       if (stored && ['light', 'dark', 'system'].includes(stored)) {
@@ -41,7 +43,7 @@ function ThemeOwner({ children }: { children: ReactNode }) {
       }
     } catch { /* Browser privacy settings can disable optional preference storage. */ }
     setSystemTheme(window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-  }, []);
+  }, [fixedTheme]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Apply theme to document
@@ -61,22 +63,24 @@ function ThemeOwner({ children }: { children: ReactNode }) {
 
   // Listen to system theme changes
   useEffect(() => {
+    if (fixedTheme) return;
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const handleChange = () => {
       setSystemTheme(mediaQuery.matches ? 'dark' : 'light');
     };
     mediaQuery.addEventListener('change', handleChange);
     return () => mediaQuery.removeEventListener('change', handleChange);
-  }, []);
+  }, [fixedTheme]);
 
   // Save theme to localStorage
   const handleSetTheme = (newTheme: Theme) => {
+    if (fixedTheme) return;
     setThemeState(newTheme);
     try { localStorage.setItem('theme', newTheme); } catch { /* The in-memory choice still applies. */ }
   };
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme: handleSetTheme, resolvedTheme }}>
+    <ThemeContext.Provider value={{ theme: fixedTheme ?? theme, setTheme: handleSetTheme, resolvedTheme }}>
       {children}
     </ThemeContext.Provider>
   );

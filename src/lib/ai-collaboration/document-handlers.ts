@@ -1,3 +1,4 @@
+import { canStudentAccessStage } from "@/lib/classroom/early-project-access";
 import { DOCUMENT_DISCUSSION_FIDELITY_RULE } from "./document-discussion-fidelity";
 import { timeProgress, timeProgressSync } from "@/lib/observability/progress-request-timing";
 import { documentRequestFailureDetails } from "./document-request-failure";
@@ -724,8 +725,7 @@ async function loadCollaborationScope(input: {
   if (!student) {
     return Response.json({ error: "STUDENT_NOT_IN_COURSE" }, { status: 403 });
   }
-  const activeStageKey = course.stages[course.currentStageIndex]?.key;
-  if (activeStageKey !== input.stageKey) {
+  if (!canStudentAccessStage(course, authentication.studentId, input.stageKey)) {
     return Response.json(
       { error: "STAGE_CHANGED", message: "课堂阶段已经变化，请返回课堂后重新进入 AI 协作。" },
       { status: 409 },

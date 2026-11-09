@@ -1,5 +1,6 @@
 import { isActiveAdministrator } from "@/lib/platform/access";
 import { isDeepStrictEqual } from "node:util";
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { Course, StudentAiProgress, LearningSignal, TeacherAgentDirective } from "@/lib/session/types";
 import { prisma } from "./client";
@@ -19,6 +20,7 @@ import { loadStudentPrivateRows } from "./student-private-read-bundle";
 import { loadCourseAiInteractionEvents } from "@/lib/ai-collaboration/audit-read";
 import { readClassroomDesign } from "./classroom-design-cache";
 import { projectStoredClassroomSubmissions } from "./course-practice-projection";
+import { normalizeEarlyProjectAccess, normalizeEarlyProjectEntry } from "@/lib/classroom/early-project-access";
 
 export class ClassroomProjectionError extends Error {
   constructor(readonly code: string, message: string, readonly status = 409) { super(message); this.name = "ClassroomProjectionError"; }
@@ -190,6 +192,7 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
     name: instance.activity.title, version: Number(runtime.version ?? 1), stageVersion: Number(runtime.stageVersion ?? 1),
     status: instance.status.toUpperCase() === "TEACHING" ? "teaching" : instance.status.toUpperCase() === "FINISHED" ? "finished" : "ready",
     currentStageIndex: Number(runtime.currentStageIndex ?? 0),
+    earlyProjectAccess: normalizeEarlyProjectAccess(runtime.earlyProjectAccess, `${id}:initial`),
     pblConfig: {
       ...base.pblConfig,
       ...(runtime.makeArtifactMode ? { makeArtifactMode: runtime.makeArtifactMode } : {}),
@@ -201,7 +204,7 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
     presentingStudentId: runtime.presentingStudentId as string | undefined, presentingGroupId: runtime.presentingGroupId as string | undefined,
     inviteCode: instance.activity.chapter.offering.invitations[0]?.code,
     content: { ...base.content, ...(runtime.courseSummaryPresentation ? { courseSummaryPresentation: runtime.courseSummaryPresentation as Course["content"]["courseSummaryPresentation"] } : {}) },
-    students: instance.participations.map(p => ({ id: p.enrollment.userId, name: p.enrollment.user.displayName, joinedAt: (p.firstEnteredAt ?? p.enrollment.joinedAt).toISOString(), stageProgress: object(p.stageProgress).progress as Record<string, number> ?? {}, lastSeenAt: p.lastEnteredAt?.toISOString() })),
+    students: instance.participations.map(p => ({ id: p.enrollment.userId, name: p.enrollment.user.displayName, joinedAt: (p.firstEnteredAt ?? p.enrollment.joinedAt).toISOString(), stageProgress: object(p.stageProgress).progress as Record<string, number> ?? {}, earlyProjectEntry: normalizeEarlyProjectEntry(object(p.stageProgress).earlyProjectEntry), lastSeenAt: p.lastEnteredAt?.toISOString() })),
     aiLearningProgress: Object.fromEntries(workspaces.flatMap(w => { const user = findUser(w.participationId); const progress = object(w.projectState).aiLearningProgress as StudentAiProgress | undefined; return user && progress ? [[user.id, progress]] : []; })),
     submissions: projectStoredClassroomSubmissions(submissions, id, participationId => findUser(participationId)?.id),
     reflections: reflections.map(r => ({ id: r.id, courseId: id, studentId: findUser(r.participationId)?.id ?? "", studentName: findUser(r.participationId)?.displayName ?? "", createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
@@ -285,6 +288,13 @@ export async function persistInstanceCourse(db: Prisma.TransactionClient, before
   const meta = (collection: string, row: unknown) => json({ instanceId: instance.id, collection, provenance: actor ? { actorId: actor.id, actorRole: actor.role } : { actorRole: "system" }, view: row });
   const current = object(instance.runtimeConfig);
   const transitionAt = new Date();
+  // Ordinary aggregate saves never author this permission. Returning to the
+  // lecture invalidates every previous entry without touching saved projects.
+  const earlyProjectAccess = normalizeEarlyProjectAccess(current.earlyProjectAccess, `${instance.id}:initial`);
+  if (before.stages[before.currentStageIndex]?.key !== "ai-learning" && after.stages[after.currentStageIndex]?.key === "ai-learning") {
+    earlyProjectAccess.windowId = randomUUID();
+  }
+  after.earlyProjectAccess = earlyProjectAccess;
   if (after.currentStageIndex !== before.currentStageIndex || after.status !== before.status) {
     const projectionVersion = Math.max(Number(before.uiState?.projectionVersion ?? 0), Number(after.uiState?.projectionVersion ?? 0)) + 1;
     after.uiState = { ...after.uiState, resourceProjection: null, teacherResourceProjection: null,
@@ -301,7 +311,7 @@ export async function persistInstanceCourse(db: Prisma.TransactionClient, before
     }
   }
   const opensPosttest = evaluationContractVersion(current) !== 2 && after.stages[after.currentStageIndex]?.key === "reflection" && after.status === "teaching";
-  await db.classroomInstance.update({ where: { id: instance.id }, data: { runtimeConfig: json({ ...current, ...(opensPosttest && !posttestOpenedAt(current) ? { posttestOpenedAt: transitionAt.toISOString() } : {}), version: (before.version ?? 1) + 1, stageVersion: nextClassroomStageVersion({ ...before, stageVersion: Number(current.stageVersion ?? 1) }, after), currentStageIndex: after.currentStageIndex, classConfig: after.classConfig, makeArtifactMode: after.pblConfig?.makeArtifactMode, practiceWebSearchEnabled: after.pblConfig?.practiceWebSearchEnabled, documentPasteMonitoringEnabled: after.pblConfig?.documentPasteMonitoringEnabled === true, uiState: after.uiState, presentingStudentId: after.presentingStudentId, presentingGroupId: after.presentingGroupId, resolvedInterventionSignalIds: after.resolvedInterventionSignalIds, courseSummaryPresentation: after.content.courseSummaryPresentation }), status: after.status === "teaching" ? "TEACHING" : after.status === "finished" ? "FINISHED" : "SCHEDULED", ...(after.status === "teaching" && !instance.startedAt ? { startedAt: transitionAt } : {}), ...(after.status === "finished" && !instance.endedAt ? { endedAt: transitionAt } : {}) } });
+  await db.classroomInstance.update({ where: { id: instance.id }, data: { runtimeConfig: json({ ...current, earlyProjectAccess, ...(opensPosttest && !posttestOpenedAt(current) ? { posttestOpenedAt: transitionAt.toISOString() } : {}), version: (before.version ?? 1) + 1, stageVersion: nextClassroomStageVersion({ ...before, stageVersion: Number(current.stageVersion ?? 1) }, after), currentStageIndex: after.currentStageIndex, classConfig: after.classConfig, makeArtifactMode: after.pblConfig?.makeArtifactMode, practiceWebSearchEnabled: after.pblConfig?.practiceWebSearchEnabled, documentPasteMonitoringEnabled: after.pblConfig?.documentPasteMonitoringEnabled === true, uiState: after.uiState, presentingStudentId: after.presentingStudentId, presentingGroupId: after.presentingGroupId, resolvedInterventionSignalIds: after.resolvedInterventionSignalIds, courseSummaryPresentation: after.content.courseSummaryPresentation }), status: after.status === "teaching" ? "TEACHING" : after.status === "finished" ? "FINISHED" : "SCHEDULED", ...(after.status === "teaching" && !instance.startedAt ? { startedAt: transitionAt } : {}), ...(after.status === "finished" && !instance.endedAt ? { endedAt: transitionAt } : {}) } });
   const closesContentMonitoring = before.pblConfig?.documentPasteMonitoringEnabled === true && (
     after.pblConfig?.documentPasteMonitoringEnabled !== true
     || (before.status === "teaching" && after.status !== "teaching")

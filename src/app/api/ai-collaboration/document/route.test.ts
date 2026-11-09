@@ -79,6 +79,20 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("document route request admission and replay", () => {
+  it.each(["valid", "missing", "old-window", "other-student"])("guards early project AI operations for %s", async state => {
+    const entry = { windowId: state === "old-window" ? "old" : "window", classroomId: "knowledge", enteredAt: "2026-09-27T08:00:00.000Z" };
+    mocks.scope.mockResolvedValue({ id: "course", name: "project", status: "teaching", content: {},
+      aiLearningClassroomId: "knowledge", currentStageIndex: 1,
+      stages: [{ key: "launch" }, { key: "ai-learning" }, { key: "make" }],
+      earlyProjectAccess: { enabled: true, windowId: "window" },
+      students: [{ id: "student", name: "Student", ...(state !== "missing" && state !== "other-student" ? { earlyProjectEntry: entry } : {}) },
+        { id: "peer", name: "Peer", earlyProjectEntry: entry }] });
+    const response = await POST(new NextRequest("http://localhost/api/ai-collaboration/document", {
+      method: "POST", body: JSON.stringify({ ...body, action: "reset-conversation" }) }));
+    expect(response.status).toBe(state === "valid" ? 200 : 409);
+    expect(mocks.model).not.toHaveBeenCalled();
+  });
+
   it("acknowledges background work before calling the model and persists the single generated answer after disconnect", async () => {
     mocks.claim.mockResolvedValue({ kind: "run", token: "async-attempt", history: [] });
     mocks.complete.mockResolvedValue(true);

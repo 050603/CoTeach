@@ -1850,7 +1850,7 @@ export default function TeacherSettingsPage() {
           {activeSection === "account" ? <TeacherProfilePanel/> : null}
           {activeSection === "teaching" ? <SurveyKeywordSettings/> : null}
           {activeSection === "generation" && isAdmin ? <GenerationSchedulingPanel /> : null}
-          {activeSection === "ai" ? <ThemeProvider>
+          {activeSection === "ai" ? <ThemeProvider fixedTheme="light">
         <I18nProvider>
           <ServerProvidersInit />
           {aiServiceView === "overview" ? <><AiServiceOverview savedConfigs={savedConfigs} loading={configLoading} error={saveResult && !saveResult.ok ? saveResult.message : undefined} onOpen={openAiService}/>{isAdmin ? <Link href="/teacher/settings?section=generation" className="mt-5 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-[var(--pbl-teacher)]">课程生成并发与固定限制<ChevronRight size={16}/></Link> : null}</> : <>

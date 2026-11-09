@@ -19,7 +19,7 @@ describe("code GET context", () => {
   it("reads only live roster membership and stage metadata, preserving instance precedence over template IDs", async () => {
     expect(await getCodeReadContext("course", "student")).toEqual({ student: { id: "student" }, currentStageKey: "make" });
     const query = mocks.query.mock.calls[0][0].join("");
-    expect(mocks.query.mock.calls[0].slice(1)).toEqual(["student", "course"]);
+    expect(mocks.query.mock.calls[0].slice(1)).toEqual(["student", "student", "course"]);
     expect(query).toContain('ci."runtimeConfig"->\'currentStageIndex\'');
     expect(query).toContain('p."instanceId" = ci.id');
     expect(query).not.toMatch(/SELECT\s+\*|AiMessage|AiTask|ClassroomSubmission|projectState|snapshot/);
@@ -32,6 +32,27 @@ describe("code GET context", () => {
     const stages = [{ key: "proposal" }, { key: "make" }];
     expect((await loadCodeReadContext("course", "student"))?.currentStageKey).toBe(stages[Number(currentStageIndex ?? 0)]?.key);
     expect(mocks.design.mock.calls[0][1].status).toBe("DRAFT");
+  });
+
+  it.each(["valid", "missing", "old-window", "other-classroom", "disabled", "finished"])("uses only the student's live authorized entry for %s", async state => {
+    mocks.design.mockResolvedValue({ aiLearningClassroomId: "knowledge", content: {},
+      stages: [{ key: "launch" }, { key: "ai-learning" }, { key: "make" }] });
+    mocks.query.mockResolvedValue([{ templateVersionId: "version", templateStatus: "PUBLISHED", hasStudent: true,
+      instanceStatus: state === "finished" ? "FINISHED" : "TEACHING", currentStageIndex: 1,
+      earlyProjectAccess: { enabled: state !== "disabled", windowId: "window" },
+      earlyProjectEntry: state === "missing" ? null : { windowId: state === "old-window" ? "old" : "window",
+        classroomId: state === "other-classroom" ? "other" : "knowledge", enteredAt: "2026-09-27T08:00:00.000Z" } }]);
+    expect((await getCodeReadContext("course", "student"))?.currentStageKey).toBe(state === "valid" ? "make" : "ai-learning");
+  });
+
+  it("resolves an early entry against enabled classroom stages when project launch is disabled", async () => {
+    mocks.design.mockResolvedValue({ aiLearningClassroomId: "knowledge", stages: getStagesForSystemMode(), content: {
+      stagePlan: { stageMode: "configurable", stages: [{ key: "launch", enabled: false }, { key: "ai-learning", enabled: true }, { key: "make", enabled: true }] },
+    } });
+    mocks.query.mockResolvedValue([{ templateVersionId: "version", templateStatus: "PUBLISHED", hasStudent: true,
+      instanceStatus: "TEACHING", currentStageIndex: 0, earlyProjectAccess: { enabled: true, windowId: "window" },
+      earlyProjectEntry: { windowId: "window", classroomId: "knowledge", enteredAt: "2026-11-09T00:00:00Z" } }]);
+    expect((await getCodeReadContext("course", "student"))?.currentStageKey).toBe("make");
   });
 
   it("does not manufacture missing membership or hide database errors as success", async () => {

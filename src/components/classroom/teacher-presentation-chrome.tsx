@@ -85,12 +85,13 @@ function PresentationTimer({ timing, onTogglePause, onReset }: {
   </Popover.Root>;
 }
 
-export function TeacherPresentationControls({ course, view, details, onView, onWorkspace, onDetailsClose, onStage, onTools, onEnd, stageActionsRef, leadingActionsRef, stageTransitionPending = false }: {
+export function TeacherPresentationControls({ course, view, details, onView, onWorkspace, onDetailsClose, onStage, onTools, onEnd, stageActionsRef, leadingActionsRef, earlyProjectControl, stageTransitionPending = false }: {
   course: Course; view: TeacherPresentationView; details: boolean;
   onView: (view: TeacherPresentationView) => void; onWorkspace: () => void; onDetailsClose: () => void;
   onStage: (index: number) => void; onTools: () => void; onEnd: () => void;
   stageActionsRef?: Ref<HTMLDivElement>;
   leadingActionsRef?: Ref<HTMLDivElement>;
+  earlyProjectControl?: ReactNode;
   stageTransitionPending?: boolean;
 }) {
   const isReflection = course.stages[course.currentStageIndex]?.key === "reflection";
@@ -117,6 +118,7 @@ export function TeacherPresentationControls({ course, view, details, onView, onW
       <div className={styles.stageActions} ref={stageActionsRef} role="group" aria-label="当前阶段常用操作" />
       {(isEvaluation || stage?.key === "launch" || stage?.key === "ai-learning" || stage?.key === "make" || stage?.key === "showcase") ? null : details ? <button onClick={onDetailsClose} type="button"><ChevronLeft size={18} />{view === "analytics" ? "返回汇总" : view === "student-work" ? "返回成果" : "返回展示"}</button> : <button onClick={onWorkspace} type="button"><PanelTop size={20} />课堂操作</button>}
       {isLastStage ? <button className={styles.end} disabled={stageTransitionPending} onClick={onEnd} type="button">结束课堂</button> : null}
+      {earlyProjectControl}
       <button onClick={onTools} type="button"><Wrench size={20} />工具</button>
       <Tooltip.Provider delayDuration={250} disableHoverableContent>
       <div className={styles.stageControls} role="group" aria-label="教学阶段切换">

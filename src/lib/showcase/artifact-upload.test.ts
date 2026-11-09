@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   admitted: true, receipt: vi.fn(), event: vi.fn(), version: vi.fn(), scope: vi.fn(), row: vi.fn(), query: vi.fn(), execute: vi.fn(),
 }));
+const earlyGuard = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/courses/early-project-write-scope', () => ({ assertEarlyProjectWriteAccess: earlyGuard }));
 vi.mock('@/lib/db/client', () => {
   const db = { domainEvent: { findUnique: mocks.receipt }, artifactVersion: { findUnique: mocks.version },
     $queryRaw: mocks.query, $executeRaw: mocks.execute };
@@ -25,6 +27,21 @@ function activeScope() { return { status: 'TEACHING', runtimeVersion: 7, current
   offeringId: 'offering', offeringStatus: 'OPEN', archivedAt: null, participationId: 'participation', researchKey: 'research', groupId: 'group', sequence: 1, hasReceipt: false }; }
 function legacyReceipt() { mocks.receipt.mockResolvedValue({ actorId: 'student', classroomInstanceId: 'course', payload: { versionId: 'version' } }); mocks.version.mockResolvedValue([historicalVersion()]); }
 describe('local artifact upload persistence', () => {
+  it('allows an approved early student to upload to the same permanent project space', async () => {
+    mocks.scope.mockResolvedValue([{ ...activeScope(), currentStageIndex: 1 }]);
+    earlyGuard.mockResolvedValueOnce(true);
+    const result = await persistArtifactUpload(input);
+    expect(result.response).toMatchObject({ ok: true, versionId: 'version' });
+    expect(earlyGuard).toHaveBeenCalledWith(expect.anything(), 'course', 'student', 'make');
+    expect(mocks.event).toHaveBeenCalledOnce();
+  });
+
+  it('refuses an unapproved early artifact without creating a file or formal version', async () => {
+    mocks.scope.mockResolvedValue([{ ...activeScope(), currentStageIndex: 1 }]);
+    earlyGuard.mockResolvedValueOnce(false);
+    await expect(persistArtifactUpload(input)).rejects.toMatchObject({ code: 'ARTIFACT_SUBMISSION_INACTIVE' });
+    expect(mocks.event).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     vi.resetAllMocks(); mocks.admitted = true;
     mocks.receipt.mockResolvedValue(null);

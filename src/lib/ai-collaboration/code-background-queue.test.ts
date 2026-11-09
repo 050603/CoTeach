@@ -134,3 +134,48 @@ it.each(['session', 'stage', 'stale-template', 'stale-stage'] as const)('keeps g
   expect(create).toHaveBeenCalledOnce(); expect(JSON.stringify(tasks.get(baseId))).toBe(originalBytes);
   expect(aliases.get('old-alias')?.taskId).toBe(baseId);
 });
+
+function earlySnapshot() {
+  const value = snapshot();
+  const entry = { windowId: 'window', classroomId: 'knowledge', enteredAt: '2026-09-27T08:00:00.000Z' };
+  value.course = { ...value.course, id: 'course', status: 'teaching', content: {}, currentStageIndex: 1, stageVersion: 2,
+    aiLearningClassroomId: 'knowledge', earlyProjectAccess: { enabled: true, windowId: 'window' },
+    students: [{ id: 'student', earlyProjectEntry: entry }],
+    stages: [{ key: 'launch' }, { key: 'ai-learning' }, { key: 'make' }] } as Course;
+  value.guard = { ...value.guard, stageIndex: 1, earlyProjectEntry: entry };
+  return value;
+}
+function earlyScope() {
+  return { ...scope, runtimeConfig: { ...scope.runtimeConfig, currentStageIndex: 1,
+    earlyProjectAccess: { enabled: true, windowId: 'window' } },
+    stageProgress: { earlyProjectEntry: earlySnapshot().guard.earlyProjectEntry } };
+}
+it('admits background code work using an exact student entry while retaining the teacher phase', async () => {
+  query.mockResolvedValue([earlyScope()]);
+  const original = earlySnapshot();
+  await expect(assertDocumentReviewScope({ $queryRaw: query }, original)).resolves.toBeUndefined();
+  await expect(assertDocumentReviewScope({ $queryRaw: query }, reordered(original) as CodeReviewSnapshot)).resolves.toBeUndefined();
+  expect(original.guard.stageIndex).toBe(1); expect(original.task.stageKey).toBe('make');
+  const queryText = query.mock.calls[0][0].join(''); expect(queryText).toContain('p."stageProgress"');
+});
+it.each(['new-window', 'missing-entry', 'new-entry', 'disabled', 'teacher-stage', 'stage-version', 'captured-window', 'missing-guard'] as const)(
+  'rejects old background code permission after %s', async change => {
+    const live = earlyScope(); const saved = earlySnapshot();
+    if (change === 'new-window') live.runtimeConfig.earlyProjectAccess.windowId = 'new-window';
+    if (change === 'missing-entry') live.stageProgress = { earlyProjectEntry: undefined };
+    if (change === 'new-entry') live.stageProgress.earlyProjectEntry = { ...live.stageProgress.earlyProjectEntry!, enteredAt: '2026-09-27T09:00:00.000Z' };
+    if (change === 'disabled') live.runtimeConfig.earlyProjectAccess.enabled = false;
+    if (change === 'teacher-stage') live.runtimeConfig.currentStageIndex = 2;
+    if (change === 'stage-version') live.runtimeConfig.stageVersion = 3;
+    if (change === 'captured-window') saved.course.earlyProjectAccess!.windowId = 'older-window';
+    if (change === 'missing-guard') delete saved.guard.earlyProjectEntry;
+    query.mockResolvedValue([live]);
+    await expect(assertDocumentReviewScope({ $queryRaw: query }, saved)).rejects.toMatchObject({ code: 'REVIEW_STAGE_CHANGED' });
+  });
+it('binds a new code generation to a new early entry while preserving normal legacy generation IDs', () => {
+  const saved = earlySnapshot(); const base = `code-background:${'b'.repeat(64)}`;
+  const current = codeReviewGenerationRequestId(base, saved.guard, 'python');
+  expect(codeReviewGenerationRequestId(base, { ...saved.guard, earlyProjectEntry: {
+    ...saved.guard.earlyProjectEntry!, windowId: 'new-window' } }, 'python')).not.toBe(current);
+  expect(codeReviewGenerationRequestId(base, { ...saved.guard, earlyProjectEntry: undefined }, 'python')).not.toBe(current);
+});
