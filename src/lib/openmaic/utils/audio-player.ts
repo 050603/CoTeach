@@ -9,6 +9,14 @@
 import { db } from '@openmaic/lib/utils/database';
 import { createLogger } from '@openmaic/lib/logger';
 import { hasWavHeader, normalizePlayableWav } from '@openmaic/lib/audio/wav-container';
+import {
+  acquireClassroomForeground,
+  isClassroomResourceCacheActive,
+  isClassroomResourcePreparationActive,
+  invalidateClassroomResource,
+  readCachedClassroomResource,
+  type ClassroomResourceCacheScope,
+} from '@/lib/browser/classroom-resource-cache';
 
 const log = createLogger('AudioPlayer');
 const PLAYBACK_WARMUP_MS = 650;
@@ -16,6 +24,22 @@ const PLAYBACK_WARMUP_VOLUME = 0.001;
 const PLAYBACK_REWIND_TIMEOUT_MS = 1_000;
 const PLAYBACK_REWIND_EPSILON_SECONDS = 0.01;
 const MEDIA_WAIT_TIMEOUT_MS = 15_000;
+const CACHED_MEDIA_WAIT_TIMEOUT_MS = 1_500;
+const NETWORK_RECOVERY_DELAYS_MS = [500, 1_500];
+
+/** Compact media is negotiated only with our authenticated classroom route. */
+function classroomPlaybackUrl(audioUrl?: string): string | undefined {
+  if (!audioUrl) return audioUrl;
+  try {
+    const url = new URL(audioUrl, window.location.href);
+    if (url.origin !== window.location.origin
+      || !/^\/api\/openmaic\/classroom-media\/[^/]+\/.+\.wav$/i.test(url.pathname)) return audioUrl;
+    url.searchParams.set('audio', 'compact');
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return audioUrl;
+  }
+}
 
 function isWavAudio(blob: Blob, format?: string): boolean {
   const lowerFormat = format?.toLowerCase();
@@ -45,6 +69,7 @@ async function describeAudioBlob(blob: Blob): Promise<string> {
  * Audio player implementation
  */
 export class AudioPlayer {
+  constructor(private options: { getCacheScope?: () => ClassroomResourceCacheScope | undefined } = {}) {}
   private audio: HTMLAudioElement | null = null;
   private objectUrl: string | null = null;
   private onEndedCallback: (() => void) | null = null;
@@ -60,10 +85,15 @@ export class AudioPlayer {
   private wakePendingStart: (() => void) | null = null;
   private cancelMediaStart: (() => void) | null = null;
   private pendingDownload: AbortController | null = null;
+  private cancelDownloadRetry: (() => void) | null = null;
   private stopMonitoring: (() => void) | null = null;
   private onErrorCallback: ((error: Error) => void) | null = null;
   private prefetchedAudio: { url: string; audio: HTMLAudioElement } | null = null;
   private stopPrefetchWatch: (() => void) | null = null;
+  private pendingCacheRead: AbortController | null = null;
+  private releaseForeground: (() => void) | null = null;
+  private stopForegroundWatch: (() => void) | null = null;
+  private cachedAudioSource: { audio: HTMLAudioElement; url: string; scope: ClassroomResourceCacheScope } | null = null;
 
   /**
    * Play audio (from URL or IndexedDB pre-generated cache)
@@ -76,6 +106,7 @@ export class AudioPlayer {
     audioUrl?: string,
     startRatio: number = 0,
   ): Promise<boolean> {
+    audioUrl = classroomPlaybackUrl(audioUrl);
     const playbackVersion = ++this.playbackVersion;
     this.playbackPaused = false;
     this.pendingPlaybackVersion = playbackVersion;
@@ -92,29 +123,66 @@ export class AudioPlayer {
       this.clearCurrentAudio();
       // 1. Try audioUrl first (server-generated TTS)
       if (audioUrl) {
+        let playableUrl = audioUrl;
+        this.holdForeground(audioUrl);
+        const scope = this.options.getCacheScope?.();
+        if (!prefetched && scope && isClassroomResourceCacheActive(audioUrl, scope)) {
+          const controller = new AbortController();
+          this.pendingCacheRead = controller;
+          const cached = await readCachedClassroomResource(audioUrl, { scope, signal: controller.signal }).catch(() => undefined);
+          if (this.pendingCacheRead === controller) this.pendingCacheRead = null;
+          if (this.playbackVersion !== playbackVersion) return false;
+          const currentScope = this.options.getCacheScope?.();
+          if (cached && currentScope && ['studentId', 'courseId', 'classroomId', 'version'].every(
+            key => currentScope[key as keyof ClassroomResourceCacheScope] === scope[key as keyof ClassroomResourceCacheScope],
+          )) {
+            try {
+              playableUrl = URL.createObjectURL(cached);
+              this.objectUrl = playableUrl;
+              this.finishForeground();
+            } catch { /* Local cache failure retains ordinary HTTP playback. */ }
+          }
+        }
         const audio = prefetched ?? new Audio();
         this.audio = audio;
-        if (!prefetched) audio.src = audioUrl;
+        if (!prefetched) audio.src = playableUrl;
+        if (playableUrl !== audioUrl && scope) this.cachedAudioSource = { audio, url: audioUrl, scope };
+        if (playableUrl === audioUrl) this.watchForeground(audio);
         if (this.muted) audio.volume = 0;
         else audio.volume = this.volume;
         audio.defaultPlaybackRate = this.playbackRate;
         audio.playbackRate = this.playbackRate;
         audio.addEventListener('ended', () => {
           if (this.warmupAudio === audio || this.audio !== audio) return;
+          this.revokeObjectUrl();
           this.onEndedCallback?.();
         });
         try {
           return await this.startPlayback(audio, startRatio);
         } catch (playError) {
           if (this.playbackVersion !== playbackVersion || this.audio !== audio) return false;
-          this.clearCurrentAudio();
           // Autoplay denial requires another user gesture, not a duplicate
           // download (which would lose the gesture again on some browsers).
           if (typeof playError === 'object' && playError !== null
             && 'name' in playError && playError.name === 'NotAllowedError') {
+            this.clearCurrentAudio();
             throw new Error('浏览器尚未允许播放声音，请点击播放按钮重试');
           }
+          if (this.cachedAudioSource?.audio === audio) {
+            this.restoreHttpAudio(audio);
+            try { return await this.startPlayback(audio, startRatio); }
+            catch (httpError) {
+              if (this.playbackVersion !== playbackVersion || this.audio !== audio) return false;
+              if (httpError instanceof Error && httpError.name === 'NotAllowedError') {
+                this.clearCurrentAudio();
+                throw new Error('浏览器尚未允许播放声音，请点击播放按钮重试');
+              }
+            }
+          }
+          this.clearCurrentAudio();
+          this.holdForeground(audioUrl);
           const sourceBlob = await this.downloadAudio(audioUrl);
+          this.finishForeground();
           const normalizedBlob = await normalizeAudioBlob(sourceBlob, audioUrl.split('.').pop());
           if (this.playbackVersion !== playbackVersion) return false;
           const blobUrl = URL.createObjectURL(normalizedBlob);
@@ -193,6 +261,7 @@ export class AudioPlayer {
       }
     } catch (error) {
       if (this.playbackVersion !== playbackVersion) return false;
+      this.finishForeground();
       log.error('Failed to play audio:', error);
       throw error;
     } finally {
@@ -206,6 +275,7 @@ export class AudioPlayer {
   public pause(): void {
     this.playbackPaused = true;
     this.cancelPrefetch();
+    this.cancelDownloadRetry?.();
     if (!this.audio) return;
     if (!this.audio.paused) this.audio.pause();
     // Keep the preroll pending until its rewind completes. Clearing it here
@@ -222,7 +292,11 @@ export class AudioPlayer {
   }
 
   private clearCurrentAudio(): void {
+    this.cachedAudioSource = null;
     this.cancelPrefetch();
+    this.pendingCacheRead?.abort();
+    this.pendingCacheRead = null;
+    this.finishForeground();
     this.cancelMediaStart?.();
     this.pendingDownload?.abort();
     this.pendingDownload = null;
@@ -308,7 +382,11 @@ export class AudioPlayer {
    * can stream the same element immediately even if its preload is incomplete.
    */
   public preloadNext(audioUrl?: string): void {
+    audioUrl = classroomPlaybackUrl(audioUrl);
     this.cancelPrefetch();
+    // The authorized preparation queue already downloads this resource with
+    // one bounded transfer. Do not start a second native media prefetch.
+    if (audioUrl && isClassroomResourcePreparationActive(audioUrl, this.options.getCacheScope?.())) return;
     const current = this.audio;
     const connection = (navigator as Navigator & {
       connection?: { saveData?: boolean; effectiveType?: string };
@@ -317,10 +395,23 @@ export class AudioPlayer {
       || connection?.saveData || /(^|-)2g$/.test(connection?.effectiveType ?? '')) return;
 
     const cancel = () => this.cancelPrefetch();
+    let releaseTransfer: (() => void) | undefined;
+    const release = () => { releaseTransfer?.(); releaseTransfer = undefined; };
+    const buffered = () => {
+      const next = this.prefetchedAudio?.audio;
+      if (!next || !Number.isFinite(next.duration) || next.duration <= 0) return;
+      for (let index = 0; index < next.buffered.length; index++) {
+        if (next.buffered.start(index) <= next.currentTime && next.buffered.end(index) >= next.duration - 0.05) {
+          release(); return;
+        }
+      }
+    };
     const onVisibility = () => { if (document.hidden) cancel(); };
     const onPause = () => { if (!current.ended) cancel(); };
     const prepare = () => {
       if (this.prefetchedAudio || this.audio !== current || current.paused || current.ended) return;
+      // An optional manifest can arrive while we wait for current audio.
+      if (isClassroomResourcePreparationActive(audioUrl, this.options.getCacheScope?.())) { cancel(); return; }
       if (!Number.isFinite(current.duration) || current.duration <= 0) return;
       // canplaythrough is only an estimate. Inspect the actual buffered ranges
       // so a shared classroom connection serves the current narration first.
@@ -335,8 +426,11 @@ export class AudioPlayer {
       if (!complete) return;
       const next = new Audio();
       this.prefetchedAudio = { url: audioUrl, audio: next };
+      releaseTransfer = acquireClassroomForeground(audioUrl, this.options.getCacheScope?.());
       next.preload = 'auto';
       next.addEventListener('error', cancel, { once: true });
+      next.addEventListener('progress', buffered);
+      next.addEventListener('canplaythrough', buffered);
       next.src = audioUrl;
       next.load();
     };
@@ -354,6 +448,9 @@ export class AudioPlayer {
       current.removeEventListener('pause', onPause);
       document.removeEventListener('visibilitychange', onVisibility);
       this.prefetchedAudio?.audio.removeEventListener('error', cancel);
+      this.prefetchedAudio?.audio.removeEventListener('progress', buffered);
+      this.prefetchedAudio?.audio.removeEventListener('canplaythrough', buffered);
+      release();
     };
     prepare();
   }
@@ -367,6 +464,39 @@ export class AudioPlayer {
     next.pause();
     next.removeAttribute('src');
     next.load();
+  }
+
+  private holdForeground(url: string): void {
+    this.finishForeground();
+    const scope = this.options.getCacheScope?.();
+    this.releaseForeground = acquireClassroomForeground(url, scope);
+  }
+
+  private finishForeground(): void {
+    this.stopForegroundWatch?.(); this.stopForegroundWatch = null;
+    this.releaseForeground?.(); this.releaseForeground = null;
+  }
+
+  private watchForeground(audio: HTMLAudioElement): void {
+    this.stopForegroundWatch?.();
+    const check = () => {
+      if (audio.ended) { this.finishForeground(); return; }
+      if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+      for (let index = 0; index < audio.buffered.length; index++) {
+        if (audio.buffered.start(index) <= audio.currentTime && audio.buffered.end(index) >= audio.duration - 0.05) {
+          this.finishForeground(); return;
+        }
+      }
+    };
+    audio.addEventListener('progress', check);
+    audio.addEventListener('canplaythrough', check);
+    audio.addEventListener('ended', check);
+    this.stopForegroundWatch = () => {
+      audio.removeEventListener('progress', check);
+      audio.removeEventListener('canplaythrough', check);
+      audio.removeEventListener('ended', check);
+    };
+    check();
   }
 
   /**
@@ -428,6 +558,18 @@ export class AudioPlayer {
     this.objectUrl = null;
   }
 
+  private restoreHttpAudio(audio: HTMLAudioElement): void {
+    const cached = this.cachedAudioSource;
+    if (!cached || cached.audio !== audio) return;
+    this.cachedAudioSource = null;
+    invalidateClassroomResource(cached.url, cached.scope);
+    audio.pause();
+    audio.src = cached.url;
+    this.revokeObjectUrl();
+    this.holdForeground(cached.url);
+    this.watchForeground(audio);
+  }
+
   private async startPlayback(audio: HTMLAudioElement, startRatio: number): Promise<boolean> {
     this.pendingAudio = audio;
     try {
@@ -484,14 +626,53 @@ export class AudioPlayer {
   private async downloadAudio(url: string): Promise<Blob> {
     const controller = new AbortController();
     this.pendingDownload = controller;
-    const timeout = window.setTimeout(() => controller.abort(), MEDIA_WAIT_TIMEOUT_MS);
+    const deadline = Date.now() + MEDIA_WAIT_TIMEOUT_MS;
+    const timeout = window.setTimeout(() => controller.abort(
+      new Error('语音加载超时，请检查网络后点击播放重试'),
+    ), MEDIA_WAIT_TIMEOUT_MS);
     try {
-      const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) throw new Error(`语音加载失败（${response.status}），请点击播放重试`);
-      return await response.blob();
-    } catch (error) {
-      if (controller.signal.aborted) throw new Error('语音加载超时，请检查网络后点击播放重试');
-      throw error;
+      for (let attempt = 0; ; attempt++) {
+        let retryAfter = 0;
+        try {
+          const response = await fetch(url, { signal: controller.signal });
+          if (!response.ok) {
+            const header = response.headers?.get('Retry-After');
+            if (header) {
+              const seconds = Number(header);
+              retryAfter = Number.isFinite(seconds) ? Math.max(0, seconds * 1_000)
+                : Math.max(0, Date.parse(header) - Date.now()) || 0;
+            }
+            void response.body?.cancel().catch(() => {});
+            throw Object.assign(new Error(`语音加载失败（${response.status}），请点击播放重试`), {
+              retryable: [429, 502, 503, 504].includes(response.status),
+            });
+          }
+          return await response.blob();
+        } catch (error) {
+          if (controller.signal.aborted) throw controller.signal.reason;
+          const retryable = error instanceof TypeError
+            || Boolean(error && typeof error === 'object' && 'retryable' in error && error.retryable);
+          if (!retryable || this.playbackPaused || attempt >= NETWORK_RECOVERY_DELAYS_MS.length) throw error;
+          const delay = Math.max(retryAfter,
+            NETWORK_RECOVERY_DELAYS_MS[attempt] + Math.floor(Math.random() * 500));
+          // Never retry earlier than the server asked, or extend the existing
+          // startup budget to accommodate an unavailable/overloaded service.
+          if (delay >= deadline - Date.now()) throw error;
+          await new Promise<void>((resolve, reject) => {
+            const cleanup = () => {
+              window.clearTimeout(retryTimer);
+              controller.signal.removeEventListener('abort', onAbort);
+              if (this.cancelDownloadRetry === cancel) this.cancelDownloadRetry = null;
+            };
+            const onAbort = () => { cleanup(); reject(controller.signal.reason); };
+            const cancel = () => controller.abort(new Error('语音加载已暂停，请点击播放继续当前讲解'));
+            const retryTimer = window.setTimeout(() => { cleanup(); resolve(); }, delay);
+            this.cancelDownloadRetry = cancel;
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+            if (controller.signal.aborted) onAbort();
+          });
+        }
+      }
     } finally {
       window.clearTimeout(timeout);
       if (this.pendingDownload === controller) this.pendingDownload = null;
@@ -499,7 +680,8 @@ export class AudioPlayer {
   }
 
   /** Browsers can leave play() pending indefinitely while media is loading. */
-  private playWhenReady(audio: HTMLAudioElement): Promise<void> {
+  private playWhenReady(audio: HTMLAudioElement, timeoutMs = this.cachedAudioSource?.audio === audio
+    ? CACHED_MEDIA_WAIT_TIMEOUT_MS : MEDIA_WAIT_TIMEOUT_MS): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       let settled = false;
       const finish = (error?: unknown) => {
@@ -513,7 +695,7 @@ export class AudioPlayer {
       };
       const cancel = () => finish(new Error('语音播放已取消'));
       const onError = () => finish(new Error('语音加载失败，请点击播放重试'));
-      const timeout = window.setTimeout(() => finish(new Error('语音加载超时，请检查网络后点击播放重试')), MEDIA_WAIT_TIMEOUT_MS);
+      const timeout = window.setTimeout(() => finish(new Error('语音加载超时，请检查网络后点击播放重试')), timeoutMs);
       this.cancelMediaStart = cancel;
       audio.addEventListener('error', onError);
       try { void audio.play().then(() => finish(), finish); }
@@ -529,41 +711,131 @@ export class AudioPlayer {
   private monitorPlayback(audio: HTMLAudioElement): void {
     this.stopMonitoring?.();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    let recoveryCount = 0;
+    let recovering = false;
+    let disposed = false;
+    let recoveryDeadline = 0;
+    let recoveryRatio = 0;
+    let recoveryTime = 0;
+    let waitDeadline = 0;
     let lastTime = audio.currentTime;
-    const clearWait = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
+    const clearWait = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (stallTimer !== undefined) clearTimeout(stallTimer);
+      stallTimer = undefined;
+      timer = undefined;
+      waitDeadline = 0;
+    };
+    const fail = () => {
+      if (!disposed && this.audio === audio) this.failActiveAudio(new Error('语音播放中断，请检查网络后点击播放重试当前讲解'));
+    };
+    const waitWhilePaused = async () => {
+      while (!disposed && this.audio === audio && this.playbackPaused) {
+        const pausedAt = Date.now();
+        await this.waitForResume();
+        recoveryDeadline += Date.now() - pausedAt;
+      }
+    };
+    const recover = (retry = false) => {
+      if (disposed || recovering || this.audio !== audio || audio.ended) return;
+      if (recoveryCount >= NETWORK_RECOVERY_DELAYS_MS.length) { fail(); return; }
+      this.cancelPrefetch();
+      recovering = true;
+      this.pendingAudio = audio;
+      if (!retry) {
+        recoveryRatio = Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.currentTime / audio.duration : 0;
+        recoveryTime = audio.currentTime;
+        recoveryDeadline = waitDeadline || Date.now() + MEDIA_WAIT_TIMEOUT_MS;
+      }
+      if (this.cachedAudioSource?.audio === audio) this.restoreHttpAudio(audio);
+      else { this.holdForeground(audio.src); this.watchForeground(audio); }
+      const baseDelay = NETWORK_RECOVERY_DELAYS_MS[recoveryCount++];
+      // Students behind one router should not all reconnect on the same tick.
+      const delay = baseDelay + Math.floor(Math.random() * 500);
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        void (async () => {
+          try {
+            await waitWhilePaused();
+            if (disposed || this.audio !== audio) return;
+            const remaining = recoveryDeadline - Date.now();
+            if (remaining <= 0) { fail(); return; }
+            // load() clears a native MEDIA_ERR_NETWORK. Seek after new metadata
+            // so byte-range capable media continues from the interrupted word.
+            await this.seekToRatioWhenReady(audio, recoveryRatio, { reload: true, timeoutMs: remaining, positionSeconds: recoveryTime });
+            await waitWhilePaused();
+            if (disposed || this.audio !== audio) return;
+            if (recoveryDeadline <= Date.now()) { fail(); return; }
+            await this.playWhenReady(audio, recoveryDeadline - Date.now());
+            // A resolved play() is not evidence that time advanced. Keep a
+            // stalled clip's original deadline until real playback progresses.
+          } catch {
+            if (disposed || this.audio !== audio) return;
+            recovering = false;
+            recover(true);
+          } finally {
+            if (retryTimer === undefined) {
+              recovering = false;
+              if (this.pendingAudio === audio) this.pendingAudio = null;
+            }
+          }
+        })();
+      }, Math.min(delay, Math.max(0, recoveryDeadline - Date.now())));
+    };
     const onError = () => {
-      if (this.audio === audio) this.failActiveAudio(new Error('语音播放中断，请点击播放重试当前讲解'));
+      if (disposed || recovering || this.audio !== audio) return;
+      // A local cache failure gets one switch to its canonical HTTP source.
+      // For ordinary HTTP, only transport errors restart automatically.
+      if (this.cachedAudioSource?.audio === audio || audio.error?.code === 2) recover();
+      else fail();
     };
     const onWait = () => {
       if (timer !== undefined || this.playbackPaused || audio.ended) return;
       lastTime = audio.currentTime;
+      waitDeadline = Date.now() + MEDIA_WAIT_TIMEOUT_MS;
       timer = setTimeout(() => {
         timer = undefined;
         if (this.audio === audio && !this.playbackPaused && !audio.ended) {
           this.failActiveAudio(new Error('语音缓冲超时，请检查网络后点击播放重试当前讲解'));
         }
       }, MEDIA_WAIT_TIMEOUT_MS);
+      stallTimer = setTimeout(() => {
+        stallTimer = undefined;
+        if (!this.playbackPaused && audio.currentTime === lastTime) recover();
+      }, 2_000);
     };
     const onProgress = () => {
+      // Reload/seek timeupdate events are not resumed audible playback.
+      if (recovering) return;
       if (audio.currentTime !== lastTime) clearWait();
       lastTime = audio.currentTime;
     };
+    const onOnline = () => { if (timer !== undefined) recover(); };
+    const onPause = () => { if (this.playbackPaused || !recovering) clearWait(); };
     audio.addEventListener('error', onError);
     audio.addEventListener('waiting', onWait);
     audio.addEventListener('stalled', onWait);
     audio.addEventListener('timeupdate', onProgress);
-    audio.addEventListener('playing', clearWait);
-    audio.addEventListener('pause', clearWait);
+    audio.addEventListener('playing', onProgress);
+    audio.addEventListener('pause', onPause);
     audio.addEventListener('ended', clearWait);
+    window.addEventListener('online', onOnline);
     this.stopMonitoring = () => {
+      disposed = true;
       clearWait();
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      if (this.pendingAudio === audio) this.pendingAudio = null;
       audio.removeEventListener('error', onError);
       audio.removeEventListener('waiting', onWait);
       audio.removeEventListener('stalled', onWait);
       audio.removeEventListener('timeupdate', onProgress);
-      audio.removeEventListener('playing', clearWait);
-      audio.removeEventListener('pause', clearWait);
+      audio.removeEventListener('playing', onProgress);
+      audio.removeEventListener('pause', onPause);
       audio.removeEventListener('ended', clearWait);
+      window.removeEventListener('online', onOnline);
     };
   }
 
@@ -609,19 +881,26 @@ export class AudioPlayer {
   }
 
   /** Seek after metadata is available so subtitle clicks start at that sentence. */
-  private async seekToRatioWhenReady(audio: HTMLAudioElement, ratio: number): Promise<void> {
+  private async seekToRatioWhenReady(
+    audio: HTMLAudioElement,
+    ratio: number,
+    options: { reload?: boolean; timeoutMs?: number; positionSeconds?: number } = {},
+  ): Promise<void> {
+    const deadline = Date.now() + (options.timeoutMs ?? (this.cachedAudioSource?.audio === audio
+      ? CACHED_MEDIA_WAIT_TIMEOUT_MS : 16_000));
     const normalizedRatio = Math.max(0, Math.min(0.999, ratio));
-    if (normalizedRatio <= 0) return;
-    if (!Number.isFinite(audio.duration) || audio.duration <= 0) {
+    if (normalizedRatio <= 0 && !options.reload) return;
+    if (options.reload || !Number.isFinite(audio.duration) || audio.duration <= 0) {
       await new Promise<void>((resolve, reject) => {
         const timeout = window.setTimeout(() => {
           cleanup();
           reject(new Error('Timed out while loading audio metadata for subtitle seek'));
-        }, 8_000);
+        }, Math.min(8_000, Math.max(0, deadline - Date.now())));
         const cleanup = () => {
           window.clearTimeout(timeout);
           audio.removeEventListener('loadedmetadata', onMetadata);
           audio.removeEventListener('error', onError);
+          if (this.cancelMediaStart === cancel) this.cancelMediaStart = null;
         };
         const onMetadata = () => {
           cleanup();
@@ -632,23 +911,31 @@ export class AudioPlayer {
           cleanup();
           reject(new Error('Audio metadata could not be loaded for subtitle seek'));
         };
+        const cancel = () => {
+          cleanup();
+          reject(new Error('语音播放已取消'));
+        };
+        this.cancelMediaStart = cancel;
         audio.addEventListener('loadedmetadata', onMetadata, { once: true });
         audio.addEventListener('error', onError, { once: true });
         audio.load();
+        if (options.reload && Number.isFinite(audio.duration) && audio.duration > 0) onMetadata();
       });
     }
     if (this.audio !== audio) return;
 
-    const targetTime = audio.duration * normalizedRatio;
+    const targetTime = options.positionSeconds === undefined ? audio.duration * normalizedRatio
+      : Math.max(0, Math.min(options.positionSeconds, audio.duration));
     await new Promise<void>((resolve, reject) => {
       const timeout = window.setTimeout(() => {
         cleanup();
         reject(new Error('Timed out while seeking to subtitle position'));
-      }, 8_000);
+      }, Math.min(8_000, Math.max(0, deadline - Date.now())));
       const cleanup = () => {
         window.clearTimeout(timeout);
         audio.removeEventListener('seeked', onSeeked);
         audio.removeEventListener('error', onError);
+        if (this.cancelMediaStart === cancel) this.cancelMediaStart = null;
       };
       const onSeeked = () => {
         cleanup();
@@ -661,6 +948,11 @@ export class AudioPlayer {
         cleanup();
         reject(new Error('Audio could not be loaded for subtitle seek'));
       };
+      const cancel = () => {
+        cleanup();
+        reject(new Error('语音播放已取消'));
+      };
+      this.cancelMediaStart = cancel;
       audio.addEventListener('seeked', onSeeked);
       audio.addEventListener('error', onError);
       try {
@@ -677,6 +969,6 @@ export class AudioPlayer {
 /**
  * Create an audio player instance
  */
-export function createAudioPlayer(): AudioPlayer {
-  return new AudioPlayer();
+export function createAudioPlayer(options?: { getCacheScope?: () => ClassroomResourceCacheScope | undefined }): AudioPlayer {
+  return new AudioPlayer(options);
 }

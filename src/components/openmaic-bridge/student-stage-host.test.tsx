@@ -1,10 +1,24 @@
-import { enqueueLearningWrite, readLearningWrites } from "@/lib/browser/learning-outbox";
+import { clearLearningWriteRetry, learningWriteScopes, enqueueLearningWrite, readLearningWrites } from "@/lib/browser/learning-outbox";
+import { Blob as NodeBlob } from 'node:buffer';
 import { useContext } from "react";
+import { useLearningActionRecorder, type LearningActionRecorder } from "./learning-action-context";
 import { useLectureChatScope, type LectureChatScope } from './lecture-chat-context';
 import { PlaybackPreparationContext } from "@openmaic/lib/contexts/playback-preparation-context";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchPlaybackActivityComplete, dispatchPlaybackActivityReset, dispatchPlaybackModalBlock } from "@openmaic/lib/playback/activity-events";
+import { StudentResourceCacheProvider, useClassroomResourceCacheScope } from '@/components/classroom/student-resource-cache-context';
+
+const resourceCache = vi.hoisted(() => ({ read: vi.fn(), invalidate: vi.fn(), retain: vi.fn(), active: vi.fn(), usable: vi.fn(), matches: vi.fn(), foreground: vi.fn(), release: vi.fn() }));
+vi.mock('@/lib/browser/classroom-resource-cache', () => ({
+  readCachedClassroomResource: resourceCache.read,
+  retainCachedClassroomResource: resourceCache.retain,
+  isClassroomResourceCacheActive: resourceCache.active,
+  isClassroomResourceCacheUsable: resourceCache.usable,
+  matchesClassroomResourceVersion: resourceCache.matches,
+  acquireClassroomForeground: resourceCache.foreground,
+  invalidateClassroomResource: resourceCache.invalidate,
+}));
 
 const stageMock = vi.hoisted(() => {
   const state = {
@@ -47,7 +61,7 @@ const telemetryMock = vi.hoisted(() => ({
     type,
     occurredAt: "2026-07-11T10:00:00.000Z",
   })),
-  postLearningEvents: vi.fn(async (input: { events: Array<{ type: string }> }) => {
+  postLearningEvents: vi.fn(async (input: { events: Array<{ id: string; type: string }> }) => {
     void input;
   }),
 }));
@@ -57,6 +71,8 @@ const settingsMock = vi.hoisted(() => ({
 }));
 
 const renderedStage = vi.hoisted(() => ({
+  recorder: undefined as LearningActionRecorder | undefined,
+  cacheScope: null as unknown,
   chatScope: null as LectureChatScope | null,
   prepare: undefined as ((sceneId: string) => Promise<boolean>) | undefined,
   props: null as null | {
@@ -75,8 +91,10 @@ const renderedStage = vi.hoisted(() => ({
 vi.mock("@openmaic/components/stage", () => ({
   Stage: (props: typeof renderedStage.props) => {
     renderedStage.props = props;
+    renderedStage.recorder = useLearningActionRecorder();
     renderedStage.prepare = useContext(PlaybackPreparationContext);
     renderedStage.chatScope = useLectureChatScope();
+    renderedStage.cacheScope = useClassroomResourceCacheScope();
     return <div>stage-ready</div>;
   },
 }));
@@ -202,7 +220,7 @@ function classroomResponse() {
         stage: { id: "classroom-1", title: "AI 课堂" },
         scenes: [{ id: "scene-1", title: "第一课", actions: [] }],
       },
-    }, { status: 200 });
+    }, { status: 200, headers: { ETag: '"classroom-v1"' } });
 }
 
 function useTelemetryFakeClock() {
@@ -221,19 +239,252 @@ describe("StudentStageHost reporting modes", () => {
     settingsMock.setState.mockClear();
     renderedStage.props = null;
     renderedStage.prepare = undefined;
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    renderedStage.cacheScope = null;
+    resourceCache.read.mockReset().mockResolvedValue(undefined);
+    resourceCache.invalidate.mockReset();
+    resourceCache.retain.mockReset().mockResolvedValue(undefined);
+    resourceCache.active.mockReset().mockReturnValue(true);
+    resourceCache.usable.mockReset().mockReturnValue(true);
+    resourceCache.matches.mockReset().mockReturnValue(true);
+    resourceCache.foreground.mockReset().mockReturnValue(resourceCache.release);
+    resourceCache.release.mockReset();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === '/api/auth/me') return Response.json({ user: { id: 'teacher-1', role: 'teacher' } });
       if (url.includes("/api/openmaic/classroom")) return classroomResponse();
       if (url.includes("/api/openmaic/progress")) {
+        if (init?.method === "POST") return Response.json({ success: true, data: { progress: JSON.parse(String(init.body)) } });
         return Response.json({ data: { progress: {} } }, { status: 200 });
       }
       throw new Error(`Unexpected fetch: ${url}`);
     }));
   });
 
+  it('reads authorized cached lesson bytes while still restoring the current learner progress from the server', async () => {
+    const scope = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'current-file' };
+    const scenes = [{ id: 'cached-first', title: '第一页', actions: [] }, { id: 'cached-second', title: '第二页', actions: [] }];
+    resourceCache.read.mockResolvedValue(new NodeBlob([JSON.stringify({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes } })]));
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input).includes('/classroom?')) throw new Error('Cached course should not transfer again');
+      return Response.json({ data: { progress: { 'student-1': { classroomId: 'classroom-1', studentId: 'student-1',
+        currentSceneIndex: 1, completedScenes: ['cached-first'], completionModelVersion: 2 } } } });
+    });
+    render(<StudentResourceCacheProvider value={scope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await waitFor(() => expect(stageMock.state.currentSceneId).toBe('cached-second'));
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/progress?courseId=course-1&studentId=student-1'), expect.anything());
+    expect(resourceCache.read).toHaveBeenCalledWith('/api/openmaic/classroom?id=classroom-1', expect.objectContaining({ scope }));
+    expect(resourceCache.release).toHaveBeenCalled();
+    expect(renderedStage.cacheScope).toEqual(scope);
+    expect(resourceCache.retain).not.toHaveBeenCalled();
+  });
+
+  it.each(['broken JSON', '{"success":true,"classroom":{"stage":{},"scenes":[null]}}', '{"success":false}'])('falls back to ordinary HTTP for unusable cached content: %s', async body => {
+    const scope = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'current-file' };
+    resourceCache.read.mockResolvedValue(new NodeBlob([body]));
+    render(<StudentResourceCacheProvider value={scope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await waitFor(() => expect(stageMock.state.currentSceneId).toBe('scene-1'));
+    expect(resourceCache.invalidate).toHaveBeenCalledWith('/api/openmaic/classroom?id=classroom-1', scope);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/classroom?'))).toHaveLength(1);
+    expect(renderedStage.cacheScope).toBeNull();
+  });
+
+  it('skips optional authorization/storage waits when this learner cache has already failed', async () => {
+    const scope = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'current-file' };
+    resourceCache.usable.mockReturnValue(false);
+    const getScope = vi.fn(() => new Promise<null>(() => {}));
+    render(<StudentResourceCacheProvider value={scope} getScope={getScope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await waitFor(() => expect(stageMock.state.currentSceneId).toBe('scene-1'));
+    expect(getScope).not.toHaveBeenCalled();
+    expect(resourceCache.read).not.toHaveBeenCalled();
+    expect(renderedStage.cacheScope).toBeNull();
+  });
+
+  it.each(['studentId', 'courseId', 'classroomId'] as const)('ignores cached material belonging to a different %s', async field => {
+    const scope = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'current-file', [field]: 'foreign' };
+    const view = render(<StudentResourceCacheProvider value={scope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    expect(resourceCache.read).not.toHaveBeenCalled();
+    expect(renderedStage.cacheScope).toBeNull();
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/classroom?id=classroom-1'), expect.anything());
+  });
+
+  it('falls back to normal HTTP when optional local lesson lookup fails', async () => {
+    const scope = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'current-file' };
+    resourceCache.read.mockRejectedValue(new Error('Storage unavailable'));
+    const view = render(<StudentResourceCacheProvider value={scope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/classroom?id=classroom-1'), expect.anything());
+    expect(resourceCache.release).toHaveBeenCalled();
+  });
+
+  it('does not reuse the old cache scope when fresh manifest authorization is unavailable', async () => {
+    const scope = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'previous-file' };
+    const getScope = vi.fn(async () => null);
+    const view = render(<StudentResourceCacheProvider value={scope} getScope={getScope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    expect(getScope).toHaveBeenCalledWith(2_000, expect.any(AbortSignal), true);
+    expect(resourceCache.read).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/classroom?id=classroom-1'), expect.anything());
+    expect(renderedStage.cacheScope).toBeNull();
+  });
+
+  it('waits for fresh authorization of a prepared scope and then gives local lookup its separate 200ms without reloading lesson bytes', async () => {
+    useTelemetryFakeClock();
+    const scope = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'prepared-file' };
+    const scenes = [{ id: 'cached-first', title: '第一页', actions: [] }, { id: 'cached-second', title: '第二页', actions: [] }];
+    const getScope = vi.fn(() => new Promise<typeof scope>(resolve => setTimeout(() => resolve(scope), 1_000)));
+    resourceCache.read.mockImplementation(() => new Promise<NodeBlob>(resolve => setTimeout(() => resolve(new NodeBlob([
+      JSON.stringify({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes } }),
+    ])), 150)));
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input).includes('/classroom?')) throw new Error('Prepared classroom must come from the local cache');
+      return Response.json({ data: { progress: { 'student-1': { classroomId: 'classroom-1', studentId: 'student-1',
+        currentSceneIndex: 1, completedScenes: ['cached-first'], completionModelVersion: 2 } } } });
+    });
+    const view = render(<StudentResourceCacheProvider value={scope} getScope={getScope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(999); });
+    expect(getScope).toHaveBeenCalledWith(2_000, expect.any(AbortSignal), true);
+    expect(resourceCache.read).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/progress?courseId=course-1&studentId=student-1'), expect.anything());
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(resourceCache.read).toHaveBeenCalledWith('/api/openmaic/classroom?id=classroom-1', expect.objectContaining({ scope, timeoutMs: 200 }));
+    expect(view.queryByText('stage-ready')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(view.getByText('stage-ready')).toBeTruthy();
+    expect(stageMock.state.currentSceneId).toBe('cached-second');
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/classroom?'))).toHaveLength(0);
+  });
+
+  it('keeps the first cold entry within its original 200ms authorization budget before normal HTTP', async () => {
+    useTelemetryFakeClock();
+    const getScope = vi.fn((timeoutMs: number) => new Promise<null>(resolve => setTimeout(() => resolve(null), timeoutMs)));
+    const view = render(<StudentResourceCacheProvider value={null} getScope={getScope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(199); });
+    expect(getScope).toHaveBeenCalledWith(200, expect.any(AbortSignal), true);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/classroom?'))).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(view.getByText('stage-ready')).toBeTruthy();
+    expect(resourceCache.read).not.toHaveBeenCalled();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/classroom?'))).toHaveLength(1);
+  });
+
+  it.each(['studentId', 'courseId', 'classroomId', 'expired'] as const)('does not grant a longer wait or borrow cached authorization from a mismatched %s scope', async field => {
+    const current = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'old-file' };
+    const scope = field === 'expired' ? current : { ...current, [field]: 'foreign' };
+    if (field === 'expired') resourceCache.active.mockReturnValue(false);
+    const getScope = vi.fn(async () => null);
+    const view = render(<StudentResourceCacheProvider value={scope} getScope={getScope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    expect(getScope).toHaveBeenCalledWith(200, expect.any(AbortSignal), true);
+    expect(resourceCache.read).not.toHaveBeenCalled();
+    expect(renderedStage.cacheScope).toBeNull();
+  });
+
+  it('falls back to HTTP after the prepared authorization deadline without accepting its old scope', async () => {
+    useTelemetryFakeClock();
+    const scope = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'prepared-file' };
+    const getScope = vi.fn((timeoutMs: number) => new Promise<null>(resolve => setTimeout(() => resolve(null), timeoutMs)));
+    const view = render(<StudentResourceCacheProvider value={scope} getScope={getScope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_999); });
+    expect(view.queryByText('stage-ready')).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/classroom?'))).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(view.getByText('stage-ready')).toBeTruthy();
+    expect(resourceCache.read).not.toHaveBeenCalled();
+    expect(renderedStage.cacheScope).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/classroom?'))).toHaveLength(1);
+  });
+
+  it('ignores fresh authorization that arrives after the learner changes while the prepared scope is waiting', async () => {
+    const scope = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'prepared-file' };
+    const next = { ...scope, studentId: 'student-2' };
+    let finish!: (value: typeof scope) => void;
+    const getScope = vi.fn().mockImplementationOnce(() => new Promise<typeof scope>(resolve => { finish = resolve; }))
+      .mockResolvedValue(next);
+    const view = render(<StudentResourceCacheProvider value={scope} getScope={getScope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await waitFor(() => expect(getScope).toHaveBeenCalledOnce());
+    const previousSignal = getScope.mock.calls[0][1] as AbortSignal;
+    view.rerender(<StudentResourceCacheProvider value={next} getScope={getScope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-2" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    expect(previousSignal.aborted).toBe(true);
+    await act(async () => { finish(scope); });
+    expect(resourceCache.read).toHaveBeenCalledOnce();
+    expect(resourceCache.read).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ scope: next }));
+    expect(stageMock.state.setStage).toHaveBeenCalledOnce();
+    expect(renderedStage.cacheScope).toEqual(next);
+  });
+
+  it('retains the normal foreground JSON without delaying hydration or permitting a duplicate background download', async () => {
+    const scope = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'current-file' };
+    let finish!: () => void;
+    resourceCache.retain.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+    const view = render(<StudentResourceCacheProvider value={scope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" mode="student" backHref="/student" /></StudentResourceCacheProvider>);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    const [url, clone, retainedScope] = resourceCache.retain.mock.calls[0];
+    expect(url).toBe('/api/openmaic/classroom?id=classroom-1');
+    expect(retainedScope).toEqual(scope);
+    expect((await clone.json()).classroom.scenes[0].id).toBe('scene-1');
+    expect(resourceCache.release).not.toHaveBeenCalled();
+    await act(async () => { finish(); });
+    expect(resourceCache.release).toHaveBeenCalledOnce();
+  });
+
+  it('enables late fresh media only after its manifest matches the loaded HTTP ETag, without resetting playback', async () => {
+    const old = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'old-version' };
+    const fresh = { ...old, version: 'fresh-version' };
+    const getScope = vi.fn(async () => null);
+    const player = <StudentStageHost classroomId="classroom-1" courseId="course-1" studentId="student-1" mode="student" backHref="/student" />;
+    const view = render(<StudentResourceCacheProvider value={old} getScope={getScope} confirmation={7}>{player}</StudentResourceCacheProvider>);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    const scenes = stageMock.state.scenes;
+    const sceneId = stageMock.state.currentSceneId;
+    expect(renderedStage.cacheScope).toBeNull();
+    expect(resourceCache.retain).not.toHaveBeenCalled();
+    // A prior context value without a new successful authorization is insufficient.
+    view.rerender(<StudentResourceCacheProvider value={fresh} getScope={getScope} confirmation={7}>{player}</StudentResourceCacheProvider>);
+    await act(async () => undefined);
+    expect(renderedStage.cacheScope).toBeNull();
+    // A new authorization for different classroom bytes is also insufficient.
+    resourceCache.matches.mockReturnValue(false);
+    view.rerender(<StudentResourceCacheProvider value={fresh} getScope={getScope} confirmation={8}>{player}</StudentResourceCacheProvider>);
+    await act(async () => undefined);
+    expect(renderedStage.cacheScope).toBeNull();
+    resourceCache.matches.mockReturnValue(true);
+    view.rerender(<StudentResourceCacheProvider value={fresh} getScope={getScope} confirmation={9}>{player}</StudentResourceCacheProvider>);
+    await waitFor(() => expect(renderedStage.cacheScope).toEqual(fresh));
+    expect(resourceCache.matches).toHaveBeenCalledWith(fresh, '/api/openmaic/classroom?id=classroom-1', '"classroom-v1"');
+    expect(resourceCache.retain).toHaveBeenCalledOnce();
+    expect(stageMock.state.scenes).toBe(scenes);
+    expect(stageMock.state.currentSceneId).toBe(sceneId);
+    expect(stageMock.state.setStage).toHaveBeenCalledOnce();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/classroom?'))).toHaveLength(1);
+  });
+
+  it('never enables private student resource caching for a teacher preview even inside a student cache provider', async () => {
+    const scope = { studentId: 'student-1', courseId: 'course-1', classroomId: 'classroom-1', version: 'current-file' };
+    const view = render(<StudentResourceCacheProvider value={scope}><StudentStageHost classroomId="classroom-1" courseId="course-1"
+      mode="teacher-preview" backHref="/teacher" /></StudentResourceCacheProvider>);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    expect(resourceCache.read).not.toHaveBeenCalled();
+    expect(renderedStage.cacheScope).toBeNull();
+  });
+
   afterEach(() => {
     cleanup();
+    for (const scope of learningWriteScopes()) clearLearningWriteRetry(scope);
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -272,6 +523,44 @@ describe("StudentStageHost reporting modes", () => {
     await waitFor(() => expect(stageMock.state.currentSceneId).toBe('scene-1'));
   });
 
+  it('persists actual scoped control actions and stage exit while rejecting foreign page callbacks', async () => {
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    await act(async () => {
+      renderedStage.recorder?.('playback-action', 'foreign', { action: 'pause' });
+      renderedStage.recorder?.('playback-action', 'scene-1', { action: 'pause', source: 'student-control' });
+      renderedStage.recorder?.('interaction-result', 'scene-1', { action: 'change', control: 'slider', source: 'iframe-control' });
+    });
+    expect(telemetryMock.createLearningEvent.mock.calls.filter(([type]) => type === 'playback-action')).toEqual([
+      ['playback-action', expect.objectContaining({ sceneId: 'scene-1', studentId: 'student-1', metadata: expect.objectContaining({ action: 'pause' }) })],
+    ]);
+    expect(telemetryMock.postLearningEvents.mock.calls.flatMap(([batch]) => batch.events)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'playback-action', sceneId: 'scene-1' }), expect.objectContaining({ type: 'interaction-result' }),
+    ]));
+    await act(async () => view.unmount());
+    expect(telemetryMock.postLearningEvents.mock.calls.flatMap(([batch]) => batch.events)).toContainEqual(expect.objectContaining({ type: 'stage-exit' }));
+  });
+
+  it('retains every edit immediately and batches transfer at a fixed five-second deadline', async () => {
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    vi.useFakeTimers();
+    const before = telemetryMock.postLearningEvents.mock.calls.length;
+    await act(async () => { renderedStage.recorder?.('quiz-evidence', 'scene-1', { kind: 'answer-change', payload: 'first' }); });
+    expect(telemetryMock.createLearningEvent).toHaveBeenCalledWith('quiz-evidence', expect.objectContaining({ metadata: expect.objectContaining({ payload: 'first' }) }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_999); });
+    expect(telemetryMock.postLearningEvents).toHaveBeenCalledTimes(before);
+    await act(async () => {
+      renderedStage.recorder?.('quiz-evidence', 'scene-1', { kind: 'answer-change', payload: 'second' });
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(telemetryMock.postLearningEvents.mock.calls.slice(before).flatMap(([batch]) => batch.events)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'quiz-evidence', metadata: expect.objectContaining({ payload: 'first' }) }),
+      expect.objectContaining({ type: 'quiz-evidence', metadata: expect.objectContaining({ payload: 'second' }) }),
+    ]));
+    await act(async () => view.unmount());
+  });
+
   it("recovers a transient classroom failure without discarding saved progress", async () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockResolvedValueOnce(new Response('unavailable', { status: 502 }));
@@ -279,6 +568,118 @@ describe("StudentStageHost reporting modes", () => {
     await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy(), { timeout: 2_000 });
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/classroom?'))).toHaveLength(2);
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/progress?'))).toBe(true);
+  });
+
+  it('automatically recovers a failed initial read when the network returns and restores only this learner progress', async () => {
+    vi.useFakeTimers();
+    let online = false;
+    vi.mocked(fetch).mockImplementation(async input => String(input).includes('/classroom?')
+      ? online ? Response.json({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes: [
+        { id: 'scene-1', actions: [] }, { id: 'scene-2', actions: [] },
+      ] } }) : new Response('temporarily unavailable', { status: 503 })
+      : Response.json({ data: { progress: { 'student-1': {
+        classroomId: 'classroom-1', currentSceneIndex: 1, completedScenes: ['scene-1'], completionModelVersion: 2,
+      } } } }));
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(view.getByText('加载失败（HTTP 503）')).toBeTruthy();
+    online = true;
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(view.getByText('stage-ready')).toBeTruthy();
+    expect(stageMock.state.currentSceneId).toBe('scene-2');
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/classroom?'))).toHaveLength(3);
+  });
+
+  it.each([true, false])('recovers a transient campus classroom failure when the browser reports online=%s', async online => {
+    vi.useFakeTimers();
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online);
+    let available = false;
+    vi.mocked(fetch).mockImplementation(async input => String(input).includes('/classroom?')
+      ? available ? classroomResponse() : new Response('temporarily unavailable', { status: 503 })
+      : Response.json({ data: { progress: {} } }));
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" mode="teacher-preview" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(view.getByText('加载失败（HTTP 503）')).toBeTruthy();
+    available = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+    expect(view.getByText('stage-ready')).toBeTruthy();
+  });
+
+  it.each(['classroom', 'progress'] as const)('automatically recovers a rate-limited %s read without skipping saved progress', async resource => {
+    vi.useFakeTimers();
+    let limited = true;
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input).includes(`/${resource}?`) && limited) return new Response('busy', { status: 429 });
+      return String(input).includes('/classroom?')
+        ? Response.json({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes: [
+          { id: 'scene-1', actions: [] }, { id: 'scene-2', actions: [] },
+        ] } })
+        : Response.json({ data: { progress: { 'student-1': {
+          classroomId: 'classroom-1', currentSceneIndex: 1, completedScenes: ['scene-1'], completionModelVersion: 2,
+        } } } });
+    });
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(view.getByText(resource === 'classroom' ? '加载失败（HTTP 429）' : '学习进度恢复失败（HTTP 429）')).toBeTruthy();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(`/${resource}?`))).toHaveLength(1);
+    limited = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(view.getByText('stage-ready')).toBeTruthy();
+    expect(stageMock.state.currentSceneId).toBe('scene-2');
+  });
+
+  it.each([429, 503])('respects seconds and HTTP-date Retry-After for %i even on focus, reconnect or manual retry', async status => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-10T00:00:00.000Z'));
+    const retryAfter = status === 429 ? '10' : new Date(Date.now() + 10_000).toUTCString();
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('busy', { status, headers: { 'Retry-After': retryAfter } }))
+      .mockImplementation(async () => classroomResponse());
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" mode="teacher-preview" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(view.getByText(`加载失败（HTTP ${status}）`)).toBeTruthy();
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+      fireEvent.click(view.getByRole('button', { name: '重试' }));
+      await vi.advanceTimersByTimeAsync(9_999);
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(501); });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(view.getByText('stage-ready')).toBeTruthy();
+  });
+
+  it.each([true, false])('bounds overload retries and cancels on unmount with reported online=%s', async online => {
+    vi.useFakeTimers();
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online);
+    vi.mocked(fetch).mockImplementation(async () => new Response('busy', { status: 429, headers: { 'Retry-After': '2' } }));
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" mode="teacher-preview" />);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    }
+    expect(fetch).toHaveBeenCalledTimes(4);
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: '重试' })); await vi.advanceTimersByTimeAsync(0); });
+    expect(fetch).toHaveBeenCalledTimes(5);
+    view.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(fetch).toHaveBeenCalledTimes(5);
+  });
+
+  it('never restores another classroom cursor or completion into the current classroom', async () => {
+    vi.mocked(fetch).mockImplementation(async input => String(input).includes('/classroom?')
+      ? Response.json({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes: [
+        { id: 'scene-1', actions: [] }, { id: 'scene-2', actions: [] },
+      ] } }) : Response.json({ data: { progress: { 'student-1': {
+        classroomId: 'previous-classroom', currentSceneIndex: 1, completedScenes: ['scene-1', 'scene-2'], completionModelVersion: 2,
+      } } } }));
+    render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(renderedStage.props).toBeTruthy());
+    expect(stageMock.state.currentSceneId).toBe('scene-1');
+    expect(renderedStage.props?.allowSceneDirectory).toBe(false);
   });
 
   it('loads progress alongside lesson bytes and waits for both before restoring the saved page', async () => {
@@ -322,6 +723,35 @@ describe("StudentStageHost reporting modes", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it.each([401, 403, 404])('never automatically retries denied or missing content (%i) on reconnect or focus', async status => {
+    vi.useFakeTimers();
+    vi.mocked(fetch).mockResolvedValue(new Response('unavailable', { status }));
+    const view = render(<StudentStageHost backHref="#" classroomId="denied" mode="teacher-preview" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(view.getByRole('button', { name: '重试' })).toBeTruthy();
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(view.queryByText('stage-ready')).toBeNull();
+  });
+
+  it('bounds background retries during a persistent outage and leaves manual retry available', async () => {
+    vi.useFakeTimers();
+    vi.mocked(fetch).mockImplementation(async () => new Response('unavailable', { status: 503 }));
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" mode="teacher-preview" />);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    }
+    expect(fetch).toHaveBeenCalledTimes(8);
+    expect(view.getByRole('button', { name: '重试' })).toBeTruthy();
+    vi.mocked(fetch).mockResolvedValue(classroomResponse());
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: '重试' })); await vi.advanceTimersByTimeAsync(0); });
+    expect(view.getByText('stage-ready')).toBeTruthy();
+  });
+
   it("bounds a hanging prerequisite body and lets the same classroom be retried", async () => {
     vi.useFakeTimers();
     vi.mocked(fetch).mockImplementation(async (input) => String(input).includes('hung-prerequisite')
@@ -337,8 +767,98 @@ describe("StudentStageHost reporting modes", () => {
 
   it("evicts a failed prefetched classroom instead of caching its rejection", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(new Response('missing', { status: 404 }));
-    await expect(prefetchAdaptiveClassroom('prefetch-retry')).rejects.toThrow('404');
-    await expect(prefetchAdaptiveClassroom('prefetch-retry')).resolves.toMatchObject({ scenes: [{ id: 'scene-1' }] });
+    await expect(prefetchAdaptiveClassroom('prefetch-retry', { scope: 'retry-learner' })).rejects.toThrow('404');
+    await expect(prefetchAdaptiveClassroom('prefetch-retry', { scope: 'retry-learner' })).resolves.toMatchObject({ scenes: [{ id: 'scene-1' }] });
+  });
+
+  it('defers prefetch until the main classroom is ready, loads one resource at a time and cancels on unmount', async () => {
+    let releaseMain!: (value: Response) => void;
+    let releaseFirst!: (value: Response) => void;
+    let secondSignal: AbortSignal | null | undefined;
+    const requested: string[] = [];
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const id = new URL(String(input), 'http://localhost').searchParams.get('id');
+      if (!id) return Promise.resolve(Response.json({ data: { progress: {} } }));
+      requested.push(id);
+      if (id === 'classroom-1') return new Promise(resolve => { releaseMain = resolve; });
+      if (id === 'sequential-first') return new Promise(resolve => { releaseFirst = resolve; });
+      secondSignal = init?.signal;
+      return new Promise(() => undefined);
+    });
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1"
+      prefetchClassroomIds={['sequential-first', 'sequential-second']} />);
+    await waitFor(() => expect(releaseMain).toBeTypeOf('function'));
+    expect(requested).toEqual(['classroom-1']);
+    await act(async () => { releaseMain(classroomResponse()); });
+    await waitFor(() => expect(releaseFirst).toBeTypeOf('function'));
+    expect(requested).toEqual(['classroom-1', 'sequential-first']);
+    await act(async () => { releaseFirst(classroomResponse()); });
+    await waitFor(() => expect(secondSignal).toBeTruthy());
+    expect(requested).toEqual(['classroom-1', 'sequential-first', 'sequential-second']);
+    view.unmount();
+    expect(secondSignal?.aborted).toBe(true);
+  });
+
+  it('cancels a background consumer without aborting a selected resource sharing that read', async () => {
+    let release!: (value: Response) => void;
+    let transportSignal: AbortSignal | null | undefined;
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      transportSignal = init?.signal;
+      return new Promise(resolve => { release = resolve; });
+    });
+    const background = new AbortController();
+    const expectedAbort = expect(prefetchAdaptiveClassroom('shared-selected', { signal: background.signal, scope: 'same-learner' })).rejects.toMatchObject({ name: 'AbortError' });
+    const selected = prefetchAdaptiveClassroom('shared-selected', { scope: 'same-learner' });
+    background.abort();
+    await expectedAbort;
+    expect(transportSignal?.aborted).toBe(false);
+    release(classroomResponse());
+    await expect(selected).resolves.toMatchObject({ scenes: [{ id: 'scene-1' }] });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a selected resource read when the student leaves the player', async () => {
+    let selectedSignal: AbortSignal | null | undefined;
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).includes('pending-selected')
+      ? new Promise(() => { selectedSignal = init?.signal; }) : Promise.resolve(classroomResponse()));
+    const props = { backHref: '#', classroomId: 'classroom-1', mode: 'teacher-preview' as const };
+    const view = render(<StudentStageHost {...props} />);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    view.rerender(<StudentStageHost {...props} adaptiveInsertions={[{ id: 'selected', classroomId: 'pending-selected', placement: 'after-current' }]} />);
+    await waitFor(() => expect(selectedSignal).toBeTruthy());
+    view.unmount();
+    expect(selectedSignal?.aborted).toBe(true);
+  });
+
+  it('revalidates prepared resources independently for another learner', async () => {
+    await expect(prefetchAdaptiveClassroom('private-prepared', { scope: 'learner-one' })).resolves.toBeTruthy();
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
+    await expect(prefetchAdaptiveClassroom('private-prepared', { scope: 'learner-two' })).rejects.toThrow('403');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds retained prepared lessons at thirty-two entries and keeps recently used content', async () => {
+    vi.mocked(fetch).mockImplementation(async () => classroomResponse());
+    for (let index = 0; index < 33; index++) {
+      await prefetchAdaptiveClassroom(`bounded-prepared-${index}`, { scope: 'bounded-learner' });
+    }
+    expect(fetch).toHaveBeenCalledTimes(33);
+    await prefetchAdaptiveClassroom('bounded-prepared-32', { scope: 'bounded-learner' });
+    expect(fetch).toHaveBeenCalledTimes(33);
+    await prefetchAdaptiveClassroom('bounded-prepared-0', { scope: 'bounded-learner' });
+    expect(fetch).toHaveBeenCalledTimes(34);
+  });
+
+  it('does not cancel a foreground request when pending reuse entries reach their bound', async () => {
+    const pending: Array<{ signal: AbortSignal; release: (response: Response) => void }> = [];
+    vi.mocked(fetch).mockImplementation((_input, init) => new Promise(resolve => {
+      pending.push({ signal: init!.signal!, release: resolve });
+    }));
+    const requests = Array.from({ length: 33 }, (_, index) => prefetchAdaptiveClassroom(`active-bounded-${index}`, { scope: 'active-bounded-learner' }));
+    expect(pending).toHaveLength(33);
+    expect(pending[0].signal.aborted).toBe(false);
+    pending.forEach(request => request.release(classroomResponse()));
+    await expect(Promise.all(requests)).resolves.toHaveLength(33);
   });
 
   it("does not probe audio from future pages when opening a course", async () => {
@@ -463,7 +983,9 @@ describe("StudentStageHost reporting modes", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(399); });
     act(() => stageMock.setState({ currentSceneId: 'scene-2' }));
     const scope = `learning-events:${JSON.stringify(['course-1', 'student-1'])}`;
-    const queued = readLearningWrites(scope).map(entry => entry.value);
+    const queuedEntries = readLearningWrites(scope);
+    const queued = queuedEntries.map(entry => entry.value);
+    const queuedIds = new Set(queuedEntries.map(entry => entry.id));
     expect(queued.length).toBeGreaterThanOrEqual(6);
     expect(telemetryMock.postLearningEvents).not.toHaveBeenCalled();
     if (trigger === 'deadline') {
@@ -473,12 +995,19 @@ describe("StudentStageHost reporting modes", () => {
     }
     else if (trigger === 'pagehide') await act(async () => { window.dispatchEvent(new Event('pagehide')); });
     else await act(async () => view.unmount());
-    expect(telemetryMock.postLearningEvents).toHaveBeenCalledTimes(1);
-    const sent = telemetryMock.postLearningEvents.mock.calls[0][0].events;
-    expect(sent.slice(0, queued.length)).toEqual(queued);
+    const expectedBatches = trigger === 'unmount' ? 2 : 1;
+    expect(telemetryMock.postLearningEvents).toHaveBeenCalledTimes(expectedBatches);
+    const sent = telemetryMock.postLearningEvents.mock.calls.flatMap(([request]) => request.events);
+    // The exit audit drains in its own envelope ahead of analysis events.
+    // Original review facts must retain their exact bodies and relative order.
+    expect(sent.filter(event => queuedIds.has(event.id))).toEqual(queued);
+    expect(new Set(sent.map(event => event.id)).size).toBe(sent.length);
+    if (trigger === 'unmount') {
+      expect(sent.filter(event => !queuedIds.has(event.id)).map(event => event.type)).toEqual(['stage-exit', 'scene-leave']);
+    }
     expect(readLearningWrites(scope)).toEqual([]);
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-    expect(telemetryMock.postLearningEvents).toHaveBeenCalledTimes(1);
+    expect(telemetryMock.postLearningEvents).toHaveBeenCalledTimes(expectedBatches);
   });
 
   it("wakes an owned review batch immediately on pagehide", async () => {
@@ -893,6 +1422,7 @@ describe("StudentStageHost reporting modes", () => {
         sent.push(JSON.parse(String(init.body)));
         if (offline) throw new TypeError('offline');
       }
+      if (init?.method === "POST") return Response.json({ success: true, data: { progress: JSON.parse(String(init.body)) } });
       return Response.json({ data: { progress: {} } });
     });
     const props = { backHref: '/student', classroomId: 'classroom-1', courseId: 'course-1', studentId: 'student-1' };
@@ -910,6 +1440,43 @@ describe("StudentStageHost reporting modes", () => {
     expect(sent.at(-1)).toEqual(sent[0]);
   });
 
+  it.each(['accepted-only', 'missing-body', 'foreign-student', 'foreign-classroom', 'broken-json'])(
+    'retains a progress write with a %s receipt and recovers after the player leaves', async failure => {
+      const scope = 'progress:course-1:student-1:classroom-1';
+      const body = { courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1', completedScenes: ['scene-1'] };
+      enqueueLearningWrite(scope, body, 'receipt-test');
+      let recovered = false;
+      const sent: unknown[] = [];
+      const saved = vi.fn();
+      window.addEventListener('openpbl:learning-progress-saved', saved);
+      vi.mocked(fetch).mockImplementation(async (input, init) => {
+        if (String(input).includes('/classroom?')) return classroomResponse();
+        if (init?.method !== 'POST') return Response.json({ data: { progress: {} } });
+        const request = JSON.parse(String(init.body));
+        sent.push(request);
+        if (recovered) return Response.json({ success: true, data: { progress: request } });
+        if (failure === 'broken-json') return new Response('{');
+        const progress = failure === 'foreign-student' ? { ...request, studentId: 'other' }
+          : failure === 'foreign-classroom' ? { ...request, classroomId: 'other' } : request;
+        return Response.json(failure === 'missing-body' ? {} : { success: true, data: { progress } },
+          { status: failure === 'accepted-only' ? 202 : 200 });
+      });
+      const view = render(<StudentStageHost backHref="/student" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+      await waitFor(() => expect(sent.length).toBeGreaterThan(0));
+      await act(async () => { await Promise.resolve(); });
+      expect(readLearningWrites(scope)).toHaveLength(1);
+      expect(saved).not.toHaveBeenCalled();
+      view.unmount();
+      await act(async () => { await Promise.resolve(); });
+      recovered = true;
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      await waitFor(() => expect(readLearningWrites(scope)).toEqual([]));
+      expect(saved).toHaveBeenCalledTimes(1);
+      expect(sent.every(request => JSON.stringify(request) === JSON.stringify({ ...body, requestId: 'receipt-test' }))).toBe(true);
+      window.removeEventListener('openpbl:learning-progress-saved', saved);
+    },
+  );
+
   it("upgrades a previously persisted queue entry with its stable entry ID", async () => {
     const body = { courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1', currentSceneIndex: 0, totalScenes: 1, completedScenes: ['scene-1'] };
     enqueueLearningWrite('progress:course-1:student-1:classroom-1', body, 'old-entry-id');
@@ -917,6 +1484,7 @@ describe("StudentStageHost reporting modes", () => {
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (String(input).includes('/api/openmaic/classroom')) return classroomResponse();
       if (String(input).includes('/api/openmaic/progress') && init?.method === 'POST') sent.push(JSON.parse(String(init.body)));
+      if (init?.method === "POST") return Response.json({ success: true, data: { progress: JSON.parse(String(init.body)) } });
       return Response.json({ data: { progress: {} } });
     });
     render(<StudentStageHost backHref="/student" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);

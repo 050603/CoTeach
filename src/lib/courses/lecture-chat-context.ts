@@ -8,7 +8,8 @@ import type { CourseContent, StudentAiProgress } from '@/lib/session/types';
 import { searchTextbookEvidence } from '@/lib/textbook/service';
 import { resolveCourseQaSources } from '@/lib/textbook/course-qa-sources';
 import type { CourseEvidenceSource, CourseTextbookSelection } from '@/lib/textbook/course-evidence-types';
-import { isValidClassroomId, readClassroom } from '@openmaic/lib/server/classroom-storage';
+import { isValidClassroomId } from '@openmaic/lib/server/classroom-storage';
+import { readReadonlyClassroom } from '@openmaic/lib/server/classroom-response-cache';
 import { selectStudentLearningScenes } from '@openmaic/lib/pbl/scene-routing';
 import type { Scene } from '@openmaic/lib/types/stage';
 import { knowledgeTutorEvidence } from './knowledge-tutor-evidence';
@@ -148,8 +149,8 @@ export async function loadLectureChatContext(
   if (page.classroomId !== mainClassroomId && !branch) {
     throw new PlatformError('FORBIDDEN_PAGE', '该页面不属于当前学习路径', 403);
   }
-  const main = await readClassroom(mainClassroomId);
-  const classroom = page.classroomId === mainClassroomId ? main : await readClassroom(page.classroomId);
+  const main = await readReadonlyClassroom(mainClassroomId);
+  const classroom = page.classroomId === mainClassroomId ? main : await readReadonlyClassroom(page.classroomId);
   if (!main || !classroom) throw new PlatformError('CLASSROOM_NOT_FOUND', '讲解页面暂不可用', 404);
   const scenes = selectStudentLearningScenes(classroom.scenes);
   const scene = scenes.find(item => item.id === page.sceneId);

@@ -19,10 +19,13 @@ describe("CoTeachLogo", () => {
 
   it("uses the symbol-only artwork for compact brand marks", () => {
     render(<CoTeachLogoMark size={36} />);
-    expect(screen.getByRole("img", { name: "CoTeach" })).toHaveAttribute(
-      "src",
-      "/brand/coteach/icon-color.png",
-    );
+    const image = screen.getByRole("img", { name: "CoTeach" });
+    const source = new URL(image.getAttribute("src")!, "http://localhost");
+    expect(source.pathname).toBe("/_next/image");
+    expect(source.searchParams.get("url")).toBe("/brand/coteach/icon-color.png");
+    expect(Number(source.searchParams.get("w"))).toBeLessThanOrEqual(128);
+    expect(image).toHaveAttribute("width", "36");
+    expect(image).toHaveAttribute("height", "36");
   });
 
   it("preserves the supplied vertical artwork ratio", () => {

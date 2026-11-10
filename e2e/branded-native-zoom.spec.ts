@@ -23,6 +23,8 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseURL).hostname)) {
 async function signIn(page: Page, role: 'teacher' | 'student') {
   const secret = (await readFile(process.env.OPENPBL_E2E_JWT_SECRET_FILE || process.env.LAYOUT_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8')).trim();
   const id = `native-brand-${role}`;
+  // Native zoom inspects an existing learning session, after onboarding.
+  if (role === 'student') await page.addInitScript(student => localStorage.setItem(`openpbl.learning-introduction.v1:${student}`, 'seen'), id);
   const token = await new SignJWT({ role, sv: 1, username: id, userId: id, studentName: '原生缩放验收', displayName: '原生缩放验收' })
     .setProtectedHeader({ alg: 'HS256' }).setSubject(id).setIssuer('openpbl').setAudience('openpbl-app')
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));

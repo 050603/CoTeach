@@ -13,11 +13,20 @@ import { StudentShowcaseProvider } from "@/components/showcase/student-showcase-
 import { getStudentStageIndex } from "@/lib/classroom/early-project-access";
 import { StudentProjectedTeacherResource } from "@/components/openmaic-bridge/teacher-stage-resources";
 import { PrimaryButton } from "@/components/ui";
+import { useClassroomResourcePreparation } from "@/hooks/use-classroom-resource-preparation";
+import { StudentResourceCacheProvider } from "@/components/classroom/student-resource-cache-context";
 
 export default function StudentAiCollaborationPage() {
   const params = useParams<{ id: string }>();
   const course = useCourse(params.id);
-  return <StudentShowcaseProvider course={course}><StudentAiCollaborationContent /></StudentShowcaseProvider>;
+  const hydrated = useHydrated();
+  const { studentId, user } = useSession();
+  const cache = useClassroomResourcePreparation({ courseId: course?.id,
+    classroomId: course?.aiLearningClassroomId || course?.content?._openmaicClassroomId,
+    studentId, status: course?.status, enabled: hydrated && user.role === "student" && Boolean(studentId) });
+  return <StudentResourceCacheProvider value={cache.scope} getScope={cache.getScope} confirmation={cache.confirmation}>
+    <StudentShowcaseProvider course={course}><StudentAiCollaborationContent /></StudentShowcaseProvider>
+  </StudentResourceCacheProvider>;
 }
 
 function StudentAiCollaborationContent() {

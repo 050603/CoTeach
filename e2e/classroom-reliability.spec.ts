@@ -36,6 +36,7 @@ async function fixture(context: BrowserContext) {
   const sockets = new Set<(message: string) => void>();
   let releaseAi: (() => void) | undefined;
   const aiRequests: Array<Record<string, unknown>> = [];
+  const aiReceiptReads: string[] = [];
   const aiReceipts = new Map<string, Record<string, unknown>>();
   const writes: Array<{ requestId: string; expectedVersion: number; content: string }> = [];
   const receipts = new Map<string, Record<string, unknown>>();
@@ -63,7 +64,10 @@ async function fixture(context: BrowserContext) {
     if (path.endsWith('/presence')) return json({ members: [], degraded: false });
     if (path === '/api/ai-collaboration/document') {
       const statusId = new URL(request.url()).searchParams.get('requestId');
-      if (request.method() === 'GET' && statusId && aiReceipts.has(statusId)) return json(aiReceipts.get(statusId));
+      if (request.method() === 'GET' && statusId) {
+        aiReceiptReads.push(statusId);
+        return aiReceipts.has(statusId) ? json(aiReceipts.get(statusId)) : json({ error: 'REQUEST_NOT_FOUND' }, 404);
+      }
       if (request.method() === 'POST' && body.message) {
         aiRequests.push(body);
         if (faults.aiFailures > 0) {
@@ -116,7 +120,7 @@ async function fixture(context: BrowserContext) {
     }
     return json({ ok: true, events: [], messages: [], items: [], enabled: false });
   });
-  return { faults, writes, finalizeIds, course, aiRequests,
+  return { faults, writes, finalizeIds, course, aiRequests, aiReceiptReads,
     releaseAi: () => releaseAi?.(),
     switchStage: (index: number) => {
       course.currentStageIndex = index;
@@ -203,8 +207,8 @@ test('an AI answer based on an old draft cannot overwrite edits made while it wa
   const server = await fixture(context);
   server.faults.holdAi = true;
   const editor = await openEditor(page);
-  await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
-  await page.getByPlaceholder('把你的判断、疑问或希望 AI 组员协助的非核心工作告诉它…').fill('请帮我核验这段记录的依据');
+  await page.getByRole('button', { name: '唤醒 AI 组员', exact: true }).click();
+  await page.getByRole('textbox', { name: '发给 AI 组员的消息', exact: true }).fill('请帮我核验这段记录的依据');
   await page.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
   await expect.poll(() => server.aiRequests.length).toBe(1);
   await editor.fill('AI 回答期间独立补充的最新证据');
@@ -237,8 +241,8 @@ test('a rate-limited AI request keeps the original message and retries its stabl
   const server = await fixture(context);
   server.faults.aiFailures = 1;
   await openEditor(page);
-  await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
-  await page.getByPlaceholder('把你的判断、疑问或希望 AI 组员协助的非核心工作告诉它…').fill('请说明怎样核验观察来源');
+  await page.getByRole('button', { name: '唤醒 AI 组员', exact: true }).click();
+  await page.getByRole('textbox', { name: '发给 AI 组员的消息', exact: true }).fill('请说明怎样核验观察来源');
   await page.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
   await expect(page.getByRole('alert').getByText('AI 服务繁忙，请重试')).toBeVisible();
   await page.getByRole('button', { name: '重新尝试', exact: true }).click();
@@ -246,15 +250,17 @@ test('a rate-limited AI request keeps the original message and retries its stabl
   expect(server.aiRequests).toHaveLength(2);
   expect(server.aiRequests[0].requestId).toBe(server.aiRequests[1].requestId);
   expect(server.aiRequests[0].message).toBe(server.aiRequests[1].message);
+  expect(server.aiReceiptReads).toContain(server.aiRequests[0].requestId);
 });
 
 test('a lost AI response is recovered from its receipt without posting another paid request', async ({ page, context }) => {
   const server = await fixture(context);
   server.faults.loseAiAck = true;
   await openEditor(page);
-  await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
-  await page.getByPlaceholder('把你的判断、疑问或希望 AI 组员协助的非核心工作告诉它…').fill('请说明如何保存观察证据');
+  await page.getByRole('button', { name: '唤醒 AI 组员', exact: true }).click();
+  await page.getByRole('textbox', { name: '发给 AI 组员的消息', exact: true }).fill('请说明如何保存观察证据');
   await page.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
   await expect(page.getByText('请核验来源后再决定是否采用修改。')).toBeVisible();
   expect(server.aiRequests).toHaveLength(1);
+  expect(server.aiReceiptReads).toContain(server.aiRequests[0].requestId);
 });

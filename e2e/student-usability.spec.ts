@@ -39,6 +39,8 @@ const attempt: KnowledgeLectureAttempt = {
 };
 
 async function fixture(context: BrowserContext, mode: 'learning' | 'python' | 'c' | 'document', seedConflictingDraft = true) {
+  // Existing drafts and saved quiz attempts belong to a returning student.
+  await context.addInitScript(id => localStorage.setItem(`openpbl.learning-introduction.v1:${id}`, 'seen'), studentId);
   const secret = readFileSync(process.env.OPENPBL_E2E_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8').trim();
   const token = await new SignJWT({ role: 'student', sv: 1, userId: studentId, studentName: '适配验收学生' })
     .setProtectedHeader({ alg: 'HS256' }).setSubject(studentId).setIssuer('openpbl').setAudience('openpbl-app')

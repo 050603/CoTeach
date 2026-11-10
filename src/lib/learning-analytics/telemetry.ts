@@ -63,12 +63,21 @@ export async function postLearningEvents(input: {
     body,
     keepalive: new TextEncoder().encode(body).byteLength < 60_000,
   });
-  if (!response.ok) throw new Error(`学习事件上报失败（HTTP ${response.status}）`);
-  const receipt: unknown = await response.json();
+  if (!response.ok) {
+    const retryAfter = response.headers.get('Retry-After');
+    const seconds = retryAfter === null ? Number.NaN : Number(retryAfter);
+    const delay = Number.isFinite(seconds) ? seconds * 1_000 : retryAfter === null ? 0 : Date.parse(retryAfter) - Date.now();
+    throw Object.assign(new Error(`学习事件上报失败（HTTP ${response.status}）`), {
+      status: response.status, retryAfterMs: Number.isFinite(delay) ? Math.max(0, delay) : 0,
+    });
+  }
+  const receipt: unknown = await response.json().catch((cause: unknown) => {
+    throw Object.assign(new Error("学习事件回执无法读取，已保留原记录等待重试。", { cause }), { retryable: true });
+  });
   const acceptedIds = receipt && typeof receipt === "object" && "acceptedIds" in receipt ? receipt.acceptedIds : undefined;
   const expected = new Set(input.events.map(event => event.id));
   if (response.status !== 200 || !Array.isArray(acceptedIds) || acceptedIds.length !== expected.size
     || new Set(acceptedIds).size !== expected.size || acceptedIds.some(id => typeof id !== "string" || !expected.has(id))) {
-    throw new Error("学习事件回执不完整，已保留原记录等待重试。");
+    throw Object.assign(new Error("学习事件回执不完整，已保留原记录等待重试。"), { retryable: true });
   }
 }

@@ -479,7 +479,7 @@ export function AiMemberWorkspace({
           maxLength={1200}
           onChangeDraft={onChangeDraft}
           onSubmit={onSubmit}
-          placeholder="把你的判断、疑问或希望 AI 组员协助的非核心工作告诉它…"
+          placeholder="把你的判断、疑问或希望 AI 组员协助的工作告诉它…"
         />
       </div>
     </section>

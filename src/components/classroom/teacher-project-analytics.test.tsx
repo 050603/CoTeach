@@ -6,10 +6,10 @@ import { deriveProjectPracticeRows } from "@/lib/classroom/project-practice-anal
 import { projectPracticeSummaryRow } from "@/lib/project-practice/practice-read-contract";
 import { TeacherProjectAnalytics } from "./teacher-project-analytics";
 
-const monitor = vi.hoisted(() => ({ active: vi.fn(), studentCounts: undefined as Array<{ studentId: string; pendingCount: number; reviewedCount: number; dismissedCount: number }> | undefined, nextCursor: undefined as string | undefined }));
+const monitor = vi.hoisted(() => ({ active: vi.fn(), loading: false, refreshing: false, studentCounts: undefined as Array<{ studentId: string; pendingCount: number; reviewedCount: number; dismissedCount: number }> | undefined, nextCursor: undefined as string | undefined }));
 vi.mock("@/components/evaluation/process-evaluation-overview", () => ({ ProcessEvaluationSummary: ({ course, active = true }: { course: Course; active?: boolean }) => course.evaluationContractVersion === 2 ? <section aria-label="课堂过程评价" data-active={active}><button type="button">AI 过程评价</button></section> : null }));
 vi.mock("@/components/views/teacher/use-project-practice-read", () => ({
-  useProjectPracticeSummary: (course: Course) => ({ data: { rows: deriveProjectPracticeRows(course).map(row => projectPracticeSummaryRow(row, monitor.studentCounts?.find(item => item.studentId === row.student.id))) }, loading: false, error: "" }),
+  useProjectPracticeSummary: (course: Course) => ({ data: monitor.loading ? undefined : { rows: deriveProjectPracticeRows(course).map(row => projectPracticeSummaryRow(row, monitor.studentCounts?.find(item => item.studentId === row.student.id))) }, loading: monitor.loading || monitor.refreshing, error: "" }),
   useProjectPracticeStudentDetail: (course: Course, studentId: string) => ({ data: { row: deriveProjectPracticeRows(course).find(row => row.student.id === studentId) }, loading: false, error: "" }),
 }));
 vi.mock("@/components/views/teacher/teacher-content-monitor", () => ({
@@ -45,7 +45,7 @@ describe("project practice analytics", () => {
     expect(ids()[0]).toBe("s2");
   });
   beforeEach(() => {
-    monitor.active.mockClear(); monitor.nextCursor = undefined;
+    monitor.active.mockClear(); monitor.nextCursor = undefined; monitor.loading = false; monitor.refreshing = false;
     monitor.studentCounts = [{ studentId: "s1", pendingCount: 2, reviewedCount: 0, dismissedCount: 0 }];
   });
   it("routes overview statistics to filtered lists and opens a single collaboration drawer", () => {
@@ -98,6 +98,24 @@ describe("project practice analytics", () => {
     expect(screen.getByRole("textbox", { name: "搜索进度学生" })).toHaveValue("小红");
     expect(screen.getByRole("button", { name: "查看小红的 AI 协作" })).toBeInTheDocument();
     expect(panel.scrollTop).toBe(125);
+    rerender(<TeacherProjectAnalytics course={{ ...course, stageVersion: 2 }} onStudentWork={vi.fn()} />);
+    expect(screen.getByRole("textbox", { name: "搜索进度学生" })).toHaveValue("小红");
+    expect(screen.getByRole("tabpanel", { name: "学生进度" }).scrollTop).toBe(125);
+    monitor.loading = true;
+    rerender(<TeacherProjectAnalytics course={{ ...course, stageVersion: 3 }} onStudentWork={vi.fn()} />);
+    panel.scrollTop = 0;
+    fireEvent.scroll(panel);
+    monitor.loading = false;
+    rerender(<TeacherProjectAnalytics course={{ ...course, stageVersion: 3 }} onStudentWork={vi.fn()} />);
+    expect(screen.getByRole("textbox", { name: "搜索进度学生" })).toHaveValue("小红");
+    expect(screen.getByRole("tabpanel", { name: "学生进度" }).scrollTop).toBe(125);
+    monitor.refreshing = true;
+    rerender(<TeacherProjectAnalytics course={{ ...course, stageVersion: 3 }} onStudentWork={vi.fn()} />);
+    panel.scrollTop = 175;
+    fireEvent.scroll(panel);
+    monitor.refreshing = false;
+    rerender(<TeacherProjectAnalytics course={{ ...course, stageVersion: 3 }} onStudentWork={vi.fn()} />);
+    expect(screen.getByRole("tabpanel", { name: "学生进度" }).scrollTop).toBe(175);
     rerender(<TeacherProjectAnalytics course={{ ...course, id: "different" }} onStudentWork={vi.fn()} />);
     expect(screen.getByRole("tab", { name: "概览", selected: true })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "学生进度" }));

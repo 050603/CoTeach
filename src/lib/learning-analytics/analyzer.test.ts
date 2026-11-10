@@ -30,6 +30,15 @@ function event(
 }
 
 describe("learning analytics", () => {
+  it('keeps raw UI/playback/interaction actions out of progress, attention and intervention derivation', () => {
+    const original = [event('enter', 'scene-enter', 0), event('beat', 'heartbeat', 100_000, { visible: true, durationMs: 100_000 })];
+    const baseline = analyzeStudentLearning({ events: original, expectedDurationSec: 120, now: BASE_TIME + 500_000 });
+    const facts = (['ui-action', 'playback-action', 'interaction-action', 'stage-exit', 'quiz-evidence'] as const).map((type, index) =>
+      event(`fact-${index}`, type, 490_000 + index, { metadata: { action: 'change' }, visible: true, durationMs: 999_999, progressMarker: 'completed' }));
+    expect(analyzeStudentLearning({ events: [...original, ...facts], expectedDurationSec: 120, now: BASE_TIME + 500_000 })).toEqual(baseline);
+    expect(analyzeStudentLearning({ events: facts, expectedDurationSec: 120, now: BASE_TIME + 500_000 }).signals).toEqual([]);
+  });
+
   it("deduplicates retried events by idempotency key", () => {
     const first = event("event-1", "heartbeat", 0, { idempotencyKey: "same", durationMs: 30_000, visible: true });
     const retry = event("event-2", "heartbeat", 1_000, { idempotencyKey: "same", durationMs: 30_000, visible: true });

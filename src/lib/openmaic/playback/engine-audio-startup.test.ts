@@ -1,11 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActionEngine } from '@openmaic/lib/action/engine';
 import { useSettingsStore } from '@openmaic/lib/store/settings';
-import type { Scene } from '@openmaic/lib/types/stage';
+import type { Scene, SlideContent } from '@openmaic/lib/types/stage';
 import type { AudioPlayer } from '@openmaic/lib/utils/audio-player';
 import { PlaybackEngine } from './engine';
 
-function createPendingNarration(scenes?: Scene[]) {
+function emptySlide(): SlideContent {
+  return { type: 'slide', canvas: {
+    id: 'audio-slide', viewportSize: 1000, viewportRatio: 0.5625,
+    theme: { backgroundColor: '#fff', themeColors: ['#16766d'], fontColor: '#222', fontName: 'sans-serif' },
+    elements: [],
+  } };
+}
+
+type PlaybackSceneFixture = Pick<Scene, 'id' | 'actions'> & { type: 'slide' | 'quiz'; ttsPolicy?: Scene['ttsPolicy'] };
+
+function createPendingNarration(scenes?: PlaybackSceneFixture[]) {
   let resolvePlayback!: (started: boolean) => void;
   let rejectPlayback!: (error: Error) => void;
   const pendingPlayback = new Promise<boolean>((resolve, reject) => {
@@ -38,19 +48,26 @@ function createPendingNarration(scenes?: Scene[]) {
     clearEffects: vi.fn(),
     restoreWhiteboard: vi.fn().mockResolvedValue(undefined),
   } as unknown as ActionEngine;
-  const scene = {
+  const scene: Scene = {
     id: 'lesson',
+    stageId: 'audio-stage', title: 'Audio lesson', order: 0,
     type: 'slide',
+    content: emptySlide(),
     ttsPolicy: 'target-duration',
     actions: [
       { id: 'first', type: 'speech', text: '首页第一句', audioUrl: '/first.wav' },
       { id: 'second', type: 'speech', text: '下一句', audioUrl: '/second.wav' },
     ],
-  } as Scene;
+  };
   const onSpeechStart = vi.fn();
   const onSpeechProgress = vi.fn();
   const onComplete = vi.fn();
-  const engine = new PlaybackEngine(scenes ?? [scene], actionEngine, player, {
+  const engine = new PlaybackEngine((scenes ?? [scene]).map((item, index): Scene => ({
+    stageId: 'audio-stage', title: item.id, order: index,
+    ...item,
+    ...(item.type === 'quiz' ? { type: 'quiz', content: { type: 'quiz', questions: [] } }
+      : { type: 'slide', content: emptySlide() }),
+  })), actionEngine, player, {
     onSpeechStart,
     onSpeechProgress,
     onComplete,
@@ -164,7 +181,7 @@ describe('PlaybackEngine audio startup', () => {
         ...laterActions,
       ] },
       ...laterScenes,
-    ] as Scene[]);
+    ] as PlaybackSceneFixture[]);
     engine.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(preloadNext).not.toHaveBeenCalled();

@@ -4,6 +4,7 @@ import type {
   LearningSignal,
   LearningSignalKind,
 } from "@/lib/session/types";
+import { isLearningAnalysisEvent } from './event-kind';
 
 export const LEARNING_ANALYTICS_DEFAULTS = {
   dwellRatio: 1.5,
@@ -40,6 +41,8 @@ export type StudentLearningAnalysis = {
   signals: LearningSignal[];
 };
 
+export { isLearningAnalysisEvent } from './event-kind';
+
 const PROGRESS_EVENT_TYPES = new Set<LearningEvent["type"]>([
   "scene-complete",
   "interaction-result",
@@ -63,7 +66,7 @@ export function isLearningSignalRelevant(
 ): boolean {
   if (!["dwell-overrun", "repeated-playback", "idle"].includes(signal.kind)) return true;
   if (courseCompleted) return false;
-  const scopedEvents = dedupeLearningEvents(events)
+  const scopedEvents = dedupeLearningEvents(events.filter(isLearningAnalysisEvent))
     .filter((event) =>
       event.studentId === signal.studentId
       && event.stageKey === signal.stageKey
@@ -175,7 +178,7 @@ function isScopeActivelyOpen(events: LearningEvent[]): boolean {
 }
 
 export function analyzeStudentLearning(input: StudentLearningAnalysisInput): StudentLearningAnalysis {
-  const events = dedupeLearningEvents(input.events).sort(
+  const events = dedupeLearningEvents(input.events.filter(isLearningAnalysisEvent)).sort(
     (a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt),
   );
   const latest = events.at(-1);

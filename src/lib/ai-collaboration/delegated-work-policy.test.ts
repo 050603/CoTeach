@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
+import { DOCUMENT_MODEL_HISTORY_BUDGET } from "./conversation-window";
 import {
   assessmentToBoundaryResponse,
   headingNumberingAssessmentPolicy,
@@ -66,6 +67,49 @@ const passingReview = {
 };
 
 describe("delegated work policy", () => {
+  it("retains earlier document scope and the complete long proposal in assessment and execution history", () => {
+    const scope = "只优化课堂导入的衔接，其他章节保持不变。";
+    const proposal = `${"先衔接已有情境，再邀请学生交流。".repeat(80)}最后保留学生自行讨论，不替学生形成结论。`;
+    const input = {
+      course, studentId: "student-1", studentName: "小林", stageKey: "make",
+      request: "按刚刚确认的方案修改。", documentText: "已有导入内容。",
+      assessment: normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted" }),
+      history: [
+        { role: "user" as const, content: scope },
+        ...Array.from({ length: 6 }, (_, index) => ({ role: "assistant" as const, content: `讨论细节${index}` })),
+        { role: "assistant" as const, content: proposal },
+        { role: "user" as const, content: "确认只修改上述位置。" },
+      ],
+    };
+    for (const prompts of [buildDelegatedWorkAssessmentPrompts(input), buildDelegatedWorkExecutionPrompts(input)]) {
+      expect(prompts.user).toContain(`学生：${scope}`);
+      expect(prompts.user).toContain(`AI 组员：${proposal}`);
+      expect(prompts.user).toContain("学生：确认只修改上述位置。");
+    }
+  });
+
+  it("keeps document prompt history within its shared count and character budgets", () => {
+    const input = {
+      course, studentId: "student-1", studentName: "小林", stageKey: "make",
+      request: "按已确认范围修改。", documentText: "已有导入内容。",
+      assessment: normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted" }),
+    };
+    for (const contentLength of [20, 10_000]) {
+      const history = Array.from({ length: 20 }, (_, index) => ({
+        role: "user" as const, content: `记录${index}：${"字".repeat(contentLength)}`,
+      }));
+      for (const prompts of [buildDelegatedWorkAssessmentPrompts({ ...input, history }), buildDelegatedWorkExecutionPrompts({ ...input, history })]) {
+        const rendered = prompts.user.split("【当前对话最近内容】\n")[1].split(/\n+【/u)[0];
+        const entries = rendered.split("\n").filter(Boolean).map((line) => line.replace(/^学生：/u, ""));
+        expect(entries.length).toBeLessThanOrEqual(DOCUMENT_MODEL_HISTORY_BUDGET.maxMessages);
+        expect(entries.reduce((sum, item) => sum + item.length, 0)).toBeLessThanOrEqual(DOCUMENT_MODEL_HISTORY_BUDGET.maxChars);
+        expect(entries.every((item) => item.length <= DOCUMENT_MODEL_HISTORY_BUDGET.maxMessageChars)).toBe(true);
+        expect(entries.at(-1)).toMatch(/^记录19：/u);
+        if (contentLength === 20) expect(entries).toHaveLength(DOCUMENT_MODEL_HISTORY_BUDGET.maxMessages);
+      }
+    }
+  });
+
   it("keeps actual materials in the middle and suffix of a long delegated document", () => {
     const middle = "待整理的原始记录：甲10分钟12升，乙10分钟未记录。";
     const suffix = "最后一条原始记录：丙10分钟8升。";
@@ -137,7 +181,7 @@ describe("delegated work policy", () => {
     expect(headingNumberingAssessmentPolicy(input.request)).toEqual({ headingNumberingPolicyVersion: "heading-numbering-intake-v1" });
     const coreCourse = { ...course, learningObjectives: ["亲自设置标题层级与编号"] };
     const protectedPrompts = buildDelegatedWorkAssessmentPrompts({ ...input, course: coreCourse });
-    expect(protectedPrompts.system).toContain("若标题层级、编号或排版本身是本课核心学习，仍须 protected");
+    expect(protectedPrompts.system).toContain("学生已在讨论中形成安排并要求落稿时可以执行");
     expect(protectedPrompts.user).toContain("亲自设置标题层级与编号");
   });
 
@@ -186,7 +230,7 @@ describe("delegated work policy", () => {
     });
     expect(prompts.system).toContain("同一项工作在不同项目中结论可以不同");
     expect(prompts.system).toContain("搜集资料并汇总");
-    expect(prompts.system).toContain("只接受该部分");
+    expect(prompts.system).toContain("混合请求可以完成已明确部分");
     expect(prompts.system).toContain("连续布置边缘小任务");
     expect(prompts.user).toContain("自主采集数据");
     expect(prompts.user).not.toContain("证据质量（权重 45）");
@@ -198,6 +242,60 @@ describe("delegated work policy", () => {
     const assessment = normalizeDelegatedWorkAssessment({ decision: "maybe" });
     expect(assessment.decision).toBe("clarify");
     expect(assessment.studentResponsibility).toBeTruthy();
+  });
+
+  it("accepts student-developed core reasoning from trusted discussion as writing material", () => {
+    const idea = "我选择先比较规则，再判断行动，因为相同情境下规则不同会影响选择。";
+    const request = "把我们讨论清楚的核心思路写进文档。";
+    const context = { courseText: "", documentText: "", request,
+      history: [{ role: "user" as const, content: idea }, { role: "assistant" as const, content: "可以据此组织你的论证。" }] };
+    const raw = { ...acceptedFields, decision: "accepted", requirementAnchor: { source: "request", quote: request },
+      materialQuotes: [idea], message: "已准备你的思路稿。", deliverable: { content: idea,
+        documentActions: [{ operation: "append", content: idea }] } };
+    expect(isValidDelegatedWorkAssessment(raw, context)).toBe(true);
+    const assessment = normalizeDelegatedWorkAssessment(raw);
+    expect(inspectDelegatedWorkDelivery(raw, { ...context, assessment })).toEqual({ passed: true, issues: [] });
+    expect(isValidDelegatedWorkAssessment(raw, { ...context, history: [] })).toBe(false);
+  });
+
+  it("uses an adopted design proposal only with a real subsequent student confirmation", () => {
+    const idea = "拟定温度超过30摄氏度时开启风扇，低于28摄氏度时关闭，以减少频繁切换。";
+    const confirmation = "这样可以避免临界点来回开关，我选择这个方案。";
+    const request = "把已讨论的控制逻辑写入方案。";
+    const context = { courseText: "", documentText: "", request,
+      history: [
+        { role: "user" as const, content: "我想控制风扇，但温度在临界值附近波动时会不会频繁开关？" },
+        { role: "assistant" as const, content: idea },
+        { role: "user" as const, content: confirmation },
+      ] };
+    const raw = { ...acceptedFields, decision: "accepted", requirementAnchor: { source: "request", quote: request },
+      materialQuotes: [idea], adoptedIdeas: [{ quote: idea, confirmedBy: confirmation }],
+      deliverable: { content: idea, documentActions: [{ operation: "append", content: idea }] } };
+    expect(isValidDelegatedWorkAssessment(raw, context)).toBe(true);
+    const assessment = normalizeDelegatedWorkAssessment(raw);
+    expect(assessment.adoptedIdeas).toEqual(raw.adoptedIdeas);
+    expect(inspectDelegatedWorkDelivery(raw, { ...context, assessment })).toEqual({ passed: true, issues: [] });
+    for (const history of [context.history.slice(0, 2), [...context.history].reverse(), []]) {
+      expect(isValidDelegatedWorkAssessment(raw, { ...context, history })).toBe(false);
+      expect(inspectDelegatedWorkDelivery(raw, { ...context, history, assessment }).passed).toBe(false);
+    }
+    expect(isValidDelegatedWorkAssessment({ ...raw, adoptedIdeas: [] }, context)).toBe(false);
+    expect(isValidDelegatedWorkAssessment({ ...raw, adoptedIdeas: [{ quote: idea, confirmedBy: "伪造的学生确认" }] }, context)).toBe(false);
+  });
+
+  it("allows writing discussed core ideas without treating agreement as proof of fabricated data", () => {
+    const input = { course, studentId: "student-1", studentName: "小林", stageKey: "make",
+      request: "把讨论好的核心方案写进去。", documentText: "已有方案", includeDelivery: true };
+    for (const prompts of [buildDelegatedWorkAssessmentPrompts(input),
+      buildDelegatedWorkExecutionPrompts({ ...input, assessment: normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted" }) })]) {
+      expect(prompts.system).toContain("核心论证、方案、功能设计和结论");
+      expect(prompts.system).toContain("不得");
+      expect(prompts.system).not.toContain("不得替学生构建或改写核心论证");
+    }
+    const system = buildDelegatedWorkAssessmentPrompts(input).system;
+    expect(system).toContain("不设固定对话轮数");
+    expect(system).toContain("学生直接要求 AI 替他决定尚未讨论形成的核心问题");
+    expect(system).toContain("学生同意某个建议不会把 AI 虚构的调查数据");
   });
 
   it("asks the student directly instead of exposing internal assessment language", () => {
@@ -273,7 +371,7 @@ describe("delegated work policy", () => {
     });
   });
 
-  it("keeps delivery as review-only when the model targets a partial or missing paragraph", () => {
+  it("retains a unique partial-text replacement for the editor to apply without replacing its surroundings", () => {
     const assessment = normalizeDelegatedWorkAssessment({
       ...acceptedFields,
       decision: "accepted",
@@ -296,10 +394,10 @@ describe("delegated work policy", () => {
       },
     });
     expect(result.deliverable?.documentActions).toEqual([{
-      operation: "none",
-      targetText: "",
-      content: "",
-      description: "本次只提交资料，不修改文档",
+      operation: "replace",
+      targetText: "研究方法",
+      content: "术语表",
+      description: "用本次交付替换指定段落",
     }]);
   });
 
@@ -408,8 +506,9 @@ describe("delegated work policy", () => {
     const execution = buildDelegatedWorkExecutionPrompts(executionInput);
     const review = buildDelegatedWorkDeliveryReviewPrompts({ ...executionInput, delivery: { deliverable: { content: "候选表格" } } });
     for (const prompts of [assessment, execution, review]) expect(prompts.user).toContain(input.deliveredWorkSummary);
-    expect(execution.system).toContain("找不到目标不能用 none 声称完成");
-    expect(execution.system).toContain("禁止将定位失败降级为文末追加");
+    expect(execution.system).toContain("已批准 document 时必须提供真实修改操作");
+    expect(execution.system).toContain("不能将定位失败降级为文末追加");
+    expect(execution.system).toContain("不要求每次改写整个段落");
     expect(review.user).toContain("候选表格");
   });
 
@@ -460,10 +559,10 @@ describe("delegated work policy", () => {
 
   it("checks raw locations and placement before the normalizer can drop operations", () => {
     const context = { assessment: normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted" }), documentText: "我们记录了八人的意见。\n重复段落\n重复段落", request: "整理记录" };
-    for (const targetText of ["不存在的段落", "重复段落", "我们记录了"]) {
+    for (const targetText of ["不存在的段落", "重复段落"]) {
       const result = inspectDelegatedWorkDelivery({ deliverable: { content: "我们记录了八人的意见。", documentActions: [{ operation: "replace", targetText, content: "我们记录了八人的意见。" }] } }, context);
       expect(result.passed).toBe(false);
-      expect(result.issues.join(" ")).toContain("唯一完整段落");
+      expect(result.issues.join(" ")).toMatch(/重新定位|出现多次/);
     }
     const forbidden = inspectDelegatedWorkDelivery({ deliverable: { content: "我们记录了八人的意见。", documentActions: [{ operation: "append", content: "我们记录了八人的意见。" }] } }, { ...context, assessment: { ...context.assessment, documentPlacement: "none" } });
     expect(forbidden.issues).toContain("本次只批准对话交付，不允许文档写入操作。");
@@ -478,6 +577,87 @@ describe("delegated work policy", () => {
     expect(inspectDelegatedWorkDelivery(delivery(table.replace("3.5", "35")), context).issues.join(" ")).toContain("遗漏原始数字：3.5");
     expect(inspectDelegatedWorkDelivery(delivery(table.replace("https://example.org/data", "https://invented.example/data")), context).issues.join(" ")).toContain("原始来源链接");
     expect(inspectDelegatedWorkDelivery(delivery(table, table.replace("8 升", "9 升")), context).issues.join(" ")).toContain("文档操作计划引入材料中没有的数字：9");
+  });
+
+  it.each([
+    "再看规则，在两个可做的动作里选一个，这是判断。",
+    "再看规则，**在两个可做的动作里选一个**，这是判断。",
+    "把说明分为两个部分，先介绍规则，再说明选择。",
+    "把说明分为2个部分，先介绍规则，再说明选择。",
+  ])("allows instructional counts in local prose edits: %s", content => {
+    const source = "先看到障碍，再想规则，最后做动作。";
+    const assessment = normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted", materialQuotes: [source] });
+    const raw = { deliverable: { content, documentActions: [{ operation: "replace", targetText: source, content }] } };
+    expect(inspectDelegatedWorkDelivery(raw, { assessment, documentText: source, request: "只优化这段说明的表达。" }))
+      .toEqual({ passed: true, issues: [] });
+  });
+
+  it("accepts a complete table row across cell whitespace and retains its actual source quote", () => {
+    const cells = ['2—5分钟', '揭示三步', '先看信息，再选动作。', '学生跟读并表示动作', '建立简单模型'];
+    const source = cells.join(' \n\n');
+    const content = [cells[0], cells[1], '先看信息，再明确选哪个动作。', cells[3], cells[4]].join('\n');
+    const documentText = `课堂导入\n${source}\n其他学生答案：保持原样。`;
+    const assessment = normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: 'accepted', materialQuotes: [cells.join('\n')] });
+    const raw = { deliverable: { content, documentActions: [{ operation: 'replace', targetText: cells.join('\n'), content }] } };
+    expect(inspectDelegatedWorkDelivery(raw, { assessment, documentText, request: '只修改揭示三步这一行。' }))
+      .toEqual({ passed: true, issues: [] });
+    expect(normalizeDelegatedWorkDelivery({ raw, assessment, documentText, researchMode: 'model' }).deliverable?.documentActions)
+      .toMatchObject([{ operation: 'replace', targetText: source, content }]);
+  });
+
+  it("permits separate sentence edits in one paragraph and refuses overlapping edits", () => {
+    const documentText = '学生原有答案：观察了8次。教师提示：请比较。补充提示：说明原因。';
+    const targets = ['教师提示：请比较。', '补充提示：说明原因。'];
+    const contents = ['教师提示：请比较相同条件。', '补充提示：请说明你的依据。'];
+    const assessment = normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: 'accepted', materialQuotes: [documentText] });
+    const raw = { deliverable: { content: contents.join('\n'), documentActions: targets.map((targetText, index) => ({
+      operation: 'replace', targetText, content: contents[index],
+    })) } };
+    const context = { assessment, documentText, request: '只调整教师提示与补充提示，学生答案保留。' };
+    expect(inspectDelegatedWorkDelivery(raw, context)).toEqual({ passed: true, issues: [] });
+    raw.deliverable.documentActions[1].targetText = '请比较。';
+    expect(inspectDelegatedWorkDelivery(raw, context).issues.join(' ')).toContain('重叠');
+  });
+
+  it("uses verified adopted design parameters even when material quotes only name the old passage", () => {
+    const source = '控制方案：待补充。', idea = '拟定阈值为30摄氏度，待实验验证。', confirmedBy = '我同意先用这个参数验证。';
+    const assessment = normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: 'accepted', materialQuotes: [source], adoptedIdeas: [{ quote: idea, confirmedBy }] });
+    const raw = { deliverable: { content: idea, documentActions: [{ operation: 'replace', targetText: source, content: idea }] } };
+    expect(inspectDelegatedWorkDelivery(raw, { assessment, documentText: source, request: '请写入已讨论的方案。',
+      history: [{ role: 'assistant', content: idea }, { role: 'user', content: confirmedBy }],
+    })).toEqual({ passed: true, issues: [] });
+  });
+
+  it.each([
+    "调查了两个人。", "实测两分钟。", "记录了两次动作。", "收集了两个样本。",
+    "观察到在两个可做的动作里选一个。", "请选一个学生。", "记录 9 升。", "2027年完成。",
+  ])("still rejects unsupported factual counts beside instructional wording: %s", extra => {
+    const source = "先看规则，再选择行动。";
+    const content = `在两个可做的动作里选一个。${extra}`;
+    const assessment = normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted", materialQuotes: [source] });
+    expect(inspectDelegatedWorkDelivery({ deliverable: { content,
+      documentActions: [{ operation: "replace", targetText: source, content }] } },
+    { assessment, documentText: source, request: "优化表达。" }).issues.join(" ")).toContain("引入材料中没有的数字");
+  });
+
+  it("retains source measurements while allowing a preview to identify an unchanged lesson row", () => {
+    const source = "先看到障碍，再想规则，最后做动作。观察记录为8次。";
+    const replacement = "在两个可做的动作里选一个，这是判断。观察记录为8次。";
+    const documentText = `2—5 分钟\n揭示三步\n${source}\n学生答案：保留原文。`;
+    const assessment = normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted", materialQuotes: [source] });
+    const raw = (heading: string, content = replacement) => ({ deliverable: {
+      content: `## ${heading}\n\n${content}`, documentActions: [{ operation: "replace", targetText: source, content }],
+    } });
+    const context = { assessment, documentText, request: "只改揭示三步的话术。" };
+    expect(inspectDelegatedWorkDelivery(raw("2—5 分钟｜揭示三步"), context)).toEqual({ passed: true, issues: [] });
+    expect(inspectDelegatedWorkDelivery(raw("2—7 分钟｜揭示三步"), context).passed).toBe(false);
+    expect(inspectDelegatedWorkDelivery(raw("2—5 分钟｜揭示三步", replacement.replace("8次", "9次")), context).passed).toBe(false);
+    expect(inspectDelegatedWorkDelivery(raw("2—5 分钟｜揭示三步", replacement.replace("观察记录为8次。", "")), context).passed).toBe(false);
+    // Naming an existing row in the preview does not authorize adding its numbers to the actual edit.
+    expect(inspectDelegatedWorkDelivery(raw("2—5 分钟｜揭示三步", `${replacement}新增5人。`), context).passed).toBe(false);
+    const inventedPreview = raw("2—5 分钟｜揭示三步");
+    inventedPreview.deliverable.content += "调查了5人。";
+    expect(inspectDelegatedWorkDelivery(inventedPreview, context).issues).toContain("交付内容引入材料中没有的数字：5");
   });
 
   it("rejects missing plans, mixed none operations, oversized content and forged material quotes", () => {

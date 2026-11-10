@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
-  after: vi.fn(), admission: vi.fn(), transaction: vi.fn(), auth: vi.fn(), scope: vi.fn(), archive: vi.fn(), write: vi.fn(), unlink: vi.fn(),
+  after: vi.fn(), admission: vi.fn(), earlyProjectAccess: vi.fn(), transaction: vi.fn(), auth: vi.fn(), scope: vi.fn(), archive: vi.fn(), write: vi.fn(), unlink: vi.fn(),
   db: { $queryRaw: vi.fn(), domainEvent: { findUnique: vi.fn(), create: vi.fn() }, classroomSubmission: { findFirst: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() }, classroomInstance: { findUniqueOrThrow: vi.fn(), update: vi.fn() }, enrollment: { findUniqueOrThrow: vi.fn() }, artifact: { upsert: vi.fn() }, artifactVersion: { findFirst: vi.fn(), create: vi.fn() }, fileAsset: { create: vi.fn(), findUnique: vi.fn() }, aiInteractionEvent: { create: vi.fn() } },
 }));
 vi.mock("next/server", async original => ({ ...await original<typeof import("next/server")>(), after: mocks.after }));
@@ -13,6 +13,7 @@ vi.mock("@/lib/auth/request-guards", () => ({ authenticateRequest: mocks.auth, r
 vi.mock("@/lib/ai-collaboration/legacy-scope", () => ({ legacyAiError: (error: { code: string; status: number }) => Response.json({ error: error.code }, { status: error.status ?? 503 }) }));
 vi.mock("@/lib/project-practice/document-finalize", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/project-practice/document-finalize")>(), authorizeDocumentArchiveScope: mocks.scope }));
 vi.mock("@/lib/db/client", () => ({ prisma: mocks.db }));
+vi.mock("@/lib/courses/early-project-write-scope", () => ({ assertEarlyProjectWriteAccess: mocks.earlyProjectAccess }));
 vi.mock("@/lib/db/transaction-retry", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/db/transaction-retry")>(), runMutationTransaction: mocks.transaction, hasCourseMutationAdmission: mocks.admission }));
 vi.mock("@/lib/project-practice/document-archive", () => ({ buildProjectDocumentDocx: mocks.archive, ProjectDocumentArchiveError: class extends Error {} }));
 vi.mock("@/lib/realtime/event-bus", () => ({ publishCourseEvent: vi.fn() }));
@@ -58,6 +59,7 @@ beforeEach(() => {
   });
   mocks.archive.mockResolvedValue({ bytes: Buffer.from("docx"), sourceHtml: "<p>内容</p>", sha256: "hash", uploadIds: [], imageCount: 0 });
   mocks.unlink.mockResolvedValue(undefined);
+  mocks.earlyProjectAccess.mockResolvedValue(false);
 });
 describe("V2 document finalize", () => {
   it("uses the atomic archive function after admission and adds routing metadata under the same lock", async () => {
@@ -65,6 +67,7 @@ describe("V2 document finalize", () => {
     const result = await POST(request());
     expect(result.status).toBe(200);
     expect(mocks.admission).toHaveBeenCalledWith(mocks.db, "instance");
+    expect(mocks.earlyProjectAccess).toHaveBeenCalledWith(mocks.db, "instance", "student", "make", expect.any(String));
     expect(mocks.db.$queryRaw).toHaveBeenCalledTimes(2);
     expect(mocks.db.$queryRaw.mock.calls[0][0].join("?")).toContain("public.openpbl_document_archive_commit_v1");
     const timing = result.headers.get("server-timing")!;
@@ -96,6 +99,16 @@ describe("V2 document finalize", () => {
     expect(payloads).toContainEqual(expect.objectContaining({ submissionId: "ui-submission", sourceVersion: 2, versionId: receipt.versionId }));
     expect(mocks.db.classroomInstance.findUniqueOrThrow).not.toHaveBeenCalled();
     expect(mocks.unlink).not.toHaveBeenCalled();
+  });
+  it.each([false, true])("rejects an unentered early project under the commit lock (admitted: %s)", async admitted => {
+    mocks.admission.mockReturnValue(admitted);
+    mocks.earlyProjectAccess.mockRejectedValue(Object.assign(new Error("Enter project first"), { code: "EARLY_PROJECT_ENTRY_REQUIRED", status: 409 }));
+    const result = await POST(request());
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({ error: "EARLY_PROJECT_ENTRY_REQUIRED" });
+    expect(mocks.db.$queryRaw.mock.calls.some(call => /openpbl_document_archive_commit_v1|INSERT INTO "ArtifactVersion"/.test(call[0].join("?")))).toBe(false);
+    expect(mocks.unlink).toHaveBeenCalledOnce();
+    expect(mocks.after).not.toHaveBeenCalled();
   });
   it("invalidates the author's state and the teacher without making every peer reload a private archive", async () => {
     const result = await POST(request()); expect(result.status).toBe(200);

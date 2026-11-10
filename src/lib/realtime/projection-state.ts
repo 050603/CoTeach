@@ -9,7 +9,10 @@ import type {
 // events; the bounded, jittered fallback polls twice per second during outages.
 export const PROJECTION_POLL_INTERVAL_MS = 500;
 export const PROJECTION_CONNECTED_CHECK_INTERVAL_MS = 15_000;
-export const PROJECTION_REQUEST_TIMEOUT_MS = 750;
+// A transport deadline is separate from the 750ms latency acceptance target.
+// Cold resources on one campus link can queue a tiny response for >2 seconds;
+// retain the single in-flight read instead of cancelling and amplifying traffic.
+export const PROJECTION_REQUEST_TIMEOUT_MS = 3_000;
 export const PROJECTION_COALESCE_MS = 100;
 
 export type ProjectionPatch = Pick<

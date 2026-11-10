@@ -41,7 +41,7 @@ vi.mock('@/lib/browser/ai-event-outbox', () => ({ flushAiInteractionEvents: asyn
 vi.mock('./ai-member-workspace', () => ({ AiMemberWorkspace: (props: ComponentProps<typeof AiMemberWorkspace>) => <>
   <textarea aria-label="辅助编辑要求" value={props.draft} onChange={event => props.onChangeDraft(event.target.value)} />
   <button disabled={props.busy} onClick={props.onSubmit}>发送辅助编辑</button>
-  {props.pendingChange && <button onClick={props.onAcceptChange}>接受修改</button>}
+  {props.pendingDelivery && <button onClick={props.onAdoptDelivery}>接受修改</button>}
 </> }));
 vi.mock('@/components/plate-document-editor', async () => {
   const { useImperativeHandle } = await import('react');
@@ -51,7 +51,7 @@ vi.mock('@/components/plate-document-editor', async () => {
       resolveCommentSelection: () => null,
       replaceRange: () => { throw new Error('Unexpected direct document mutation'); },
       insertAtCursor: () => { throw new Error('Unexpected direct document mutation'); },
-      previewDelegatedWorkPlan: vi.fn(), applyDelegatedWorkPlan: () => { throw new Error('Unexpected delegated document mutation'); },
+      previewDelegatedWorkPlan: () => ({ ok: true, presentation: 'blocks' }), applyDelegatedWorkPlan: () => { throw new Error('Unexpected delegated document mutation'); },
       focus: vi.fn(),
       previewAiSuggestion: () => ({ ok: true, presentation: 'inline' }),
       resolveAiSuggestion: () => {
@@ -88,8 +88,10 @@ beforeEach(() => {
     if (String(url) === '/api/ai-collaboration/document' && init?.method === 'POST') {
       const body = JSON.parse(String(init.body));
       return Response.json({ requestId: body.requestId, status: 'completed', conversationId: 'legacy', result: {
-        kind: 'edit-suggestion', message: '只统一日期用词。', suggestion: { operation: 'replace', title: '统一日期用词',
-          targetText: '周一', replacement: '星期一', reason: '保持原意，只调整辅助措辞。' },
+        kind: 'work-delivery', message: '只统一日期用词。', deliverable: { title: '统一日期用词',
+          summary: '保持原意，只调整辅助措辞。', content: '辅助记录：请在星期一登记观察时段。', sources: [], researchMode: 'model',
+          documentActions: [{ operation: 'replace', targetText: '辅助记录：请在周一登记观察时段。',
+            content: '辅助记录：请在星期一登记观察时段。', description: '只统一日期用词。' }] },
       } });
     }
     throw new Error(`Unexpected request ${String(url)}`);
@@ -101,7 +103,7 @@ async function adopt() {
   render(<DocumentAiCollaboration courseId="course-1" />); await tick();
   fireEvent.click(screen.getByRole('button', { name: '打开组员' }));
   fireEvent.click(screen.getByRole('button', { name: '选择辅助词' }));
-  fireEvent.change(screen.getByRole('textbox', { name: '辅助编辑要求' }), { target: { value: '仅修改所选词，把周一改为星期一，先给我预览，不要直接应用。' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '辅助编辑要求' }), { target: { value: '仅修改日期用词，把周一改为星期一，先给我预览，不要直接应用。' } });
   fireEvent.click(screen.getByRole('button', { name: '发送辅助编辑' })); await tick();
   fireEvent.click(screen.getByRole('button', { name: '接受修改' })); await tick();
   expect(state.approval).toBe('confirmed');
@@ -154,11 +156,12 @@ it('offers a new local edit after Undo without requiring reload or another user 
   // restored. This matches the real Plate controlled-value contract.
   fireEvent.click(screen.getByRole('button', { name: '选择辅助词' }));
   fireEvent.change(screen.getByRole('textbox', { name: '辅助编辑要求' }), {
-    target: { value: '仅修改所选词，把周一改为星期一。这是撤销后的一次独立审阅，先给我预览，不要直接应用。' },
+    target: { value: '仅修改日期用词，把周一改为星期一。这是撤销后的一次独立审阅，先给我预览，不要直接应用。' },
   });
   fireEvent.click(screen.getByRole('button', { name: '发送辅助编辑' })); await tick();
   const request = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === '/api/ai-collaboration/document' && init?.method === 'POST').at(-1);
-  expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ intent: 'edit', documentHtml: beforeHtml, selectedText: '周一' });
+  expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ intent: 'delegate', documentHtml: beforeHtml });
+  expect(JSON.parse(String(request?.[1]?.body))).not.toHaveProperty('selectedText');
   expect(screen.getByRole('button', { name: '接受修改' })).toBeEnabled();
   expect(screen.getByTestId('document')).toHaveTextContent(beforeHtml);
   expect(state.approval).toBe('confirmed'); expect(state.decisions.size).toBe(2);

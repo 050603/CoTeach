@@ -391,6 +391,8 @@ def upload_package(session, package, manifest):
 
 
 def backup_session(session):
+    if time.time() < session.get('cloudNotBeforeEpoch', 0):
+        raise RuntimeError('Cloud transfer is deferred until after the classroom window; local backup remains active')
     package, manifest = export_package(session)
     return upload_package(session, package, manifest), manifest
 
@@ -440,6 +442,11 @@ def session_tick(session, now=None):
     state_path = ROOT / 'status' / (session['session'] + '-session.json')
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     if now < session['protectionStartEpoch'] or state.get('state') == 'sealed':
+        return state
+    if now < session.get('cloudNotBeforeEpoch', 0):
+        state.update(state='cloud-deferred', checkedEpoch=now,
+                     reason='Cloud transfer deferred until after class; independent local recovery remains active')
+        write_json(state_path, state)
         return state
     if now >= session['deadlineEpoch']:
         return incomplete_cutoff(session, state, now)
@@ -525,7 +532,7 @@ def install_timer(session):
     service = service.replace('%h/OpenPBL/openPBL', str(PROJECT))
     (installed / 'openpbl-classroom-backup@.service').write_text(service)
     zone = dt.timezone(dt.timedelta(hours=8))
-    at = session['protectionStartEpoch']
+    at = max(session['protectionStartEpoch'], session.get('cloudNotBeforeEpoch', 0))
     dates = []
     while at <= session['deadlineEpoch']:
         dates.append('OnCalendar=' + dt.datetime.fromtimestamp(at, zone).strftime('%Y-%m-%d %H:%M:%S') + ' Asia/Shanghai')
@@ -538,14 +545,34 @@ def install_timer(session):
     subprocess.run(['systemctl', '--user', 'enable', '--now', unit + '.timer'], check=True, capture_output=True)
 
 
+def defer_cloud(session, after, install=False):
+    """Change transfer timing only; the classroom scope and local protection stay fixed."""
+    at = dt.datetime.fromisoformat(after)
+    if not at.tzinfo or not dt.datetime.fromisoformat(session['classEnd']).timestamp() <= at.timestamp() < session['deadlineEpoch']:
+        raise ValueError('Cloud transfer must start after class ends and before the sealing deadline, with explicit timezone')
+    state_path = ROOT / 'status' / (session['session'] + '-session.json')
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    if state.get('state') == 'sealed':
+        raise RuntimeError('A sealed session cannot be rescheduled')
+    session = {**session, 'cloudNotBeforeEpoch': at.timestamp(), 'cloudNotBefore': at.isoformat()}
+    write_json(session_path(session['session']), session)
+    state.update(state='cloud-deferred', checkedEpoch=time.time(),
+                 reason='Cloud transfer deferred until after class; independent local recovery remains active')
+    write_json(state_path, state)
+    if install:
+        install_timer(session)
+    return session
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('arm', 'export', 'backup', 'tick', 'status', 'verify', 'init-repository'))
+    parser.add_argument('command', choices=('arm', 'defer-cloud', 'export', 'backup', 'tick', 'status', 'verify', 'init-repository'))
     parser.add_argument('--session', default='2026-10-20-formal')
     parser.add_argument('--offering')
     parser.add_argument('--start')
     parser.add_argument('--end')
+    parser.add_argument('--cloud-after', help='defer-cloud: timezone-qualified transfer start after class ends')
     parser.add_argument('--directory', type=Path)
     parser.add_argument('--install-timer', action='store_true')
     args = parser.parse_args()
@@ -566,7 +593,11 @@ def main():
             result = arm_session(args)
         else:
             session = load_session(args.session)
-            if args.command == 'export':
+            if args.command == 'defer-cloud':
+                if not args.cloud_after:
+                    raise ValueError('defer-cloud requires --cloud-after')
+                result = defer_cloud(session, args.cloud_after, args.install_timer)
+            elif args.command == 'export':
                 package, manifest = export_package(session)
                 result = {'directory': str(package), 'dataDigest': manifest['dataDigest'], 'counts': manifest['counts']}
             elif args.command == 'backup':

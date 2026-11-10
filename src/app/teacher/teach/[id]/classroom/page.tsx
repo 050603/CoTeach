@@ -120,17 +120,20 @@ function ClassroomPage({ courseId }: { courseId: string }) {
   const presentation = useTeacherPresentation();
   const presentationStage = course?.stages[course.currentStageIndex];
   const presentationStageScope = `${course?.id}:${course?.currentStageIndex}:${course?.stageVersion ?? 1}:${presentationStage?.key}:${course?.evaluationContractVersion}`;
+  // Timer initialization also advances stageVersion. Keep its asynchronous
+  // guards, but reset the teacher's view only for an actual stage transition.
+  const presentationStageIdentity = `${course?.id}:${course?.currentStageIndex}:${presentationStage?.key}:${course?.evaluationContractVersion}:${course?.stageTransitions?.at(-1)?.id ?? ""}`;
   const currentStageScope = useRef(presentationStageScope);
   useLayoutEffect(() => {
     currentStageScope.current = presentationStageScope;
     return () => { currentStageScope.current = ""; };
   }, [presentationStageScope]);
-  const [appliedPresentationStage, setAppliedPresentationStage] = useState(presentationStageScope);
+  const [appliedPresentationStage, setAppliedPresentationStage] = useState(presentationStageIdentity);
   const [reviewFocus, setReviewFocus] = useState<ClassroomReviewFocus>();
   const [practiceStudentId, setPracticeStudentId] = useState<string>();
   const [presentationView, setPresentationView] = useState<TeacherPresentationView>(() => defaultTeacherPresentationView(presentationStage, course?.evaluationContractVersion));
-  if (appliedPresentationStage !== presentationStageScope) {
-    setAppliedPresentationStage(presentationStageScope);
+  if (appliedPresentationStage !== presentationStageIdentity) {
+    setAppliedPresentationStage(presentationStageIdentity);
     setPresentationView(defaultTeacherPresentationView(presentationStage, course?.evaluationContractVersion));
     setReviewFocus(undefined);
     setPracticeStudentId(undefined);
@@ -406,14 +409,14 @@ function ClassroomPage({ courseId }: { courseId: string }) {
             else setPresentationDetails(true);
           }} onStudentDetails={(studentId) => { setDashboardFocus({ stageKey: "ai-learning", target: "student", studentId, tab: "trajectory" }); setPresentationDetails(true); }} /> : null}
 
-          {currentStage?.key === "make" ? <TeacherProjectAnalytics key={`project-analytics:${presentationStageScope}`} course={course} active={presentationView === "analytics"} degraded={presence.degraded}
+          {currentStage?.key === "make" ? <TeacherProjectAnalytics key={`project-analytics:${presentationStageIdentity}`} course={course} active={presentationView === "analytics"} degraded={presence.degraded}
             onStudentWork={(studentId) => { setPracticeStudentId(studentId); setPresentationDetails(false); setPresentationView("student-work"); }} /> : null}
 
           {currentStage?.key === "ai-learning" ? <>
-            <TeacherKnowledgeAnalytics key={`analytics:${presentationStageScope}`} course={course} degraded={presence.degraded} active={presentationView === "analytics"}
+            <TeacherKnowledgeAnalytics key={`analytics:${presentationStageIdentity}`} course={course} degraded={presence.degraded} active={presentationView === "analytics"}
               onQuestionReview={() => { setReviewFocus((previous) => ({ sequence: (previous?.sequence ?? 0) + 1 })); setPresentationView("classroom-review"); }}
               onKnowledgeReview={(pointId) => { setReviewFocus((previous) => ({ sequence: (previous?.sequence ?? 0) + 1, pointId })); setPresentationView("classroom-review"); }} />
-            <TeacherClassroomReview key={`review:${presentationStageScope}:${course.aiLearningClassroomId}`} course={course} degraded={presence.degraded} active={presentationView === "classroom-review"} focus={reviewFocus} />
+            <TeacherClassroomReview key={`review:${presentationStageIdentity}:${course.aiLearningClassroomId}`} course={course} degraded={presence.degraded} active={presentationView === "classroom-review"} focus={reviewFocus} />
           </> : null}
 
           {currentStage ? (

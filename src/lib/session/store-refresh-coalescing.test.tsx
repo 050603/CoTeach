@@ -7,6 +7,7 @@ vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: v
 import { SessionProvider, useSession } from './store';
 import { PROJECTION_CONNECTED_CHECK_INTERVAL_MS, PROJECTION_POLL_INTERVAL_MS, PROJECTION_REQUEST_TIMEOUT_MS } from '@/lib/realtime/projection-state';
 import { getStagesForSystemMode } from '@/lib/system-mode';
+import { SESSION_REFRESH_INTERVAL_MS } from '@/lib/realtime/sync-policy';
 function deferred() { let resolve!: (response: Response) => void; const promise = new Promise<Response>(done => { resolve = done; }); return { promise, resolve }; }
 function mockSocket() {
   class Socket {
@@ -27,6 +28,256 @@ function Probe() {
   const current = session.courses.find(item => item.id === 'course-1');
   return <><span data-testid="version">{current?.version}</span><span data-testid="stage">{current?.currentStageIndex}</span><span data-testid="projection">{current?.uiState?.projectionVersion ?? 0}</span><span data-testid="saved">{session.saveState}</span><button onClick={() => session.setStage('course-1', 0)}>save</button><button onClick={() => session.connectWebSocket('course-1')}>recover</button></>;
 }
+function BootstrapProbe({ courseId = 'course-1' }: { courseId?: string }) {
+  const session = useSession();
+  useEffect(() => { session.connectWebSocket(courseId); return () => session.disconnectWebSocket(); }, [courseId]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <><span data-testid="bootstrap-ready">{String(session.hydrated)}</span>
+    <span data-testid="bootstrap-role">{session.user.role}</span>
+    <span data-testid="bootstrap-student">{session.studentId ?? 'missing'}</span>
+    <span data-testid="bootstrap-course">{session.joinedCourseId ?? 'missing'}</span>
+    <span data-testid="bootstrap-version">{session.courses.find(item => item.id === courseId)?.version ?? 0}</span></>;
+}
+
+function studentBootstrapTransport(read: (courseId: string, signal: AbortSignal, role?: string) => Promise<Response>) {
+  vi.useFakeTimers();
+  localStorage.clear();
+  testRoute.pathname = '/student/classroom/course-1';
+  window.history.replaceState({}, '', testRoute.pathname);
+  const fetcher = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith('/api/courses?')) return read(new URL(url, location.origin).searchParams.get('courseId')!, init!.signal!, new Headers(init?.headers).get('X-OpenPBL-Role') ?? undefined);
+    if (url.endsWith('/state')) return Promise.resolve(Response.json({ course: { ...course, id: url.split('/')[3], version: 9 }, eventCursor: '0' }));
+    if (url.endsWith('/projection')) return Promise.resolve(projectionResponse(0, url.split('/')[3]));
+    if (url.includes('/events?')) return Promise.resolve(Response.json({ events: [], nextCursor: '0', hasMore: false }));
+    throw new Error(`Unexpected bootstrap request ${url}`);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const Socket = mockSocket();
+  return { fetcher, Socket };
+}
+function studentBootstrapResponse(courseId = course.id, studentId = 'student-1') {
+  return Response.json({ courses: [{ ...course, id: courseId }], user: { role: 'student', name: '学生' },
+    studentId, studentName: '学生', joinedCourseId: courseId, updatedAt: course.updatedAt });
+}
+async function subscribeBootstrap(Socket: ReturnType<typeof mockSocket>) {
+  await act(async () => {
+    Socket.current.readyState = Socket.OPEN;
+    Socket.current.onopen?.();
+    Socket.current.emit({ type: 'subscribed', courseId: 'course-1' });
+  });
+  await flush();
+}
+
+it('recovers a student bootstrap after two real transport deadlines even with subscribed realtime snapshots', async () => {
+  let attempts = 0;
+  const signals: AbortSignal[] = [];
+  const { Socket } = studentBootstrapTransport(async (_courseId, signal) => {
+    signals.push(signal);
+    if (++attempts <= 2) return new Promise<Response>(() => undefined);
+    return studentBootstrapResponse();
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const mounted = render(<SessionProvider><BootstrapProbe /></SessionProvider>);
+  await flush();
+  await subscribeBootstrap(Socket);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  await flush();
+  expect(signals[0].aborted).toBe(true);
+  expect(screen.getByTestId('bootstrap-version')).toHaveTextContent('9');
+  expect(screen.getByTestId('bootstrap-ready')).toHaveTextContent('false');
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(attempts).toBe(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(signals[1].aborted).toBe(true);
+  expect(screen.getByTestId('bootstrap-ready')).toHaveTextContent('false');
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  await flush();
+  expect(attempts).toBe(3);
+  expect(screen.getByTestId('bootstrap-ready')).toHaveTextContent('true');
+  expect(screen.getByTestId('bootstrap-student')).toHaveTextContent('student-1');
+  expect(screen.getByTestId('bootstrap-course')).toHaveTextContent('course-1');
+  // Independent, newer course evidence is retained only after authenticating.
+  expect(screen.getByTestId('bootstrap-version')).toHaveTextContent('9');
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(attempts).toBe(3);
+  mounted.unmount();
+});
+
+it('joins online, focus and visible bootstrap recovery while the websocket is already subscribed', async () => {
+  let attempts = 0;
+  const resumed = deferred();
+  const { Socket } = studentBootstrapTransport(async () => ++attempts === 1
+    ? Response.json({ error: 'Busy' }, { status: 503 }) : resumed.promise);
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const mounted = render(<SessionProvider><BootstrapProbe /></SessionProvider>);
+  await flush();
+  await subscribeBootstrap(Socket);
+  expect(attempts).toBe(1);
+  act(() => {
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await flush();
+  expect(attempts).toBe(2);
+  expect(screen.getByTestId('bootstrap-ready')).toHaveTextContent('false');
+  resumed.resolve(studentBootstrapResponse());
+  await flush();
+  expect(screen.getByTestId('bootstrap-ready')).toHaveTextContent('true');
+  mounted.unmount();
+});
+
+it.each(['interval', 'focus', 'visibilitychange'] as const)('recovers campus identity through %s while the browser stays offline without an online event', async trigger => {
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  let attempts = 0;
+  const recovered = deferred();
+  const { Socket } = studentBootstrapTransport(async () => ++attempts === 1
+    ? Response.json({ error: 'Temporarily unavailable' }, { status: 503 }) : recovered.promise);
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const mounted = render(<SessionProvider><BootstrapProbe /></SessionProvider>);
+  await flush();
+  await subscribeBootstrap(Socket);
+  expect(attempts).toBe(1);
+  if (trigger === 'interval') await act(async () => { await vi.advanceTimersByTimeAsync(SESSION_REFRESH_INTERVAL_MS); });
+  else act(() => { (trigger === 'focus' ? window : document).dispatchEvent(new Event(trigger)); });
+  await flush();
+  expect(attempts).toBe(2);
+  act(() => {
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await flush();
+  expect(attempts).toBe(2);
+  expect(screen.getByTestId('bootstrap-ready')).toHaveTextContent('false');
+  recovered.resolve(studentBootstrapResponse());
+  await flush();
+  expect(navigator.onLine).toBe(false);
+  expect(screen.getByTestId('bootstrap-ready')).toHaveTextContent('true');
+  expect(screen.getByTestId('bootstrap-student')).toHaveTextContent('student-1');
+  expect(screen.getByTestId('bootstrap-course')).toHaveTextContent('course-1');
+  mounted.unmount();
+});
+
+it('bounds persistent campus transport failures and joins recovery triggers without overlapping identity requests', async () => {
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  let attempts = 0; let active = 0; let maxActive = 0;
+  const signals: AbortSignal[] = [];
+  const { Socket } = studentBootstrapTransport(async (_courseId, signal) => {
+    attempts++; active++; maxActive = Math.max(maxActive, active); signals.push(signal);
+    signal.addEventListener('abort', () => { active--; }, { once: true });
+    return new Promise<Response>(() => undefined);
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const mounted = render(<SessionProvider><BootstrapProbe /></SessionProvider>);
+  await flush();
+  await subscribeBootstrap(Socket);
+  for (let index = 0; index < 7; index++) {
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    await flush();
+  }
+  expect(attempts).toBeGreaterThanOrEqual(4);
+  expect(attempts).toBeLessThanOrEqual(8);
+  expect(maxActive).toBe(1);
+  expect(signals.slice(0, -1).every(signal => signal.aborted)).toBe(true);
+  expect(screen.getByTestId('bootstrap-ready')).toHaveTextContent('false');
+  mounted.unmount();
+  const before = attempts;
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(attempts).toBe(before);
+  expect(active).toBe(0);
+});
+
+it.each([401, 403, 404])('does not automatically retry a denied bootstrap (%i) or accept an independent snapshot as identity', async status => {
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  let attempts = 0;
+  const { Socket } = studentBootstrapTransport(async () => {
+    attempts++;
+    return Response.json({ error: 'Denied' }, { status });
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const mounted = render(<SessionProvider><BootstrapProbe /></SessionProvider>);
+  await flush();
+  await subscribeBootstrap(Socket);
+  act(() => {
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+  await flush();
+  expect(attempts).toBe(1);
+  expect(screen.getByTestId('bootstrap-ready')).toHaveTextContent('false');
+  mounted.unmount();
+});
+
+it('retires an in-flight bootstrap recovery on course change and unmount without accepting its old identity', async () => {
+  let oldAttempts = 0;
+  const previous = deferred();
+  const { Socket, fetcher } = studentBootstrapTransport(async id => {
+    if (id === 'course-1') return ++oldAttempts === 1
+      ? Response.json({ error: 'Busy' }, { status: 503 }) : previous.promise;
+    return studentBootstrapResponse(id, 'student-2');
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const mounted = render(<SessionProvider><BootstrapProbe /></SessionProvider>);
+  await flush();
+  await subscribeBootstrap(Socket);
+  act(() => { window.dispatchEvent(new Event('online')); });
+  await flush();
+  expect(oldAttempts).toBe(2);
+  testRoute.pathname = '/student/classroom/course-2';
+  window.history.replaceState({}, '', testRoute.pathname);
+  mounted.rerender(<SessionProvider><BootstrapProbe courseId="course-2" /></SessionProvider>);
+  await flush();
+  expect(screen.getByTestId('bootstrap-course')).toHaveTextContent('course-2');
+  expect(screen.getByTestId('bootstrap-student')).toHaveTextContent('student-2');
+  previous.resolve(studentBootstrapResponse('course-1', 'previous-student'));
+  await flush();
+  expect(screen.getByTestId('bootstrap-course')).toHaveTextContent('course-2');
+  expect(screen.getByTestId('bootstrap-student')).toHaveTextContent('student-2');
+  mounted.unmount();
+  const calls = fetcher.mock.calls.length;
+  act(() => { window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('focus')); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(fetcher).toHaveBeenCalledTimes(calls);
+  expect(oldAttempts).toBe(2);
+});
+
+it('does not let a late student bootstrap recovery replace a new teacher route or restart after unmount', async () => {
+  let attempts = 0;
+  const previous = deferred();
+  const { Socket, fetcher } = studentBootstrapTransport(async (id, _signal, role) => {
+    if (role === 'teacher') return Response.json({ courses: [{ ...course, id }], user: { role: 'teacher', name: '教师' }, updatedAt: course.updatedAt });
+    return ++attempts === 1 ? Response.json({ error: 'Busy' }, { status: 503 }) : previous.promise;
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const mounted = render(<SessionProvider><BootstrapProbe /></SessionProvider>);
+  await flush();
+  await subscribeBootstrap(Socket);
+  act(() => { window.dispatchEvent(new Event('online')); });
+  await flush();
+  expect(attempts).toBe(2);
+  testRoute.pathname = '/teacher/teach/course-2/classroom';
+  window.history.replaceState({}, '', testRoute.pathname);
+  mounted.rerender(<SessionProvider><BootstrapProbe courseId="course-2" /></SessionProvider>);
+  await flush();
+  expect(screen.getByTestId('bootstrap-role')).toHaveTextContent('teacher');
+  previous.resolve(studentBootstrapResponse('course-1', 'previous-student'));
+  await flush();
+  expect(screen.getByTestId('bootstrap-role')).toHaveTextContent('teacher');
+  expect(screen.getByTestId('bootstrap-student')).not.toHaveTextContent('previous-student');
+  mounted.unmount();
+  const calls = fetcher.mock.calls.length;
+  act(() => { window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('focus')); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(fetcher).toHaveBeenCalledTimes(calls);
+  expect(attempts).toBe(2);
+});
+
 async function flush() { await act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); }); }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); window.history.replaceState({}, '', '/'); testRoute.pathname = '/teacher/teach/course-1/classroom'; });
 
@@ -138,12 +389,26 @@ it('still reports a timeout after subscription and lets its fresh trailing read 
   mounted.unmount();
 });
 
+it('accepts a response queued beyond the latency target without cancelling or starting duplicate fallback reads', async () => {
+  const { reads } = projectionTransport();
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const mounted = render(<SessionProvider><Probe /></SessionProvider>);
+  await flush();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
+  expect(reads).toHaveLength(1);
+  expect(reads[0].signal.aborted).toBe(false);
+  expect(errors).not.toHaveBeenCalled();
+  reads[0].resolve(projectionResponse(7)); await flush();
+  expect(screen.getByTestId('projection').textContent).toBe('7');
+  mounted.unmount();
+});
+
 function projectionResponse(version: number, courseId = course.id) {
   return Response.json({ courseId, courseVersion: 1, projectionVersion: version,
     projectionUpdatedAt: course.updatedAt, serverTime: course.updatedAt });
 }
 
-it('keeps the 500ms fallback ticks joined and retries after the same 750ms attempt timeout', async () => {
+it('joins every 500ms fallback tick until the bounded transport deadline, then permits a fresh read', async () => {
   const { reads } = projectionTransport();
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const mounted = render(<SessionProvider><Probe /></SessionProvider>);
@@ -151,11 +416,13 @@ it('keeps the 500ms fallback ticks joined and retries after the same 750ms attem
   await act(async () => { await vi.advanceTimersByTimeAsync(PROJECTION_POLL_INTERVAL_MS); });
   expect(reads).toHaveLength(1);
   expect(reads[0].signal.aborted).toBe(false);
-  await act(async () => { await vi.advanceTimersByTimeAsync(PROJECTION_REQUEST_TIMEOUT_MS - PROJECTION_POLL_INTERVAL_MS); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(PROJECTION_REQUEST_TIMEOUT_MS - PROJECTION_POLL_INTERVAL_MS - 1); });
   expect(reads).toHaveLength(1);
+  expect(reads[0].signal.aborted).toBe(false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
   expect(reads[0].signal.aborted).toBe(true);
   expect(errors).toHaveBeenCalledTimes(1);
-  await act(async () => { await vi.advanceTimersByTimeAsync(2 * PROJECTION_POLL_INTERVAL_MS - PROJECTION_REQUEST_TIMEOUT_MS); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(PROJECTION_POLL_INTERVAL_MS); });
   expect(reads).toHaveLength(2);
   expect(reads[1].signal.aborted).toBe(false);
   reads[1].resolve(projectionResponse(7));
@@ -212,7 +479,7 @@ it('retains the connected 15s watchdog after settling the initial and subscripti
   mounted.unmount();
 });
 
-it('bounds response-body delivery at 750ms without poisoning the lane or applying a late body', async () => {
+it('bounds response-body delivery at the transport deadline without poisoning the lane or applying a late body', async () => {
   const { reads, Socket } = projectionTransport({ ignoreAbort: true });
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const mounted = render(<SessionProvider><Probe /></SessionProvider>);
@@ -343,7 +610,7 @@ function courseEventsTransport() {
   return { reads, Socket, recover: () => { holdReads = false; }, fail: () => { failCurrentRead = true; }, finishPending: () => { pendingReads.splice(0).forEach(resolve => resolve()); } };
 }
 
-it('cancels old event catch-ups on reconnect without reporting a synchronization failure', async () => {
+it('retains same-course event catch-ups on reconnect without duplicate reads or synchronization failures', async () => {
   const transport = courseEventsTransport();
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const mounted = render(<SessionProvider><Probe /></SessionProvider>);
@@ -364,7 +631,10 @@ it('cancels old event catch-ups on reconnect without reporting a synchronization
   });
   await flush();
   expect(transport.Socket.current).not.toBe(oldSocket);
-  expect(transport.reads.every(signal => signal.aborted)).toBe(true);
+  expect(transport.reads).toHaveLength(1);
+  expect(transport.reads[0].aborted).toBe(false);
+  transport.finishPending();
+  await flush();
   expect(screen.getByTestId('version').textContent).toBe('1');
   mounted.unmount();
   await flush();
@@ -580,4 +850,29 @@ it('starts a new connecting room in fast mode and fences the old connected room 
   reads[3].resolve(projectionResponse(8, 'course-2')); await flush();
   expect(screen.getByTestId('new-room-projection').textContent).toBe('8');
   mounted.unmount(); await flush();
+});
+
+
+it('preserves a healthy projection read across a closed socket reconnect and retires it on unmount', async () => {
+  const { reads, Socket } = projectionTransport();
+  const mounted = render(<SessionProvider><Probe /></SessionProvider>);
+  await flush();
+  const oldSocket = Socket.current;
+  await act(async () => {
+    oldSocket.readyState = 3;
+    oldSocket.onclose?.();
+    await vi.advanceTimersByTimeAsync(1_500);
+  });
+  await flush();
+  expect(Socket.current).not.toBe(oldSocket);
+  expect(reads).toHaveLength(1);
+  expect(reads[0].signal.aborted).toBe(false);
+  reads[0].resolve(projectionResponse(7));
+  await flush();
+  expect(screen.getByTestId('projection').textContent).toBe('7');
+  await act(async () => { await vi.advanceTimersByTimeAsync(PROJECTION_POLL_INTERVAL_MS); });
+  const pending = reads.at(-1)!;
+  expect(pending.signal.aborted).toBe(false);
+  mounted.unmount();
+  expect(pending.signal.aborted).toBe(true);
 });

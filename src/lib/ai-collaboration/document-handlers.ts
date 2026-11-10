@@ -21,7 +21,6 @@ import {
   isDocumentCollaborationIntent,
   normalizeDocumentCollaborationResponse,
   protectedBoundaryForPolicy,
-  separableAuxiliaryTask,
   type DocumentCollaborationIntent,
   type DocumentCollaborationResponse,
   type AiWorkPolicyDecision,
@@ -53,6 +52,7 @@ import {
 } from "@/lib/ai-collaboration/delegated-work-policy";
 import {
   activeConversationId,
+  DOCUMENT_MODEL_HISTORY_BUDGET,
   modelConversationHistory,
   visibleConversationMessages,
 } from "@/lib/ai-collaboration/conversation-window";
@@ -509,7 +509,7 @@ async function executeDelegatedWork(input: {
   });
   const context = { courseText: buildAuthoritativeCourseContext(input.course, input.student.id, input.stageKey),
     documentText: input.documentText, request: input.request, auxiliaryRequest: input.auxiliaryRequest,
-    documentHeadings: input.documentHeadings };
+    documentHeadings: input.documentHeadings, history: input.history };
   const message = cleanProjectReplyText(typeof raw.message === "string" ? raw.message
     : typeof raw.studentMessage === "string" ? raw.studentMessage : "");
   if (!message) throw new DocumentModelStructureError(1, "EMPTY_MESSAGE");
@@ -1397,7 +1397,27 @@ export async function POST(request: NextRequest) {
 
   // The server, not the browser, owns the model context. This prevents old,
   // cleared, or client-injected turns from leaking back into a new task.
-  const history = modelConversationHistory(thread?.messages ?? [], currentConversationId);
+  const recentMessages = visibleConversationMessages(thread?.messages ?? [], currentConversationId)
+    .filter(item => !item.excludedFromAiAt)
+    .slice(-DOCUMENT_MODEL_HISTORY_BUDGET.maxMessages);
+  const restoredMessages = await timeProgress("document-history-changes", () => restoreDocumentChangeHistory({
+    courseId, studentId: scope.student.id, participationId: scope.authentication.participationId,
+    stageKey, workspaceKind, threadStageKey: collaborationThreadKey(stageKey, workspaceKind), conversationId: currentConversationId,
+  }, recentMessages)).catch(() => {
+    throw new PlatformError("DOCUMENT_DELEGATION_HISTORY_UNAVAILABLE",
+      "暂时无法读取项目协作记录，尚未执行这项工作。你的消息已保留，请稍后重试。", 503);
+  });
+  // Enrich only the model projection. Visible v2 message text stays canonical;
+  // revisionOf is client input and cannot establish the provenance of a proposal.
+  const history = modelConversationHistory(restoredMessages.map(item => {
+    if (!item.change) return item;
+    const contents = [...new Set([item.change.content, ...item.change.actions.map(action => action.content)]
+      .filter((content): content is string => Boolean(content?.trim())))];
+    return { ...item, content: [item.content,
+      `【服务端保存的交付：${item.change.title}；状态：${item.change.status}。提案本身不代表学生已采纳或事实已验证】`,
+      ...contents,
+    ].join("\n\n") };
+  }), currentConversationId, DOCUMENT_MODEL_HISTORY_BUDGET);
   const documentText = documentHtmlToPlainText(documentHtml);
   const revisionOf = parseDelegatedWorkRevision(body.revisionOf);
   const policyDecision: AiWorkPolicyDecision = evaluateAiWorkPolicy({
@@ -1406,11 +1426,12 @@ export async function POST(request: NextRequest) {
     scope: selectedText ? "selection" : "document",
     hasStudentArtifact: Boolean(documentText),
     selectedText,
+    proactive,
   });
   const protectedBoundary = protectedBoundaryForPolicy(policyDecision, message);
-  const auxiliaryRequest = effectiveIntent === "delegate" && protectedBoundary
-    ? separableAuxiliaryTask(message)
-    : null;
+  // The same generation assesses the full sidebar request against the trusted
+  // discussion; keywords alone cannot distinguish agreed work from outsourcing.
+  const contextualDelegation = policyDecision.contextualBoundaryAssessment === true;
 
   const documentVersion = digest(documentHtml);
   const respondAsync = request.headers.get("prefer")?.split(",")
@@ -1493,19 +1514,18 @@ export async function POST(request: NextRequest) {
       allowRetrieval: !proactive && ["discuss", "check", "delegate"].includes(effectiveIntent),
       signal: taskSignal,
       })),
-      effectiveIntent === "delegate" && (!protectedBoundary || auxiliaryRequest)
+      contextualDelegation
         ? timeProgress("document-delegation-history", () => readDelegatedWorkSummary(taskInput, { signal: taskSignal }))
         : Promise.resolve(""),
     ]);
     let result: DocumentCollaborationResponse;
     let memoryCandidates: ProjectMemoryCandidate[] = [];
-    if (effectiveIntent === "delegate" && (!protectedBoundary || auxiliaryRequest)) {
+    if (contextualDelegation) {
       result = await executeDelegatedWork({
         course: scope.course,
         student: scope.student,
         stageKey,
         request: message,
-        auxiliaryRequest: auxiliaryRequest ?? undefined,
         documentText,
         // Plain text deliberately omits markup; preserve heading identity for
         // formatting requests so prose cannot silently become a new heading.

@@ -8,6 +8,8 @@ import { ExperimentReferenceDialog } from "./experiment-reference-dialog";
 import type { ExperimentQuestionGroup } from "@/lib/platform/experiment";
 import { completeDesignAnswer, designPromptParts } from "@/lib/platform/experiment-design-answer";
 import styles from "./experiment-assessment.module.css";
+import { boundedFetch } from "@/lib/browser/bounded-fetch";
+import { observeAssessmentActions } from "@/lib/browser/platform-action-events";
 
 export type ExperimentQuestion = ExperimentDisplayQuestion;
 export type ExperimentPhase = "pretest" | "posttest";
@@ -50,6 +52,13 @@ async function json(response: Response): Promise<Record<string, unknown>> {
   try { return await response.json() as Record<string, unknown>; } catch { return {}; }
 }
 function message(error: unknown, fallback: string) { return error instanceof Error ? error.message : fallback; }
+function requestError(response: Response, text: string) {
+  const header = response.headers.get("Retry-After");
+  const seconds = header === null ? Number.NaN : Number(header);
+  const delay = Number.isFinite(seconds) ? seconds * 1_000 : header === null ? 0 : Date.parse(header) - Date.now();
+  return Object.assign(new Error(text), { status: response.status,
+    retryAfterMs: Number.isFinite(delay) ? Math.max(0, delay) : 0 });
+}
 
 export function StudentExperimentAssessment({ instanceId, activityId, phase, onCancel, onSubmitted, layout = "contained" }: ({ instanceId: string; activityId?: never } | { activityId: string; instanceId?: never }) & {
   phase: ExperimentPhase;
@@ -78,6 +87,7 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "pending" | "conflict">("saved");
   const [saveTick, setSaveTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [invalidQuestionId, setInvalidQuestionId] = useState<string | null>(null);
   const [conflictDraft, setConflictDraft] = useState<Draft | null>(null);
   const [questionChanged, setQuestionChanged] = useState(false);
@@ -93,6 +103,9 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
   const submittingRef = useRef(false);
   const inFlightRef = useRef<Promise<void> | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestScopeRef = useRef(new AbortController());
+  const retryAtRef = useRef(0);
+  const autoSaveStoppedRef = useRef(false);
   const pages = useMemo(() => paginateExperimentQuestions(assessment?.questions ?? []), [assessment?.questions]);
   const currentPage = pages[Math.min(pageIndex, Math.max(0, pages.length - 1))];
   const referenceGroup = currentPage?.group;
@@ -116,8 +129,10 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
   }, []);
 
   const load = useCallback(async (preserve = false): Promise<Assessment> => {
-    const response = await fetch(activityId ? endpoint : `${endpoint}?phase=${phase}`, { cache: "no-store" });
+    const scope = requestScopeRef.current;
+    const response = await boundedFetch(activityId ? endpoint : `${endpoint}?phase=${phase}`, { cache: "no-store", signal: scope.signal });
     const data = await json(response);
+    if (scope.signal.aborted) throw new DOMException("Aborted", "AbortError");
     if (!response.ok) throw new Error(typeof data.message === "string" ? data.message : "测验加载失败");
     const next = data as Assessment;
     if (!Array.isArray(next.questions) || typeof next.studentKey !== "string") throw new Error("测验数据格式不正确");
@@ -142,6 +157,9 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
     localKey.current = next.available && !next.submission ? key : null;
     if (!next.available) dirtyRef.current = false;
     if (next.submission) {
+      autoSaveStoppedRef.current = true;
+      dirtyRef.current = false;
+      if (timerRef.current) clearTimeout(timerRef.current);
       setAnswers(next.submission.answers);
       draftRef.current = { answers: next.submission.answers, currentPage: 0 };
       setSaveStatus("saved");
@@ -172,7 +190,9 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
   }, [activityId, endpoint, instanceId, phase]);
 
   const saveNow = useCallback(async (): Promise<void> => {
-    if (!assessment?.available || assessment.submission || submittingRef.current || conflictRef.current || !dirtyRef.current) return;
+    const scope = requestScopeRef.current;
+    if (scope.signal.aborted || !assessment?.available || assessment.submission || submittingRef.current || conflictRef.current || !dirtyRef.current
+      || retryAtRef.current > Date.now()) return;
     if (inFlightRef.current) { await inFlightRef.current; return; }
     const snapshot = { answers: { ...draftRef.current.answers }, currentPage: draftRef.current.currentPage };
     const version = versionRef.current;
@@ -180,8 +200,9 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
     setSaveStatus("saving");
     const request = (async () => {
       try {
-        const response = await fetch(endpoint, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...(activityId ? { questionVersion: assessment.questionVersion } : { phase, ...(assessment.accessVersion === undefined ? {} : { accessVersion: assessment.accessVersion }) }), ...snapshot, version }) });
+        const response = await boundedFetch(endpoint, { method: "PUT", signal: scope.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...(activityId ? { questionVersion: assessment.questionVersion } : { phase, ...(assessment.accessVersion === undefined ? {} : { accessVersion: assessment.accessVersion }) }), ...snapshot, version }) });
         const data = await json(response);
+        if (scope.signal.aborted) return;
         if (!response.ok && (data.code === "ASSESSMENT_UNAVAILABLE" || data.code === "POSTTEST_UNAVAILABLE")) {
           const fresh = await load(true);
           if (!fresh.available || fresh.submission) { dirtyRef.current = false; setSaveStatus("saved"); setError(null); return; }
@@ -215,31 +236,56 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
           catch { setConflictDraft({ answers: {}, currentPage: 0, version, updatedAt: "" }); }
           return;
         }
-        if (!response.ok) throw new Error(typeof data.message === "string" ? data.message : "草稿保存失败");
+        if (!response.ok) throw requestError(response, typeof data.message === "string" ? data.message : "草稿保存失败");
         const draft = data.draft as Draft | undefined;
-        if (!draft || typeof draft.version !== "number") throw new Error("草稿保存结果不完整");
+        if (!draft || typeof draft.version !== "number") throw new TypeError("草稿保存结果不完整");
+        retryAtRef.current = 0;
+        autoSaveStoppedRef.current = false;
         versionRef.current = draft.version;
         setSaveStatus(dirtyRef.current ? "pending" : "saved");
         setError(null);
         persistLocal(dirtyRef.current);
-        if (dirtyRef.current && navigator.onLine) setSaveTick((tick) => tick + 1);
+        // The successful campus response establishes reachability even when
+        // the browser's internet connectivity hint still says offline.
+        if (dirtyRef.current) setSaveTick((tick) => tick + 1);
       } catch (reason) {
+        if (scope.signal.aborted) return;
         dirtyRef.current = true;
         setSaveStatus("pending");
         setError(message(reason, "保存失败，请检查网络后重试。"));
         persistLocal(true);
+        const failure = reason as { status?: number; retryAfterMs?: number };
+        const transient = reason instanceof TypeError || [408, 425, 429, 500, 502, 503, 504].includes(failure?.status ?? 0);
+        autoSaveStoppedRef.current = !transient;
+        if (timerRef.current) clearTimeout(timerRef.current);
+        if (transient && !conflictRef.current && !submittingRef.current) {
+          retryAtRef.current = Date.now() + Math.max(failure?.retryAfterMs ?? 0, 15_000 + Math.random() * 5_000);
+          setSaveTick(tick => tick + 1);
+        }
       }
     })();
     inFlightRef.current = request;
     await request;
-    inFlightRef.current = null;
+    if (inFlightRef.current === request) inFlightRef.current = null;
   }, [activityId, assessment, endpoint, load, persistLocal, phase]);
 
   useEffect(() => {
+    const scope = new AbortController();
+    requestScopeRef.current = scope;
+    retryAtRef.current = 0;
+    autoSaveStoppedRef.current = false;
     let active = true;
     void Promise.resolve().then(() => load()).catch((reason) => { if (active) setError(message(reason, "测验加载失败")); }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; if (timerRef.current) clearTimeout(timerRef.current); };
+    return () => { active = false; scope.abort(); if (timerRef.current) clearTimeout(timerRef.current); };
   }, [load]);
+
+  useEffect(() => {
+    if (!assessment?.available || assessment.submission || !assessment.studentKey) return;
+    return observeAssessmentActions({
+      enrollmentId: assessment.studentKey, phase,
+      ...(activityId ? { activityId } : { classroomInstanceId: instanceId! }),
+    }, reason => setActionError(message(reason, "测验过程记录尚未同步，原记录已保留。")), () => setActionError(null));
+  }, [assessment?.available, assessment?.studentKey, assessment?.submission, activityId, instanceId, phase]);
 
   useEffect(() => {
     if (!footerMounted || !footerRef.current) return;
@@ -256,16 +302,16 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
   }, [footerMounted, assessment, review, pageIndex, submitting, onCancel]);
 
   useEffect(() => {
-    const retry = () => { if (dirtyRef.current && !conflictRef.current) void saveNow(); };
+    const retry = () => { if (dirtyRef.current && !conflictRef.current && !autoSaveStoppedRef.current) void saveNow(); };
     window.addEventListener("online", retry);
     window.addEventListener("visibilitychange", retry);
     return () => { window.removeEventListener("online", retry); window.removeEventListener("visibilitychange", retry); };
   }, [saveNow]);
 
   useEffect(() => {
-    if (!dirtyRef.current || conflictRef.current || submittingRef.current) return;
+    if (!dirtyRef.current || conflictRef.current || submittingRef.current || autoSaveStoppedRef.current) return;
     if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => void saveNow(), 700);
+    timerRef.current = setTimeout(() => void saveNow(), Math.max(700, retryAtRef.current - Date.now()));
     return () => { if (timerRef.current) clearTimeout(timerRef.current); };
   }, [answers, pageIndex, saveNow, saveTick]);
 
@@ -326,19 +372,24 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
     }
     if (reasonMissing) { setReview(true); setError("跳过体验题时请填写原因。"); return; }
     if (timerRef.current) clearTimeout(timerRef.current);
+    const scope = requestScopeRef.current;
+    autoSaveStoppedRef.current = true;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     const attemptedAnswers = { ...draftRef.current.answers };
     try {
       if (inFlightRef.current) await inFlightRef.current;
+      if (scope.signal.aborted) return;
+      autoSaveStoppedRef.current = true;
       if (conflictRef.current) throw new Error("草稿版本冲突，请先选择要保留的版本。");
       const finalAnswers = Object.fromEntries([
         ...assessment.questions.filter((question) => questionAnswered(question, draftRef.current.answers[question.id])).map((question) => [question.id, draftRef.current.answers[question.id]]),
         ...(answered(draftRef.current.answers.__skipReason) ? [["__skipReason", draftRef.current.answers.__skipReason]] : []),
       ]);
-      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...(activityId ? { questionVersion: assessment.questionVersion } : { phase, ...(assessment.accessVersion === undefined ? {} : { accessVersion: assessment.accessVersion }) }), answers: finalAnswers }) });
+      const response = await boundedFetch(endpoint, { method: "POST", signal: scope.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...(activityId ? { questionVersion: assessment.questionVersion } : { phase, ...(assessment.accessVersion === undefined ? {} : { accessVersion: assessment.accessVersion }) }), answers: finalAnswers }) });
       const data = await json(response);
+      if (scope.signal.aborted) return;
       if (response.status === 409 && data.code === "ASSESSMENT_ACCESS_VERSION_CONFLICT") {
         conflictRef.current = true;
         dirtyRef.current = false;
@@ -356,11 +407,14 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
       }
       if (!response.ok) throw new Error(typeof data.message === "string" ? data.message : "提交失败");
       const row = (data.submission ?? data) as Submission;
+      if (typeof row.id !== "string" || typeof row.submittedAt !== "string") throw new Error("提交回执不完整，正在确认保存结果。");
+      dirtyRef.current = false;
       setAssessment({ ...assessment, submission: { id: row.id, submittedAt: row.submittedAt, answers: finalAnswers } });
       if (localKey.current) try { localStorage.removeItem(localKey.current); } catch { /* ignore */ }
       setSaveStatus("saved");
       onSubmitted?.();
     } catch (reason) {
+      if (scope.signal.aborted) return;
       if (questionChangedRef.current) { setError(message(reason, "教师已更新题目，请重新加载后作答。")); persistLocal(true); return; }
       try {
         const fresh = await load(true);
@@ -371,9 +425,10 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
           return;
         }
       } catch { /* Keep local answers for retry. */ }
+      if (scope.signal.aborted) return;
       setError(questionChangedRef.current ? "教师已更新题目，请重新加载后作答。" : message(reason, "提交失败，请重试。"));
       persistLocal(true);
-    } finally { submittingRef.current = false; setSubmitting(false); }
+    } finally { if (!scope.signal.aborted) { submittingRef.current = false; setSubmitting(false); } }
   }
 
   if (loading) return <div aria-busy="true" className="mt-6 rounded-2xl border border-[var(--pbl-border)] bg-white p-8 text-sm">正在加载个人{phaseLabel[phase]}…</div>;
@@ -420,6 +475,7 @@ export function StudentExperimentAssessment({ instanceId, activityId, phase, onC
       {submitted ? <p className="mt-2 text-xs text-[var(--pbl-text-muted)]">提交时间：{new Date(assessment.submission!.submittedAt).toLocaleString("zh-CN")}</p> : null}
       {conflictDraft ? <div className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950" role="alert"><p className="font-semibold">另一页面更新了这份草稿</p><p className="mt-1 leading-6">请选择使用服务器上的作答，或保留当前页面的作答并同步。</p><div className="mt-4 flex flex-wrap gap-3"><button className="min-h-11 rounded-lg border border-amber-400 bg-white px-4 font-semibold" onClick={() => resolveConflict(false)} type="button">使用服务器版本</button><button className="min-h-11 rounded-lg bg-[var(--pbl-student)] px-4 font-semibold text-white" onClick={() => resolveConflict(true)} type="button">保留本机作答</button></div></div> : null}
       {error && !conflictDraft ? <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--pbl-danger)] bg-white p-4 text-sm text-[var(--pbl-danger)]" role="alert"><span>{error}</span>{questionChanged || accessChanged ? <button className="min-h-11 font-semibold underline" onClick={() => window.location.reload()} type="button">{accessChanged ? "重新加载测验" : "重新加载题目"}</button> : null}{saveStatus === "pending" ? <button className="inline-flex min-h-11 items-center gap-2 font-semibold underline" onClick={() => void saveNow()} type="button"><RotateCcw size={16} />重试同步</button> : null}</div> : null}
+      {actionError ? <p role="alert" className="mt-4 text-sm text-[var(--pbl-danger)]">{actionError}</p> : null}
       <div className={styles.content} ref={contentRef} tabIndex={-1}>
           {review && !submitted ? <section className="rounded-2xl border border-[var(--pbl-border)] bg-white p-5 sm:p-7"><p className="text-xs font-bold tracking-wider text-[var(--pbl-student)]">提交前检查</p><h3 className="mt-2 text-2xl font-bold">{missing.length ? `还有 ${missing.length} 题待完成` : assessment.questions.some((question) => question.optional) ? "必答题已完成" : "所有题目已完成"}</h3><p className="mt-2 text-sm text-[var(--pbl-text-muted)]">提交后答案将锁定，请确认作答内容。{assessment.questions.some((question) => question.optional) ? "选答题和允许跳过的体验题可以留空。" : ""}</p>{missing.length ? <div className="mt-5 flex flex-wrap gap-2">{missing.map((question) => { const index = assessment.questions.indexOf(question); return <button className="min-h-11 rounded-lg border border-amber-300 bg-amber-50 px-4 text-sm font-semibold text-amber-900" key={question.id} onClick={() => goToPage(pages.findIndex((page) => page.questions.some((item) => item.id === question.id)), question.id)} type="button">第 {index + 1} 题未答</button>; })}</div> : <div className="mt-5 flex items-center gap-2 rounded-xl bg-[var(--pbl-student-soft)] p-4 text-sm font-semibold text-[var(--pbl-student)]"><CheckCircle2 size={18} />可以提交{title}</div>}{skippedWithReason.length ? <label className="mt-5 block text-sm font-semibold">{assessment.skipReasonPrompt || "跳过体验题的原因"}<textarea aria-label="跳题原因" className="mt-2 min-h-20 w-full rounded-lg border border-[var(--pbl-border)] p-3 text-sm" maxLength={1000} value={typeof answers.__skipReason === "string" ? answers.__skipReason : ""} onChange={(event) => updateAnswer("__skipReason", event.target.value)} />{reasonMissing ? <span className="mt-1 block text-xs text-[var(--pbl-danger)]">请填写跳题原因</span> : null}</label> : null}</section> : <><div className={styles.pageHeading}><span>{currentPage.questions.every((question) => question.type === "scale") ? "按真实感受，每行选择一个分值" : "请依次完成以下作答"}</span><span>{currentPage.questions.length} 题</span></div><ExperimentQuestionList compact onReadReference={() => setReopenedReference(referenceKey)} answers={activeAnswers} inputNamePrefix={`experiment-${phase}`} invalidQuestionId={invalidQuestionId} onAnswerChange={updateAnswer} questionIdPrefix={`experiment-${phase}`} questions={currentPage.questions} readOnly={submitted} startIndex={currentPage.startIndex} /></>}
       </div>

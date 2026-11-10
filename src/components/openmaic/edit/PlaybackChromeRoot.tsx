@@ -1,5 +1,7 @@
 'use client';
 
+import { useLearningActionRecorder } from '@/components/openmaic-bridge/learning-action-context';
+
 import responsiveStyles from './playback-responsive.module.css';
 
 import {
@@ -32,6 +34,8 @@ import { PlaybackEngine, computePlaybackView } from '@openmaic/lib/playback';
 import type { ActivityGate, EngineMode, TriggerEvent, Effect } from '@openmaic/lib/playback';
 import { ActionEngine } from '@openmaic/lib/action/engine';
 import { createAudioPlayer } from '@openmaic/lib/utils/audio-player';
+import { useClassroomResourceCacheScope } from '@/components/classroom/student-resource-cache-context';
+import { setClassroomResourceWindow } from '@/lib/browser/classroom-resource-cache';
 import { useDiscussionTTS } from '@openmaic/lib/hooks/use-discussion-tts';
 import { useWidgetIframeStore } from '@openmaic/lib/store/widget-iframe';
 import type { AudioIndicatorState } from '@openmaic/components/roundtable/audio-indicator';
@@ -131,6 +135,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
   }, ref) {
     const { t } = useI18n();
     const courseReview = useStudentCourseReview();
+    const recordLearningAction = useLearningActionRecorder();
     const preparePlayback = usePlaybackPreparation();
     const preparePlaybackRef = useRef(preparePlayback);
     preparePlaybackRef.current = preparePlayback;
@@ -297,7 +302,13 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     activeRef.current = active;
     const appliedProjectionRef = useRef<AppliedProjectedPlayback | null>(null);
     const [projectionDisplayBlocked, setProjectionDisplayBlocked] = useState(() => Boolean(readPlaybackModalBlock('learning-display')?.blocked));
-    const audioPlayerRef = useRef(createAudioPlayer());
+    const cacheScope = useClassroomResourceCacheScope();
+    const cacheScopeRef = useRef(cacheScope);
+    cacheScopeRef.current = cacheScope;
+    useEffect(() => {
+      if (cacheScope && isStudentCourse) setClassroomResourceWindow(cacheScope, active ? currentSceneId : null);
+    }, [cacheScope, currentSceneId, active, isStudentCourse]);
+    const audioPlayerRef = useRef(createAudioPlayer({ getCacheScope: () => cacheScopeRef.current ?? undefined }));
     const chatAreaRef = useRef<ChatAreaRef>(null);
     const lectureSessionIdRef = useRef<string | null>(null);
     const lectureActionCounterRef = useRef(0);
@@ -956,6 +967,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       }
     }, [isProjectedReadonly, playbackState, currentScene, projectionDisplayBlocked]);
 
+    const projectedInteractionSender = useWidgetIframeStore((state) => isProjectedReadonly && currentScene
+      ? state.sendMessageByScene[currentScene.id] : undefined);
+
     // Apply teacher-side interaction state to the student's interactive iframe.
     // The bridge script injected by patchHtmlForIframe listens for these
     // apply-state messages and restores element values/checked/active-classes.
@@ -964,8 +978,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     useEffect(() => {
       if (!isProjectedReadonly || !interactionState || !currentScene) return;
       const sceneId = currentScene.id;
-      const send = useWidgetIframeStore.getState().getSendMessage(sceneId);
-      if (!send) return;
+      if (!projectedInteractionSender) return;
       const timer = window.setTimeout(() => {
         const liveSend = useWidgetIframeStore.getState().getSendMessage(sceneId);
         if (liveSend) {
@@ -977,7 +990,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         }
       }, 80);
       return () => window.clearTimeout(timer);
-    }, [isProjectedReadonly, interactionState, currentScene]);
+    }, [isProjectedReadonly, interactionState, currentScene, projectedInteractionSender]);
 
     // Cleanup on unmount
     useEffect(() => {
@@ -1081,13 +1094,17 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       const cue = lectureCues[position];
       if (!cue) return false;
       setPlaybackCompleted(false);
-      return engineRef.current?.playSpeechAt(cue.actionIndex) ?? false;
-    }, [lectureCues]);
+      const started = engineRef.current?.playSpeechAt(cue.actionIndex) ?? false;
+      if (started) recordLearningAction?.('playback-action', currentSceneId ?? undefined, { action: 'seek', actionIndex: cue.actionIndex, startRatio: 0, source: 'student-control' });
+      return started;
+    }, [lectureCues, currentSceneId, recordLearningAction]);
     const playLectureCue = useCallback((actionIndex: number, startRatio: number) => {
       if (modalPlaybackBlockedRef.current) return false;
       setPlaybackCompleted(false);
-      return engineRef.current?.playSpeechAt(actionIndex, startRatio) ?? false;
-    }, []);
+      const started = engineRef.current?.playSpeechAt(actionIndex, startRatio) ?? false;
+      if (started) recordLearningAction?.('playback-action', currentSceneId ?? undefined, { action: 'seek', actionIndex, startRatio, source: 'student-control' });
+      return started;
+    }, [currentSceneId, recordLearningAction]);
 
     // Whether the speaking agent is a student (for bubble role derivation)
     const speakingStudentFlag = useMemo(() => {
@@ -1144,10 +1161,11 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           setPendingSceneId(targetSceneId);
           return false;
         }
+        recordLearningAction?.('playback-action', currentSceneId ?? undefined, { action: 'page', targetSceneId, source: 'student-control' });
         setCurrentSceneId(targetSceneId);
         return true;
       },
-      [currentSceneId, isTopicActive, setCurrentSceneId],
+      [currentSceneId, isTopicActive, setCurrentSceneId, recordLearningAction],
     );
 
     const handleReviewScene = useCallback((sceneId: string) => {
@@ -1165,9 +1183,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       if (!pendingSceneId) return;
       chatAreaRef.current?.endActiveSession();
       doSessionCleanup();
+      recordLearningAction?.('playback-action', currentSceneId ?? undefined, { action: 'page', targetSceneId: pendingSceneId, source: 'student-control' });
       setCurrentSceneId(pendingSceneId);
       setPendingSceneId(null);
-    }, [pendingSceneId, setCurrentSceneId, doSessionCleanup]);
+    }, [pendingSceneId, currentSceneId, setCurrentSceneId, doSessionCleanup, recordLearningAction]);
 
     /** User cancelled scene switch via AlertDialog */
     const cancelSceneSwitch = useCallback(() => {
@@ -1195,12 +1214,14 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       }
       if (mode === 'playing' || mode === 'live') {
         engine.pause();
+        recordLearningAction?.('playback-action', currentScene?.id, { action: 'pause', source: 'student-control' });
         // Pause lecture buffer so text stops immediately
         if (lectureSessionIdRef.current) {
           chatAreaRef.current?.pauseBuffer(lectureSessionIdRef.current);
         }
       } else if (mode === 'paused') {
         engine.resume();
+        recordLearningAction?.('playback-action', currentScene?.id, { action: 'resume', source: 'student-control' });
         // Resume lecture buffer
         if (lectureSessionIdRef.current) {
           chatAreaRef.current?.resumeBuffer(lectureSessionIdRef.current);
@@ -1222,8 +1243,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           // Continue from current position (e.g. after discussion end)
           engine.continuePlayback();
         }
+        recordLearningAction?.('playback-action', currentScene?.id, { action: wasCompleted ? 'replay' : 'play', source: 'student-control' });
       }
-    }, [advanceCompletedScene, playbackCompleted, currentScene]);
+    }, [advanceCompletedScene, playbackCompleted, currentScene, recordLearningAction]);
 
     useEffect(() => {
       if (active) return;

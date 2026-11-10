@@ -1,6 +1,7 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
 import {
   FilePenLine,
@@ -18,14 +19,26 @@ import { useCoursePresence } from "@/hooks/use-course-presence";
 import { StudentProjectionPrecache, StudentResourceProjection } from "@/components/classroom/simple-stage-resources";
 import { StageEmptyState } from "@/components/classroom/classroom-ui";
 import { normalizePblCourseConfig, type MakeArtifactMode } from "@/lib/pbl-course-config";
-import { StudentClassroomFinishedState } from "@/components/classroom/student-classroom-finished-state";
 import { StudentShowcaseProvider } from "@/components/showcase/student-showcase-projection";
 import { getStudentStageIndex } from "@/lib/classroom/early-project-access";
+import { useClassroomResourcePreparation } from "@/hooks/use-classroom-resource-preparation";
+import { StudentResourceCacheProvider } from "@/components/classroom/student-resource-cache-context";
+
+const StudentClassroomFinishedState = dynamic(() => import("@/components/classroom/student-classroom-finished-state").then(module => module.StudentClassroomFinishedState), {
+  loading: () => <div className="grid min-h-56 place-items-center text-sm text-[var(--pbl-text-muted)]" role="status">正在加载课堂回看…</div>,
+});
 
 export default function StudentClassroomPage() {
   const params = useParams<{ id: string }>();
   const course = useCourse(params?.id);
-  return <StudentShowcaseProvider course={course}><StudentClassroomContent /></StudentShowcaseProvider>;
+  const hydrated = useHydrated();
+  const { studentId, user } = useSession();
+  const cache = useClassroomResourcePreparation({ courseId: course?.id,
+    classroomId: course?.aiLearningClassroomId || course?.content?._openmaicClassroomId,
+    studentId, status: course?.status, enabled: hydrated && user.role === "student" && Boolean(studentId) });
+  return <StudentResourceCacheProvider value={cache.scope} getScope={cache.getScope} confirmation={cache.confirmation}>
+    <StudentShowcaseProvider course={course}><StudentClassroomContent /></StudentShowcaseProvider>
+  </StudentResourceCacheProvider>;
 }
 
 function StudentClassroomContent() {
@@ -201,6 +214,7 @@ function StudentClassroomContent() {
                 ? "min-h-0 flex-1 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--pbl-border)] bg-[var(--pbl-bg)] shadow-[0_16px_42px_rgba(30,64,175,0.08)]"
                 : "min-w-0 rounded-[var(--radius-lg)]"}>
                 <StudentStageView
+                  prepareLesson={user.role === "student" && Boolean(studentId) && joinedCourseId === course.id}
                   course={course}
                   view={currentStage.view}
                 />

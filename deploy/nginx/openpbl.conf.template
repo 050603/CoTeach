@@ -109,7 +109,10 @@ server {
 }
 
 server {
-    listen 443 ssl;
+    # Distribute long-lived HTTP/2 classroom connections across workers. A
+    # shared listener can put several cold browsers on one worker and exhaust
+    # its upstream connections while the other workers remain mostly idle.
+    listen 443 ssl reuseport;
     http2 on;
     server_name ${PUBLIC_HOST};
 
@@ -163,6 +166,12 @@ server {
     location /ws {
         limit_conn per_ip_websocket ${OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP};
         proxy_pass http://openpbl_ws;
+        # Location-level headers replace server-level inheritance as a group.
+        # Preserve the campus origin and real client identity on upgrades too.
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 3600s;

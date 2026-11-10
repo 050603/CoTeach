@@ -49,9 +49,6 @@ export function StudentWorkPresentation({ rows, selectedStudentId, selectedWork,
   const [query, setQuery] = useState("");
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollPositions = useRef(new Map<string, number>());
-  useLayoutEffect(() => {
-    if (active && selectedStudentId && contentRef.current) contentRef.current.scrollTop = scrollPositions.current.get(selectedStudentId) ?? 0;
-  }, [active, selectedStudentId]);
   const summaries = useMemo(() => new Map(rows.map((row) => [row.student.id, workSummary(row)])), [rows]);
   const visibleRows = rows.filter((row) => row.student.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const rosterSelection = rows.find((row) => row.student.id === selectedStudentId);
@@ -63,6 +60,11 @@ export function StudentWorkPresentation({ rows, selectedStudentId, selectedWork,
   const documentHtml = artifact && (artifact.type === "document" || artifact.type === "artifact-brief") ? artifact.content : !artifact ? documents[0]?.sourceHtml : undefined;
   const title = artifact?.title || documents[0]?.title || uploads[0]?.title || "尚未保存成果";
   const updatedAt = artifact?.updatedAt || documents[0]?.submittedAt || documents[0]?.createdAt || uploads[0]?.submittedAt;
+  useLayoutEffect(() => {
+    // A version-bound read can remove and then recreate this student's content
+    // while the selection stays unchanged. Restore after the actual data returns.
+    if (active && selectedStudentId && contentRef.current && !loading && !error) contentRef.current.scrollTop = scrollPositions.current.get(selectedStudentId) ?? 0;
+  }, [active, selectedStudentId, selected, loading, error]);
 
   return <section hidden={!active} aria-label="学生成果展示" className={`teacher-presentation-content ${styles.root}`}>
     <aside aria-label="学生成果列表" className={styles.sidebar}>
@@ -85,7 +87,7 @@ export function StudentWorkPresentation({ rows, selectedStudentId, selectedWork,
           <div><h2 title={`${selected.student.name} · ${title}`}>{selected.student.name} · {title}</h2><p>{updatedAt ? `最近保存 ${new Date(updatedAt).toLocaleString("zh-CN")}` : "等待学生保存成果"}</p></div>
           <span>{artifact ? "实时成果" : documents.length || uploads.length ? "已提交成果" : "暂无成果"}</span>
         </header>
-        <div ref={contentRef} onScroll={event => { if (active) scrollPositions.current.set(selected.student.id, event.currentTarget.scrollTop); }} aria-label={`${selected.student.name}的成果内容`} className={styles.content} key={selected.student.id} role="region" tabIndex={0}>
+        <div ref={contentRef} onScroll={event => { if (active && !loading && !error) scrollPositions.current.set(selected.student.id, event.currentTarget.scrollTop); }} aria-label={`${selected.student.name}的成果内容`} className={styles.content} key={selected.student.id} role="region" tabIndex={0}>
           {error ? <p role="status" className={styles.empty}>{error}</p> : loading ? <p role="status" className={styles.empty}>正在读取学生成果…</p> : documentHtml !== undefined ? <RichDocumentPreview className={styles.document} html={documentHtml} minHeight={0} /> : code ? <div className={styles.code}>{code.files.map((file) => <section key={file.id}><h3>{file.path}</h3><pre><code>{file.content}</code></pre></section>)}</div> : !uploads.length && !artifact?.files?.length ? <p className={styles.empty}>该学生尚未保存可展示的成果。</p> : null}
           {documents.length || uploads.length || artifact?.files?.length ? <details className={styles.versions}>
             <summary>提交记录与文件 · {summaries.get(selected.student.id)?.count ?? 0} 次提交</summary>

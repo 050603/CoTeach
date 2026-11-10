@@ -249,6 +249,11 @@ async function mockClassroom(page: Page, options: { rejectFullscreen?: boolean; 
     if (path === "/api/openmaic/classroom" && options.questionReview) return json({ success: true, classroom: { id: "review-classroom", stage: { id: "review-classroom", name: course.name, createdAt: 1, updatedAt: 1 }, scenes: reviewScenes } });
     if (options.questionReview && path === "/api/openmaic/progress") return json({ data: { progress: {} } });
     if (options.questionReview && ["/api/openmaic/provider-config", "/api/openmaic/server-providers", "/api/server-providers"].includes(path)) return json({ success: true, providers: {}, tts: {}, asr: {}, pdf: {}, image: {}, video: {}, webSearch: {}, generation: {} });
+    if (options.questionReview && path === `/api/courses/${courseId}/lecture-chat` && request.method() === "GET") {
+      const sceneId = new URL(request.url()).searchParams.get("sceneId");
+      return json({ thread: { id: `review-chat-${sceneId}`, page: { classroomId: "review-classroom", sceneId },
+        pageTitle: reviewScenes.find(scene => scene.id === sceneId)?.title, messages: [] }, requests: [], writable: true });
+    }
     if (path === "/api/auth/me") return json({ user: { id: "e2e-presentation-teacher", role: "teacher", name: "大屏验收教师", displayName: "大屏验收教师" } });
     if (path === "/api/courses") return json({ courses: [course], user: { role: "teacher", name: "大屏验收教师" }, hydrated: true, updatedAt: course.updatedAt });
     if (path === `/api/courses/${courseId}/state`) return json({ course, eventCursor: "0" });

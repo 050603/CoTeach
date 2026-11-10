@@ -105,6 +105,12 @@ curl --fail http://127.0.0.1:3000/api/health/live
 
 ### 静态资源与流式代理
 
+校园内网课堂应让学生终端的 DNS 将证书对应域名解析到服务器内网地址，并统一通过该 HTTPS 域名进入；同一 Wi-Fi 不等于相同出口 IP，也不代表每台设备独享无线带宽。不要用公网测速结果推断终端到课堂服务器的吞吐量。普通 HTTP 内网入口缺少 CacheStorage 等能力时，课堂仍走原有 HTTP 媒体和学习记录上传；缓存不能成为入课前提。浏览器的 `navigator.onLine` 只是网络提示，不能代替校园服务器的实际可达性；必要的身份、课堂和学习记录请求保留有界恢复，不因外网检测失败永久停止。
+
+同源课堂资源无需绕行公网；当前讲解优先，后台仅有界准备当前及下一页，学习记录使用独立待确认队列。Nginx 的同 IP 上限覆盖整班并发，应用仍按身份检查权限和写入速率；`/ws` 必须显式转发 Host、真实来源 IP 和协议，因为 location 内的升级头会覆盖上层头配置的继承。
+
+隔离并发验收可设置 `PRELAUNCH_STAGE2_NETWORK=1 PRELAUNCH_WEBSOCKET=1 PRELAUNCH_REAL_PROVIDERS=0 STAGE2_NETWORK_INGRESS=nginx STAGE2_NETWORK_PROFILE=campus STAGE2_NETWORK_STUDENTS=40` 运行 `pnpm exec tsx scripts/verify-prelaunch-functional.mjs`。`campus` 默认模拟全班共享 100 Mbps、10 ms RTT，可用 `STAGE2_NETWORK_MEGABITS` 和 `STAGE2_NETWORK_RTT_MS` 填入现场测量值；这些参数是模拟输入，不是实际 Wi-Fi 验收。保留原 `shared` 的 10 Mbps/100 ms 弱网基线及所有延迟门槛；实际 AP 的干扰、漫游和设备分布仍须现场验证。
+
 Monaco 浏览器资源在构建成功后发布到该构建的 `/_next/static/openpbl-runtime/monaco/<版本>/<完整 SHA>/vs`，构建和 `prepare` 都会核验清单与文件内容。升级锁定依赖时需同时审查 [资源清单](../src/lib/browser/monaco-runtime-manifest.json)，生成文件不纳入源码。生产编辑器入口使用 [独立 bundle 清单](../src/lib/browser/monaco-browser-bundle-manifest.json) 固定的 104 个具名 AMD 模块，按静态依赖顺序连接；模块列表、原资源树与派生文件分别校验 SHA。入口使用 bundle 的 SHA 地址，CSS、语言、加载器及 worker 保留原资源树地址；原 151 个资源和旧 API 仍可用。依赖升级后若清单未同步，发布会明确失败。
 
 身份、gzip 和 Brotli 表示中的小文件共用现有公共资源正文缓存（最多 8 MiB、256 项、单项 512 KiB），每次先核对文件元数据，同资源并发读取合并；大文件与入口 bundle 独立流式传输，取消一个响应不影响其他客户端，HEAD／304 不读取正文。Nginx 的 `/_next/static/` 规则优先于扩展名规则，并保留 Next 对成功文件和缺失文件分别给出的缓存头。公开缓存只用于这些固定公共资源，私有教材和成果仍按各自权限读取。
@@ -188,6 +194,10 @@ PPT 图片版导出复用同一 Chromium 启动配置，访问本机 `/internal/
 
 课程预览默认显示“未检查”；教师可主动检查，也可在权限、版本与资源完整性满足时直接确认发布。打开预览、生成完成和资源更新均不自动安排质量审核或重新生成。
 
+课堂 PCM WAV 播放默认请求 `?audio=compact`，服务端以 Python 3 和系统 `libmp3lame.so.0` 生成 64 kbps MP3 副本，保留原音频、讲稿和时间线；Docker 运行镜像包含 `python3`、`lame-libs`，宿主需安装对应系统包。副本位于原音频旁的 `.playback-audio`，以源文件身份及编码版本区分，不能直接从媒体接口访问；每次播放仍先校验课堂权限，并支持私有缓存、强 ETag 和 Range。转码最多同时运行两个独立进程，队列等待最多 5 秒、单次编码最多 15 秒；不可用时返回可播放的原 WAV。可在上课前运行 `pnpm exec tsx scripts/prepare-classroom-audio.ts --root <CLASSROOM_DATA_DIR>` 预热，避免首次访问等待编码；命令仅生成缓存，不修改课程与原媒体。此有损播放副本减少共享出口流量，原始音频仍可用于编辑、质量审核与重新处理。
+
+学生入课确认和课堂等待期间可在后台准备已授权的阶段二课件 JSON、图片及音频，学习不等待整课下载完成。准备清单按学生主课堂页面分组，默认只下载开头两页，播放器随后把窗口移到当前页和下一页；跳页取消旧窗口的在飞请求，已完成缓存保留供回看，未知自适应页面不扩大到整课预取。首次参加课堂必须先完成原有入课确认，准备接口不创建参与记录或绕过前测。浏览器 CacheStorage 按学生、课程、课堂及内容版本隔离，进入播放器时重新确认权限和版本；进度、答题、AI 对话和待同步记录继续走原接口与 outbox，不进入资源缓存。后台使用单队列、64 KiB Range、小流量及随机错峰，当前播放优先；清单和资源的暂态失败自动退避重试，资源保留已下载块继续传输，重试间隔最长 15 秒；隐藏或离线时暂停，权限拒绝停止自动重试。存储不可用、资源改变或准备失败均回退正常 HTTP。每课资源最多 128 MiB，六小时过期，整课结束或退出登录时释放该资源缓存；刷新、阶段切换和阶段二提前完成保留缓存，避免重复下载。此策略降低重复媒体请求，不能代替校园网实际连通性及冷启动容量验收。
+
 ## 问卷词云分析
 
 教师可在个人中心的问卷主题云设置中切换「本地高频词」和「AI 主题聚合」。选择按教师账号保存至数据库，默认保持本地高频词；更改只影响当前教师查看问卷时的分析方式。
@@ -225,6 +235,8 @@ docker compose --env-file deploy/.deploy.env \
 首次准备 [Secret 文件](secrets.example/README.md)、`deploy/.deploy.env` 和 HTTPS 证书。Compose 中有必需变量插值，包括迁移镜像标识、域名和精简备份目标；按实际启用服务准备其配置。证书初始化入口见 [bootstrap-certificate.sh](bootstrap-certificate.sh)。
 
 Nginx 将整个 `deploy/nginx/` 目录只读挂载到 `/etc/nginx/openpbl-templates/`，避免 Git checkout 或编辑器原子替换文件后，单文件 bind 仍引用旧 inode。启动入口 [render-config.sh](nginx/render-config.sh) 只选择 `OPENPBL_NGINX_TEMPLATE` 指定的一份模板（默认 HTTPS，另支持 HTTP 和证书 bootstrap），通过镜像自带 envsubst 生成 `conf.d/default.conf`；不会把目录里的多个模板全部加载，也不会覆盖其他站点或 edge 日志 include。
+
+HTTPS 监听使用 `reuseport`，由内核把学生的长连接分散到 Nginx worker，避免 HTTP/2 集中加载时单个 worker 的上游连接耗尽。更改监听参数后仍须按下文完整候选配置检查、reload 和实际共享网络并发验收；每 IP 的应用与 WebSocket 限额保持独立。
 
 从旧单文件挂载迁移时，先核对实际 Compose 组合，保存容器内另外维护的 `conf.d/*.conf` 和已有挂载；检查 `docker compose ... config --quiet` 后，仅重建 Nginx：`docker compose ... up -d --no-deps --no-build --pull never --force-recreate nginx`。新增挂载必须重建容器，单独 reload 或 restart 不会应用 Compose 的挂载变更。及时恢复额外站点配置并执行 `nginx -t`，再 reload 和检查其入口；不能用重建整个服务栈代替。其他项目若把站点配置直接写入容器层，需要单独保留并按其维护流程恢复，不能将其误认为持久 bind。
 

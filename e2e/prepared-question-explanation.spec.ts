@@ -64,6 +64,8 @@ async function audioSnapshot(page: Page): Promise<AudioSnapshot[]> {
 }
 
 async function mountPreparedLecture(page: Page, audioMode: 'stored' | 'missing' | 'broken' = 'stored') {
+  // Saved quiz/explanation scenarios use a returning student.
+  await page.addInitScript(id => localStorage.setItem(`openpbl.learning-introduction.v1:${id}`, 'seen'), studentId);
   const pageErrors: string[] = [];
   const unexpected: string[] = [];
   const tutorPosts: Array<Record<string, unknown>> = [];

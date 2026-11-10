@@ -4,7 +4,7 @@ import { fork } from 'node:child_process';
 /** Keep all HTTP/WS bytes outside the Playwright driver's event loop. Only
  * lifecycle/fault commands cross IPC; every command resolves after worker ACK.
  */
-export async function startPrelaunchProxy({ port, appPort, websocketPort, tracePath }) {
+export async function startPrelaunchProxy({ port, appPort, websocketPort, tracePath, networkProfile, transport }) {
   for (const [name, value] of Object.entries({ port, appPort, websocketPort })) {
     assert.ok(Number.isInteger(value) && value >= (name === 'port' ? 0 : 1) && value <= 65535, `Invalid ${name}`);
   }
@@ -77,9 +77,14 @@ export async function startPrelaunchProxy({ port, appPort, websocketPort, traceP
   const control = (action, value) => closePromise
     ? Promise.reject(new Error('Isolated proxy is closing')) : command(action, value);
   try {
-    const ready = await command('start', { port, appPort, websocketPort, tracePath });
+    const ready = await command('start', { port, appPort, websocketPort, tracePath, networkProfile, transport });
     assert.equal(ready.pid, child.pid);
     return { port: ready.port, pid: ready.pid, close,
+      networkSnapshot: () => control('networkSnapshot'),
+      setNetworkBlocked: blocked => {
+        assert.equal(typeof blocked, 'boolean');
+        return control('setNetworkBlocked', blocked);
+      },
       disconnectWebSockets: () => control('disconnectWebSockets'),
       setWebSocketsBlocked: blocked => {
         assert.equal(typeof blocked, 'boolean');

@@ -284,7 +284,6 @@ export function DocumentAiCollaboration({
     enabled: pasteMonitoringEnabled,
     documentHtml,
   });
-  const [selection, setSelection] = useState<PlateDocumentSelection | null>(null);
   const [saveStatus, setSaveStatus] = useState<"saved" | "unsaved" | "saving" | "error">("saved");
   const [intent, setIntent] = useState<DocumentCollaborationIntent>("discuss");
   const [draft, setDraft] = useState("");
@@ -429,7 +428,6 @@ export function DocumentAiCollaboration({
     currentDocumentRef.current = initialContent;
     setDocumentReady(true);
     setSaveStatus(recovered || (!existingDocument && isExternalArtifact) ? "unsaved" : "saved");
-    setSelection(null);
     setPendingSuggestion(null);
     setPendingDelivery(null);
     setDeliveryRevision(null);
@@ -732,7 +730,7 @@ export function DocumentAiCollaboration({
   async function sendRequest(
     requestedIntent = intent,
     preset?: string,
-    selectionOverride?: PlateDocumentSelection | null,
+    selectionOverride: PlateDocumentSelection | null = null,
     retrySnapshot?: DocumentRequestSnapshot,
     statusOnly = false,
   ) {
@@ -742,9 +740,9 @@ export function DocumentAiCollaboration({
       setError("已有一项修改或交付待审阅。你可以继续讨论；请先处理它，再安排新的写入工作。");
       return null;
     }
-    // A selection always narrows the operation to that local paragraph. The
-    // server applies the same rule even if a stale client sends intent=delegate.
-    const currentSelection = retrySnapshot ? retrySnapshot.selection : (selectionOverride === undefined ? selection : selectionOverride);
+    // Sidebar requests use the document and conversation to locate their targets.
+    // Only an explicit saved request carries a selection into recovery.
+    const currentSelection = retrySnapshot ? retrySnapshot.selection : selectionOverride;
     const selectionSnapshot = currentSelection
       ? {
           ...currentSelection,
@@ -1148,8 +1146,8 @@ export function DocumentAiCollaboration({
   }
 
   function submitMemberRequest() {
-    const nextIntent = inferDocumentMemberIntent(draft, selection?.text);
-    void sendRequest(nextIntent, undefined, selection);
+    const nextIntent = inferDocumentMemberIntent(draft);
+    void sendRequest(nextIntent, undefined, null);
   }
 
   async function startNewConversation() {
@@ -1339,7 +1337,6 @@ export function DocumentAiCollaboration({
     updateChangeStatus(candidate.contribution.id, 'adopted');
     setPendingSuggestion(null);
     setSuggestionError(null);
-    setSelection(null);
     void persistDocument(result.afterHtml, "ai");
     return true;
   }
@@ -1477,7 +1474,6 @@ export function DocumentAiCollaboration({
     }
     updateChangeStatus(contribution.id, 'adopted');
     setPendingDelivery(null);
-    setSelection(null);
     if (result?.ok && typeof result.afterHtml === "string") void persistDocument(result.afterHtml, "ai");
     return true;
   }
@@ -1493,7 +1489,6 @@ export function DocumentAiCollaboration({
     // ref, recoverable draft and save state aligned before saving the undo.
     aiRevisionSources.current.set(undoableEdit.beforeHtml, { before: undoableEdit.afterHtml, contributionId: undoableEdit.contribution.id, action: "undo" });
     handleDocumentChange(undoableEdit.beforeHtml);
-    setSelection(null);
     // The approval and adopted decision describe what actually happened. Undo
     // records a later student decision instead of rewriting those final facts.
     const undoDecisionId = nowId("document-ai-undo-decision");
@@ -1778,7 +1773,6 @@ export function DocumentAiCollaboration({
                 }}
                 onImageUpload={uploadDocumentImage}
                 onOpenAiMember={() => { workspace.openMember(); setError(null); }}
-                onSelectionChange={setSelection}
                 ref={editorRef}
                 value={documentHtml}
               />

@@ -5,7 +5,7 @@ import type {
   LearningEvent,
   Student,
 } from "@/lib/session/types";
-import { summarizeAiLearningStudent } from "@/components/views/teacher/ai-learning";
+import { summarizeAiLearningStudent } from "./ai-learning-summary";
 import { aggregateKnowledgePointMastery, firstKnowledgeLectureAttempts, isCurrentAiLearningEntry, verifiedKnowledgeLectureScorePoints, verifiedKnowledgeLectureOverallScorePoints } from "@/lib/knowledge-lecture";
 import {
   latestReflectionByStudent,

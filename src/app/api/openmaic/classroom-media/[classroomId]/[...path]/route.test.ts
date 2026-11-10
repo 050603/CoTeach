@@ -2,8 +2,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextRequest } from 'next/server';
 import { normalizePlayableWav } from '@openmaic/lib/audio/wav-container';
+import { CLASSROOM_ASSET_VERSION_HEADER, CLASSROOM_RESOURCE_PREPARE_HEADER } from '@/lib/browser/classroom-resource-contract';
 
-const mocks = vi.hoisted(() => ({ readFile: vi.fn(), stat: vi.fn(), stream: vi.fn(), authorize: vi.fn() }));
+const mocks = vi.hoisted(() => ({ readFile: vi.fn(), stat: vi.fn(), stream: vi.fn(), authorize: vi.fn(), compact: vi.fn() }));
+vi.mock('@openmaic/lib/server/compact-audio', () => ({ readCompactAudio: mocks.compact }));
 vi.mock('fs', () => {
   const fsModule = { promises: { readFile: mocks.readFile, stat: mocks.stat } };
   return { ...fsModule, default: fsModule };
@@ -53,6 +55,7 @@ let fileRevision = 0;
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.authorize.mockResolvedValue(null);
+  mocks.compact.mockResolvedValue(undefined);
   mocks.readFile.mockResolvedValue(Buffer.from('0123456789'));
   mocks.stat.mockResolvedValue({ size: BigInt(10), dev: BigInt(1), ino: BigInt(2), mtimeNs: BigInt(++fileRevision), ctimeNs: BigInt(fileRevision) });
   mocks.stream.mockImplementation(async (_path: string, options: { start?: number; end?: number }) => {
@@ -62,6 +65,103 @@ beforeEach(() => {
 });
 
 describe('classroom media byte ranges', () => {
+  it('gives preparation chunks strong byte validators without changing ordinary file streaming', async () => {
+    const first = await GET(conditionalRequest({ [CLASSROOM_RESOURCE_PREPARE_HEADER]: '1', Range: 'bytes=0-3' }), context);
+    expect(first.status).toBe(206);
+    const etag = first.headers.get('ETag')!;
+    const version = first.headers.get(CLASSROOM_ASSET_VERSION_HEADER);
+    expect(etag).toMatch(/^"/);
+    expect(version).toBeTruthy();
+    expect(await first.text()).toBe('0123');
+    expect(mocks.stream).not.toHaveBeenCalled();
+    const next = await GET(conditionalRequest({ [CLASSROOM_RESOURCE_PREPARE_HEADER]: '1', Range: 'bytes=4-9', 'If-Range': etag }), context);
+    expect(next.status).toBe(206);
+    expect(await next.text()).toBe('456789');
+    expect(next.headers.get(CLASSROOM_ASSET_VERSION_HEADER)).toBe(version);
+    expect(mocks.readFile).toHaveBeenCalledTimes(1);
+    const normal = await GET(request(), context);
+    expect(normal.headers.get('ETag')).toMatch(/^W\//);
+    expect(normal.headers.get(CLASSROOM_ASSET_VERSION_HEADER)).toBe(version);
+    expect(mocks.stream).toHaveBeenCalledTimes(1);
+    mocks.authorize.mockResolvedValueOnce(new Response('Denied', { status: 403 }));
+    const denied = await GET(conditionalRequest({ [CLASSROOM_RESOURCE_PREPARE_HEADER]: '1', 'If-None-Match': etag }), context);
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get(CLASSROOM_ASSET_VERSION_HEADER)).toBeNull();
+  });
+
+  it('changes the preparation version after a same-sized source replacement', async () => {
+    const first = await HEAD(conditionalRequest({}, 'HEAD'), context);
+    mocks.stat.mockResolvedValue({ size: BigInt(10), dev: BigInt(1), ino: BigInt(2), mtimeNs: BigInt(++fileRevision), ctimeNs: BigInt(fileRevision) });
+    const second = await HEAD(conditionalRequest({}, 'HEAD'), context);
+    expect(second.headers.get(CLASSROOM_ASSET_VERSION_HEADER)).not.toBe(first.headers.get(CLASSROOM_ASSET_VERSION_HEADER));
+  });
+  it('serves an authorized compact representation with its own MIME, strong validator and resumable ranges', async () => {
+    const wavContext = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) };
+    mocks.readFile.mockResolvedValue(Buffer.from(wav(new Uint8Array(100))));
+    const bytes = Uint8Array.from([255, 243, 1, 2, 3, 4]);
+    mocks.compact.mockResolvedValue(bytes);
+    const compactRequest = (headers = {}, method = 'GET') => new Request('http://localhost/api/openmaic/classroom-media/classroom/audio/voice.wav?audio=compact', { headers, method }) as NextRequest;
+    const full = await GET(compactRequest(), wavContext);
+    expect(full.headers.get('content-type')).toBe('audio/mpeg');
+    expect(full.headers.get('content-length')).toBe('6');
+    expect(new Uint8Array(await full.arrayBuffer())).toEqual(bytes);
+    const etag = full.headers.get('etag')!;
+    expect(etag).toMatch(/^"/);
+    const partial = await GET(compactRequest({ Range: 'bytes=2-4', 'If-Range': etag }), wavContext);
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get('content-range')).toBe('bytes 2-4/6');
+    expect(new Uint8Array(await partial.arrayBuffer())).toEqual(bytes.subarray(2, 5));
+    expect((await GET(compactRequest({ 'If-None-Match': etag }), wavContext)).status).toBe(304);
+    const head = await HEAD(compactRequest({}, 'HEAD'), wavContext);
+    expect(head.headers.get('content-length')).toBe('6');
+    expect(await head.text()).toBe('');
+    // Compact hits and range/conditional checks must not read the large WAV.
+    expect(mocks.readFile).not.toHaveBeenCalled();
+    expect(mocks.compact).toHaveBeenCalledWith(expect.objectContaining({
+      sourceBytes: 10, loadWav: expect.any(Function),
+    }));
+    mocks.authorize.mockResolvedValueOnce(new Response('Denied', { status: 403 }));
+    const count = mocks.compact.mock.calls.length;
+    expect((await GET(compactRequest({ 'If-None-Match': etag }), wavContext)).status).toBe(403);
+    expect(mocks.compact).toHaveBeenCalledTimes(count);
+  });
+
+  it('falls back to playable WAV and never labels original bytes as MP3 when the encoder is unavailable', async () => {
+    const source = wav(new Uint8Array(100));
+    mocks.readFile.mockResolvedValue(Buffer.from(source));
+    const response = await GET(new Request('http://localhost/media/voice.wav?audio=compact') as NextRequest,
+      { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) });
+    expect(response.headers.get('content-type')).toBe('audio/wav');
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(source);
+    expect(mocks.readFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads a normalized source lazily when a compact copy must be encoded', async () => {
+    const source = wav(new Uint8Array(100), true);
+    mocks.readFile.mockResolvedValue(Buffer.from(source));
+    mocks.compact.mockImplementationOnce(async ({ loadWav, signal }: {
+      loadWav: (signal: AbortSignal) => Promise<Uint8Array>; signal: AbortSignal;
+    }) => {
+      expect(await loadWav(signal)).toEqual(normalizePlayableWav(source));
+      return Uint8Array.from([255, 243, 1, 2]);
+    });
+    const response = await GET(new Request('http://localhost/media/voice.wav?audio=compact') as NextRequest,
+      { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) });
+    expect(response.headers.get('content-type')).toBe('audio/mpeg');
+    expect(mocks.readFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks source identity after asynchronous encoding before returning any compact bytes', async () => {
+    const oldStat = await mocks.stat();
+    mocks.readFile.mockResolvedValue(Buffer.from(wav(new Uint8Array(100))));
+    const newStat = { ...oldStat, mtimeNs: oldStat.mtimeNs + BigInt(1) };
+    mocks.compact.mockImplementationOnce(async () => { mocks.stat.mockResolvedValue(newStat); return Uint8Array.from([1]); })
+      .mockResolvedValue(Uint8Array.from([2]));
+    const response = await GET(new Request('http://localhost/media/voice.wav?audio=compact') as NextRequest,
+      { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) });
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(Uint8Array.from([2]));
+    expect(mocks.compact).toHaveBeenCalledTimes(2);
+  });
   it.each([
     ['audio', '.tts-identity.request.json'],
     ['audio', '.resource-result.provider-result.json'],
@@ -323,5 +423,33 @@ describe('classroom media byte ranges', () => {
     expect((await GET(request(), wavContext)).status).toBe(500);
     mocks.stat.mockRejectedValueOnce(aborted);
     expect((await GET(request(undefined, abort.signal), context)).status).toBe(500);
+  });
+
+  it.each(['wav', 'preparation'] as const)('recognizes the Next disconnect reason during a %s read', async mode => {
+    // Next's node response adapter aborts with an Error named ResponseAborted,
+    // rather than the DOM AbortError used by AbortController.abort().
+    const reason = Object.assign(new Error('client disconnected'), { name: 'ResponseAborted' });
+    const abort = new AbortController();
+    abort.abort(reason);
+    const mediaContext = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', mode === 'wav' ? 'voice.wav' : 'voice.mp3'] }) };
+    const cancelledRequest = request(undefined, abort.signal);
+    if (mode === 'preparation') cancelledRequest.headers.set(CLASSROOM_RESOURCE_PREPARE_HEADER, '1');
+    const cancelled = await GET(cancelledRequest, mediaContext);
+    expect(cancelled.status).toBe(499);
+    expect(cancelled.headers.get('cache-control')).toBe('private, no-store');
+    expect(await cancelled.text()).toBe('');
+    expect(mocks.readFile).not.toHaveBeenCalled();
+
+    // A concurrent disconnect must not disguise disk failures or unrelated
+    // exceptions that happen to share Next's error name.
+    for (const failure of [
+      Object.assign(new Error('disk failure'), { code: 'EIO' }),
+      Object.assign(new Error('unrelated failure'), { name: 'ResponseAborted' }),
+    ]) {
+      mocks.stat.mockRejectedValueOnce(failure);
+      const failed = await GET(cancelledRequest, mediaContext);
+      expect(failed.status).toBe(500);
+      expect(await failed.text()).toBe('Failed to read classroom media');
+    }
   });
 });

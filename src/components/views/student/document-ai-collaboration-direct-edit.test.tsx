@@ -91,6 +91,31 @@ async function submit(message = request) {
   act(() => state.member.onChangeDraft(message));
   act(() => state.member.onSubmit()); await tick();
 }
+function postedBodies() {
+  return vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === '/api/ai-collaboration/document' && init?.method === 'POST')
+    .map(([, init]) => JSON.parse(String(init?.body)));
+}
+function selectDocumentText(text: string) {
+  const node = screen.getByTestId('document').firstChild!;
+  const start = node.textContent!.indexOf(text);
+  const range = document.createRange();
+  range.setStart(node, start); range.setEnd(node, start + text.length);
+  window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
+  act(() => state.editor.onSelectionChange?.({ text, anchor: { path: [0, 0], offset: 0 }, focus: { path: [0, 0], offset: text.length } }));
+}
+async function recoverSelectionSuggestion() {
+  sessionStorage.setItem(`openpbl:document-collaboration:requests:${scope}`, JSON.stringify([{
+    requestId: 'selection-request', messageId: 'selection-message', contributionId: 'selection-contribution',
+    createdAt: new Date().toISOString(), conversationId: 'legacy', intent: 'edit',
+    message: '把周一改为星期一。', documentHtml: beforeHtml,
+    selection: { text: '周一', anchor: { path: [0, 0], offset: 0 }, focus: { path: [0, 0], offset: 2 } },
+  }]));
+  state.history.mockImplementation(async () => Response.json({ conversationId: 'legacy', messages: [],
+    requests: [{ requestId: 'selection-request', status: 'processing', message: '把周一改为星期一。', intent: 'edit' }],
+  }));
+  state.receipt.mockImplementation(async requestId => suggestion(requestId));
+  await mount(); await tick();
+}
 beforeEach(() => {
   vi.useFakeTimers(); localStorage.clear(); sessionStorage.clear();
   state.post.mockReset(); state.receipt.mockReset(); state.history.mockReset();
@@ -122,7 +147,7 @@ beforeEach(() => {
     throw new Error(`Unexpected request ${String(url)}`);
   }));
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear(); });
+afterEach(() => { window.getSelection()?.removeAllRanges(); cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear(); });
 
 it('previews an explicit instruction and only persists after the student applies it, with auditable undo', async () => {
   await mount(); await submit();
@@ -158,15 +183,15 @@ it('previews an explicit instruction and only persists after the student applies
   expect(state.member.messages.at(-1)?.change?.status).toBe('undone');
 });
 
-it('keeps a selected-text edit pending until the student accepts it', async () => {
+it('recovers a saved selected-text edit and keeps it pending until acceptance', async () => {
   state.post.mockImplementation(async requestId => suggestion(requestId));
   state.resolve.mockReturnValue({ ok: true, beforeHtml, afterHtml: beforeHtml.replace('周一', '星期一') });
-  await mount();
-  act(() => state.editor.onSelectionChange?.({ text: '周一', anchor: { path: [0, 0], offset: 0 }, focus: { path: [0, 0], offset: 2 } }));
-  await submit('请把选中的周一改为星期一。');
+  await recoverSelectionSuggestion();
   expect(state.preview).toHaveBeenCalledOnce();
   expect(state.resolve).not.toHaveBeenCalled();
   expect(state.member.pendingChange?.title).toBe('统一日期用词');
+  expect(state.preview).toHaveBeenCalledWith(expect.objectContaining({ text: '周一', replacement: '星期一',
+    anchor: { path: [0, 0], offset: 0 }, focus: { path: [0, 0], offset: 2 } }));
   expect(state.persist).not.toHaveBeenCalled();
   act(() => state.member.onAcceptChange()); await tick();
   expect(state.resolve).toHaveBeenCalledWith('accepted');
@@ -204,12 +229,10 @@ it('keeps a failed operation for review and explicitly reports that the document
   expect(state.member.messages.at(-1)?.content).not.toContain('已按你的要求修改文档');
 });
 
-it('does not accept a selected-text edit when its preview could not locate the original selection', async () => {
+it('does not accept a recovered selected-text edit when its original selection is stale', async () => {
   state.post.mockImplementation(async requestId => suggestion(requestId));
   state.preview.mockReturnValue({ ok: false, reason: '原选区已经失效。' });
-  await mount();
-  act(() => state.editor.onSelectionChange?.({ text: '周一', anchor: { path: [0, 0], offset: 0 }, focus: { path: [0, 0], offset: 2 } }));
-  await submit('请把选中的周一改为星期一。');
+  await recoverSelectionSuggestion();
   expect(state.resolve).not.toHaveBeenCalled();
   expect(state.member.pendingChange?.error).toContain('尚未修改文档');
   expect(state.persist).not.toHaveBeenCalled();
@@ -218,9 +241,7 @@ it('does not accept a selected-text edit when its preview could not locate the o
 it('allows dismissing a failed selection confirmation after the editor has restored its original content', async () => {
   state.post.mockImplementation(async requestId => suggestion(requestId));
   state.resolve.mockReturnValue({ ok: false, reason: '修改确认失败，已恢复生成建议前的文档。' });
-  await mount();
-  act(() => state.editor.onSelectionChange?.({ text: '周一', anchor: { path: [0, 0], offset: 0 }, focus: { path: [0, 0], offset: 2 } }));
-  await submit('请把选中的周一改为星期一。');
+  await recoverSelectionSuggestion();
   act(() => state.member.onAcceptChange()); await tick();
   expect(state.member.pendingChange?.error).toContain('尚未修改文档');
   expect(state.persist).not.toHaveBeenCalled();
@@ -333,4 +354,46 @@ it('restores the recorded change and its decision with conversation history', as
   })]);
   expect(state.member.pendingDelivery).toBeNull();
   expect(state.persist).not.toHaveBeenCalled();
+});
+
+
+it('uses the sidebar request to locate document edits independently of an active editor selection', async () => {
+  state.course.submissions![0].content = '<p>保留这一段。</p>' + beforeHtml;
+  await mount(); selectDocumentText('保留这一段');
+  expect(window.getSelection()?.toString()).toBe('保留这一段');
+  await submit();
+  expect(postedBodies()[0]).toMatchObject({ intent: 'delegate', documentHtml: '<p>保留这一段。</p>' + beforeHtml });
+  expect(postedBodies()[0]).not.toHaveProperty('selectedText');
+  expect(state.preview).toHaveBeenCalledWith([expect.objectContaining({
+    operation: 'replace', targetText: '周一记录了 3.5 升，周二记录了 8 升。',
+  })]);
+  expect(state.member.pendingDelivery?.previewReady).toBe(true);
+  expect(state.member.pendingChange).toBeNull();
+});
+
+it('keeps sidebar retries independent of the selection made after the original request', async () => {
+  state.post.mockImplementationOnce(async requestId => Response.json({ requestId, status: 'failed', retryable: true, error: 'REQUEST_INTERRUPTED' }));
+  state.receipt.mockImplementationOnce(async requestId => Response.json({ requestId, status: 'failed', retryable: true, error: 'REQUEST_INTERRUPTED' }));
+  await mount(); await submit();
+  const requestId = state.member.messages.find(message => message.requestId)!.requestId!;
+  selectDocumentText('周一');
+  act(() => state.member.onRetryMessage(requestId)); await tick();
+  expect(postedBodies()).toHaveLength(2);
+  for (const body of postedBodies()) {
+    expect(body).toMatchObject({ requestId, intent: 'delegate', documentHtml: beforeHtml });
+    expect(body).not.toHaveProperty('selectedText');
+  }
+  expect(state.member.pendingDelivery?.previewReady).toBe(true);
+});
+
+it('revises a sidebar delivery with its previous content rather than the active selection', async () => {
+  await mount(); await submit();
+  act(() => state.member.onReviseDelivery()); await tick();
+  selectDocumentText('周一');
+  await submit(state.member.draft + '只调整表格样式，保留数据。');
+  expect(postedBodies()[1]).toMatchObject({ intent: 'delegate', revisionOf: {
+    title: '整理观察记录', content: '周一：3.5 升；周二：8 升。',
+  } });
+  expect(postedBodies()[1]).not.toHaveProperty('selectedText');
+  expect(state.member.pendingDelivery?.previewReady).toBe(true);
 });

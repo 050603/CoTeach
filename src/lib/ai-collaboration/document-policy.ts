@@ -19,7 +19,7 @@ export const DOCUMENT_COLLABORATION_INTENTS = [
 export type DocumentCollaborationIntent =
   (typeof DOCUMENT_COLLABORATION_INTENTS)[number];
 
-export const DOCUMENT_COLLABORATION_POLICY_VERSION = "project-practice-capability-v5";
+export const DOCUMENT_COLLABORATION_POLICY_VERSION = "project-practice-capability-v6";
 export const DOCUMENT_DISCUSSION_REVIEW_VERSION = "discussion-reasoning-v2";
 
 export function documentDiscussionReviewFlags(request: string): { feedbackOnly: boolean; conceptOnly: boolean } {
@@ -193,6 +193,7 @@ export type AiWorkPolicyDecision = {
   scope: "document" | "selection" | "paragraph";
   reason: string;
   protectedCapability?: string;
+  contextualBoundaryAssessment?: boolean;
   allowedOperations: Array<"none" | "replace" | "insert" | "append">;
   requiresConfirmation: boolean;
   requiresExistingStudentWork: boolean;
@@ -772,12 +773,14 @@ export function protectedBoundaryForPolicy(
   decision: AiWorkPolicyDecision,
   request: string,
 ): string | undefined {
+  if (decision.contextualBoundaryAssessment) return undefined;
   return decision.protectedCapability ?? detectProtectedStudentWorkRequest(request);
 }
 
 /**
- * Shared deterministic gate used before every document AI entry point. The
- * contextual model can add evidence, but it can never widen this decision.
+ * Shared operation gate used before every document AI entry point. Sidebar
+ * delegation assesses student ownership with the trusted conversation context;
+ * selected and proactive requests retain their deterministic local boundaries.
  * Unknown or malformed input deliberately falls back to guidance only.
  */
 export function evaluateAiWorkPolicy(input: {
@@ -789,10 +792,10 @@ export function evaluateAiWorkPolicy(input: {
   selectedText?: string;
 }): AiWorkPolicyDecision {
   const request = cleanText(input.request, 1_200).replace(/\s+/g, "");
-  // Only unambiguous requests to delegate a core outcome are blocked here.
-  // Contextual or methodological questions remain available for model review.
   const core = detectProtectedStudentWorkRequest(input.request);
   const hasSelection = Boolean(cleanText(input.selectedText, 12_000));
+  const contextualBoundaryAssessment = input.intent === "delegate"
+    && input.scope === "document" && !hasSelection && !input.proactive;
   const policyVersion = DOCUMENT_COLLABORATION_POLICY_VERSION;
 
   if (!request) {
@@ -806,7 +809,7 @@ export function evaluateAiWorkPolicy(input: {
       policyVersion,
     };
   }
-  if (core) {
+  if (core && !contextualBoundaryAssessment) {
     return {
       outcome: "guide_only",
       scope: input.scope,
@@ -857,8 +860,9 @@ export function evaluateAiWorkPolicy(input: {
     return {
       outcome: "delegated_edit",
       scope: "document",
-      reason: "先判断能否完成这项辅助工作；交付后预览修改标记，由你确认应用或拒绝。",
-      allowedOperations: ["insert", "append"],
+      reason: "结合已有文稿与讨论判断本次可执行范围；交付后预览修改标记，由你确认应用或拒绝。",
+      ...(contextualBoundaryAssessment ? { contextualBoundaryAssessment: true } : {}),
+      allowedOperations: contextualBoundaryAssessment ? ["replace", "insert", "append"] : ["insert", "append"],
       requiresConfirmation: true,
       requiresExistingStudentWork: false,
       policyVersion,

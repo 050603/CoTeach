@@ -17,8 +17,9 @@ export const ACCEPTANCE_BRANDS = Object.freeze(['google-chrome', 'microsoft-edge
 export { READ_API_NATIVE_PROTOCOL_CHECKS };
 export const BROWSER_SUITE_SPECS = Object.freeze({
   ui: Object.freeze(['lecture-chat', 'prepared-question-explanation', 'student-usability', 'classroom-complete',
-    'teacher-player-isolation', 'project-workspace', 'teacher-presentation', 'posttest-stage',
-    'teacher-classroom-editor', 'branded-native-zoom'].map(name => `e2e/${name}.spec.ts`)),
+    'teacher-player-isolation', 'project-workspace', 'teacher-presentation', 'pbl-evaluation', 'posttest-stage',
+    'early-project', 'teacher-stage-transition',
+    'teacher-classroom-editor', 'student-teacher-projection', 'branded-native-zoom'].map(name => `e2e/${name}.spec.ts`)),
   faults: Object.freeze(['classroom-reliability', 'code-reliability', 'teacher-error-recovery',
     'prelaunch-fault-recovery'].map(name => `e2e/${name}.spec.ts`)),
 });

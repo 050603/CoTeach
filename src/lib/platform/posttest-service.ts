@@ -55,7 +55,7 @@ async function studentAccess(claims: AuthClaims, activityId: string, db: Platfor
   if (!enrollment || !["active", "completed"].includes(enrollment.status.toLowerCase())) throw new PlatformError("ENROLLMENT_REQUIRED", "请先加入教学班", 403);
   const open = isActivityOpen(activity.chapter, activity);
   const canWrite = open && offering.status.toLowerCase() === "open" && enrollment.status.toLowerCase() === "active";
-  return { activity, enrollment, open, canWrite };
+  return { student, activity, enrollment, open, canWrite };
 }
 
 function assertWritable(access: Awaited<ReturnType<typeof studentAccess>>) {
@@ -127,6 +127,20 @@ export async function savePostTestDraft(claims: AuthClaims, activityId: string, 
       create: { ...key, status: "IN_PROGRESS", startedAt: now, lastAccessedAt: now, progressData },
       update: { status: "IN_PROGRESS", lastAccessedAt: now, progressData },
     });
+    // Progress only keeps the latest value and submission removes the draft.
+    // The activity version prevents key reuse when a teacher changes a form
+    // and later restores its original public questions, starting again at v1.
+    await tx.domainEvent.create({ data: {
+      id: randomUUID(),
+      idempotencyKey: `posttest-draft:${access.enrollment.id}:${activityId}:${access.activity.version}:${input.questionVersion}:${draft.version}`,
+      actorId: access.student.id, offeringId: access.activity.chapter.offeringId,
+      researchKey: access.enrollment.researchKey, eventType: "posttest-draft-updated",
+      payload: {
+        schemaVersion: 1, scope: "student", studentId: access.student.id, enrollmentId: access.enrollment.id,
+        activityId, activityVersion: access.activity.version, phase: "posttest",
+        questions: publicExperimentQuestions(config.questions), draft,
+      } as Prisma.InputJsonValue,
+    } });
     return { draft };
   });
 }

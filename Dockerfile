@@ -105,6 +105,7 @@ LABEL org.opencontainers.image.title="coteach-app" \
 #   - libvips: required by `sharp` for image optimization at runtime.
 #     (renamed from `libvips` to `vips` in Alpine 3.24)
 #   - wget: used by the HEALTHCHECK directive.
+#   - python3/lame-libs: compact classroom narration playback copies.
 #   - tini: tiny init that reaps zombies and forwards signals (Next.js server
 #     is a single process so this is mostly defensive; STOPSIGNAL below still
 #     works without tini).
@@ -112,7 +113,7 @@ LABEL org.opencontainers.image.title="coteach-app" \
 #     controlled templates. New-system classroom upload requires teacher-
 #     exported PDF by default. Noto CJK and Liberation provide common fallbacks.
 RUN apk add --no-cache \
-    vips wget tini su-exec \
+    vips wget tini su-exec python3 lame-libs \
     libreoffice-impress font-noto-cjk font-liberation chromium
 
 WORKDIR /app

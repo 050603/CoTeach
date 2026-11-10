@@ -1,5 +1,6 @@
 'use client';
 
+import { useLearningActionRecorder } from '@/components/openmaic-bridge/learning-action-context';
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { useWidgetIframeStore } from '@openmaic/lib/store/widget-iframe';
 import {
@@ -93,8 +94,10 @@ interface PooledIframeProps {
  */
 function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIframeProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const recordLearningAction = useLearningActionRecorder();
   const [documentSource, setDocumentSource] = useState<Pick<IframePoolEntry, 'srcDoc' | 'src'>>({});
   const registerIframe = useWidgetIframeStore((s) => s.registerIframe);
+  const pendingInteraction = useRef<{ source: Pick<IframePoolEntry, 'srcDoc' | 'src' | 'documentRevision'>; payload: Record<string, unknown> } | null>(null);
   const rect = entry.rect;
   const hasGeometry = rect !== null && rect.width > 0 && rect.height > 0;
 
@@ -111,6 +114,10 @@ function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIfra
   // the callback reads contentWindow lazily at send time.
   useEffect(() => {
     const send = (type: string, payload: Record<string, unknown>) => {
+      if (type === 'apply-state') {
+        const source = useInteractiveIframePool.getState().entries[sceneId];
+        if (source) pendingInteraction.current = { source, payload };
+      }
       iframeRef.current?.contentWindow?.postMessage({ type, ...payload }, '*');
     };
     registerIframe(sceneId, send);
@@ -131,7 +138,7 @@ function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIfra
     const onMessage = (e: MessageEvent) => {
       if (e.source !== iframeRef.current?.contentWindow) return;
       const d = e.data as
-        | { __maicInteractive?: boolean; documentRevision?: string; kind?: string; errorKind?: string; message?: unknown; state?: unknown; responses?: unknown }
+        | { __maicInteractive?: boolean; documentRevision?: string; kind?: string; errorKind?: string; message?: unknown; state?: unknown; responses?: unknown; action?: unknown }
         | undefined;
       if (!d || d.__maicInteractive !== true) return;
       // A srcDoc navigation keeps the same WindowProxy. Read current pool
@@ -146,11 +153,23 @@ function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIfra
       if (d.kind === 'activity-complete' && visible && !readOnly) {
         const responses = d.responses && typeof d.responses === 'object' && !Array.isArray(d.responses)
           ? d.responses as Record<string, unknown> : undefined;
+        recordLearningAction?.('interaction-result', sceneId, { action: 'complete', source: 'iframe-runtime', ...(responses ? { responses: JSON.stringify(responses).slice(0, 24000), responsesTruncated: JSON.stringify(responses).length > 24000, responsesLength: JSON.stringify(responses).length } : {}) });
         dispatchPlaybackActivityComplete({ sceneId, purpose: 'interaction', ...(responses ? { responses } : {}) });
         return;
       }
       if (d.kind === 'activity-reset' && visible && !readOnly) {
+        recordLearningAction?.('interaction-action', sceneId, { action: 'reset', source: 'iframe-runtime' });
         dispatchPlaybackActivityReset({ sceneId, purpose: 'interaction' });
+        return;
+      }
+      if (d.kind === 'learner-action' && visible && !readOnly && d.action && typeof d.action === 'object') {
+        const action = d.action as Record<string, unknown>;
+        if (['click', 'change'].includes(String(action.event)) && typeof action.control === 'string') {
+          recordLearningAction?.('interaction-action', sceneId, { action: String(action.event), control: action.control.slice(0, 160),
+            source: 'iframe-control', ...(typeof action.inputType === 'string' ? { inputType: action.inputType.slice(0, 32) } : {}),
+            ...(typeof action.checked === 'boolean' ? { checked: action.checked } : {}),
+            ...(typeof action.textLength === 'number' && Number.isFinite(action.textLength) ? { textLength: Math.max(0, action.textLength) } : {}) });
+        }
         return;
       }
       if (d.kind === 'runtime-error') {
@@ -173,7 +192,7 @@ function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIfra
     window.addEventListener('message', onMessage);
     iframeRef.current?.contentWindow?.postMessage({ __maicErrorReplayRequest: true, __maicActivityStatusRequest: true }, '*');
     return () => window.removeEventListener('message', onMessage);
-  }, [sceneId, entry.srcDoc, visible, readOnly]);
+  }, [sceneId, entry.srcDoc, visible, readOnly, recordLearningAction]);
 
   // A content change reloads the iframe; drop the previous render's errors so the
   // captured set reflects the CURRENT page (e.g. after the agent applies a fix).
@@ -213,7 +232,18 @@ function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIfra
       title="互动学习页面"
       tabIndex={readOnly ? -1 : undefined}
       inert={readOnly}
-      onLoad={() => iframeRef.current?.contentWindow?.postMessage({ __maicErrorReplayRequest: true, __maicActivityStatusRequest: true }, '*')}
+      onLoad={() => {
+        const target = iframeRef.current?.contentWindow;
+        target?.postMessage({ __maicErrorReplayRequest: true, __maicActivityStatusRequest: true }, '*');
+        const pending = pendingInteraction.current;
+        const current = useInteractiveIframePool.getState().entries[sceneId];
+        // A state sent before the document's listener existed must survive a
+        // slow load, while a replacement document must not inherit old state.
+        if (pending && current && pending.source.srcDoc === current.srcDoc && pending.source.src === current.src
+          && pending.source.documentRevision === current.documentRevision) {
+          target?.postMessage({ type: 'apply-state', ...pending.payload }, '*');
+        }
+      }}
       sandbox="allow-scripts allow-forms allow-popups"
     />
   );

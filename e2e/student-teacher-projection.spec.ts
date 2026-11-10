@@ -7,6 +7,7 @@ import { applySessionAction, initialSessionState } from "../src/lib/session/acti
 import { ActionEnvelopeSchema, type ActionEnvelope } from "../src/lib/courses/contracts";
 import { DEFAULT_STAGES, type Course, type ProjectionMode } from "../src/lib/session/types";
 import { projectionSnapshotFromUiState } from "../src/lib/realtime/projection-state";
+import { patchHtmlForIframe } from "../src/lib/openmaic/utils/iframe";
 
 // Only the local page, compiled assets, and resource-player document come from
 // the service. Every application API and socket is handled in this browser.
@@ -20,6 +21,8 @@ const classroomId = "student-teacher-projection-classroom";
 const studentId = "student-teacher-projection-student";
 const resourceId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const nativeTitle = "观察事实与判断依据";
+const interactiveTitle = "比较观察条件";
+const interactiveDocumentPath = "/api/acceptance/student-projection-interactive";
 const pdfTitle = "项目启动：观察与证据";
 const at = "2026-10-20T00:00:00.000Z";
 const viewports = [
@@ -27,7 +30,11 @@ const viewports = [
   { width: 390, height: 844 }, { width: 844, height: 390 },
 ];
 
-async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "forced") {
+async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "forced", options: { interactive?: boolean } = {}) {
+  // Projection and progress restoration exercise an already onboarded student.
+  await page.addInitScript(id => {
+    if (window.top === window) localStorage.setItem(`openpbl.learning-introduction.v1:${id}`, "seen");
+  }, studentId);
   const secret = readFileSync(process.env.OPENPBL_E2E_JWT_SECRET_FILE || "deploy/secrets/jwt_secret.txt", "utf8").trim();
   const token = await new SignJWT({ role: "student", sv: 1, userId: studentId, studentName: "投屏验收学生" })
     .setProtectedHeader({ alg: "HS256" }).setSubject(studentId).setIssuer("openpbl").setAudience("openpbl-app")
@@ -52,6 +59,42 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
     stageKey: "ai-learning", title: nativeTitle, sceneType: "slide" as const, startedAt: at, mode, version: pageNumber,
     updatedAt: new Date().toISOString(), engineMode: "idle" as const,
     playback: { sceneIndex: 0, actionIndex: 0, consumedDiscussions: [], sceneId: `projection-scene-${pageNumber}` }, interactionState: null });
+  const interactiveScene = {
+    id: "projection-interactive", stageId: classroomId, outlineId: "projection-outline-interactive",
+    title: interactiveTitle, type: "interactive", order: 3, audience: "student", stageKey: "ai-learning",
+    generationPurpose: "knowledge-teaching", actions: [],
+    content: { type: "interactive", url: `${baseURL}${interactiveDocumentPath}` },
+  };
+  const classroomScenes = options.interactive ? [...scenes, interactiveScene] : scenes;
+  const initialInteraction = { decision: { value: "保持同一观察条件" }, evidence: { checked: true, value: "recorded" },
+    outcome: { active: true, class: "selected" } };
+  const interactiveProjection = (mode: ProjectionMode) => ({ ...teacherProjection(mode), sceneId: interactiveScene.id,
+    title: interactiveTitle, sceneType: "interactive" as const, interactionState: initialInteraction,
+    playback: { sceneIndex: 0, actionIndex: 0, consumedDiscussions: [], sceneId: interactiveScene.id } });
+  // This document uses the production interaction bridge. Its HTTP response is
+  // held by the fixture to model a viewer whose iframe loads after the snapshot.
+  const interactiveHtml = patchHtmlForIframe(`<!doctype html><html><head><meta charset="utf-8"></head><body>
+    <main style="padding:32px;font:24px sans-serif">
+      <h1>${interactiveTitle}</h1>
+      <label>观察判断<input id="decision" data-sync="decision" value="等待教师操作"></label>
+      <label><input id="evidence" data-sync="evidence" type="checkbox" value="recorded">已核对观察记录</label>
+      <p id="outcome" data-sync="outcome" data-sync-class="selected">比较结果</p>
+      <output aria-label="教师当前判断" id="teacher-summary"></output>
+    </main>
+    <script>
+      function showDecision() { document.getElementById('teacher-summary').textContent = document.getElementById('decision').value; }
+      document.addEventListener('input', showDecision);
+      window.addEventListener('sync-apply', showDecision);
+      showDecision();
+    </script>
+  </body></html>`);
+  let interactiveRequests = 0;
+  let releaseInteractiveDocument = () => {};
+  let interactiveDocumentGate: Promise<void>;
+  const holdInteractiveDocument = () => {
+    interactiveDocumentGate = new Promise<void>(resolve => { releaseInteractiveDocument = resolve; });
+  };
+  holdInteractiveDocument();
   let course: Course = {
     id: courseId, version: 1, name: "学生端教师投屏与个人学习隔离验收", subject: "科学", grade: "七年级", hours: 1,
     status: "teaching", summary: "", drivingQuestion: "如何用观察证据支持判断？", createdAt: at, updatedAt: at,
@@ -66,7 +109,7 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
       projectionController: { teacherId: "projection-teacher", clientId: "projection-teacher-window" },
       resourceProjection: kind === "launch" ? { resourceId, stageKey: "launch", title: pdfTitle, startedAt: at,
         viewState: { page: 1, scrollRatio: 0, revision: 1, updatedAt: at } } : null,
-      teacherResourceProjection: kind === "launch" ? null : teacherProjection(kind),
+      teacherResourceProjection: kind === "launch" ? null : options.interactive ? interactiveProjection(kind) : teacherProjection(kind),
     },
   };
   const pdf = await PDFDocument.create();
@@ -98,6 +141,11 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
     const request = route.request(), url = new URL(request.url()), path = url.pathname, method = request.method();
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (url.origin !== new URL(baseURL).origin) { unexpected.push(`${method} ${request.url()}`); return route.abort(); }
+    if (options.interactive && path === interactiveDocumentPath && method === "GET") {
+      interactiveRequests++;
+      await interactiveDocumentGate;
+      return route.fulfill({ contentType: "text/html", body: interactiveHtml });
+    }
     if (!path.startsWith("/api/") && ["GET", "HEAD"].includes(method)) {
       if (path === "/internal/resource-player" && request.isNavigationRequest()) playerDocuments++;
       return route.continue();
@@ -113,7 +161,7 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
     if (path === `/api/courses/${courseId}/lecture-chat` && method === "GET") {
       const sceneId = url.searchParams.get("sceneId") ?? "projection-scene-3";
       return json({ thread: { id: `thread-${sceneId}`, page: { classroomId, sceneId },
-        pageTitle: scenes.find((scene) => scene.id === sceneId)?.title ?? "个人学习页", messages: [] }, requests: [], writable: true });
+        pageTitle: classroomScenes.find((scene) => scene.id === sceneId)?.title ?? "个人学习页", messages: [] }, requests: [], writable: true });
     }
     if (path === `/api/courses/${courseId}/actions`) {
       const parsed = ActionEnvelopeSchema.safeParse(request.postDataJSON());
@@ -126,8 +174,10 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
       course.version = (course.version ?? 0) + 1;
       return json(receipts.remember(envelope, { courseVersion: course.version, updatedAt: new Date().toISOString() }));
     }
+    // Projection restoration must also work when optional preparation is unavailable.
+    if (path === "/api/openmaic/classroom-preparation" && method === "GET") return json({ success: false }, 404);
     if (path === "/api/openmaic/classroom") return json({ success: true,
-      classroom: { stage: { id: classroomId, name: course.name, createdAt: at, updatedAt: at }, scenes } });
+      classroom: { stage: { id: classroomId, name: course.name, createdAt: at, updatedAt: at }, scenes: classroomScenes } });
     if (path === "/api/openmaic/progress" && method === "GET") return json({ data: { progress: { [studentId]: progress } } });
     if (path === "/api/openmaic/progress" && method === "POST") {
       progressPosts.push(request.postDataJSON());
@@ -146,8 +196,21 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
     unexpected.push(`${method} ${path}`);
     return json({ error: "Unconfigured isolated student projection fixture" }, 404);
   });
-  await page.goto(`/student/classroom/${courseId}`);
+  await page.goto(`/student/classroom/${courseId}`, { waitUntil: options.interactive ? "domcontentloaded" : "load" });
   return { errors, unexpected, actions, progressPosts, eventBatches, course: () => course, playerDocuments: () => playerDocuments,
+    interactiveRequests: () => interactiveRequests, holdInteractiveDocument,
+    releaseInteractiveDocument: () => releaseInteractiveDocument(),
+    projectInteraction(interactionState: Record<string, unknown>) {
+      const previous = course.uiState?.teacherResourceProjection;
+      if (!previous || previous.sceneType !== "interactive") throw new Error("No interactive projection is active");
+      const timestamp = new Date().toISOString();
+      course.uiState = { ...course.uiState, teacherResourceProjection: { ...previous, interactionState,
+        version: (previous.version ?? 0) + 1, updatedAt: timestamp },
+        projectionVersion: (course.uiState?.projectionVersion ?? 0) + 1, projectionUpdatedAt: timestamp };
+      course.version = (course.version ?? 0) + 1;
+      const event = JSON.stringify({ type: "course-event", courseId, event: { type: "projection-changed", payload: snapshot() } });
+      sockets.forEach(send => send(event));
+    },
     project(mode: ProjectionMode | null, pageNumber = 1) {
       const timestamp = new Date().toISOString();
       course.uiState = { ...course.uiState, teacherResourceProjection: mode ? teacherProjection(mode, pageNumber) : null,
@@ -157,6 +220,29 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
       sockets.forEach((send) => send(event));
     },
   };
+}
+
+/** Projection may record browser presence, never personal lesson progress. */
+function expectOnlyBrowserLifecycleEvents(batches: Array<Record<string, unknown>>, stageKey: "ai-learning" | "launch") {
+  for (const batch of batches) {
+    expect(batch).toMatchObject({ courseId, studentId, events: expect.any(Array) });
+    for (const event of batch.events as Array<Record<string, unknown>>) {
+      const metadata = event.metadata as Record<string, unknown>;
+      expect(metadata).toMatchObject({ source: "browser-lifecycle" });
+      expect(["page-enter", "page-leave", "visibility"]).toContain(metadata.action);
+      expect(event.sceneId).toBeUndefined();
+      // Exact shape prevents any scene, completion, progress or unrelated UI
+      // action from being accepted merely because its type is ui-action.
+      expect(event).toEqual({
+        id: expect.any(String), idempotencyKey: event.id,
+        courseId, studentId, stageKey, type: "ui-action", occurredAt: expect.any(String),
+        metadata: metadata.action === "page-leave"
+          ? { action: "page-leave", source: "browser-lifecycle" }
+          : { action: metadata.action, source: "browser-lifecycle", visible: expect.any(Boolean) },
+      });
+      expect(Number.isFinite(Date.parse(event.occurredAt as string))).toBe(true);
+    }
+  }
 }
 
 async function fullscreenSurface(page: Page, title: string) {
@@ -254,7 +340,7 @@ test("forced supplementary lecture fills each viewport, keeps its iframe on page
   expect(await iframe.evaluate((element, previous) => element === previous, identity)).toBe(true);
   expect(audit.playerDocuments()).toBe(documentCount);
   expect(audit.progressPosts).toEqual([]);
-  expect(audit.eventBatches).toEqual([]);
+  expectOnlyBrowserLifecycleEvents(audit.eventBatches, "ai-learning");
   audit.project(null);
   await expect(dialog).not.toBeVisible();
   const personal = page.locator('[data-stage-host-mode="student"]');
@@ -287,6 +373,53 @@ test("optional projection opens on request, follows updates, and can be collapse
   expect(audit.errors).toEqual([]); expect(audit.unexpected).toEqual([]);
 });
 
+test.describe("sandboxed interactive projection", () => {
+// Playwright's service-worker blocking init script reads navigator.serviceWorker
+// inside every frame, which throws in this deliberately opaque-origin sandbox.
+test.use({ serviceWorkers: "allow" });
+test("interactive projection restores the latest teacher state after a delayed iframe load and student refresh (API fixture)", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const audit = await fixture(page, "forced", { interactive: true });
+  const dialog = page.getByRole("dialog", { name: `教师投屏：${interactiveTitle}`, exact: true });
+  const activity = dialog.frameLocator('iframe[title="授课资源播放器"]')
+    .frameLocator('iframe[title="互动学习页面"]');
+  const latest = { decision: { value: "先统一观察条件，再根据记录判断" },
+    evidence: { checked: true, value: "recorded" }, outcome: { active: true, class: "selected" } };
+  const assertTeacherState = async () => {
+    await expect(activity.getByRole("textbox", { name: "观察判断", exact: true })).toHaveValue(latest.decision.value, { timeout: 20_000 });
+    await expect(activity.getByRole("checkbox", { name: "已核对观察记录", exact: true })).toBeChecked();
+    await expect(activity.locator("#outcome")).toHaveClass("selected");
+    await expect(activity.getByLabel("教师当前判断", { exact: true })).toHaveText(latest.decision.value);
+    await expect(page.locator('[data-stage-host-mode="student"]')).toHaveCount(0);
+  };
+
+  await expect(dialog).toBeVisible();
+  await expect.poll(audit.interactiveRequests).toBe(1);
+  // A newer teacher snapshot arrives while the interactive document is still
+  // unavailable. Keep the real network response pending beyond initial sends.
+  audit.projectInteraction(latest);
+  await expect(page.locator("[data-course-projection-version]")).toHaveAttribute("data-course-projection-version", "2");
+  await page.waitForTimeout(300);
+  audit.releaseInteractiveDocument();
+  await assertTeacherState();
+
+  // Reload with no subsequent teacher event: the saved projection alone must
+  // restore a newly mounted viewer, even if its iframe document is slow again.
+  audit.holdInteractiveDocument();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect.poll(audit.interactiveRequests).toBe(2);
+  await page.waitForTimeout(300);
+  audit.releaseInteractiveDocument();
+  await assertTeacherState();
+  expect(audit.course().uiState?.teacherResourceProjection?.interactionState).toEqual(latest);
+  expect(audit.progressPosts).toEqual([]);
+  expectOnlyBrowserLifecycleEvents(audit.eventBatches, "ai-learning");
+  expect(audit.actions.filter(({ action }) => action.type === "SET_UI_STATE")).toEqual([]);
+  expect(audit.errors).toEqual([]); expect(audit.unexpected).toEqual([]);
+});
+});
+
 test("launch PDF projection uses the same full viewport surface and synchronization badges", async ({ page }, info) => {
   test.setTimeout(60_000);
   await page.setViewportSize({ width: 1366, height: 768 });
@@ -303,6 +436,6 @@ test("launch PDF projection uses the same full viewport surface and synchronizat
   })).toBeGreaterThan(10);
   await screenshot(page, info, "launch-pdf-projection-reference");
   expect(audit.progressPosts).toEqual([]);
-  expect(audit.eventBatches).toEqual([]);
+  expectOnlyBrowserLifecycleEvents(audit.eventBatches, "launch");
   expect(audit.errors).toEqual([]); expect(audit.unexpected).toEqual([]);
 });

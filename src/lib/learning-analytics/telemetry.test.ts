@@ -11,6 +11,12 @@ afterEach(() => vi.unstubAllGlobals());
 describe("learning batch receipts", () => {
   const events = ["one", "two"].map(id => ({ ...createLearningEvent("heartbeat", { courseId: "course", studentId: "student", stageKey: "learn" }), id }));
   const batch = { courseId: "course", studentId: "student", events };
+  it("preserves temporary HTTP status and Retry-After for bounded durable retry", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503, headers: { "Retry-After": "3" } })));
+    await expect(postLearningEvents(batch)).rejects.toMatchObject({ status: 503, retryAfterMs: 3000 });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 403 })));
+    await expect(postLearningEvents(batch)).rejects.toMatchObject({ status: 403, retryAfterMs: 0 });
+  });
   it.each([{}, { acceptedIds: ["one"] }, { acceptedIds: ["one", "other"] }, { acceptedIds: ["one", "one"] }, { acceptedIds: ["one", "two", "other"] }])("rejects a successful HTTP response with an incomplete or unrelated receipt: %j", async receipt => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json(receipt)));
     await expect(postLearningEvents(batch)).rejects.toThrow("回执不完整");

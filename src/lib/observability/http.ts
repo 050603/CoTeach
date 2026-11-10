@@ -38,6 +38,16 @@ export function withHttpMetrics<Args extends [Request, ...unknown[]]>(
         : handler(...args));
       status = response.status;
       return response;
+    } catch (error) {
+      const signal = args[0].signal;
+      const abortedError = error as { name?: string; code?: string } | null | undefined;
+      // Next uses ResponseAborted as the signal reason on socket disconnect.
+      // Classify only cancellation failures; preserve unrelated server errors.
+      if (signal.aborted && (error === signal.reason
+        || abortedError?.name === "AbortError" || abortedError?.code === "ABORT_ERR")) {
+        status = 499;
+      }
+      throw error;
     } finally {
       // Capture return/throw before metrics and Pino timestamp generation. This
       // is the Response boundary, not completion of a streamed response body.

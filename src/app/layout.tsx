@@ -1,10 +1,12 @@
 import type { Metadata, Viewport } from "next";
-import "@fontsource/noto-sans-sc/chinese-simplified-400.css";
-import "@fontsource/noto-sans-sc/chinese-simplified-500.css";
-import "@fontsource/noto-sans-sc/chinese-simplified-600.css";
-import "@fontsource/noto-sans-sc/chinese-simplified-700.css";
-import "@fontsource/noto-serif-sc/chinese-simplified-600.css";
-import "@fontsource/noto-serif-sc/chinese-simplified-700.css";
+// Keep every existing family/weight, while unicode-range lets the browser load
+// only the character shards used by this page instead of six entire CJK files.
+import "@fontsource/noto-sans-sc/400.css";
+import "@fontsource/noto-sans-sc/500.css";
+import "@fontsource/noto-sans-sc/600.css";
+import "@fontsource/noto-sans-sc/700.css";
+import "@fontsource/noto-serif-sc/600.css";
+import "@fontsource/noto-serif-sc/700.css";
 import "./globals.css";
 import { PlatformSessionBoundary } from "@/components/platform/platform-session-boundary";
 import { AppToaster } from "@/components/ui/feedback";

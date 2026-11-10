@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { LearningEvent } from '@/lib/session/types';
-import { enqueueLearningWrite, learningWriteScopes, readLearningWrites } from './learning-outbox';
+import { acknowledgeLearningWrites, enqueueLearningWrite, learningWriteScopes, readLearningWrites } from './learning-outbox';
 
 const send = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/learning-analytics/telemetry', async importOriginal => ({
@@ -14,6 +14,117 @@ const load = () => import('./learning-event-outbox');
 beforeEach(() => { localStorage.clear(); vi.resetModules(); send.mockReset().mockResolvedValue(undefined); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it('automatically replays a committed lost-ACK request through the real upload protocol after its caller leaves', async () => {
+  vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(1);
+  const { postLearningEvents } = await vi.importActual<typeof import('@/lib/learning-analytics/telemetry')>('@/lib/learning-analytics/telemetry');
+  send.mockImplementation(postLearningEvents);
+  const committed = new Map<string, LearningEvent>();
+  const requests: string[] = [];
+  const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+    const body = String(init?.body); requests.push(body);
+    const input = JSON.parse(body) as { events: LearningEvent[] };
+    for (const fact of input.events) committed.set(fact.idempotencyKey, fact);
+    if (requests.length === 1) throw new TypeError('Connection closed after commit');
+    return Response.json({ acceptedIds: input.events.map(fact => fact.id) });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const api = await load(); api.enqueueLearningEvent(event('original'));
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('Connection closed');
+  expect(localStorage.length).toBe(2);
+  // No component retry hook remains. A subsequent fact cannot cancel recovery
+  // or change the committed immutable checkpoint.
+  api.enqueueLearningEvent(event('later'));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(requests[1]).toBe(requests[0]);
+  expect(new Headers(fetch.mock.calls[1][1]?.headers).get('X-OpenPBL-Learning-Replay')).toBe('1');
+  expect([...committed.values()]).toEqual([event('original'), event('later')]);
+  expect(localStorage.length).toBe(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('slows offline-hint retries and wakes its retained queue on online without a mounted classroom', async () => {
+  vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(1);
+  let online = false;
+  vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online);
+  const api = await load(); api.enqueueLearningEvent(event('offline'));
+  send.mockRejectedValueOnce(new TypeError('network unavailable'));
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('network unavailable');
+  await vi.advanceTimersByTimeAsync(19_999);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(localStorage.length).toBe(2);
+  online = true; window.dispatchEvent(new Event('online'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1][0].events).toEqual([event('offline')]);
+  expect(localStorage.length).toBe(0);
+});
+
+it('replays and acknowledges the same event batch on the LAN without waiting for an online event', async () => {
+  vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0);
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  const api = await load(); api.enqueueLearningEvent(event('campus'));
+  send.mockRejectedValueOnce(new TypeError('temporary server failure'));
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('temporary server failure');
+  const original = send.mock.calls[0][0];
+  await vi.advanceTimersByTimeAsync(14_999);
+  expect(send).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1]).toEqual([original, { replay: true }]);
+  expect(localStorage.length).toBe(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('continues transient retries with backoff, respects Retry-After, and stops on lost authorization', async () => {
+  vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(1);
+  const api = await load(); api.enqueueLearningEvent(event('pending'));
+  send.mockRejectedValueOnce(Object.assign(new Error('server busy'), { status: 503, retryAfterMs: 4_000 }))
+    .mockRejectedValueOnce(new TypeError('connection reset'))
+    .mockRejectedValueOnce(Object.assign(new Error('revoked'), { status: 403 }));
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('server busy');
+  window.dispatchEvent(new Event('online'));
+  await vi.advanceTimersByTimeAsync(3_999);
+  expect(send).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(send).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(send).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(send).toHaveBeenCalledTimes(3);
+  window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('pagehide'));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(localStorage.length).toBe(2);
+  // A later explicit authorized visit can still replay the same facts.
+  await api.flushLearningEvents('course', 'student');
+  expect(localStorage.length).toBe(0);
+});
+
+it('keeps the immutable event batch and scheduled retry when active producers flush during Retry-After', async () => {
+  vi.useFakeTimers();
+  const api = await load(); api.enqueueLearningEvent(event('cooldown-original'));
+  send.mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503, retryAfterMs: 30_000 }));
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('busy');
+  const original = JSON.stringify(send.mock.calls[0][0]);
+  api.enqueueLearningEvent(event('cooldown-later'));
+  for (let index = 0; index < 5; index++) {
+    await vi.advanceTimersByTimeAsync(5_000);
+    window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('pagehide'));
+    await expect(api.flushLearningEvents('course', 'student')).rejects.toMatchObject({ status: 429, retryable: true });
+    expect(send).toHaveBeenCalledOnce();
+    expect(localStorage.length).toBe(3);
+  }
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(JSON.stringify(send.mock.calls[1][0])).toBe(original);
+  expect(send.mock.calls[1][1]).toEqual({ replay: true });
+  expect(send.mock.calls[2][0].events).toEqual([event('cooldown-later')]);
+  expect(localStorage.length).toBe(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('combines synchronous producers in one actor/course flight without changing any event', async () => {
   const { enqueueLearningEvent: enqueue, flushLearningEvents: flush } = await load();
   const a = event('scene'), b = event('resource', { type: 'resource-open' }), c = event('explanation', { type: 'knowledge_explanation_view' });
@@ -22,6 +133,74 @@ it('combines synchronous producers in one actor/course flight without changing a
   await first;
   expect(send).toHaveBeenCalledExactlyOnceWith({ courseId: 'course', studentId: 'student', events: [a, b, c] });
   expect(localStorage.length).toBe(0);
+});
+
+it('sends audit facts separately before closed-class progress while preserving each event and lane order', async () => {
+  const api = await load();
+  const progress = [event('progress-1'), event('progress-2')];
+  const audit = [event('action-1', { type: 'ui-action' }), event('action-2', { type: 'playback-action' })];
+  api.enqueueLearningEvent(progress[0]); api.enqueueLearningEvent(audit[0]);
+  api.enqueueLearningEvent(progress[1]); api.enqueueLearningEvent(audit[1]);
+  send.mockImplementation(async (body: { events: LearningEvent[] }) => {
+    if (body.events.some(fact => fact.type === 'heartbeat')) throw Object.assign(new Error('class finished'), { status: 409 });
+  });
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('class finished');
+  expect(send.mock.calls.map(call => call[0].events)).toEqual([audit, progress]);
+  const stored = readLearningWrites<LearningEvent>('learning-events:["course","student"]');
+  expect(stored.map(item => item.value)).toEqual(progress);
+});
+
+it('partitions a legacy mixed checkpoint only after audit ACK and preserves its progress snapshot if original keys vanished', async () => {
+  const scope = 'learning-events:["course","student"]';
+  const batchScope = 'learning-event-batch:["course","student"]';
+  const progress = enqueueLearningWrite(scope, event('legacy-progress'), 'legacy-progress');
+  const audit = enqueueLearningWrite(scope, event('legacy-action', { type: 'quiz-evidence' }), 'legacy-action');
+  enqueueLearningWrite(batchScope, [{ scope, entry: progress }, { scope, entry: audit }], 'flight');
+  acknowledgeLearningWrites(scope, [progress, audit]);
+  const api = await load();
+  const originalEnvelope = readLearningWrites(batchScope);
+  send.mockRejectedValueOnce(new Error('audit ACK lost'));
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('audit ACK lost');
+  expect(readLearningWrites(batchScope)).toEqual(originalEnvelope);
+  send.mockImplementation(async (body: { events: LearningEvent[] }) => {
+    if (body.events.some(fact => fact.type === 'heartbeat')) throw Object.assign(new Error('class finished'), { status: 409 });
+  });
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('class finished');
+  expect(send.mock.calls.map(call => call[0].events)).toEqual([[audit.value], [audit.value], [progress.value]]);
+  expect(readLearningWrites(batchScope)[0].value).toEqual([{ scope, entry: progress }]);
+  expect(learningWriteScopes()).not.toContain('learning-event-audit-batch:["course","student"]');
+});
+
+it('keeps an unsent audit snapshot from a mixed envelope while acknowledging an older audit checkpoint', async () => {
+  const scope = 'learning-events:["course","student"]';
+  const batchScope = 'learning-event-batch:["course","student"]';
+  const older = enqueueLearningWrite(scope, event('older-audit', { type: 'ui-action' }), 'older-audit');
+  const progress = enqueueLearningWrite(scope, event('snapshot-progress'), 'snapshot-progress');
+  const later = enqueueLearningWrite(scope, event('later-snapshot-audit', { type: 'quiz-evidence' }), 'later-snapshot-audit');
+  enqueueLearningWrite('learning-event-audit-batch:["course","student"]', [{ scope, entry: older }], 'flight');
+  enqueueLearningWrite(batchScope, [{ scope, entry: progress }, { scope, entry: later }], 'flight');
+  acknowledgeLearningWrites(scope, [older, progress, later]);
+  const api = await load();
+  send.mockImplementation(async (body: { events: LearningEvent[] }) => {
+    if (body.events.some(fact => fact.type === 'heartbeat')) throw Object.assign(new Error('class finished'), { status: 409 });
+  });
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('class finished');
+  expect(send.mock.calls.map(call => call[0].events)).toEqual([[older.value], [later.value], [progress.value]]);
+  expect(readLearningWrites(batchScope)[0].value).toEqual([{ scope, entry: progress }]);
+});
+
+it('drains newly added audits despite a retained progress-only checkpoint rejected after closure', async () => {
+  const api = await load(); api.enqueueLearningEvent(event('blocked-progress'));
+  send.mockImplementation(async (body: { events: LearningEvent[] }) => {
+    if (body.events.some(fact => fact.type === 'heartbeat')) throw Object.assign(new Error('class finished'), { status: 409 });
+  });
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('class finished');
+  const original = JSON.stringify(send.mock.calls[0][0]);
+  const audit = event('later-audit', { type: 'stage-exit' }); api.enqueueLearningEvent(audit);
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('class finished');
+  expect(send.mock.calls[1][0].events).toEqual([audit]);
+  expect(JSON.stringify(send.mock.calls[2][0])).toBe(original);
+  expect(readLearningWrites<LearningEvent>('learning-events:["course","student"]').map(item => item.value)).toEqual([event('blocked-progress')]);
 });
 
 it('keeps in-flight bodies immutable and sends interleaved new facts only after ACK', async () => {

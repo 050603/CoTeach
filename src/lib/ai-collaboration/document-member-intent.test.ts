@@ -28,3 +28,17 @@ it.each(['帮我看看文档还有什么地方可以修改', '看看这篇文章
 it.each(['我想做一个好滴项目', '我们准备做一个校园调查项目', '我希望写一份好报告'])('treats a student goal as discussion: %s', request => {
   expect(inferDocumentMemberIntent(request)).toBe('discuss');
 });
+
+it('routes an explicit narrow classroom edit without requiring a selection', () => {
+  const request = '只改 2—5 分钟“揭示三步”的流程和话术，把“判断”那一步单独点出来';
+  expect(inferDocumentMemberIntent(request)).toBe('delegate');
+  expect(inferDocumentMemberIntent(request, '已有课堂流程和话术')).toBe('edit');
+});
+
+it.each(['按刚才方案修改', '按刚才方案执行', '请就按照刚才的方案执行', '按已确认的计划直接执行'])('routes an explicit instruction to carry out the discussed plan: %s', request => {
+  expect(inferDocumentMemberIntent(request)).toBe('delegate');
+});
+
+it.each(['好的', '同意', '按刚才方案执行可以吗？', '怎样按刚才方案执行？', '不要按刚才方案执行，只讨论方法', '只改这段可以吗？', '如何改这段话？'])('keeps acknowledgements and questions out of edit delegation: %s', request => {
+  expect(inferDocumentMemberIntent(request)).toBe('discuss');
+});

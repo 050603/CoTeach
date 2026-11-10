@@ -35,6 +35,183 @@ beforeAll(() => {
 });
 
 describe("PlateDocumentEditor collaboration edits", () => {
+  it.each(['apply', 'accepted', 'rejected'] as const)('updates a five-cell lesson row and a list item atomically with %s', async decision => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    const original = '<table><tbody><tr><td><p>2—5分钟</p></td><td><p><strong>揭示三步</strong></p></td><td><p>教师原话</p></td><td><p>学生活动</p></td><td><p>建立简单模型</p></td></tr><tr><td><p>5—8分钟</p></td><td><p>学生独立练习</p></td><td><p>学生答案甲</p></td><td><p><strong>学生答案乙</strong></p></td><td><p>保留学生解释</p></td></tr></tbody></table><ul><li>教师提示：先说依据。</li><li>保留课后反思。</li></ul>';
+    const view = render(<PlateDocumentEditor ref={ref} value={original} onChange={() => undefined} />);
+    await act(async () => {});
+    const actions = [
+      { operation: 'replace' as const, targetText: '2—5分钟\n揭示三步\n教师原话\n学生活动\n建立简单模型', content: '2—5分钟\n揭示三步\n先观察，再单独判断，最后行动。\n学生说出判断依据。\n建立简单模型', description: '优化揭示三步' },
+      { operation: 'insert-after' as const, targetText: '先说依据。', content: '教师追问：你的判断是什么？', description: '补充追问' },
+    ];
+    let html = '';
+    await act(async () => {
+      if (decision === 'apply') {
+        const result = ref.current?.applyDelegatedWorkPlan(actions);
+        expect(result).toMatchObject({ ok: true });
+        html = result!.afterHtml!;
+      } else {
+        expect(ref.current?.previewDelegatedWorkPlan(actions)).toMatchObject({ ok: true });
+      }
+    });
+    if (decision !== 'apply') await act(async () => {
+      const result = ref.current?.resolveAiSuggestion(decision);
+      expect(result).toMatchObject({ ok: true });
+      html = result!.afterHtml!;
+    });
+    const parsed = new DOMParser().parseFromString(html, 'text/html');
+    expect(parsed.querySelectorAll('table')).toHaveLength(1);
+    expect(parsed.querySelectorAll('tr')).toHaveLength(2);
+    expect(parsed.querySelectorAll('td')).toHaveLength(10);
+    expect(parsed.querySelectorAll('tr')[1].textContent).toBe('5—8分钟学生独立练习学生答案甲学生答案乙保留学生解释');
+    expect(parsed.querySelectorAll('tr')[1].querySelector('strong')?.textContent).toBe('学生答案乙');
+    expect(parsed.querySelector('tr strong')?.textContent).toBe('揭示三步');
+    if (decision === 'rejected') {
+      expect(parsed.body.textContent).toContain('教师原话');
+      expect(parsed.body.textContent).not.toContain('教师追问');
+    } else {
+      expect(parsed.querySelectorAll('tr')[0].textContent).toBe('2—5分钟揭示三步先观察，再单独判断，最后行动。学生说出判断依据。建立简单模型');
+      expect(parsed.body.textContent).toContain('教师提示：先说依据。教师追问：你的判断是什么？保留课后反思。');
+    }
+    view.unmount();
+  });
+
+  it.each(['apply', 'accepted', 'rejected'] as const)('replaces only a normalized sentence while preserving neighboring answers and marks with %s', async decision => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    const original = '<p><strong>学生答案：甲。</strong>教师说：“先 观察，再判断。”<em>学生理由：乙。</em></p>';
+    render(<PlateDocumentEditor ref={ref} value={original} onChange={() => undefined} />);
+    await act(async () => {});
+    const actions = [{ operation: 'replace' as const, targetText: '教师说："先观察，再判断。"', content: '教师说：先观察，然后明确说出判断。', description: '改教师话术' }];
+    let html = '';
+    await act(async () => {
+      const result = decision === 'apply' ? ref.current?.applyDelegatedWorkPlan(actions) : ref.current?.previewDelegatedWorkPlan(actions);
+      expect(result).toMatchObject({ ok: true });
+      html = result!.afterHtml ?? '';
+    });
+    if (decision !== 'apply') await act(async () => {
+      const result = ref.current?.resolveAiSuggestion(decision);
+      expect(result).toMatchObject({ ok: true });
+      html = result!.afterHtml!;
+    });
+    expect(withoutDocumentBlockIds(html)).toBe(decision === 'rejected' ? original : '<p><strong>学生答案：甲。</strong>教师说：先观察，然后明确说出判断。<em>学生理由：乙。</em></p>');
+  });
+
+  it('changes a sentence inside a table cell without replacing its row or adjacent cells', async () => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    render(<PlateDocumentEditor ref={ref} value='<table><tbody><tr><td><p><strong>学生答案甲。</strong>教师旧话。学生解释。</p></td><td><p>学生答案乙。</p></td></tr></tbody></table>' onChange={() => undefined} />);
+    await act(async () => {});
+    await act(async () => {
+      const result = ref.current?.applyDelegatedWorkPlan([{ operation: 'replace', targetText: '教师旧话。', content: '教师新话。', description: '改话术' }]);
+      expect(result).toMatchObject({ ok: true });
+      expect(withoutDocumentBlockIds(result!.afterHtml!)).toBe('<table><tbody><tr><td><p><strong>学生答案甲。</strong>教师新话。学生解释。</p></td><td><p>学生答案乙。</p></td></tr></tbody></table><p></p>');
+    });
+  });
+
+  it('resolves independent sentence changes against the same original paragraph', async () => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    render(<PlateDocumentEditor ref={ref} value='<p>前句。保留学生答案。后句。</p>' onChange={() => undefined} />);
+    await act(async () => {});
+    await act(async () => {
+      const result = ref.current?.applyDelegatedWorkPlan([
+        { operation: 'replace', targetText: '前句。', content: '更长的新前句。', description: '修改前句' },
+        { operation: 'replace', targetText: '后句。', content: '新后句。', description: '修改后句' },
+      ]);
+      expect(result).toMatchObject({ ok: true });
+      expect(withoutDocumentBlockIds(result!.afterHtml!)).toBe('<p>更长的新前句。保留学生答案。新后句。</p>');
+    });
+  });
+
+  it('keeps a table intact when a later sentence has several matching locations', async () => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    const original = '<table><tbody><tr><td><p>目标格</p></td><td><p>重复句。学生甲</p></td></tr></tbody></table><p>重复句。学生乙</p>';
+    const view = render(<PlateDocumentEditor ref={ref} value={original} onChange={() => undefined} />);
+    await act(async () => {});
+    await act(async () => {
+      expect(ref.current?.applyDelegatedWorkPlan([
+        { operation: 'replace', targetText: '目标格', content: '修改格', description: '改表格' },
+        { operation: 'replace', targetText: '重复句。', content: '不应写入', description: '改重复句' },
+      ])).toMatchObject({ ok: false, reason: expect.stringContaining('多个相同') });
+    });
+    expect(view.container.querySelector('[data-slate-editor]')?.textContent).toBe('目标格重复句。学生甲重复句。学生乙');
+  });
+
+  it('inserts before a sentence anchor without shifting another edit in the same paragraph', async () => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    render(<PlateDocumentEditor ref={ref} value='<p>教师旧话。学生答案。定位末句。</p>' onChange={() => undefined} />);
+    await act(async () => {});
+    await act(async () => {
+      const result = ref.current?.applyDelegatedWorkPlan([
+        { operation: 'insert-before', targetText: '定位末句。', content: '补充说明。', description: '段前说明' },
+        { operation: 'replace', targetText: '教师旧话。', content: '教师新话。', description: '改话术' },
+      ]);
+      expect(result).toMatchObject({ ok: true });
+      expect(withoutDocumentBlockIds(result!.afterHtml!)).toBe('<p>补充说明。</p><p>教师新话。学生答案。定位末句。</p>');
+    });
+  });
+
+  it('keeps an inserted list item at the original list level', async () => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    render(<PlateDocumentEditor ref={ref} value='<p>课堂话术</p>' onChange={() => undefined} />);
+    await act(async () => {});
+    await act(async () => {
+      expect(ref.current?.applyDelegatedWorkPlan([{ operation: 'append', targetText: '', content: '- 教师提示：先说依据。\n- 保留学生反思。', description: '添加话术列表' }])).toMatchObject({ ok: true });
+    });
+    await act(async () => {
+      const result = ref.current?.applyDelegatedWorkPlan([{ operation: 'insert-after', targetText: '先说依据。', content: '教师追问：你的判断是什么？', description: '补充追问' }]);
+      expect(result).toMatchObject({ ok: true });
+      const parsed = new DOMParser().parseFromString(result!.afterHtml!, 'text/html');
+      const items = parsed.querySelectorAll('[data-list-style]');
+      expect(items).toHaveLength(3);
+      expect(items[1].textContent).toBe('教师追问：你的判断是什么？');
+      expect(items[1].getAttribute('style')).toBe(items[0].getAttribute('style'));
+      expect(items[1].getAttribute('data-list-style')).toBe(items[0].getAttribute('data-list-style'));
+    });
+  });
+
+  it.each(['accepted', 'rejected'] as const)('previews several paragraphs inside one table cell with valid structure and resolves as %s', async decision => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    const view = render(<PlateDocumentEditor ref={ref} value='<table><tbody><tr><td><p>教师原话。</p></td><td><p>学生答案。</p></td></tr></tbody></table>' onChange={() => undefined} />);
+    await act(async () => {});
+    await act(async () => {
+      expect(ref.current?.previewDelegatedWorkPlan([{ operation: 'replace', targetText: '教师原话。', content: '先请学生观察。\n\n再请学生说出判断。', description: '分段表达话术' }])).toMatchObject({ ok: true });
+    });
+    const table = view.container.querySelector('[data-slate-editor] table')!;
+    expect(table.querySelectorAll('tbody > div, tr > div')).toHaveLength(0);
+    expect(table.querySelectorAll('tr')).toHaveLength(1);
+    expect(table.querySelectorAll('td[data-slate-node]')).toHaveLength(2);
+    await act(async () => {
+      const result = ref.current?.resolveAiSuggestion(decision);
+      expect(result).toMatchObject({ ok: true });
+      const parsed = new DOMParser().parseFromString(result!.afterHtml!, 'text/html');
+      expect(parsed.querySelectorAll('td')).toHaveLength(2);
+      expect(parsed.querySelectorAll('td')[1].textContent).toBe('学生答案。');
+      expect(parsed.querySelector('td')?.textContent).toBe(decision === 'accepted' ? '先请学生观察。再请学生说出判断。' : '教师原话。');
+      expect(parsed.querySelectorAll('td')[0].querySelectorAll('p')).toHaveLength(decision === 'accepted' ? 2 : 1);
+    });
+  });
+
+  it.each(['accepted', 'rejected'] as const)('previews deletion of a complete table row and resolves as %s without changing another row', async decision => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    const view = render(<PlateDocumentEditor ref={ref} value='<table><tbody><tr><td><p>删除步骤</p></td><td><p>重复话术</p></td></tr><tr><td><p><strong>学生答案甲</strong></p></td><td><p>学生理由乙</p></td></tr></tbody></table>' onChange={() => undefined} />);
+    await act(async () => {});
+    await act(async () => {
+      expect(ref.current?.previewDelegatedWorkPlan([{ operation: 'delete', targetText: '删除步骤\n重复话术', content: '', description: '删除重复步骤' }])).toMatchObject({ ok: true });
+    });
+    expect(view.container.querySelectorAll('[data-slate-editor] table > div, [data-slate-editor] tbody > div, [data-slate-editor] tr > div')).toHaveLength(0);
+    await act(async () => {
+      const result = ref.current?.resolveAiSuggestion(decision);
+      expect(result).toMatchObject({ ok: true });
+      const parsed = new DOMParser().parseFromString(result!.afterHtml!, 'text/html');
+      expect(parsed.querySelectorAll('table')).toHaveLength(1);
+      expect(parsed.querySelectorAll('tr')).toHaveLength(decision === 'accepted' ? 1 : 2);
+      expect(parsed.querySelectorAll('td')).toHaveLength(decision === 'accepted' ? 2 : 4);
+      expect(parsed.querySelectorAll('tr')[decision === 'accepted' ? 0 : 1].textContent).toBe('学生答案甲学生理由乙');
+      expect(parsed.querySelector('strong')?.textContent).toBe('学生答案甲');
+      if (decision === 'accepted') expect(parsed.body.textContent).not.toContain('删除步骤');
+      else expect(parsed.body.textContent).toContain('删除步骤重复话术');
+    });
+  });
+
   it.each(['accepted', 'rejected'] as const)("previews a multi-step delivery without saving, then resolves it as %s", async decision => {
     const ref = createRef<PlateDocumentEditorHandle>();
     const onChange = vi.fn();
@@ -169,7 +346,7 @@ describe("PlateDocumentEditor collaboration edits", () => {
       }]).ok).toBe(true);
     });
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(withoutDocumentBlockIds(onChange.mock.calls.at(-1)![0])).toBe("<p>第一句<strong>第二句</strong></p><p></p>");
+    expect(withoutDocumentBlockIds(onChange.mock.calls.at(-1)![0])).toBe("<p>第一句<strong>第二句</strong></p>");
   });
 
   it("uses a concise Chinese version of Plate's default empty placeholder", async () => {

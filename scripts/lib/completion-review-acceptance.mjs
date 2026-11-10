@@ -1,5 +1,11 @@
 /** Focused real-backend acceptance. Invoked by verify-prelaunch-functional's
- * disposable PostgreSQL/Redis/runtime lifecycle; never touches deployed data. */
+ * disposable PostgreSQL/Redis/runtime lifecycle; never touches deployed data.
+ * For a small layout follow-up, use COMPLETION_REVIEW_MODE=layout,
+ * COMPLETION_REVIEW_STUDENTS=2 and COMPLETION_REVIEW_LAYOUT_CASES=
+ * desktop-768x576,desktop-1366x768. This retains each selected case's full
+ * visibility, animation, scrolling, directory and reload checks (and native
+ * zoom when selecting a native-* case);
+ * the report remains partial and cannot replace forty-session acceptance. */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
@@ -14,9 +20,10 @@ import { classifyClassroomRequest, measureClassroomRequestTiming, summarizeClass
 import { resourceMetricLines } from './classroom-acceptance-soak.mjs';
 import { capacityBrowserEnvironment } from '../capacity-network.mjs';
 import { createCapacityAudioSink } from '../capacity-audio-sink.mjs';
-import { createCompletionResponseTracker, isCompletionResponseCleanupCancellation, inspectCompletionBrowserTraffic } from './completion-review-response-tracker.mjs';
+import { createCompletionResponseTracker, isCompletionResponseCleanupCancellation, inspectCompletionBrowserTraffic, completionProjectionLatencyViolations } from './completion-review-response-tracker.mjs';
 import { completionReviewContextsPerBrowser, completionReviewPreparationConcurrency, completionReviewLayoutPlan } from './completion-review-environment.mjs';
 import { summarizeCompletionEventDelivery, inspectCompletionLearningQueue } from './completion-review-delivery.mjs';
+import { completionReviewErrorEvidence, completionReviewErrorSummary } from './completion-review-error-evidence.mjs';
 
 const title = '社区生态调查与跨学科项目实践：从观察记录、比较证据到有证据支持的行动方案';
 const names = ['观察与记录', '控制比较条件', '证据与结论边界', '观察方法检测'];
@@ -164,9 +171,10 @@ export async function runCompletionReviewAcceptance({ root, origin, env, output,
       const detail = await action(); report.checks.push({ name, status: 'passed', detail });
       record(`completion-review-${name}`, '通过', detail, 'browser-real-backend'); await save(); return detail;
     } catch (error) {
-      report.gateFailures.push({ kind: 'check', name, message: error.message });
-      report.checks.push({ name, status: 'failed', detail: error.message });
-      record(`completion-review-${name}`, '失败', error.message, 'browser-real-backend'); await save();
+      const errorEvidence = completionReviewErrorEvidence(error);
+      report.gateFailures.push({ kind: 'check', name, message: errorEvidence.message, errorEvidence });
+      report.checks.push({ name, status: 'failed', detail: errorEvidence.message, errorEvidence });
+      record(`completion-review-${name}`, '失败', { message: errorEvidence.message, errorEvidence }, 'browser-real-backend'); await save();
       if (!continueOnFailure) throw error;
       return null;
     }
@@ -223,6 +231,13 @@ export async function runCompletionReviewAcceptance({ root, origin, env, output,
     const window = { client, reason, startedAtMs: performance.now(), finishedAtMs: null };
     navigationWindows.push(window);
     try { return await action(); } finally { window.finishedAtMs = performance.now(); }
+  };
+  const retainProjectionLatencyFailures = () => {
+    const violations = completionProjectionLatencyViolations(traffic);
+    report.projection750 = { budgetMs: 750, slowSuccessfulResponses: violations };
+    report.gateFailures = report.gateFailures.filter(row => row.kind !== 'projection-read-deadline');
+    report.gateFailures.push(...violations.map(row => ({ kind: 'projection-read-deadline', client: row.client, phase: row.phase,
+      method: row.method, path: row.path, status: row.status, budgetMs: 750, elapsedMs: row.elapsedMs, timingSource: row.timingSource })));
   };
   const inspectBrowserErrors = (onlyPhase) => {
     const inspected = inspectCompletionBrowserTraffic(browserErrors, navigationWindows, traffic, onlyPhase);
@@ -392,7 +407,14 @@ export async function runCompletionReviewAcceptance({ root, origin, env, output,
         await db.enrollment.create({ data: { offeringId: offering.id, userId: user.id } });
         const brand = index % 2; const shard = Math.floor(Math.floor(index / 2) / contextsPerBrowser);
         const context = await browserPools[brand][shard].newContext({ viewport: { width: 1366, height: 768 } });
-        contexts.push(context); await context.addInitScript(() => { if (location.protocol.startsWith('http')) localStorage.setItem('locale', 'zh-CN'); });
+        // Review participants have already watched the first-visit introduction;
+        // its separate browser suite exercises automatic display and dismissal.
+        contexts.push(context); await context.addInitScript(studentId => {
+          if (location.protocol.startsWith('http')) {
+            localStorage.setItem('locale', 'zh-CN');
+            localStorage.setItem(`openpbl.learning-introduction.v1:${studentId}`, 'seen');
+          }
+        }, user.id);
         await context.addInitScript(observeReviewAudio);
         await request(context, 'POST', '/api/platform/auth/login', { username, password });
         const authCookie = (await context.cookies()).find(cookie => cookie.name === 'openpbl_student');
@@ -572,6 +594,7 @@ export async function runCompletionReviewAcceptance({ root, origin, env, output,
       return reconcileStudentRecords('eventDeliveryAfterSoak');
     }, { continueOnFailure: true });
     await check('request-performance-and-browser-errors', async () => {
+      retainProjectionLatencyFailures();
       const inspected = inspectBrowserErrors();
       const timeoutRequests = new Set(inspected.requestTimeouts.map(match => match.request));
       report.traffic = summarizeClassroomTraffic(traffic, 'review', { timeoutRequests });
@@ -625,17 +648,23 @@ export async function runCompletionReviewAcceptance({ root, origin, env, output,
           for (let offset = 0; offset < selectedLayouts.length; offset += plan.concurrency) {
           await runLayoutCases(selectedLayouts.slice(offset, offset + plan.concurrency), plan.concurrency, async scenario => {
             const { id, ...layout } = scenario;
-            const opened = await openLayoutContext({ browser: browserPools[brand][0], label: configuration.label,
-              executablePath: configuration.executablePath, ...layout,
-              ...(scenario.nativeZoom ? { handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false } : {}) });
+            let opened;
             let stopWatching;
             try {
+              opened = await openLayoutContext({ browser: browserPools[brand][0], label: configuration.label,
+                executablePath: configuration.executablePath, ...layout,
+                ...(scenario.nativeZoom ? { handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false } : {}) });
               const context = opened.context;
               // Restore a learner completed in the other browser brand. No
               // local review key is transferred to this fresh browser profile.
               const sourceStudent = students.find(student => student.index === plan.sourceStudentIndices[selectedLayouts.indexOf(scenario)]);
               await context.addCookies(await sourceStudent.context.cookies());
-              await context.addInitScript(() => { if (location.protocol.startsWith('http')) localStorage.setItem('locale', 'zh-CN'); });
+              await context.addInitScript(studentId => {
+                if (location.protocol.startsWith('http')) {
+                  localStorage.setItem('locale', 'zh-CN');
+                  localStorage.setItem(`openpbl.learning-introduction.v1:${studentId}`, 'seen');
+                }
+              }, sourceStudent.user.id);
               const client = `${configuration.label}-${scenario.id}`;
               stopWatching = watch(context, client);
               const page = await context.newPage(); await page.goto(route, { waitUntil: 'domcontentloaded' });
@@ -685,11 +714,17 @@ export async function runCompletionReviewAcceptance({ root, origin, env, output,
                 id, status: 'passed', environment, animationCapture: { before: animationBefore, after: animationAfter } });
               await save();
             } catch (error) {
-              error.message = `${configuration.label}/${scenario.id}: ${error.message}`;
-              throw error;
+              const contextual = new Error(`${configuration.label}/${scenario.id}: layout verification failed`, { cause: error });
+              // Preserve the primary failure even if context teardown also
+              // fails. The surrounding check retains the recursive aggregate.
+              report.layoutFailures ??= [];
+              report.layoutFailures.push({ browser: configuration.label, id: scenario.id,
+                errorEvidence: completionReviewErrorEvidence(contextual) });
+              await save();
+              throw contextual;
             } finally {
               stopWatching?.();
-              await navigate(`${configuration.label}-${scenario.id}`, () => opened.close(), 'context-close');
+              if (opened) await navigate(`${configuration.label}-${scenario.id}`, () => opened.close(), 'context-close');
             }
           });
           }
@@ -729,19 +764,24 @@ export async function runCompletionReviewAcceptance({ root, origin, env, output,
         return { browserErrors: 0, apiErrors: 0, observedStudentPages: students.length };
       }, { continueOnFailure: true });
     }
+    retainProjectionLatencyFailures();
     if (report.gateFailures.length) throw new Error(`Acceptance gates failed: ${JSON.stringify(report.gateFailures)}`);
     report.status = !layoutOnly && count === 40 && minutes >= 3 && layoutEnabled && selectedLayouts.length === layoutCases().length ? 'passed' : 'partial';
     if (report.status === 'partial') report.limitations.push(layoutOnly
       ? 'Layout-only scope; no forty-session soak or performance acceptance was performed.'
       : 'Reduced roster, duration or skipped layout is a smoke check, not full requested acceptance.');
   } catch (error) {
-    report.status = 'failed'; report.error = String(error.stack ?? error).slice(0, 4000);
-    if (error instanceof AggregateError) report.failures = error.errors.map(cause => String(cause.stack ?? cause).slice(0, 2000));
+    const errorEvidence = completionReviewErrorEvidence(error);
+    report.status = 'failed'; report.error = completionReviewErrorSummary(errorEvidence); report.errorEvidence = errorEvidence;
+    if (errorEvidence.errors) report.failures = errorEvidence.errors.map(completionReviewErrorSummary);
     await save();
     await Promise.allSettled(students.slice(0, 2).map(student => student.page.screenshot({
       path: path.join(output, `completion-review-failure-student-${student.index}.png`), timeout: 5000,
     })));
-    report.browserErrors = browserErrors; record('completion-review', '失败', error.message, 'browser-real-backend'); throw error;
+    report.browserErrors = browserErrors; record('completion-review', '失败', { message: errorEvidence.message, errorEvidence }, 'browser-real-backend');
+    // The complete, bounded cause tree is already saved. The outer disposable
+    // runner records the thrown message, so do not forward an unsanitized body.
+    const reported = new Error(completionReviewErrorSummary(errorEvidence)); reported.name = errorEvidence.name; throw reported;
   } finally {
     clearInterval(descriptorSampler); await descriptorFlight; await sampleDescriptors();
     clearInterval(sampler); await sampleFlight?.catch(() => undefined);

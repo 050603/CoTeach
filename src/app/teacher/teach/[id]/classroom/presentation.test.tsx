@@ -140,6 +140,30 @@ describe("teacher full-screen classroom integration", () => {
     expect(mocks.updateCourse).not.toHaveBeenCalled();
   });
 
+  it("keeps the selected practice student when the initial timer acknowledgement changes the stage version", () => {
+    mocks.course = { ...makeCourse(), currentStageIndex: 2, stageVersion: 1 };
+    const { rerender } = render(<TeachClassroomPage />);
+    fireEvent.click(screen.getByRole("button", { name: "班级学情" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看成果" }));
+    expect(screen.getByTestId("stage")).toHaveAttribute("data-practice-student", "student-target");
+    mocks.course = { ...mocks.course!, stageVersion: 2,
+      uiState: { classroomTiming: createClassroomTimingState({ stages: mocks.course!.stages, totalMinutes: 60, activeStageKey: "make" }) } };
+    rerender(<TeachClassroomPage />);
+    expect(screen.getByRole("button", { name: "学生成果" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("stage")).toHaveAttribute("data-practice-student", "student-target");
+  });
+
+  it("keeps the classroom explanation and its local choices across a timer-only stage version update", () => {
+    mocks.course = { ...makeCourse(), currentStageIndex: 1, stageVersion: 1 };
+    const { rerender } = render(<TeachClassroomPage />);
+    fireEvent.click(screen.getByRole("button", { name: "课堂讲解" }));
+    fireEvent.change(screen.getByLabelText("讲解本地选择"), { target: { value: "保留已选知识点" } });
+    mocks.course = { ...mocks.course!, stageVersion: 2 };
+    rerender(<TeachClassroomPage />);
+    expect(screen.getByRole("region", { name: "课堂讲解" })).toBeVisible();
+    expect(screen.getByLabelText("讲解本地选择")).toHaveValue("保留已选知识点");
+  });
+
   it("applies each stage default after remote stage changes and clears details and tools", () => {
     const { rerender } = render(<TeachClassroomPage />);
     enterPresentation();

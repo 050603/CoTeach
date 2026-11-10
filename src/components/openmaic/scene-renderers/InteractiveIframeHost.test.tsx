@@ -1,9 +1,11 @@
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LearningActionContext } from '@/components/openmaic-bridge/learning-action-context';
 import { InteractiveIframeHost } from './InteractiveIframeHost';
 import { useInteractiveIframePool } from '@openmaic/lib/store/interactive-iframe-pool';
 import { useSceneRuntimeErrors } from '@openmaic/lib/store/scene-runtime-errors';
 import { useInteractionSyncStore } from '@openmaic/lib/store/interaction-sync';
+import { useWidgetIframeStore } from '@openmaic/lib/store/widget-iframe';
 import { PLAYBACK_ACTIVITY_COMPLETE_EVENT, PLAYBACK_ACTIVITY_RESET_EVENT } from '@openmaic/lib/playback/activity-events';
 
 beforeEach(() => {
@@ -21,6 +23,42 @@ function activate(sceneId: string) {
 }
 
 describe('interactive iframe stable local host', () => {
+  it('replays only the latest projected interaction when a slow document finishes loading', () => {
+    const { container } = render(<InteractiveIframeHost readOnly />);
+    act(() => activate('projection'));
+    const frame = container.querySelector('iframe')!;
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    const send = useWidgetIframeStore.getState().getSendMessage('projection')!;
+    send('apply-state', { __maicInteractive: true, kind: 'apply-state', state: { value: 'old' } });
+    const latest = { __maicInteractive: true, kind: 'apply-state', state: { value: 'latest' } };
+    send('apply-state', latest);
+    post.mockClear();
+    fireEvent.load(frame);
+    expect(post).toHaveBeenCalledWith({ type: 'apply-state', ...latest }, '*');
+    expect(post.mock.calls.filter(([message]) => message.type === 'apply-state')).toHaveLength(1);
+
+    act(() => useInteractiveIframePool.getState().mount('projection', { srcDoc: '<html><body>replacement</body></html>' }));
+    post.mockClear();
+    fireEvent.load(frame);
+    expect(post.mock.calls.some(([message]) => message.type === 'apply-state')).toBe(false);
+  });
+
+  it('retains control actions and completion only from the active current document', () => {
+    const record = vi.fn();
+    const { container } = render(<LearningActionContext.Provider value={record}><InteractiveIframeHost /></LearningActionContext.Provider>);
+    act(() => { activate('evidence'); useInteractiveIframePool.getState().mount('evidence', { html: '<button>Current document</button>' }); });
+    const frame = container.querySelector('iframe')!;
+    const revision = useInteractiveIframePool.getState().entries.evidence.documentRevision;
+    const send = (documentRevision = revision, source = frame.contentWindow) => window.dispatchEvent(new MessageEvent('message', {
+      source, data: { __maicInteractive: true, documentRevision, kind: 'learner-action', action: { event: 'change', control: 'count', textLength: 2 } },
+    }));
+    act(() => { send('stale'); send(revision, window); send(); });
+    expect(record).toHaveBeenCalledExactlyOnceWith('interaction-action', 'evidence', expect.objectContaining({ action: 'change', control: 'count', textLength: 2, source: 'iframe-control' }));
+    act(() => useInteractiveIframePool.setState({ activeSceneId: null }));
+    act(() => send());
+    expect(record).toHaveBeenCalledOnce();
+  });
+
   it('retains source-keyed learner responses when forwarding completion to playback', () => {
     const completed = vi.fn();
     window.addEventListener(PLAYBACK_ACTIVITY_COMPLETE_EVENT, completed);

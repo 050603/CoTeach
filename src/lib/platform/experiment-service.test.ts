@@ -299,9 +299,35 @@ describe("classroom experiment submissions", () => {
     mocks.tx.experimentAssessmentDraft.create.mockImplementation(({ data }) => ({ ...data, version: 1, updatedAt: new Date() }));
     const saved = await saveExperimentAssessmentDraft(claims, "run", { phase: "posttest", answers: { q2: "" }, currentPage: 0, version: 0 });
     expect(saved.draft).toMatchObject({ version: 1, answers: { q2: "" } });
+    expect(mocks.tx.domainEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      actorId: "student", offeringId: "course", classroomInstanceId: "run", researchKey: "anonymous",
+      idempotencyKey: "experiment-draft:assignment:posttest:1", eventType: "experiment-draft-updated",
+      payload: expect.objectContaining({
+        enrollmentId: "enrollment", assignmentId: "assignment", activityId: "activity", phase: "posttest",
+        questions: [{ id: "q2", type: "short-answer", prompt: "解释你的方法" }],
+        draft: { answers: { q2: "" }, currentPage: 0, version: 1, updatedAt: expect.any(String) },
+      }),
+    }) });
     mocks.tx.experimentAssessmentSubmission.findUnique.mockResolvedValueOnce({ id: "pre" });
     mocks.tx.experimentAssessmentDraft.findUnique.mockResolvedValue({ version: 1 });
     await expect(saveExperimentAssessmentDraft(claims, "run", { phase: "posttest", answers: { q2: "新答案" }, currentPage: 0, version: 0 })).rejects.toMatchObject({ code: "DRAFT_VERSION_CONFLICT" });
+    expect(mocks.tx.domainEvent.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps successive pretest revisions as separate facts without answer keys", async () => {
+    const updatedAt = new Date("2026-11-10T05:00:00.000Z");
+    mocks.tx.experimentAssessmentDraft.create.mockImplementation(({ data }) => ({ ...data, version: 1, updatedAt }));
+    mocks.tx.experimentAssessmentDraft.update.mockImplementation(({ data }) => ({ ...data, version: 2, updatedAt }));
+    await saveExperimentAssessmentDraft(claims, "run", { phase: "pretest", answers: { q1: "甲" }, currentPage: 0, version: 0 });
+    mocks.tx.experimentAssessmentDraft.findUnique.mockResolvedValue({ version: 1 });
+    await saveExperimentAssessmentDraft(claims, "run", { phase: "pretest", answers: { q1: "乙" }, currentPage: 1, version: 1 });
+    const events = mocks.tx.domainEvent.create.mock.calls.map(([{ data }]) => data);
+    expect(events.map(event => event.idempotencyKey)).toEqual(["experiment-draft:assignment:pretest:1", "experiment-draft:assignment:pretest:2"]);
+    expect(events.map(event => event.payload.draft)).toEqual([
+      { answers: { q1: "甲" }, currentPage: 0, version: 1, updatedAt: updatedAt.toISOString() },
+      { answers: { q1: "乙" }, currentPage: 1, version: 2, updatedAt: updatedAt.toISOString() },
+    ]);
+    expect(events[0].payload.questions[0]).not.toHaveProperty("correctAnswer");
   });
 
   it("accepts a complete assigned form larger than either teacher question bank", async () => {

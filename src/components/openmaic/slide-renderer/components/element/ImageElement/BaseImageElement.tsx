@@ -11,6 +11,7 @@ import { useResolvedImageSrc } from './useResolvedImageSrc';
 import { retryMediaTask } from '@openmaic/lib/media/media-orchestrator';
 import { RotateCcw, Paintbrush, ShieldAlert, ImageOff } from 'lucide-react';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
+import { useStudentCachedResourceUrl } from '@/hooks/use-student-cached-resource-url';
 
 export interface BaseImageElementProps {
   elementInfo: PPTImageElement;
@@ -30,6 +31,7 @@ export function BaseImageElement({ elementInfo }: BaseImageElementProps) {
   // resolve gen_img_* placeholders identically (Pro mode previously rendered
   // the raw placeholder string and showed a broken-image icon).
   const { resolvedSrc, isPlaceholder, task } = useResolvedImageSrc(elementInfo);
+  const cachedImage = useStudentCachedResourceUrl(isPlaceholder ? undefined : resolvedSrc);
 
   const imageGenerationEnabled = useSettingsStore((s) => s.imageGenerationEnabled);
   const showDisabled = isPlaceholder && !task && !imageGenerationEnabled;
@@ -139,7 +141,8 @@ export function BaseImageElement({ elementInfo }: BaseImageElementProps) {
             ) : resolvedSrc ? (
               <>
                 <img
-                  src={resolvedSrc}
+                  src={isPlaceholder ? resolvedSrc : cachedImage.src}
+                  onError={cachedImage.fallback}
                   draggable={false}
                   style={{
                     position: 'absolute',

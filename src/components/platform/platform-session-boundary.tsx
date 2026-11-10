@@ -9,10 +9,11 @@ import { Suspense, type ReactNode } from "react";
 import { SessionProvider } from "@/lib/session/store";
 import { StudentClassroomThemeProvider } from "@/components/classroom/student-classroom-theme";
 import { isStudentLearningPath, LearningDisplayGuard } from "@/components/classroom/learning-display-guard";
+import { StudentActionRetention } from "@/components/classroom/student-action-retention";
 
 function StandaloneLearningSession({ children }: { children: ReactNode }) {
   const search = useSearchParams().toString();
-  return <SessionProvider search={search}>{children}</SessionProvider>;
+  return <SessionProvider search={search}><StudentActionRetention courseId={new URLSearchParams(search).get('courseId') ?? undefined} standalone />{children}</SessionProvider>;
 }
 
 /** Course-platform pages use their own authenticated API, while classroom
@@ -36,7 +37,7 @@ function SessionBoundaryContent({ children, pathname }: { children: ReactNode; p
     return <SessionProvider><div className="pbl-platform-theme">{children}</div></SessionProvider>;
   }
   if (["/student/classroom/", "/student/ai-collaboration/"].some(path => pathname.startsWith(path))) {
-    return <SessionProvider><StudentClassroomThemeProvider>{children}</StudentClassroomThemeProvider></SessionProvider>;
+    return <SessionProvider><StudentActionRetention courseId={pathname.split('/')[3]} /><StudentClassroomThemeProvider>{children}</StudentClassroomThemeProvider></SessionProvider>;
   }
   return platformPage ? <div className="pbl-platform-theme">{children}</div> : <SessionProvider>{children}</SessionProvider>;
 }

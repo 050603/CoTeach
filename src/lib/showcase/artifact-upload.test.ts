@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
-  admitted: true, receipt: vi.fn(), event: vi.fn(), version: vi.fn(), scope: vi.fn(), row: vi.fn(), query: vi.fn(), execute: vi.fn(),
+  admitted: true, stagePlan: undefined as CourseStagePlan | undefined, receipt: vi.fn(), event: vi.fn(), version: vi.fn(), scope: vi.fn(), row: vi.fn(), query: vi.fn(), execute: vi.fn(),
 }));
 const earlyGuard = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/courses/early-project-write-scope', () => ({ assertEarlyProjectWriteAccess: earlyGuard }));
@@ -14,6 +14,7 @@ vi.mock('@/lib/db/transaction-retry', async importOriginal => {
   return { ...actual, hasCourseMutationAdmission: (...args: Parameters<typeof actual.hasCourseMutationAdmission>) => mocks.admitted && actual.hasCourseMutationAdmission(...args) };
 });
 import { persistArtifactUpload, readArtifactUploadReceipt } from './artifact-upload';
+import type { CourseStagePlan } from '@/lib/resource-package/types';
 
 const input = { courseId: 'course', studentId: 'student', sessionVersion: 1, requestId: 'request', title: 'Project', originalName: 'project.txt', mimeType: 'text/plain', size: 3, sha256: 'abc', kind: 'file' as const,
   uploadId: 'file', versionId: 'version', storageKey: 'file.txt' };
@@ -43,7 +44,7 @@ describe('local artifact upload persistence', () => {
     expect(mocks.event).not.toHaveBeenCalled();
   });
   beforeEach(() => {
-    vi.resetAllMocks(); mocks.admitted = true;
+    vi.resetAllMocks(); mocks.admitted = true; mocks.stagePlan = undefined;
     mocks.receipt.mockResolvedValue(null);
     mocks.scope.mockResolvedValue([activeScope()]);
     mocks.row.mockResolvedValue([{ id: 'course' }]);
@@ -54,6 +55,7 @@ describe('local artifact upload persistence', () => {
       if (sql.includes('openpbl_external_artifact_scope_v1')) return mocks.scope(...values);
       if (sql.includes('FOR UPDATE')) return mocks.row(...values);
       if (sql.includes('AS "runtimeStages"')) return mocks.scope(...values);
+      if (sql.includes('AS "stagePlan"')) return [{ stagePlan: mocks.stagePlan }];
       if (sql.includes('WITH asset')) return mocks.event(...values);
       if (sql.includes('FROM "ArtifactVersion" v')) return mocks.version(...values);
       throw new Error('Unexpected database query');
@@ -71,10 +73,11 @@ describe('local artifact upload persistence', () => {
       expect.objectContaining({ fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/), courseVersion: 8, requestId: 'request', versionId: 'version' }),
     ]));
     expect(parameters).toContain('8');
-    expect(mocks.query).toHaveBeenCalledTimes(3);
+    expect(mocks.query).toHaveBeenCalledTimes(4);
     expect(mocks.query.mock.calls[1][0].join('?')).toContain('openpbl_external_artifact_scope_v1');
     expect(mocks.row).not.toHaveBeenCalled();
-    expect(mocks.query.mock.calls[2][0].join('?')).toContain('jsonb_set(');
+    expect(mocks.query.mock.calls[2][0].join('?')).toContain('AS "stagePlan"');
+    expect(mocks.query.mock.calls[3][0].join('?')).toContain('jsonb_set(');
     expect(mocks.receipt).not.toHaveBeenCalled();
     expect(mocks.execute).not.toHaveBeenCalled(); // Admission already owns this exact transaction's advisory lock.
   });
@@ -124,19 +127,18 @@ describe('local artifact upload persistence', () => {
     [{ groupId: null }, 'GROUP_NOT_FOUND'],
     [{ enrollmentStatus: 'COMPLETED' }, 'STUDENT_NOT_FOUND'],
     [{ currentStageIndex: 4 }, 'ARTIFACT_SUBMISSION_INACTIVE'],
-    [{ currentStageIndex: 2, runtimeStages: [], templateStages: stages }, 'ARTIFACT_SUBMISSION_INACTIVE'],
   ])('rejects ineligible scope without writing: %j', async (changed, code) => {
     mocks.scope.mockResolvedValue([{ ...activeScope(), ...changed }]);
     await expect(persistArtifactUpload(input)).rejects.toMatchObject({ code });
     expect(mocks.event).not.toHaveBeenCalled();
   });
-  it.each([stages, null])('uses template or default stage fallback without replacing other runtime keys', async templateStages => {
+  it.each([stages, null, []])('uses the canonical default stages without replacing other runtime keys', async templateStages => {
     mocks.scope.mockResolvedValue([{ ...activeScope(), currentStageIndex: 3, runtimeVersion: null, runtimeStages: null, templateStages, sequence: 9 }]);
     const result = await persistArtifactUpload(input);
     expect(result.response.sequence).toBe(9);
     expect(result.courseVersion).toBe(2);
     expect(mocks.event.mock.calls[0]).toContain('2');
-    const sql = mocks.query.mock.calls[2][0].join('?');
+    const sql = mocks.query.mock.calls[3][0].join('?');
     expect(sql).toContain('THEN "runtimeConfig" ELSE');
     expect(sql).toContain("'{version}'");
   });
@@ -182,7 +184,7 @@ describe('local artifact upload persistence', () => {
     mocks.admitted = false;
     await persistArtifactUpload(input);
     expect(mocks.execute).toHaveBeenCalledTimes(1);
-    expect(mocks.query).toHaveBeenCalledTimes(4);
+    expect(mocks.query).toHaveBeenCalledTimes(5);
     expect(mocks.query.mock.calls[1][0].join('?')).toMatch(/^SELECT id .* FOR UPDATE$/);
     expect(mocks.query.mock.calls[2][0].join('?')).toContain('AS "runtimeStages"');
     expect(mocks.query.mock.calls.flat().join(' ')).not.toContain('openpbl_external_artifact_scope_v1');
@@ -192,4 +194,44 @@ describe('local artifact upload persistence', () => {
     const replay = await readArtifactUploadReceipt({ ...input, sessionVersion: 2 });
     expect(replay?.requestId).toBe(input.requestId);
   });
+  it.each(['runtime', 'template', 'filtered-runtime', 'empty-runtime'].flatMap(source => [1, 2].map(index => ({ source, index }))))(
+    'uses the canonical enabled stage plan for formal project uploads: %j',
+    async ({ source, index }) => {
+      mocks.stagePlan = {
+        stageMode: 'configurable',
+        stages: stages.map(stage => ({ ...stage, enabled: stage.key !== 'launch' })),
+      } as CourseStagePlan;
+      mocks.scope.mockResolvedValue([{ ...activeScope(), currentStageIndex: index,
+        runtimeStages: source === 'template' ? null : source === 'empty-runtime' ? [] : source === 'filtered-runtime'
+          ? stages.filter(stage => stage.key !== 'launch') : stages,
+        templateStages: stages }]);
+      const result = await persistArtifactUpload(input);
+      expect(result.response.ok).toBe(true);
+      expect(earlyGuard).not.toHaveBeenCalled();
+      expect(mocks.event).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not allow a legacy project index to bypass a disabled canonical project stage', async () => {
+    mocks.stagePlan = {
+      stageMode: 'configurable',
+      stages: stages.map(stage => ({ ...stage, enabled: stage.key !== 'make' })),
+    } as CourseStagePlan;
+    // index 3 is reflection after make is disabled, despite legacy stages saying showcase.
+    mocks.scope.mockResolvedValue([{ ...activeScope(), currentStageIndex: 3 }]);
+    await expect(persistArtifactUpload(input)).rejects.toMatchObject({ code: 'ARTIFACT_SUBMISSION_INACTIVE' });
+    expect(earlyGuard).not.toHaveBeenCalled();
+    expect(mocks.event).not.toHaveBeenCalled();
+  });
+  it('keeps approved early practice available when launch is disabled', async () => {
+    mocks.stagePlan = {
+      stageMode: 'configurable',
+      stages: stages.map(stage => ({ ...stage, enabled: stage.key !== 'launch' })),
+    } as CourseStagePlan;
+    mocks.scope.mockResolvedValue([{ ...activeScope(), currentStageIndex: 0 }]);
+    earlyGuard.mockResolvedValueOnce(true);
+    expect((await persistArtifactUpload(input)).response.ok).toBe(true);
+    expect(earlyGuard).toHaveBeenCalledWith(expect.anything(), 'course', 'student', 'make');
+  });
+
 });

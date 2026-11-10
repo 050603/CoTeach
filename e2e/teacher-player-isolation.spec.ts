@@ -103,6 +103,11 @@ async function fixture(page: Page, options: { projection?: boolean; activityErro
     if (path === `/api/courses/${courseId}/state`) return json({ course, eventCursor: '0' });
     if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: '0', hasMore: false, courseVersion: course.version });
     if (path === `/api/courses/${courseId}/presence`) return json({ members: [], degraded: false });
+    if (path === `/api/courses/${courseId}/lecture-chat` && method === 'GET') {
+      const sceneId = url.searchParams.get('sceneId');
+      return json({ thread: { id: `isolation-chat-${sceneId}`, page: { classroomId, sceneId },
+        pageTitle: scenes.find(scene => scene.id === sceneId)?.title, messages: [] }, requests: [], writable: true });
+    }
     if (path === `/api/courses/${courseId}/projection`) return json({ courseId, courseVersion: course.version, projectionVersion: course.uiState?.projectionVersion ?? 0, projectionUpdatedAt: at, serverTime: at, resourceProjection: null, teacherResourceProjection: course.uiState?.teacherResourceProjection ?? null, projectionController: course.uiState?.projectionController });
     if (options.projection && path === `/api/platform/classroom-instances/${courseId}/participants`) return json({
       instance: { id: courseId, title: course.name, offeringId: 'projection-offering', status: 'FINISHED', snapshot: {} }, participants: [],
@@ -161,21 +166,36 @@ for (const scenario of [
     const reason = '投屏操作记录暂时无法保存，请重试。';
     const audit = await fixture(page, { projection: true, activityError: scenario.fail ? reason : undefined, rejectFullscreen: scenario.fallback });
     await page.goto(`/teacher/teach/${courseId}/classroom`);
-    await page.getByRole('button', { name: titles[0], exact: true }).click();
-    const supplement = page.getByRole('region', { name: '补讲页面调用区', exact: true });
-    await expect(supplement.getByRole('combobox', { name: '自主选择知识讲授PPT页面' })).toHaveValue('outline-1');
+    const footer = page.locator('footer[aria-label="课堂操作栏"]');
+    await expect(footer.getByRole('button', { name: '班级学情', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await footer.getByRole('button', { name: '课堂讲解', exact: true }).click();
+    const workspace = page.getByRole('region', { name: '课堂讲解', exact: true });
+    await workspace.getByRole('button', { name: titles[0], exact: true }).click();
+    await expect(workspace.getByRole('button', { name: titles[0], exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await workspace.getByRole('button', { name: `预览第 1 页：${titles[0]}`, exact: true }).click();
+    const studentProgress = structuredClone(audit.course().aiLearningProgress);
+    const supplement = workspace.getByRole('region', { name: '课件预览', exact: true });
     await expect(supplement.frameLocator('iframe').getByText('原生第 1 页：观察与记录', { exact: true })).toBeVisible({ timeout: 20_000 });
-    await supplement.getByRole('button', { name: '投屏给全班', exact: true }).click();
+    const dismissSaveError = async () => {
+      if (!scenario.fail) return;
+      const toast = page.getByRole('listitem').filter({ hasText: reason });
+      await expect(toast).toBeVisible();
+      await toast.getByRole('button', { name: 'Close toast', exact: true }).click();
+      await expect(toast).toBeHidden();
+    };
+    await workspace.getByRole('button', { name: '投屏', exact: true }).click();
     await expect.poll(() => audit.course().uiState?.teacherResourceProjection?.sceneId).toBe('native-scene-1');
     await expect.poll(() => audit.actions.filter(item => item.action.type === 'ADD_ACTIVITY').length).toBe(1);
-    await supplement.getByRole('button', { name: '停止投屏', exact: true }).click();
+    await dismissSaveError();
+    await workspace.getByRole('button', { name: '停止投屏', exact: true }).click();
     await expect.poll(() => audit.course().uiState?.teacherResourceProjection).toBeNull();
     await expect.poll(() => audit.actions.filter(item => item.action.type === 'ADD_ACTIVITY').length).toBe(2);
+    await dismissSaveError();
 
     await page.getByRole('button', { name: '全屏授课', exact: true }).filter({ visible: true }).click();
     await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(!scenario.fallback);
     if (scenario.transitionFirst) {
-      await page.getByRole('combobox', { name: '全屏教学阶段' }).selectOption('2');
+      await footer.getByRole('combobox', { name: '当前教学阶段', exact: true }).selectOption('2');
       await page.getByRole('dialog').getByRole('button', { name: /进入“/ }).click();
       await expect(page.getByRole('progressbar', { name: '教学阶段', exact: true })).toHaveAttribute('aria-valuenow', '3');
       if (scenario.fail) {
@@ -183,7 +203,7 @@ for (const scenario of [
         await page.getByRole('button', { name: '工具', exact: true }).click();
         const tools = page.getByRole('dialog', { name: '课堂工具', exact: true });
         await expect(tools.getByRole('button', { name: '结束课堂', exact: true })).toBeDisabled();
-        await tools.getByRole('button', { name: '关闭', exact: true }).click();
+        await tools.getByRole('button', { name: '关闭对话框', exact: true }).click();
         // The stage command can be acknowledged while an earlier independent
         // activity save is still pending; the guard waits for the whole flush.
         expect(audit.course().currentStageIndex).toBe(2);
@@ -226,6 +246,8 @@ for (const scenario of [
     }
     expect(audit.unexpected).toEqual([]);
     expect(audit.pageErrors).toEqual([]);
+    expect(audit.course().aiLearningProgress).toEqual(studentProgress);
+    expect(audit.writes.some(write => write.includes('/api/openmaic/progress') || write.includes('/api/learning-events'))).toBe(false);
   });
 }
 

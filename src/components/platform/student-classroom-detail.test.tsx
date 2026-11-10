@@ -1,9 +1,12 @@
 import classroomStyles from "@/components/platform/student-classroom-detail.module.css";
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StudentClassroomDetail } from "./student-classroom-detail";
 import type { StudentClassroomActivity } from "./student-classroom-detail.types";
+const preparationCache = vi.hoisted(() => ({ activate: vi.fn(), clearCourse: vi.fn(async () => undefined) }));
+vi.mock('@/lib/browser/classroom-resource-cache', () => ({ activateClassroomResourceCache: preparationCache.activate,
+  clearClassroomResourcesForCourse: preparationCache.clearCourse }));
 
 const base: StudentClassroomActivity = { id: "activity", title: "用数据认识校园", description: "记录与比较校园中的观察结果。", isOpen: true,
   offering: { id: "course", name: "科学探索", status: "open" }, chapter: { title: "第一章" },
@@ -19,6 +22,29 @@ beforeEach(() => { fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("classroom detail guidance", () => {
+  it('keeps pre-entry preparation inside the existing permission boundary and never automatically enters a waiting classroom', async () => {
+    vi.stubGlobal('caches', {});
+    fetcher.mockImplementation(async (input: string) => input.includes('/classroom-preparation?')
+      ? new Response(null, { status: 403 }) : Response.json({ activity: base }));
+    render(<StudentClassroomDetail initialActivity={{ ...base, instance: { ...base.instance!, status: 'scheduled', canWrite: false } }} />);
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/openmaic/classroom-preparation?courseId=run-2', expect.anything()));
+    expect(preparationCache.activate).not.toHaveBeenCalled();
+    expect(fetcher.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(screen.getByRole('button', { name: '进入课堂' })).toBeInTheDocument();
+    // A real scheduled -> teaching transition rechecks preparation permission;
+    // it still never manufactures participation or fetches private resources.
+    expect(fetcher.mock.calls.filter(([url]) => url.includes('/classroom-preparation?'))).toHaveLength(2);
+    expect(fetcher.mock.calls.some(([url]) => url.includes('/enter'))).toBe(false);
+  });
+
+  it('does not prepare private teaching material while a required pretest remains unanswered', () => {
+    vi.stubGlobal('caches', {});
+    render(<StudentClassroomDetail initialActivity={{ ...base, instance: { ...base.instance!, pretestSubmitted: false, experiment } }} />);
+    expect(screen.getByRole('link', { name: '开始前测' })).toBeInTheDocument();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it.each([
     [{ ...base, isOpen: false }, "课堂尚未开放"],
     [{ ...base, instance: null }, "等待教师安排课堂"],

@@ -10,6 +10,7 @@ vi.mock("./metrics", () => ({
 }));
 vi.mock("./logger", () => ({ logger: { info: vi.fn() } }));
 import { logger } from "./logger";
+import { httpRequestsTotal } from "./metrics";
 import { NODE_HTTP_RECEIVED_HEADER, ACTION_PROXY_STARTED_HEADER, ACTION_PROXY_ENDED_HEADER } from "./action-entry-timing";
 import { withHttpMetrics } from "./http";
 
@@ -18,6 +19,51 @@ afterEach(() => {
   vi.clearAllMocks();
   metricSpies.increment.mockReset();
   metricSpies.observe.mockReset();
+});
+
+describe("HTTP cancellation accounting", () => {
+  it.each([
+    ["Next disconnect reason", true, "reason", 499],
+    ["DOM abort error", true, "dom", 499],
+    ["Node abort code", true, "code", 499],
+    ["unrelated disk failure after disconnect", true, "io", 500],
+    ["unrelated error with Next's name", true, "same-name", 500],
+    ["Next error without request cancellation", false, "reason", 500],
+    ["DOM abort error without request cancellation", false, "dom", 500],
+    ["Node abort code without request cancellation", false, "code", 500],
+  ] as const)("classifies %s and rethrows the original failure", async (_label, cancelled, kind, status) => {
+    const reason = Object.assign(new Error("client disconnected"), { name: "ResponseAborted" });
+    const failures = {
+      reason,
+      dom: new DOMException("operation aborted", "AbortError"),
+      code: Object.assign(new Error("operation aborted"), { code: "ABORT_ERR" }),
+      io: Object.assign(new Error("disk failure"), { code: "EIO" }),
+      "same-name": Object.assign(new Error("unrelated failure"), { name: "ResponseAborted" }),
+    };
+    const failure = failures[kind];
+    const controller = new AbortController();
+    const request = new Request("http://localhost/api/server-providers", { signal: controller.signal });
+    const result = withHttpMetrics("GET", "/api/server-providers", async () => {
+      if (cancelled) controller.abort(reason);
+      throw failure;
+    })(request);
+    await expect(result).rejects.toBe(failure);
+    expect(httpRequestsTotal.labels).toHaveBeenCalledExactlyOnceWith("GET", "/api/server-providers", String(status));
+    expect(logger.info).toHaveBeenCalledWith(expect.objectContaining({ status }), "request completed");
+  });
+
+  it.each([200, 500])("preserves a returned %s response even if the request disconnects", async status => {
+    const controller = new AbortController();
+    const original = new Response("original response", { status });
+    const response = await withHttpMetrics("GET", "/api/server-providers", async () => {
+      controller.abort(Object.assign(new Error("client disconnected"), { name: "ResponseAborted" }));
+      return original;
+    })(new Request("http://localhost/api/server-providers", { signal: controller.signal }));
+    expect(response).toBe(original);
+    expect(await response.text()).toBe("original response");
+    expect(httpRequestsTotal.labels).toHaveBeenCalledExactlyOnceWith("GET", "/api/server-providers", String(status));
+    expect(logger.info).toHaveBeenCalledWith(expect.objectContaining({ status }), "request completed");
+  });
 });
 
 describe("HTTP operation SLO measurements", () => {

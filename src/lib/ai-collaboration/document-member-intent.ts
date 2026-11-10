@@ -12,7 +12,8 @@ export function inferDocumentMemberIntent(request: string, selectedText?: string
   // positive instruction itself before ancillary words such as “审阅”; a
   // question about how to modify something is not an instruction to modify it.
   const explicitWork = value.split(/[，。；！？,:;!?]/).some(clause =>
-    /^(?:(?:请)?(?:帮我|替我|帮我们|替我们|你来)|请(?:直接)?|直接|只|仅|先|再)?(?:整理|归纳|查找|检索|补充|制作|生成|写出|统一|修正|修改|改为|改成|调整|补齐|校对|润色|重写|纠正|排成|分组|排版|选定|评定|补成)/.test(clause)
+    /^(?:(?:请)?(?:帮我|替我|帮我们|替我们|你来)|请(?:直接)?|直接|只|仅|先|再)?(?:整理|归纳|查找|检索|补充|制作|生成|写出|统一|修正|修改|改为|改成|改(?!变|善|进)|调整|补齐|校对|润色|重写|纠正|排成|分组|排版|选定|评定|补成)/.test(clause)
+    || /^(?:请)?(?:就)?按(?:照)?(?:刚才|刚刚|上面|上述|之前|已确认).{0,8}(?:方案|计划|建议)(?:直接)?(?:修改|执行)/.test(clause)
     || /^(?:请)?(?:(?:帮我|替我|帮我们|替我们)(?:把|将)|把|将).{0,32}(?:排成|改为|改成|修正|统一|制作)/.test(clause));
   if (explicitWork && !/(?:怎么|怎样|如何|为什么|什么意思|能否|是否|能不能|可以吗)/.test(value)) return 'delegate';
   if (/(?:检查|审阅|哪里.{0,5}问题|哪里不|是否完整|是否可靠|是否一致|有没有.{0,5}(?:问题|夸大)|哪里有问题|(?:看看|看下|看一下).{0,30}(?:修改|改进|完善|问题)|(?:什么|哪些|哪里).{0,8}(?:可以|需要|能).{0,4}(?:修改|改进|完善))/.test(value)) return 'check';

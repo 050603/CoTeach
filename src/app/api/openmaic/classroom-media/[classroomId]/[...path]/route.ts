@@ -5,6 +5,9 @@ import { type NextRequest } from 'next/server';
 import { CLASSROOMS_DIR, isValidClassroomId } from '@openmaic/lib/server/classroom-storage';
 import { normalizePlayableWav } from '@openmaic/lib/audio/wav-container';
 import { createClassroomMediaCache } from '@openmaic/lib/server/classroom-media-cache';
+import { readCompactAudio } from '@openmaic/lib/server/compact-audio';
+import { classroomMediaFileIdentity, classroomMediaVersion } from '@openmaic/lib/server/classroom-media-identity';
+import { CLASSROOM_ASSET_VERSION_HEADER, CLASSROOM_RESOURCE_PREPARE_HEADER } from '@/lib/browser/classroom-resource-contract';
 import { runtimeAssetEtag, runtimeAssetMatchesIfNoneMatch } from '@openmaic/lib/server/runtime-asset-cache';
 import { authorizeClassroomMediaRead } from '@/lib/platform/classroom-media-access';
 import { parseByteRange, streamFileBytes } from '@/lib/uploads/file-stream';
@@ -16,8 +19,7 @@ export const dynamic = 'force-dynamic';
 
 const wavBodies = createClassroomMediaCache({ maxBytes: 64 * 1024 * 1024, maxEntries: 128 });
 const wavEtags = new WeakMap<Uint8Array, string>();
-const fileIdentity = (stat: import('fs').BigIntStats) =>
-  [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+const fileIdentity = classroomMediaFileIdentity;
 
 const MIME_TYPES: Record<string, string> = {
   '.aac': 'audio/aac',
@@ -61,23 +63,36 @@ async function getClassroomMedia(
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       const ext = path.extname(filePath).toLowerCase();
-      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      let contentType = MIME_TYPES[ext] || 'application/octet-stream';
       const stat = await fs.stat(filePath, { bigint: true });
       const identity = fileIdentity(stat);
+      const compactRequested = ext === '.wav' && new URL(_request.url).searchParams.get('audio') === 'compact';
+      const preparationRead = _request.headers.get(CLASSROOM_RESOURCE_PREPARE_HEADER) === '1'
+        && stat.size <= BigInt(16 * 1024 * 1024);
       let bytes: Uint8Array | undefined;
-      if (ext === '.wav') {
-        try {
-          bytes = await wavBodies.read(JSON.stringify([filePath, identity]), async signal => {
-            const normalized = normalizePlayableWav(await fs.readFile(filePath, { signal }));
-            if (fileIdentity(await fs.stat(filePath, { bigint: true })) !== identity) {
-              throw Object.assign(new Error('Classroom media changed while reading'), { code: 'CLASSROOM_MEDIA_CHANGED' });
-            }
-            return normalized;
-          }, _request.signal);
-        } catch (error) {
-          if (attempt === 0 && (error as NodeJS.ErrnoException).code === 'CLASSROOM_MEDIA_CHANGED') continue;
-          throw error;
+      const readSource = (consumerSignal: AbortSignal) =>
+        wavBodies.read(JSON.stringify([filePath, identity]), async signal => {
+          const source = await fs.readFile(filePath, { signal });
+          const normalized = ext === '.wav' ? normalizePlayableWav(source) : source;
+          if (fileIdentity(await fs.stat(filePath, { bigint: true })) !== identity) {
+            throw Object.assign(new Error('Classroom media changed while reading'), { code: 'CLASSROOM_MEDIA_CHANGED' });
+          }
+          return normalized;
+        }, consumerSignal);
+      try {
+        if (compactRequested) {
+          bytes = await readCompactAudio({ filePath, identity, sourceBytes: Number(stat.size),
+            loadWav: readSource, signal: _request.signal });
+          if (fileIdentity(await fs.stat(filePath, { bigint: true })) !== identity) {
+            if (attempt === 0) continue;
+            throw new Error('Classroom media changed while encoding');
+          }
+          if (bytes) contentType = 'audio/mpeg';
         }
+        if (!bytes && (ext === '.wav' || preparationRead)) bytes = await readSource(_request.signal);
+      } catch (error) {
+        if (attempt === 0 && (error as NodeJS.ErrnoException).code === 'CLASSROOM_MEDIA_CHANGED') continue;
+        throw error;
       }
       // Hash a normalized WAV once per cached allocation, so resumable ranges
       // use a strong validator for the exact playable representation.
@@ -95,6 +110,7 @@ async function getClassroomMedia(
         'ETag': etag,
         'Content-Type': contentType,
         'Accept-Ranges': 'bytes',
+        [CLASSROOM_ASSET_VERSION_HEADER]: classroomMediaVersion(identity, compactRequested),
       };
       if (runtimeAssetMatchesIfNoneMatch(_request.headers.get('if-none-match'), etag)) {
         return new Response(null, { status: 304, headers });
@@ -136,8 +152,8 @@ async function getClassroomMedia(
     // A client disconnect is not a server failure; unrelated I/O errors retain
     // their real status even if the request also happened to be cancelled.
     const readError = error as NodeJS.ErrnoException;
-    if (path.extname(filePath).toLowerCase() === '.wav' && _request.signal.aborted
-      && (readError.name === 'AbortError' || readError.code === 'ABORT_ERR')) {
+    if ((path.extname(filePath).toLowerCase() === '.wav' || _request.headers.get(CLASSROOM_RESOURCE_PREPARE_HEADER) === '1') && _request.signal.aborted
+      && (error === _request.signal.reason || readError.name === 'AbortError' || readError.code === 'ABORT_ERR')) {
       return new Response(null, { status: 499, headers: { 'Cache-Control': 'private, no-store' } });
     }
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {

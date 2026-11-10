@@ -15,14 +15,30 @@ describe('patchHtmlForIframe activity bridge', () => {
     const frameWindow = iframe.contentWindow!;
     const post = vi.spyOn(frameWindow.parent, 'postMessage').mockImplementation(() => undefined);
     const frameDocument = frameWindow.document;
+    const listeners = vi.spyOn(frameDocument, 'addEventListener');
     frameDocument.documentElement.innerHTML = patchHtmlForIframe(html, options);
     for (const script of frameDocument.querySelectorAll('script:not([src])')) {
       new Function('window', 'document', script.textContent ?? '')(frameWindow, frameDocument);
     }
-    return { document: frameDocument, signals: () => post.mock.calls
+    return { document: frameDocument, learnerAction: listeners.mock.calls.find(([type, listener]) => type === 'change' && typeof listener === 'function' && listener.name === 'retainLearnerAction')?.[1] as EventListener, signals: () => post.mock.calls
       .map(([message]) => message)
       .filter((message) => message?.kind === 'activity-complete' || message?.kind === 'activity-reset') };
   }
+
+  it('retains trusted iframe controls without raw text or credentials and skips scripted input', () => {
+    const page = runPage('<input id="reason"><input id="password" type="password"><input id="api-key"><button id="run">Run</button>', { documentRevision: 'current' });
+    const frameWindow = page.document.defaultView!;
+    const post = vi.mocked(frameWindow.parent.postMessage);
+    const input = page.document.querySelector<HTMLInputElement>('#reason')!;
+    input.value = 'actual learner text';
+    page.learnerAction({ isTrusted: false, type: 'change', target: input } as unknown as Event);
+    expect(post.mock.calls.filter(([message]) => message.kind === 'learner-action')).toHaveLength(0);
+    page.learnerAction({ isTrusted: true, type: 'change', target: input } as unknown as Event);
+    for (const id of ['password', 'api-key']) page.learnerAction({ isTrusted: true, type: 'change', target: page.document.getElementById(id) } as unknown as Event);
+    const actions = post.mock.calls.filter(([message]) => message.kind === 'learner-action');
+    expect(actions).toEqual([[expect.objectContaining({ documentRevision: 'current', kind: 'learner-action', action: { event: 'change', control: 'reason', inputType: 'text', textLength: 19 } }), '*']]);
+    expect(JSON.stringify(actions)).not.toContain(input.value);
+  });
 
   it('exposes an explicit completion/reset API before generated page scripts', () => {
     const html = '<html><head></head><body><script>window.generatedPageLoaded = true;</script></body></html>';

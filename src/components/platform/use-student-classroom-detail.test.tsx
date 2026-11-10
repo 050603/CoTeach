@@ -23,6 +23,19 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("classroom detail refresh lifecycle", () => {
+  it("times out a hung request and lets the next poll recover without a remount", async () => {
+    fetcher.mockImplementationOnce(() => new Promise<Response>(() => {}));
+    const { result } = renderHook(() => useStudentClassroomDetail(initial));
+    await tick(15_000);
+    await tick(10_000);
+    expect(result.current.refreshing).toBe(false);
+    expect(result.current.refreshError).toContain("响应超时");
+    expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+    await tick(5_000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(result.current.activity.instance?.status).toBe("teaching");
+    expect(result.current.refreshError).toBeNull();
+  });
   it("refreshes every 15 seconds using the visit-free request and accepts a new run", async () => {
     const { result } = renderHook(() => useStudentClassroomDetail(initial));
     await tick(14_999);
@@ -38,7 +51,7 @@ describe("classroom detail refresh lifecycle", () => {
     fetcher.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
     const { result } = renderHook(() => useStudentClassroomDetail(initial));
     await tick();
-    await tick();
+    await tick(5_000);
     expect(fetcher).toHaveBeenCalledTimes(1);
     hidden = true;
     act(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -52,18 +65,35 @@ describe("classroom detail refresh lifecycle", () => {
     expect(result.current.activity.instance?.id).toBe("run-2");
   });
 
-  it("pauses offline and refreshes immediately on reconnect and window focus", async () => {
+  it("continues low-frequency campus updates despite an offline hint and still wakes on reconnect/focus", async () => {
     const { result } = renderHook(() => useStudentClassroomDetail(initial));
     online = false;
     act(() => window.dispatchEvent(new Event("offline")));
     await tick(60_000);
-    expect(fetcher).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(result.current.activity.instance?.status).toBe("teaching");
     online = true;
     await act(async () => { window.dispatchEvent(new Event("online")); });
     expect(result.current.activity.instance?.status).toBe("teaching");
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(5);
     await act(async () => { window.dispatchEvent(new Event("focus")); });
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(6);
+  });
+
+  it("retains the prior classroom and limits real network failures to the existing polling cadence", async () => {
+    online = false;
+    fetcher.mockRejectedValue(new TypeError("校园服务器暂不可达"));
+    const { result } = renderHook(() => useStudentClassroomDetail(initial));
+    await tick(60_000);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(result.current.activity).toEqual(initial);
+    expect(result.current.refreshError).toBe("校园服务器暂不可达");
+    expect(result.current.refreshing).toBe(false);
+    fetcher.mockResolvedValue(response());
+    await tick(15_000);
+    expect(fetcher).toHaveBeenCalledTimes(5);
+    expect(result.current.activity.instance?.status).toBe("teaching");
+    expect(result.current.refreshError).toBeNull();
   });
 
   it("preserves the page after a transient failure and supports manual retry", async () => {

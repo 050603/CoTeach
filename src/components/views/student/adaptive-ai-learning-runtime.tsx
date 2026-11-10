@@ -5,7 +5,6 @@ import { BookOpenCheck, CheckCircle2, Clock3, Loader2 } from "lucide-react";
 import type { QuizQuestion, Scene } from "@openmaic/lib/types/stage";
 import {
   StudentStageHost,
-  prefetchAdaptiveClassroom,
   type AdaptiveSceneInsertion,
 } from "@/components/openmaic-bridge/student-stage-host";
 import {
@@ -143,22 +142,16 @@ function AdaptiveAiLearningContent({
   );
   const preparedClassroomIds = useMemo(
     () => Array.from(new Set([
-      ...(plan?.branches.flatMap((branch) =>
-        branch.preparedResource?.status === "ready" &&
-        branch.preparedResource.classroomId
-          ? [branch.preparedResource.classroomId]
-          : [],
-      ) ?? []),
       ...adaptiveState.branchRuns.flatMap((run) =>
-        run.status === "ready" && run.classroomId ? [run.classroomId] : [],
+        (run.status === "ready" || readOnly && run.status === "completed") && run.classroomId ? [run.classroomId] : [],
       ),
       ...adaptiveState.microLessons.flatMap((lesson) =>
-        lesson.status === "ready" && lesson.classroomId
+        (lesson.status === "ready" || readOnly && lesson.status === "completed") && lesson.classroomId
           ? [lesson.classroomId]
           : [],
       ),
     ])),
-    [adaptiveState.branchRuns, adaptiveState.microLessons, plan],
+    [adaptiveState.branchRuns, adaptiveState.microLessons, readOnly],
   );
   const adaptiveInsertions = useMemo<AdaptiveSceneInsertion[]>(
     () => {
@@ -197,12 +190,6 @@ function AdaptiveAiLearningContent({
     },
     [adaptiveState.branchRuns, adaptiveState.microLessons, insertedResources, plan, readOnly],
   );
-
-  useEffect(() => {
-    for (const preparedClassroomId of preparedClassroomIds) {
-      void prefetchAdaptiveClassroom(preparedClassroomId).catch(() => undefined);
-    }
-  }, [preparedClassroomIds]);
 
   useEffect(() => {
     if (!remoteAdaptiveState) return;

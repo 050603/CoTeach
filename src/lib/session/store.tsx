@@ -301,6 +301,9 @@ function studentClassroomForPath(
 }
 
 type SessionBootstrap = { courseId: string; eventCursor: string };
+class SessionReadError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
 type SessionHydrationFlight = {
   path: string;
   search: string;
@@ -330,12 +333,12 @@ async function fetchSession(
     // 不应作为错误抛出，避免每 5 秒弹出"无法读取课堂数据"提示。
     if (res.status === 401) {
       redirectAfterUnauthorized(role);
-      throw new Error("SESSION_UNAUTHORIZED");
+      throw new SessionReadError("SESSION_UNAUTHORIZED", res.status);
     }
     const body = (await res.json().catch(() => null)) as
       | { error?: string; message?: string }
       | null;
-    throw new Error(body?.error ?? `SESSION_FETCH_FAILED_${res.status}`);
+    throw new SessionReadError(body?.error ?? `SESSION_FETCH_FAILED_${res.status}`, res.status);
   }
   const state = (await res.json()) as SessionState;
   return { ...state, hydrated: true };
@@ -483,6 +486,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
   const [authenticatedStudentIdentity, setAuthenticatedStudentIdentity] = useState<{ courseId: string; studentId: string }>();
   const authenticatedStudentIdentityRef = useRef(authenticatedStudentIdentity);
   const pendingIdentityRefreshRef = useRef(false);
+  const studentIdentityFailureRef = useRef<{ scopeEpoch: number; retryable: boolean } | undefined>(undefined);
   // A pending identity read may supply the INITIAL course cursor. This is not
   // an HTTP/result cache: notifications and subsequent polls still catch up.
   const sessionHydrationFlightRef = useRef<SessionHydrationFlight | null>(null);
@@ -743,6 +747,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
           ? { courseId: requestedStudentClassroom, studentId: fetched.studentId } : undefined;
         authenticatedStudentIdentityRef.current = identity;
         setAuthenticatedStudentIdentity(identity);
+        studentIdentityFailureRef.current = identity ? undefined : { scopeEpoch: flight.scopeEpoch, retryable: false };
       }
       // Initial session hydration can arrive after a newer per-course snapshot.
       let acceptedBootstrapCourse = false;
@@ -811,6 +816,12 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
       if (changedReadIdentity && subscribedCourse) connectWebSocket(subscribedCourse);
     } catch (error) {
       if (!isCurrentSessionHydration(flight)) return;
+      const studentClassroom = flight.role === "student" && studentClassroomForPath(requestPath, flight.search);
+      if (studentClassroom) {
+        studentIdentityFailureRef.current = { scopeEpoch: flight.scopeEpoch,
+          retryable: error instanceof TypeError || error instanceof SessionReadError
+            && [408, 425, 429, 500, 502, 503, 504].includes(error.status) };
+      }
       // A failed current-auth read cannot authorize a new timing command or
       // its retry. Keep visible data and durable failures for fresh recovery.
       teacherTimingHydrationRef.current = undefined;
@@ -825,7 +836,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
         console.error("[session] Failed to fetch session state:", error);
         toast.error("无法读取课堂数据", { id: "session-read-error", description: "请检查会话接口或服务器数据文件后重试。" });
       }
-      if (!stateRef.current.hydrated) {
+      if (!stateRef.current.hydrated && !studentClassroom) {
         dispatch({ type: "HYDRATE", payload: makeEmptyHydratedState() });
       }
     }
@@ -1261,18 +1272,20 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
   // and stay on the durable per-course event polling fallback. The first
   // successful connection switches wsModeRef to "websocket" while retaining
   // a lower-frequency durable cursor check for cross-instance correctness.
-  function teardownWebSocket() {
-    courseRequestEpochRef.current += 1;
-    teacherPracticeVersionRef.current = {};
-    teacherFullSnapshotVersionRef.current = {};
-    courseEtagsRef.current.clear();
-    courseReadControllerRef.current.abort();
-    courseReadControllerRef.current = new AbortController();
-    coursePollInFlightRef.current = false;
-    courseRefreshSchedulerRef.current?.dispose();
-    courseRefreshSchedulerRef.current = null;
-    courseCatchUpCoordinatorRef.current?.dispose();
-    courseCatchUpCoordinatorRef.current = null;
+  function teardownWebSocket(retireReadScope = true) {
+    if (retireReadScope) {
+      courseRequestEpochRef.current += 1;
+      teacherPracticeVersionRef.current = {};
+      teacherFullSnapshotVersionRef.current = {};
+      courseEtagsRef.current.clear();
+      courseReadControllerRef.current.abort();
+      courseReadControllerRef.current = new AbortController();
+      coursePollInFlightRef.current = false;
+      courseRefreshSchedulerRef.current?.dispose();
+      courseRefreshSchedulerRef.current = null;
+      courseCatchUpCoordinatorRef.current?.dispose();
+      courseCatchUpCoordinatorRef.current = null;
+    }
     if (wsRetryTimerRef.current !== null) {
       window.clearTimeout(wsRetryTimerRef.current);
       wsRetryTimerRef.current = null;
@@ -1286,7 +1299,8 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
       wsConnectionTimerRef.current = null;
     }
     stopCoursePolling();
-    stopProjectionPolling();
+    if (retireReadScope) stopProjectionPolling();
+    else clearProjectionPollTimer();
     const ws = wsRef.current;
     if (!ws) return;
     try {
@@ -1442,7 +1456,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
             hasProjectionWork(courseId),
           );
         } catch (error) {
-          // Only scope disposal suppresses a failure. A 750ms timeout belongs
+          // Only scope disposal suppresses a failure. A transport timeout belongs
           // to this attempt, so the lane remains usable for the next trigger.
           if (!signal.aborted && isCurrentCourseRead(courseId, epoch)) {
             recordCourseSyncFailure(error);
@@ -1857,7 +1871,10 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
     }
     // A new transport has not joined its room yet. Retire the previous mode
     // and start the fast fallback once, before waiting for open/subscribed.
-    teardownWebSocket();
+    // A socket retry within the same authenticated course must not abort
+    // healthy HTTP reads or duplicate their work. Auth/course changes still
+    // retire the entire scope through the default teardown path.
+    teardownWebSocket(previousCourseId !== courseId);
     switchToPolling();
 
     const role = getClientRole();
@@ -2014,6 +2031,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
 
   useEffect(() => {
     const scopeEpoch = ++sessionHydrationScopeEpochRef.current;
+    studentIdentityFailureRef.current = undefined;
     teacherTimingHydrationRef.current = undefined;
     timingInitializationRef.current = null;
     for (const [id, failed] of failedActionsRef.current) {
@@ -2024,16 +2042,37 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
     let cancelled = false;
     let refreshEnabled = false;
     let intervalId: number | undefined;
+    let bootstrapRefresh: Promise<void> | undefined;
+
+    const refreshInScope = () => {
+      if (cancelled) return Promise.resolve();
+      if (role !== "student" || !needsStudentIdentity(pathname)) return refresh(role);
+      const failure = studentIdentityFailureRef.current;
+      if (failure?.scopeEpoch === scopeEpoch && !failure.retryable) return Promise.resolve();
+      // Only initial identity recovery joins work. Ordinary explicit refreshes
+      // retain their existing newer-request-wins ordering and cursor guards.
+      if (bootstrapRefresh) return bootstrapRefresh;
+      const current = sessionHydrationFlightRef.current;
+      const work = current?.role === role && isCurrentSessionHydration(current)
+        ? current.promise : refresh(role);
+      bootstrapRefresh = work;
+      const settled = () => { if (bootstrapRefresh === work) bootstrapRefresh = undefined; };
+      void work.then(settled, settled);
+      return work;
+    };
 
     const refreshWhenVisible = () => {
       if (
         refreshEnabled
         && !cancelled
         && document.visibilityState === "visible"
-        && pollingRef.current
-        && (!wsCourseIdRef.current || needsStudentIdentity(pathname))
+        // OS internet reachability does not establish campus-server reachability.
+        // The bounded same-origin request and shared flight decide recovery.
+        // A live room socket proves subscription, not the student's identity.
+        // Its /state polls cannot recover a failed authenticated bootstrap.
+        && (needsStudentIdentity(pathname) || pollingRef.current && !wsCourseIdRef.current)
       ) {
-        void refresh(role);
+        void refreshInScope();
       }
     };
 
@@ -2061,7 +2100,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
       if (cancelled) return;
 
       refreshEnabled = true;
-      await refresh(role);
+      await refreshInScope();
       if (cancelled) return;
 
       // Poll only while the current route can legitimately access course
@@ -2071,13 +2110,13 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
         // cursor. Avoid downloading the full cross-course session as well.
         if (
           isRealtimePollingActive(document.visibilityState)
-          && pollingRef.current
-          && (!wsCourseIdRef.current || needsStudentIdentity(pathname))
-        ) void refresh(role);
+          && (needsStudentIdentity(pathname) || pollingRef.current && !wsCourseIdRef.current)
+        ) void refreshInScope();
       }, SESSION_REFRESH_INTERVAL_MS);
     }
 
     window.addEventListener("focus", refreshWhenVisible);
+    window.addEventListener("online", refreshWhenVisible);
     document.addEventListener("visibilitychange", refreshWhenVisible);
     void startSessionRefresh();
     return () => {
@@ -2086,6 +2125,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
       if (teacherTimingHydrationRef.current?.scopeEpoch === scopeEpoch) teacherTimingHydrationRef.current = undefined;
       refreshEnabled = false;
       window.removeEventListener("focus", refreshWhenVisible);
+      window.removeEventListener("online", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       if (intervalId !== undefined) window.clearInterval(intervalId);
     };

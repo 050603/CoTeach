@@ -13,8 +13,8 @@ import { hash } from '@node-rs/argon2';
 import { chromium } from 'playwright';
 import { PDFDocument } from 'pdf-lib';
 import JSZip from 'jszip';
-import PptxGenJS from 'pptxgenjs';
 import { browserConfiguration, inspectBrowserIdentity } from './lib/prelaunch-browser.mjs';
+import { stage2LinkProfile } from './lib/stage2-network-contract.mjs';
 import { startPrelaunchProxy } from './lib/prelaunch-proxy.mjs';
 import { createAppRequestJournal } from './lib/prelaunch-http-diagnostics.mjs';
 import { snapshotAcceptanceProviders } from './lib/classroom-acceptance-provider-snapshot.mjs';
@@ -31,6 +31,9 @@ import { preserveAcceptanceFailureDatabases } from './lib/classroom-acceptance-f
 import { withCleanupRejectionGuard } from './lib/classroom-acceptance-promise-lifecycle.mjs';
 import { courseReadExperimentPrimaryURL, courseReadWorkerSettings, provisionCourseReadRole, readCourseReadEnvironmentFile } from './lib/course-read-role.mjs';
 import { completionCourseReadEnvironment } from './lib/completion-review-environment.mjs';
+import * as resourcePackageFixtures from '../src/lib/resource-package/__fixtures__/skill-package.ts';
+
+const { plainMarkdownSkillPackageFixture } = resourcePackageFixtures.default ?? resourcePackageFixtures;
 
 const root = path.resolve(import.meta.dirname, '..');
 const browserConfig = browserConfiguration();
@@ -43,17 +46,29 @@ const temporary = path.join(tmpdir(), container);
 mkdirSync(temporary, { recursive: true });
 const reuseBuild = process.env.PRELAUNCH_REUSE_BUILD === '1';
 const distDir = process.env.PRELAUNCH_DIST_DIR || (reuseBuild ? '.next-build' : `.next-prelaunch-${process.pid}`);
+const reuseBuildSource = process.env.PRELAUNCH_REUSE_BUILD_SOURCE;
+assert.ok(!reuseBuildSource || reuseBuild, 'A saved build source requires reuse-build mode');
+const sourceBuild = reuseBuildSource ? path.resolve(reuseBuildSource) : path.join(root, distDir);
 assert.ok(!path.isAbsolute(distDir) && !distDir.includes('..'), 'Build directory must stay inside the repository');
 assert.ok(reuseBuild || distDir.startsWith('.next-prelaunch-'), 'Disposable builds must use .next-prelaunch-*');
 const port = 3198;
-const origin = `http://127.0.0.1:${port}`;
+const stage2Nginx = process.env.PRELAUNCH_STAGE2_NETWORK === '1' && process.env.STAGE2_NETWORK_INGRESS === 'nginx';
+const origin = `${stage2Nginx ? 'https' : 'http'}://127.0.0.1:${port}`;
 const websocketEnabled = process.env.PRELAUNCH_WEBSOCKET === '1';
 const linkageOnly = process.env.PRELAUNCH_LINKAGE_ONLY === '1';
 const practiceOnly = process.env.PRELAUNCH_PRACTICE_ONLY === '1';
+const practiceTeacherTimingRace = process.env.PRELAUNCH_PRACTICE_TEACHER_TIMING_RACE === '1';
+assert.ok(!practiceTeacherTimingRace || practiceOnly, 'Teacher timing race verification requires practice-only mode');
 const classroomAcceptance = process.env.PRELAUNCH_CLASSROOM_ACCEPTANCE === '1';
 const completionReviewOnly = process.env.PRELAUNCH_COMPLETION_REVIEW === '1';
+const stage2NetworkOnly = process.env.PRELAUNCH_STAGE2_NETWORK === '1';
+const stage2NetworkProfile = process.env.STAGE2_NETWORK_PROFILE || 'shared';
+const stage2NetworkLink = stage2LinkProfile(stage2NetworkProfile, {
+  megabitsPerSecond: process.env.STAGE2_NETWORK_MEGABITS, rttMs: process.env.STAGE2_NETWORK_RTT_MS,
+});
 const incrementalOnly = process.env.PRELAUNCH_INCREMENTAL === '1';
 const browserSuite = process.env.PRELAUNCH_BROWSER_SUITE;
+assert.ok(!stage2NetworkOnly || (!classroomAcceptance && !completionReviewOnly && !incrementalOnly && !practiceOnly && !linkageOnly && !resumeSource && !browserSuite && websocketEnabled), 'Stage-2 network acceptance needs its own isolated WebSocket instance');
 assert.ok(!browserSuite || ['ui', 'faults'].includes(browserSuite), 'Unknown acceptance browser suite');
 assert.ok(!classroomAcceptance || (!practiceOnly && !linkageOnly && !resumeSource && websocketEnabled), 'Whole-class acceptance requires an independent WebSocket instance');
 assert.ok(!completionReviewOnly || (!classroomAcceptance && !practiceOnly && !linkageOnly && !resumeSource && !browserSuite && websocketEnabled), 'Completion review requires an independent WebSocket instance');
@@ -97,7 +112,7 @@ const env = {
   NEXT_TELEMETRY_DISABLED: '1',
 };
 let completionReadConfiguration;
-if (completionReviewOnly || incrementalOnly) {
+if (completionReviewOnly || incrementalOnly || stage2NetworkOnly) {
   const installed = await readCourseReadEnvironmentFile(path.join(root, 'deploy/secrets/course-read.env'));
   const resolved = completionCourseReadEnvironment(process.env, installed);
   Object.assign(env, resolved.environment);
@@ -114,11 +129,11 @@ let browser;
 let browserIdentity;
 let db;
 let serverOutput = '';
-const appRequestJournal = classroomAcceptance || completionReviewOnly || incrementalOnly
+const appRequestJournal = classroomAcceptance || completionReviewOnly || incrementalOnly || stage2NetworkOnly
   ? createAppRequestJournal(path.join(output, 'isolated-app-requests.ndjson')) : null;
 const appMemoryAnchors = new WeakMap();
 const observeServer = child => {
-  if (classroomAcceptance || completionReviewOnly || incrementalOnly) appMemoryAnchors.set(child, captureProcessTreeMemoryAnchor({ pid: child.pid }));
+  if (classroomAcceptance || completionReviewOnly || incrementalOnly || stage2NetworkOnly) appMemoryAnchors.set(child, captureProcessTreeMemoryAnchor({ pid: child.pid }));
   const remember = chunk => { serverOutput = (serverOutput + chunk.toString()).slice(-12000); };
   if (appRequestJournal) appRequestJournal.attach(child, remember);
   else for (const stream of [child.stdout, child.stderr]) stream.on('data', remember);
@@ -150,8 +165,9 @@ const report = () => writeFileSync(path.join(output, 'report.json'), JSON.string
     viewport: { width: 1366, height: 768 }, classroomTransport: websocketEnabled ? 'websocket-with-http-recovery' : 'http-polling',
     httpConnections: { ...HTTP_UPSTREAM_POLICY, serverKeepAliveMs: Number(env.KEEP_ALIVE_TIMEOUT) },
     database: 'disposable-container', resources: 'temporary-directories', linkageOnly, practiceOnly, incremental: incrementalOnly,
-    ...(completionReviewOnly ? { completionReadConfiguration } : {}),
-    ...(incrementalOnly ? { incrementalReadConfiguration: completionReadConfiguration } : {}), ...(practiceOnly ? { practiceModes } : {}) },
+    ...(completionReviewOnly || stage2NetworkOnly ? { completionReadConfiguration } : {}),
+    ...(stage2NetworkOnly ? { stage2NetworkProfile } : {}),
+    ...(incrementalOnly ? { incrementalReadConfiguration: completionReadConfiguration } : {}), ...(practiceOnly ? { practiceModes, practiceTeacherTimingRace } : {}) },
   evidence: { 'isolated-backend': 'Real disposable database and application APIs', 'browser-real-backend': 'Browser operations against the disposable backend', 'real-provider-api': 'Actual configured provider requests; not proof of browser controls or audible hardware output', 'browser-media': 'Browser decoding/playback with advancing media time', 'injected-fault': 'Deterministic intercepted error with the remaining business flow on the real isolated backend' },
   limitations: ['Linux only; no physical microphone, speaker or projection hardware',
     ...(practiceOnly ? ['Practice-only run configures no paid AI providers; automatic code-review failures are recorded separately from editing, persistence and real sandbox execution'] : []),
@@ -161,7 +177,9 @@ const report = () => writeFileSync(path.join(output, 'report.json'), JSON.string
 
 async function captureAiUsageMetrics() {
     try {
-      const metrics = await fetch(`${origin}/api/metrics`, {
+      // The real TLS edge deliberately hides monitoring. Keep this protected
+      // internal scrape on the owned app listener, outside browser traffic.
+      const metrics = await fetch(`${stage2Nginx ? `http://127.0.0.1:${appPort}` : origin}/api/metrics`, {
         headers: { Authorization: `Bearer ${env.INTERNAL_MONITOR_TOKEN}` }, signal: AbortSignal.timeout(5_000),
       });
       assert.equal(metrics.status, 200);
@@ -251,12 +269,14 @@ async function pageCheckAtViewport(context, name, route, expected, expectedApiEr
     }
   });
   try {
+    const assertLoaded = typeof expected === 'function' ? expected
+      : loadedPage => loadedPage.getByText(expected).filter({ visible: true }).first().waitFor({ timeout: 30_000 });
     const response = await page.goto(`${origin}${route}`, { waitUntil: 'domcontentloaded', timeout: 90_000 });
     assert.equal(response?.status(), 200, `${route} returned ${response?.status()}`);
-    await page.getByText(expected).filter({ visible: true }).first().waitFor({ timeout: 30_000 });
+    await assertLoaded(page);
     assert.equal(new URL(page.url()).pathname, route.split('?')[0], 'unexpected redirect');
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
-    await page.getByText(expected).filter({ visible: true }).first().waitFor({ timeout: 30_000 });
+    await assertLoaded(page);
     assert.deepEqual(pageErrors, [], 'uncaught browser error');
     assert.deepEqual(resources, [], 'broken static resource');
     assert.deepEqual(apiErrors, [], 'unexpected API response');
@@ -468,7 +488,7 @@ async function checkPracticeAi(student, instance, learner, aiRequest) {
 }
 
 async function checkLinkedClassroomBrowsers(teacher, student, instance, activity, invitation, question) {
-  const second = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+  const second = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'zh-CN' });
   const pages = [];
   const errors = [];
   const socketEvidence = [];
@@ -489,6 +509,8 @@ async function checkLinkedClassroomBrowsers(teacher, student, instance, activity
     await checkedRequest(second, 'POST', '/api/platform/auth/register', {
       invitationCode: invitation.code, username: 'prelaunch-linked-student', displayName: '联动验收学生', password, confirmPassword: password,
     }, 201);
+    const linkedLearner = await db.user.findFirstOrThrow({ where: { username: 'prelaunch-linked-student' } });
+    await second.addInitScript(accountId => localStorage.setItem(`openpbl.learning-introduction.v1:${accountId}`, 'seen'), linkedLearner.id);
     await checkedRequest(second, 'GET', `/api/platform/activities/${activity.id}`);
     await checkedRequest(second, 'POST', `/api/platform/classroom-instances/${instance.id}/experiment`, {
       phase: 'pretest', answers: { 'pre-observation': '记录日期和时长' },
@@ -610,8 +632,8 @@ async function checkLinkedClassroomBrowsers(teacher, student, instance, activity
     for (const page of [studentPage, otherPage]) await page.locator('[data-teacher-resource-projection]').waitFor({ state: 'detached', timeout: 30_000 });
     record('three-browser-projection-pages-stop-offline-and-refresh-recovery', '通过',
       `1 教师 + 2 学生独立 Cookie；真实上传 PDF 逐页课件、点击投屏、翻页及停止；${websocketEnabled ? '真实 WebSocket TCP 中断后重订阅与持久化追赶' : 'HTTP 轮询恢复'}`, 'browser-real-backend');
-    await teacherPage.getByRole('button', { name: '结束「项目启动」并进入「知识讲授」', exact: true }).click();
-    await teacherPage.getByRole('dialog').getByRole('button', { name: /进入|切换/ }).click();
+    await teacherPage.getByRole('group', { name: '教学阶段切换', exact: true }).getByRole('button', { name: '下一教学阶段', exact: true }).click();
+    await teacherPage.getByRole('dialog', { name: '切换教学阶段', exact: true }).getByRole('button', { name: /^(?:仍要)?进入“知识讲授”$/ }).click();
     for (const page of [studentPage, otherPage]) await page.getByRole('button', { name: /^(开始答题|Start Quiz)$/ }).waitFor({ timeout: 30_000 });
     await otherPage.getByRole('button', { name: /^(开始答题|Start Quiz)$/ }).click();
     await otherPage.getByRole('button', { name: /在相同观察时长下记录日期、地点和鸟类数量/ }).click();
@@ -620,11 +642,11 @@ async function checkLinkedClassroomBrowsers(teacher, student, instance, activity
     await otherPage.reload({ waitUntil: 'domcontentloaded' });
     await otherPage.getByText(question.analysis, { exact: true }).waitFor({ timeout: 30_000 });
     await studentPage.getByRole('button', { name: /^(开始答题|Start Quiz)$/ }).waitFor();
-    const linkedLearner = await db.user.findFirstOrThrow({ where: { username: 'prelaunch-linked-student' } });
     const teacherState = await checkedRequest(teacher, 'GET', `/api/courses/${instance.id}/state`);
     assert.ok(teacherState.course.aiLearningProgress?.[linkedLearner.id]?.knowledgeLectureAttempts?.length, '教师状态应包含第二学生真实作答');
-    await teacherPage.getByRole('button', { name: '回退到「项目启动」', exact: true }).click();
-    await teacherPage.getByRole('dialog').getByRole('button', { name: /回退|切换/ }).click();
+    assert.equal(teacherState.course.stages[teacherState.course.currentStageIndex].key, 'ai-learning');
+    await teacherPage.getByRole('group', { name: '教学阶段切换', exact: true }).getByRole('button', { name: '上一教学阶段', exact: true }).click();
+    await teacherPage.getByRole('dialog', { name: '回退教学阶段', exact: true }).getByRole('button', { name: '确认回退到“项目启动”', exact: true }).click();
     for (const page of [studentPage, otherPage]) await page.getByText('联动投屏两页课件', { exact: true }).first().waitFor({ timeout: 30_000 });
     assert.deepEqual(errors, [], '三会话联动出现未处理浏览器异常');
     record('three-browser-stage-switch-independent-answers-teacher-progress', '通过', '教师页面切换阶段；第二学生作答与刷新恢复；第一学生仍未作答；教师读取真实进度', 'browser-real-backend');
@@ -660,12 +682,13 @@ async function checkLinkedClassroomBrowsers(teacher, student, instance, activity
 
 async function checkBrowserPractice(teacher, student, offering, chapter) {
   const learner = await db.user.findFirstOrThrow({ where: { username: 'prelaunch-student' } });
+  await student.addInitScript(accountId => localStorage.setItem(`openpbl.learning-introduction.v1:${accountId}`, 'seen'), learner.id);
   const stages = [
     { key: 'launch', label: '项目启动', view: 'simple-resource', description: '明确任务' },
     { key: 'ai-learning', label: '知识讲授', view: 'ai-learning', description: '学习方法' },
     { key: 'make', label: '项目实践', view: 'ai-collaboration', description: '保存并运行自己的成果' },
     { key: 'showcase', label: '成果汇报与评价', view: 'showcase-reporting', description: '分享成果' },
-    { key: 'reflection', label: '后测', view: 'experiment-posttest', description: '完成反思' },
+    { key: 'reflection', label: '项目评价', view: 'pbl-evaluation', description: '评价项目成果' },
   ];
   const evidence = [];
   for (const mode of practiceModes) {
@@ -731,24 +754,101 @@ async function checkBrowserPractice(teacher, student, offering, chapter) {
       };
       const assertTeacherBrowser = async (submission) => {
         const review = await teacher.newPage();
+        const timingWrites = [];
+        let releaseTiming;
+        let timingHeld = false;
+        if (practiceTeacherTimingRace) {
+          const timingGate = new Promise(resolve => { releaseTiming = resolve; });
+          await review.route(`${origin}/api/courses/${instance.id}/actions`, async route => {
+            const body = route.request().postDataJSON();
+            if (body?.action?.payload?.intent?.type === 'initialize-classroom-timing') {
+              timingHeld = true;
+              await timingGate;
+            }
+            await route.continue().catch(error => { if (!review.isClosed()) errors.push(error.message); });
+          });
+        }
         review.on('pageerror', error => errors.push(error.message));
+        review.on('response', response => {
+          const request = response.request();
+          if (request.method() !== 'POST' || new URL(response.url()).pathname !== `/api/courses/${instance.id}/actions`) return;
+          let body; try { body = request.postDataJSON(); } catch { return; }
+          if (body?.action?.payload?.intent?.type !== 'initialize-classroom-timing') return;
+          const entry = { requestId: body.requestId, status: response.status() };
+          timingWrites.push(entry);
+          void response.json().then(ack => { entry.ack = ack; }).catch(error => { entry.error = String(error.message); });
+        });
+        const waitForTeacherClock = async () => {
+          // This new fixture has no teacher clock yet. Verify its actual ACK,
+          // durable timer and browser readback; race mode selects work before
+          // that initialization is released and checks that selection survives.
+          await review.waitForFunction(() => {
+            const control = document.querySelector('button[aria-label="课堂计时控制"]');
+            return control && !control.disabled;
+          }, undefined, { timeout: 30_000 });
+          let timingWrite;
+          for (let attempt = 0; attempt < 80; attempt++) {
+            timingWrite = timingWrites.find(entry => entry.status === 200 && entry.ack?.requestId === entry.requestId);
+            if (timingWrite) break;
+            await delay(25);
+          }
+          assert.ok(timingWrite, 'Teacher clock became available without its real initialization acknowledgement');
+          const initialized = await db.classroomInstance.findUniqueOrThrow({ where: { id: instance.id } });
+          assert.ok(initialized.runtimeConfig.uiState?.classroomTiming, 'Teacher clock was not persisted');
+          assert.equal(initialized.runtimeConfig.stageVersion, timingWrite.ack.stageVersion);
+        };
         try {
           await review.goto(`${origin}/teacher/teach/${instance.id}/classroom`, { waitUntil: 'domcontentloaded' });
-          await review.getByText('项目实践进度', { exact: true }).waitFor({ timeout: 30_000 });
+          if (!practiceTeacherTimingRace) await waitForTeacherClock();
+          await review.getByRole('button', { name: '学生成果', exact: true }).click({ timeout: 30_000 });
+          const work = review.getByRole('region', { name: '学生成果展示', exact: true });
+          await work.getByRole('button').filter({ has: review.getByText(learner.displayName, { exact: true }) }).click({ timeout: 30_000 });
+          const content = work.getByRole('region', { name: `${learner.displayName}的成果内容`, exact: true });
+          await content.waitFor({ timeout: 30_000 });
           const view = submission.payload.view ?? submission.payload;
           if (view.type === 'code') {
             for (const file of JSON.parse(view.content).files) {
-              const preview = review.locator('pre code').filter({ hasText: file.content.trim() });
+              const preview = content.locator('pre code').filter({ hasText: file.content.trim() });
               await preview.waitFor({ timeout: 30_000 });
               assert.equal(await preview.textContent(), file.content);
             }
           } else {
-            await review.getByText(view.content.replace(/<[^>]*>/g, ''), { exact: true }).first().waitFor({ timeout: 30_000 });
-            await review.getByText('Word 成果 1 版', { exact: true }).waitFor();
+            const text = await review.evaluate(html => { const template = document.createElement('template'); template.innerHTML = html; return template.content.textContent; }, view.content);
+            await content.getByText(text, { exact: true }).first().waitFor({ timeout: 30_000 });
+            await content.getByText('提交记录与文件 · 1 次提交', { exact: true }).click();
+            const word = content.getByRole('link', { name: '下载 Word', exact: true });
+            await word.waitFor();
+            const version = await db.artifactVersion.findFirstOrThrow({ where: { artifact: { participationId: participation.id }, sequence: 1 } });
+            assert.equal(new URL(await word.getAttribute('href'), origin).pathname, `/api/uploads/${version.fileAssetId}`);
+          }
+          if (practiceTeacherTimingRace) {
+            assert.ok(timingHeld, 'The actual teacher timing initialization did not reach the controlled network gate');
+            await work.getByRole('textbox', { name: '搜索展示学生', exact: true }).fill(learner.displayName);
+            releaseTiming();
+            await waitForTeacherClock();
+            assert.equal(await review.getByRole('button', { name: '学生成果', exact: true }).getAttribute('aria-pressed'), 'true', 'Timing initialization reset the teacher work view');
+            await content.waitFor({ timeout: 10_000 });
+            assert.equal(await work.getByRole('textbox', { name: '搜索展示学生', exact: true }).inputValue(), learner.displayName, 'Timing initialization cleared the teacher roster filter');
+            assert.equal(await work.getByRole('button').filter({ has: review.getByText(learner.displayName, { exact: true }) }).getAttribute('aria-pressed'), 'true', 'Timing initialization cleared the selected student');
+            if (view.type === 'code') for (const file of JSON.parse(view.content).files) {
+              assert.equal(await content.locator('pre code').filter({ hasText: file.content.trim() }).textContent(), file.content);
+            } else {
+              const text = await review.evaluate(html => { const template = document.createElement('template'); template.innerHTML = html; return template.content.textContent; }, view.content);
+              await content.getByText(text, { exact: true }).first().waitFor({ timeout: 10_000 });
+            }
+            record(`browser-practice-${mode}-timing-initialization-preserves-teacher-preview`, '通过', '延迟实际初始化POST直至学生成果已选中，真实ACK与stageVersion更新后仍保留视图、搜索、学生及成果内容', 'injected-fault');
           }
           await review.screenshot({ path: path.join(output, `browser-practice-${mode}-teacher.png`), fullPage: true });
           record(`browser-practice-${mode}-teacher-preview`, '通过', '教师真实页面显示同一学生成果', 'browser-real-backend');
-        } finally { await review.close(); }
+        } catch (error) {
+          await review.screenshot({ path: path.join(output, `browser-practice-${mode}-teacher-failure.png`), fullPage: true }).catch(() => undefined);
+          writeFileSync(path.join(output, `browser-practice-${mode}-teacher-failure-dom.json`), JSON.stringify(await review.evaluate(() => ({
+            text: document.body.innerText, regions: [...document.querySelectorAll('[role="region"],section[aria-label]')]
+              .map(node => ({ name: node.getAttribute('aria-label'), hidden: node.hidden, text: node.innerText })),
+            buttons: [...document.querySelectorAll('button[aria-pressed]')].map(node => ({ text: node.innerText, pressed: node.getAttribute('aria-pressed') })),
+          })).catch(() => null), null, 2));
+          throw error;
+        } finally { releaseTiming?.(); await review.close(); }
       };
       await page.goto(`${origin}/student/ai-collaboration/${instance.id}`, { waitUntil: 'domcontentloaded' });
       await page.getByRole('button', { name: '保存', exact: true }).waitFor({ timeout: 30_000 });
@@ -771,7 +871,7 @@ async function checkBrowserPractice(teacher, student, offering, chapter) {
         record('browser-practice-document-edit-save-server-reload', '通过', '清除本机草稿后从真实数据库恢复', 'browser-real-backend');
         const finalize = page.waitForResponse(response => new URL(response.url()).pathname === '/api/project-practice/submissions/finalize'
           && response.request().method() === 'POST', { timeout: 90_000 });
-        await page.getByRole('button', { name: '提交最终版', exact: true }).click();
+        await page.getByRole('button', { name: '提交作品', exact: true }).click();
         const response = await finalize;
         const archive = await response.json();
         assert.equal(response.status(), 200, JSON.stringify(archive).slice(0, 250));
@@ -783,7 +883,13 @@ async function checkBrowserPractice(teacher, student, offering, chapter) {
         const download = await downloadEvent;
         const file = path.join(output, 'browser-practice-document.docx');
         await download.saveAs(file);
-        const zip = await JSZip.loadAsync(readFileSync(file));
+        const bytes = readFileSync(file);
+        assert.equal(createHash('sha256').update(bytes).digest('hex'), archive.sha256, 'Downloaded Word hash differs from its actual archive receipt');
+        const version = await db.artifactVersion.findUniqueOrThrow({ where: { id: archive.versionId } });
+        assert.equal(version.sha256, archive.sha256);
+        assert.equal(version.fileAssetId, archive.docxUploadId);
+        assert.ok(version.sourceHtml.includes(content), 'Archived document lost exact browser edits');
+        const zip = await JSZip.loadAsync(bytes);
         assert.ok((await zip.file('word/document.xml').async('string')).includes(content), 'Downloaded Word lost browser edits');
         const submitted = await db.classroomSubmission.findUniqueOrThrow({ where: { id: saved.id } });
         assert.equal(submitted.status, 'SUBMITTED');
@@ -830,7 +936,6 @@ async function checkBrowserPractice(teacher, student, offering, chapter) {
           return artifact.language === mode && artifact.files.some(file => file.path === mainPath && file.content === mainContent)
             && artifact.files.some(file => file.path === helperPath && file.content === helperContent);
         });
-        await page.getByText('已保存', { exact: true }).waitFor();
         await removeConfirmedDraftForReload(saved, `code:${mode}`, `${mode.toUpperCase()}_BROWSER_RESULT`);
         await page.reload({ waitUntil: 'domcontentloaded' });
         for (const [filePath, content] of [[mainPath, mainContent], [helperPath, helperContent]]) {
@@ -852,12 +957,46 @@ async function checkBrowserPractice(teacher, student, offering, chapter) {
         assert.equal(result.exitCode, 0);
         assert.equal(result.stdout.trim(), outputText);
         await page.locator('pre').filter({ hasText: outputText }).waitFor();
-        await assertTeacherBrowser(saved);
-        evidence.push({ mode, courseId: instance.id, submissionId: saved.id, persistedStatus: saved.status,
-          submissionContract: 'The Save action persists the code submission; this workspace has no separate final-submit action',
-          artifact: (saved.payload.view ?? saved.payload).content, run: result, restoredWithoutLocalDraft: true, backgroundAi });
-        record(`browser-practice-${mode}-real-sandbox-run-and-teacher-submission`, '通过',
-          '浏览器调用真实沙盒；保存即写代码成果，当前产品没有独立提交按钮', 'browser-real-backend');
+        record(`browser-practice-${mode}-real-sandbox-run`, '通过', '浏览器调用真实沙盒，多个源文件共同运行并输出预期结果', 'browser-real-backend');
+        const finalize = page.waitForResponse(response => new URL(response.url()).pathname === '/api/project-practice/submissions/finalize-code'
+          && response.request().method() === 'POST', { timeout: 60_000 });
+        await page.getByRole('button', { name: '正式提交代码', exact: true }).click();
+        const finalResponse = await finalize;
+        const archive = await finalResponse.json();
+        assert.equal(finalResponse.status(), 200, JSON.stringify(archive).slice(0, 250));
+        assert.equal(archive.sequence, 1);
+        const submitted = await db.classroomSubmission.findUniqueOrThrow({ where: { id: saved.id } });
+        assert.equal(submitted.status, 'SUBMITTED');
+        assert.ok(submitted.submittedAt);
+        const submittedView = submitted.payload.view ?? submitted.payload;
+        assert.equal(submittedView.content, (saved.payload.view ?? saved.payload).content, 'Formal code submission differs from the saved files that actually ran');
+        const version = await db.artifactVersion.findUniqueOrThrow({ where: { id: archive.versionId } });
+        assert.equal(version.status, 'SUBMITTED');
+        assert.equal(version.sha256, createHash('sha256').update(version.sourceHtml).digest('hex'));
+        const frozen = await page.evaluate(html => { const template = document.createElement('template'); template.innerHTML = html;
+          return [...template.content.querySelectorAll('section')].map(section => ({ path: section.querySelector('h2')?.textContent, content: section.querySelector('code')?.textContent })); }, version.sourceHtml);
+        assert.deepEqual(frozen, JSON.parse(submittedView.content).files.map(file => ({ path: file.path, content: file.content })), 'Formal code archive lost exact file contents');
+        await page.getByRole('status').filter({ hasText: '第 1 版已提交' }).waitFor({ timeout: 30_000 });
+        record(`browser-practice-${mode}-formal-submission-frozen-source`, '通过', '正式提交返回实际归档版本，冻结源码与已执行的多文件项目及哈希一致', 'browser-real-backend');
+        await assertTeacherReceives(submitted);
+        await assertTeacherBrowser(submitted);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        for (const [filePath, content] of [[mainPath, mainContent], [helperPath, helperContent]]) {
+          await page.getByRole('button', { name: filePath, exact: true }).click({ timeout: 30_000 });
+          await page.waitForFunction(({ filePath, content }) => window.monaco?.editor.getModels()
+            .some(model => model.uri.toString().endsWith(`/${filePath}`) && model.getValue() === content), { filePath, content }, { timeout: 30_000 });
+        }
+        const restored = await checkedRequest(student, 'GET', `/api/courses/${instance.id}/state`);
+        const restoredSubmission = restored.course.submissions.find(item => item.studentId === learner.id && item.type === 'code');
+        assert.equal(restoredSubmission?.status, 'submitted', 'Student state lost its formally submitted code after reload');
+        assert.equal(restoredSubmission?.content, submittedView.content);
+        assert.equal((await db.artifactVersion.findUniqueOrThrow({ where: { id: archive.versionId } })).sha256, version.sha256);
+        evidence.push({ mode, courseId: instance.id, submissionId: saved.id, persistedStatus: submitted.status,
+          sequence: archive.sequence, versionId: archive.versionId, sha256: version.sha256,
+          studentVisibleSuccessAfterReload: await page.getByRole('status').filter({ hasText: '第 1 版已提交' }).isVisible(),
+          artifact: submittedView.content, run: result, restoredWithoutLocalDraft: true, backgroundAi });
+        record(`browser-practice-${mode}-formal-submission-archive-and-reload`, '通过',
+          '正式提交冻结与真实运行一致的全部源代码，归档哈希及教师预览、刷新后状态一致', 'browser-real-backend');
       }
       assert.deepEqual(errors, [], `${mode} unexpected browser or API error`);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth <= 2), `${mode} horizontal overflow`);
@@ -886,7 +1025,7 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
     { key: 'ai-learning', label: '知识讲授', view: 'ai-learning', description: '学习科学观察' },
     { key: 'make', label: '项目实践', view: 'ai-collaboration', description: '完成记录' },
     { key: 'showcase', label: '成果汇报与评价', view: 'showcase-reporting', description: '分享成果' },
-    { key: 'reflection', label: '后测', view: 'experiment-posttest', description: '完成后测' },
+    { key: 'reflection', label: '项目评价', view: 'pbl-evaluation', description: '回顾作品并查看项目评价' },
   ];
   const classroomId = `prelaunch-learning-${randomUUID()}`;
   const timestamp = new Date().toISOString();
@@ -927,7 +1066,13 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
   }, 201)).activity;
   await checkedRequest(teacher, 'PATCH', `/api/platform/activities/${activity.id}`, { isOpen: true });
   const instance = await db.classroomInstance.findFirstOrThrow({ where: { activityId: activity.id } });
-  await pageCheck(teacher, 'teacher/pbl-classroom-setup', `/teacher/teach/${instance.id}/setup`, '班级配置');
+  await pageCheck(teacher, 'teacher/pbl-classroom-setup', `/teacher/teach/${instance.id}/setup`, async page => {
+    const state = await checkedRequest(teacher, 'GET', `/api/courses/${instance.id}/state`);
+    assert.equal(state.course.id, instance.id);
+    await page.getByRole('heading', { name: '开课设置', exact: true }).waitFor();
+    await page.locator('header').getByText(`${state.course.name} · ${state.course.subject} · ${state.course.grade}`, { exact: true }).waitFor();
+    await page.getByRole('region', { name: '课堂入口' }).getByRole('button', { name: '开始课堂', exact: true }).click({ trial: true });
+  });
   await checkedRequest(teacher, 'POST', `/api/platform/classroom-instances/${instance.id}/start`, {});
   const sharedWarmups = await db.knowledgeExplanationWarmup.findMany({ where: { input: { path: ['classroomId'], equals: classroomId } } });
   assert.equal(sharedWarmups.length, 1, '发布与开课必须按同一资源内容共用预热任务');
@@ -942,6 +1087,9 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
   });
   const participation = (await checkedRequest(student, 'POST', `/api/platform/classroom-instances/${instance.id}/enter`, {})).participation;
   const learner = await db.user.findFirstOrThrow({ where: { username: 'prelaunch-student' } });
+  // These classroom fixtures represent participants who have watched the help;
+  // first-visit playback remains covered by e2e/learning-introduction.spec.ts.
+  await student.addInitScript(accountId => localStorage.setItem(`openpbl.learning-introduction.v1:${accountId}`, 'seen'), learner.id);
   const setStage = async (index) => {
     const before = await checkedRequest(teacher, 'GET', `/api/courses/${instance.id}/state`);
     writeFileSync(path.join(output, `five-stage-before-${index}.json`), JSON.stringify(before, null, 2));
@@ -960,6 +1108,7 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
   const player = await student.newPage();
   const playerErrors = [];
   let expectedTutorFailure = false;
+  let learningCompleted = false;
   player.on('pageerror', error => playerErrors.push(error.message));
   player.on('response', response => {
     if (expectedTutorFailure && response.status() === 503
@@ -999,10 +1148,30 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
     assert.deepEqual(playerErrors, [], '故障注入后出现非预期浏览器或接口异常');
     await player.screenshot({ path: path.join(output, 'student-five-stage-tutor-unavailable.png'), fullPage: true });
     record('five-stage-tutor-503-shows-authored-analysis-and-explicit-retry', '通过', '仅首次AI讲解注入503；作答/评分/学习记录均为真实隔离后端', 'injected-fault');
+    await player.getByRole('dialog', { name: '助教题目讲解', exact: true }).getByRole('button', { name: '关闭讲解', exact: true }).click();
+    await player.getByRole('button', { name: '我已经理解，可以继续', exact: true }).click();
+    await player.getByRole('region', { name: '本课学习完成', exact: true }).waitFor({ timeout: 30_000 });
+    let completedProgress;
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const state = await checkedRequest(student, 'GET', `/api/courses/${instance.id}/state`);
+      completedProgress = state.course.aiLearningProgress?.[learner.id];
+      if (completedProgress?.completionModelVersion === 2 && completedProgress.totalScenes === 1
+        && completedProgress.completedScenes?.includes('observation-scene') && ['completed', 'mastered'].includes(completedProgress.masteryLevel)) break;
+      await delay(500);
+    }
+    assert.equal(completedProgress?.classroomId, classroomId);
+    assert.equal(completedProgress?.completionModelVersion, 2);
+    assert.deepEqual(completedProgress?.completedScenes, ['observation-scene']);
+    assert.ok(['completed', 'mastered'].includes(completedProgress?.masteryLevel), '真实播放器完成进度尚未持久化');
+    assert.deepEqual(playerErrors, [], '完成学习时出现非预期浏览器或接口异常');
+    learningCompleted = true;
+    await player.screenshot({ path: path.join(output, 'student-five-stage-learning-completed.png'), fullPage: true });
+    record('five-stage-real-learning-completion-page-and-persisted-progress', '通过', '学生确认理解后进入完成页；服务器完成场景与v2完成模型一致', 'browser-real-backend');
   } catch (error) {
     await player.screenshot({ path: path.join(output, 'student-five-stage-learning-player-failure.png'), fullPage: true }).catch(() => undefined);
     record('five-stage-real-learning-player-submit-analysis-refresh-recovery', '失败', String(error.message).slice(0, 350), 'browser-real-backend');
   } finally { await player.close(); }
+  assert.equal(learningCompleted, true, '必须通过真实播放器完成学习并确认服务器进度后继续课堂');
   const attemptBody = { action: 'record-attempt', courseId: instance.id, studentId: learner.id,
     sectionId: 'observation-section', quizOutlineId: 'observation-quiz', runtimeSceneId: 'observation-scene', answers: { 'observation-q': 'B' } };
   const attempted = await checkedRequest(student, 'POST', '/api/knowledge-lecture', attemptBody);
@@ -1064,7 +1233,15 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
     await setStage(2);
     await checkPracticeAi(student, instance, learner, aiRequest);
   } else await setStage(2);
-  await pageCheck(student, 'student/five-stage-document-editor', `/student/ai-collaboration/${instance.id}`, '提交最终版');
+  await pageCheck(student, 'student/five-stage-document-editor', `/student/ai-collaboration/${instance.id}`, async page => {
+    assert.equal((await checkedRequest(student, 'GET', '/api/auth/me')).user.role, 'student');
+    const { course } = await checkedRequest(student, 'GET', `/api/courses/${instance.id}/state`);
+    assert.equal(course.id, instance.id);
+    assert.equal(course.stages[course.currentStageIndex].key, 'make');
+    await page.locator('[data-slate-editor="true"][contenteditable="true"]').first().waitFor();
+    await page.getByRole('button', { name: '保存', exact: true }).click({ trial: true });
+    await page.getByRole('button', { name: /^(提交作品|已提交第 \d+ 版 提交更新)$/ }).click({ trial: true });
+  });
   await setStage(3);
   await pageCheck(student, 'student/five-stage-showcase', `/student/classroom/${instance.id}`, '成果汇报');
   await checkedRequest(student, 'POST', `/api/platform/participations/${participation.id}/outcomes`, {
@@ -1074,21 +1251,52 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
     action: 'evaluate', idempotencyKey: randomUUID(), type: 'FORMATIVE', score: 90, content: '已记录对比条件。',
   });
   await setStage(4);
-  await pageCheck(student, 'student/five-stage-reflection', `/student/classroom/${instance.id}`, '完成课堂后测');
+  await pageCheck(student, 'student/five-stage-reflection', `/student/classroom/${instance.id}`, async page => {
+    await page.getByRole('heading', { name: '项目评价', exact: true }).waitFor();
+    await page.getByRole('tablist', { name: '项目评价内容', exact: true }).waitFor();
+    await page.getByRole('button', { name: '刷新评价', exact: true }).click({ trial: true });
+    assert.equal(await page.getByRole('progressbar', { name: '课堂学习进度', exact: true }).getAttribute('aria-valuenow'), '5');
+  });
   const posttestPath = `/api/platform/classroom-instances/${instance.id}/experiment`;
+  const duringClass = await checkedRequest(student, 'GET', `${posttestPath}?phase=posttest`);
+  assert.equal(duringClass.available, false, '课堂未结束时不得提前开放独立后测');
+  assert.deepEqual(duringClass.questions, []);
+  await checkedRequest(teacher, 'POST', `/api/platform/classroom-instances/${instance.id}/finish`, {});
+  assert.equal((await db.classroomInstance.findUniqueOrThrow({ where: { id: instance.id } })).status, 'FINISHED');
+  const completedParticipation = await db.classroomParticipation.findUniqueOrThrow({ where: { id: participation.id } });
+  assert.ok(completedParticipation.firstEnteredAt && completedParticipation.completedAt, '结课必须保留本场入场与完成记录');
+  const access = await checkedRequest(teacher, 'GET', `${posttestPath}/access`);
+  assert.equal(access.contractVersion, 2);
+  assert.equal(access.access.status, 'closed');
+  assert.equal((await checkedRequest(student, 'GET', `${posttestPath}?phase=posttest`)).available, false, '结课后仍须教师明确开放后测');
+  const opened = await checkedRequest(teacher, 'POST', `${posttestPath}/access`, { status: 'open', version: access.access.version });
+  assert.equal(opened.access.status, 'open');
+  assert.equal(opened.access.version, access.access.version + 1);
   const posttestState = await checkedRequest(student, 'GET', `${posttestPath}?phase=posttest`);
   assert.equal(posttestState.available, true);
-  const posttestBody = { phase: 'posttest', answers: { 'post-observation': '应保持观察时长一致，同时记录日期和地点。' } };
+  assert.equal(posttestState.accessVersion, opened.access.version);
+  assert.deepEqual(posttestState.questions.map(question => question.id), ['post-observation']);
+  const posttestBody = { phase: 'posttest', accessVersion: posttestState.accessVersion, answers: { 'post-observation': '应保持观察时长一致，同时记录日期和地点。' } };
   await checkedRequest(student, 'PUT', posttestPath, { ...posttestBody, currentPage: 0, version: 0 });
-  assert.equal((await checkedRequest(student, 'GET', `${posttestPath}?phase=posttest`)).draft.answers['post-observation'], posttestBody.answers['post-observation']);
+  const posttestDraft = await checkedRequest(student, 'GET', `${posttestPath}?phase=posttest`);
+  assert.equal(posttestDraft.draft.answers['post-observation'], posttestBody.answers['post-observation']);
+  assert.equal(posttestDraft.submission, null);
+  const draftResults = await checkedRequest(teacher, 'GET', `${posttestPath}/results`);
+  assert.equal(draftResults.posttestDraftCount, 1);
+  assert.equal(draftResults.posttestCount, 0, '保存后测草稿不等于正式提交');
+  const posttestRoute = `/student/activities/${activity.id}/assessments/${instance.id}/posttest`;
+  await pageCheck(student, 'student/five-stage-ended-classroom-posttest-draft', posttestRoute, async page => {
+    await page.getByRole('heading', { name: '后测', exact: true }).waitFor();
+    await page.getByText('比较两处绿地的鸟类数量时需要保持什么条件一致？', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('textbox').first().inputValue(), posttestBody.answers['post-observation']);
+    await page.getByRole('button', { name: '检查并提交', exact: true }).click({ trial: true });
+  });
   const posttestSubmission = await checkedRequest(student, 'POST', posttestPath, posttestBody);
   assert.equal((await checkedRequest(student, 'POST', posttestPath, posttestBody)).submission.id, posttestSubmission.submission.id);
   const results = await checkedRequest(teacher, 'GET', `${posttestPath}/results`);
   assert.equal(results.posttestCount, 1);
+  assert.deepEqual(results.submissions.find(row => row.id === posttestSubmission.submission.id)?.answers, posttestBody.answers);
   record('five-stage-pretest-posttest-draft-submit-replay-and-teacher-results', '通过');
-  await checkedRequest(teacher, 'POST', `/api/platform/classroom-instances/${instance.id}/finish`, {});
-  assert.equal((await db.classroomInstance.findUniqueOrThrow({ where: { id: instance.id } })).status, 'FINISHED');
-  assert.ok(await db.classroomParticipation.findUnique({ where: { id: participation.id } }));
   record('five-stage-sequential-controls-quiz-practice-and-finish', '通过', '阶段控制与持久化验收；完整课堂容量压测另行进行');
 }
 
@@ -1166,31 +1374,41 @@ try {
     command('node', ['scripts/run-next-production.mjs', 'build', '--webpack'], { timeout: 1_200_000, stdio: 'pipe' });
     record('isolated-production-build', '通过');
   } else {
-    readFileSync(path.join(root, distDir, 'BUILD_ID'), 'utf8');
+    readFileSync(path.join(sourceBuild, 'BUILD_ID'), 'utf8');
     record('isolated-production-build', '通过', '复用本次验收构建');
   }
-  verifiedBuildId = readFileSync(path.join(root, distDir, 'BUILD_ID'), 'utf8').trim();
-  command('node', ['scripts/check-generated-css.mjs']);
+  verifiedBuildId = readFileSync(path.join(sourceBuild, 'BUILD_ID'), 'utf8').trim();
+  command('node', ['scripts/check-generated-css.mjs'], { env: { ...env, NEXT_DIST_DIR: sourceBuild } });
   record('isolated-generated-css-integrity', '通过');
   // Reused production output is read-only, including its traced local data.
-  const sourceStandalone = path.join(root, distDir, 'standalone');
+  const sourceStandalone = path.join(sourceBuild, 'standalone');
   for (const directory of [env.UPLOAD_DIR, env.CLASSROOM_DATA_DIR, env.WHITEBOARD_DATA_DIR]) mkdirSync(directory, { recursive: true });
   const standalone = path.join(temporary, 'runtime');
   const excluded = ['.openpbl-data', '.openpbl-runtime', '.env', '.env.local', '.env.production', '.env.production.local']
     .map(name => path.join(sourceStandalone, name));
   cpSync(sourceStandalone, standalone, { recursive: true, force: true, verbatimSymlinks: true,
     filter: source => !excluded.some(item => source === item || source.startsWith(`${item}${path.sep}`)) });
-  cpSync(path.join(root, 'public'), path.join(standalone, 'public'), { recursive: true, force: true });
-  cpSync(path.join(root, distDir, 'static'), path.join(standalone, distDir, 'static'), { recursive: true, force: true });
-  if (websocketEnabled) localProxy = await startPrelaunchProxy({ port, appPort, websocketPort: 3199,
-    ...(classroomAcceptance || completionReviewOnly || incrementalOnly ? { tracePath: path.join(output, 'isolated-proxy-http.ndjson') } : {}) });
+  // An explicit saved build owns its public assets too. Missing snapshot
+  // assets must fail here rather than silently borrow a newer workspace.
+  const sourcePublic = path.join(reuseBuildSource ? sourceStandalone : root, 'public');
+  cpSync(sourcePublic, path.join(standalone, 'public'), { recursive: true, force: true });
+  cpSync(path.join(sourceBuild, 'static'), path.join(standalone, distDir, 'static'), { recursive: true, force: true });
+  if (stage2Nginx) {
+    const { startPrelaunchNginxProxy } = await import('./lib/prelaunch-proxy-nginx.mjs');
+    localProxy = await startPrelaunchNginxProxy({ root, output, directory: path.join(temporary, 'nginx'), port, appPort, websocketPort: 3199,
+      diagnosticHop: process.env.STAGE2_NETWORK_DIAGNOSTIC_HOP === '1',
+      tracePath: path.join(output, 'isolated-proxy-http.ndjson'),
+      ...(stage2NetworkLink ? { networkProfile: stage2NetworkLink } : {}) });
+  } else if (websocketEnabled) localProxy = await startPrelaunchProxy({ port, appPort, websocketPort: 3199,
+    ...(classroomAcceptance || completionReviewOnly || incrementalOnly || stage2NetworkOnly ? { tracePath: path.join(output, 'isolated-proxy-http.ndjson') } : {}),
+    ...(stage2NetworkOnly && stage2NetworkLink ? { networkProfile: stage2NetworkLink } : {}) });
   server = spawn(process.execPath, [path.join(standalone, 'server.js')],
     { cwd: root, env: { ...env, PORT: String(appPort), HOSTNAME: '127.0.0.1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   observeServer(server);
   let ready = false;
   for (let i = 0; i < 180; i++) {
     if (server.exitCode !== null) throw new Error(`Isolated app exited ${server.exitCode}`);
-    try { const response = await fetch(`${origin}/api/health/live`, { signal: AbortSignal.timeout(1500) }); if (response.ok) { ready = true; break; } }
+    try { const response = await fetch(`${stage2Nginx ? `http://127.0.0.1:${appPort}` : origin}/api/health/live`, { signal: AbortSignal.timeout(1500) }); if (response.ok) { ready = true; break; } }
     catch { /* still starting */ }
     await delay(1000);
   }
@@ -1198,12 +1416,16 @@ try {
   record('isolated-app-start', '通过');
   browser = await chromium.launch({ ...(browserConfig.executablePath ? { executablePath: browserConfig.executablePath } : {}),
     ...(completionReviewOnly || incrementalOnly ? { handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false } : {}) });
-  const teacher = await browser.newContext({ viewport: { width: 1366, height: 768 } });
-  const student = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+  const teacher = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'zh-CN' });
+  const student = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'zh-CN' });
   browserIdentity = await inspectBrowserIdentity(browserConfig, teacher);
   record('browser-identity', '通过', `${browserIdentity.label} ${browserIdentity.version}`, 'browser-real-backend');
 
-  if (incrementalOnly) {
+  if (stage2NetworkOnly) {
+    const { runStage2NetworkAcceptance } = await import('./lib/stage2-network-acceptance.mjs');
+    await runStage2NetworkAcceptance({ root, origin, env, output, db, password, buildId: verifiedBuildId, request: checkedRequest, record, proxy: localProxy });
+    await teacher.close(); await student.close();
+  } else if (incrementalOnly) {
     const { runIncrementalClassroomAcceptance } = await import('./lib/incremental-classroom-acceptance.mjs');
     const json = value => JSON.stringify(value, (_key, item) => typeof item === 'bigint' ? item.toString() : item);
     const sha = value => createHash('sha256').update(value).digest('hex');
@@ -1249,7 +1471,7 @@ try {
     const suiteSecretFile = path.join(temporary, 'browser-jwt-secret.txt');
     writeFileSync(suiteSecretFile, env.JWT_SECRET, { mode: 0o600 });
     const suites = browserSuite === 'ui'
-      ? ['lecture-chat', 'prepared-question-explanation', 'student-usability', 'classroom-complete', 'teacher-player-isolation', 'project-workspace', 'teacher-presentation', 'posttest-stage', 'teacher-classroom-editor', 'branded-native-zoom']
+      ? ['lecture-chat', 'prepared-question-explanation', 'student-usability', 'classroom-complete', 'teacher-player-isolation', 'project-workspace', 'teacher-presentation', 'pbl-evaluation', 'posttest-stage', 'early-project', 'teacher-stage-transition', 'teacher-classroom-editor', 'student-teacher-projection', 'branded-native-zoom']
       : ['classroom-reliability', 'code-reliability', 'teacher-error-recovery', 'prelaunch-fault-recovery'];
     // API fixtures in these tests are explicitly distinct from the real backend
     // and model checks. The document, CSP and assets come from this build.
@@ -1276,7 +1498,7 @@ try {
     const finalClass = sequence === soakClasses;
     const classOutput = finalClass ? output : path.join(output, 'soak', `class-${sequence}`);
     mkdirSync(classOutput, { recursive: true });
-    const classTeacher = sequence === 1 ? teacher : await browser.newContext({ viewport: { width: 1366, height: 768 } });
+    const classTeacher = sequence === 1 ? teacher : await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'zh-CN' });
     const lesson = await runClassroomAcceptance({ root, origin, env, output: classOutput, teacher: classTeacher, browser, db, password,
       sequence, sustainedOnly: !finalClass,
       applicationPid: () => server?.pid ?? null,
@@ -1395,9 +1617,11 @@ try {
   } else if (linkageOnly || practiceOnly) {
     assert.ok(!linkageOnly || websocketEnabled, 'Linkage-only acceptance requires real WebSocket transport');
     assert.notEqual(process.env.PRELAUNCH_REAL_PROVIDERS, '1', 'Scoped acceptance does not require paid providers');
-    await checkedRequest(teacher, 'POST', '/api/platform/auth/teacher-register', {
-      username: 'prelaunch-teacher', displayName: '联动验收教师', password, confirmPassword: password,
-    }, 201);
+    // Classroom acceptance starts with an approved teacher fixture. Teacher
+    // registration now creates a pending application rather than a login.
+    await db.user.create({ data: { username: 'prelaunch-teacher', usernameKey: 'prelaunch-teacher',
+      displayName: '联动验收教师', role: 'TEACHER', passwordHash: await hash(password) } });
+    await checkedRequest(teacher, 'POST', '/api/platform/auth/teacher-login', { username: 'prelaunch-teacher', password });
     const offering = (await checkedRequest(teacher, 'POST', '/api/platform/offerings', {
       name: practiceOnly ? '浏览器项目实践验收' : '浏览器真实 WebSocket 联动验收', description: '隔离数据库验收数据', term: '2026 秋季',
     }, 201)).offering;
@@ -1429,10 +1653,10 @@ try {
     await teacher.close();
     await student.close();
   } else {
-  await checkedRequest(teacher, 'POST', '/api/platform/auth/teacher-register', {
-    username: 'prelaunch-teacher', displayName: '上线验收教师', password, confirmPassword: password,
-  }, 201);
-  record('teacher-register-real-login-cookie', '通过');
+  await db.user.create({ data: { username: 'prelaunch-teacher', usernameKey: 'prelaunch-teacher',
+    displayName: '上线验收教师', role: 'TEACHER', passwordHash: await hash(password) } });
+  await checkedRequest(teacher, 'POST', '/api/platform/auth/teacher-login', { username: 'prelaunch-teacher', password });
+  record('approved-teacher-fixture-real-login-cookie', '通过');
   if (process.env.PRELAUNCH_REAL_PROVIDERS === '1' && process.env.PRELAUNCH_SKIP_PROVIDER_CHECK !== '1') await checkConfiguredProviders(teacher);
   const textbookZip = new JSZip();
   textbookZip.file('docProps/core.xml', '<cp:coreProperties xmlns:cp="urn:cp" xmlns:dc="urn:dc"><dc:title>上线验收教材</dc:title><dc:creator>验收教师</dc:creator></cp:coreProperties>');
@@ -1461,11 +1685,57 @@ try {
     await delay(500);
   }
   assert.ok(textbookDetails?.sections?.length && textbookDetails?.sourceBlocks?.length, '教材解析未保存章节和正文');
-  assert.equal(textbookDetails.concepts.length, 2, '教材二级标题未生成知识点');
-  assert.ok(textbookDetails.concepts.some((concept) => concept.name === '社区生态证据' && concept.evidence?.some((item) => item.quote.includes('社区树木'))), '知识点缺少原文证据');
-  assert.ok(textbookDetails.relations?.length, '教材知识点未生成关系');
+  // Heading-only ancestors are real categories with their own heading evidence;
+  // the two leaf concepts keep their own body evidence and authored order.
+  const expectedTextbookKnowledge = [
+    { name: '社区生态调查', parent: null, sectionKind: 'CHAPTER', blockType: 'TITLE', quote: '社区生态调查' },
+    { name: '观察与行动', parent: '社区生态调查', sectionKind: 'SECTION', blockType: 'HEADING', quote: '观察与行动' },
+    { name: '社区生态证据', parent: '观察与行动', sectionKind: 'SUBSECTION', blockType: 'PARAGRAPH', quote: '观察社区树木与鸟类，记录环境变化并形成有证据支持的行动方案。' },
+    { name: '行动方案方法', parent: '观察与行动', sectionKind: 'SUBSECTION', blockType: 'PARAGRAPH', quote: '比较两处绿地的物种记录，例如按观察日期统计鸟类数量。' },
+  ];
+  function assertTextbookKnowledge(details) {
+    const normalize = value => value.normalize('NFKC');
+    assert.deepEqual(details.concepts.map(concept => concept.name).sort(), expectedTextbookKnowledge.map(item => item.name).sort(), '教材应保留章、节及两个正文知识点');
+    const sections = new Map(details.sections.map(section => [section.id, section]));
+    const blocks = new Map(details.sourceBlocks.map(block => [block.id, block]));
+    const concepts = new Map(details.concepts.map(concept => [concept.id, concept]));
+    for (const expected of expectedTextbookKnowledge) {
+      const concept = details.concepts.find(item => item.name === expected.name);
+      const section = sections.get(concept.sectionId);
+      assert.ok(section, `${expected.name}缺少所属章节`);
+      assert.equal(section.title, expected.name);
+      assert.equal(section.kind, expected.sectionKind);
+      assert.equal(section.parentId ? sections.get(section.parentId)?.title : null, expected.parent, `${expected.name}章节归属错误`);
+      assert.equal(concept.origin, 'TEXTBOOK');
+      assert.equal(normalize(concept.explanation), normalize(expected.quote), `${expected.name}说明必须来自本节原文`);
+      assert.ok(concept.evidence?.length, `${expected.name}缺少原文证据`);
+      for (const evidence of concept.evidence) {
+        const source = blocks.get(evidence.sourceBlockId);
+        assert.ok(source, `${expected.name}证据原文不存在`);
+        assert.equal(source.sectionId, concept.sectionId, `${expected.name}不得借用其他章节正文作证据`);
+        assert.equal(source.blockType, expected.blockType);
+        assert.ok(Number.isSafeInteger(evidence.quoteStart) && Number.isSafeInteger(evidence.quoteEnd)
+          && evidence.quoteStart >= 0 && evidence.quoteEnd > evidence.quoteStart && evidence.quoteEnd <= source.content.length, `${expected.name}证据范围无效`);
+        assert.equal(evidence.quote, source.content.slice(evidence.quoteStart, evidence.quoteEnd), `${expected.name}证据与保存的原文范围不符`);
+        assert.equal(normalize(evidence.quote), normalize(expected.quote), `${expected.name}原文证据不完整`);
+      }
+    }
+    const relations = details.relations.map(relation => {
+      assert.equal(relation.origin, 'TEXTBOOK');
+      assert.ok(concepts.has(relation.sourceConceptId) && concepts.has(relation.targetConceptId), '教材关系端点不存在');
+      return [concepts.get(relation.sourceConceptId).name, relation.relationType, concepts.get(relation.targetConceptId).name].join(' / ');
+    }).sort();
+    assert.deepEqual(relations, [
+      '社区生态调查 / PARENT_OF / 观察与行动', '观察与行动 / PARENT_OF / 社区生态证据',
+      '观察与行动 / PARENT_OF / 行动方案方法', '社区生态证据 / PRECEDES / 行动方案方法',
+    ].sort(), '教材关系必须保留真实父子层级和同级顺序');
+    return details.concepts.map(concept => ({ id: concept.id, name: concept.name, sectionId: concept.sectionId,
+      evidence: concept.evidence.map(evidence => ({ sourceBlockId: evidence.sourceBlockId, quoteStart: evidence.quoteStart, quoteEnd: evidence.quoteEnd, quote: evidence.quote })) })).sort((left, right) => left.name.localeCompare(right.name));
+  }
+  const textbookKnowledgeSnapshot = assertTextbookKnowledge(textbookDetails);
   const textbookSearch = await checkedRequest(teacher, 'GET', `/api/textbooks/${textbook.id}/search?q=${encodeURIComponent('社区树木')}`);
-  assert.ok(textbookSearch.hits?.length, '教材关键词检索未返回已解析正文');
+  const ecologyEvidenceId = textbookDetails.concepts.find(concept => concept.name === '社区生态证据').evidence[0].sourceBlockId;
+  assert.ok(textbookSearch.hits?.some(hit => hit.sourceBlockId === ecologyEvidenceId && hit.content.includes('社区树木')), '教材关键词检索未返回知识点采用的原文证据');
   record('textbook-docx-upload-parse-search-persistence', '通过');
   await pageCheck(teacher, 'teacher/textbook-reader', `/teacher/textbooks/${textbook.id}`, '社区生态调查');
   try {
@@ -1477,20 +1747,25 @@ try {
     const firstChapter = textbookDetails.sections.find((section) => section.kind === 'CHAPTER');
     assert.ok(firstChapter?.id);
     await graphPage.goto(`${origin}/teacher/textbooks/${textbook.id}?view=graph&section=${encodeURIComponent(firstChapter.id)}`, { waitUntil: 'domcontentloaded' });
-    await graphPage.waitForFunction(() => {
+    await graphPage.waitForFunction(count => {
       const graph = document.querySelector('[data-graph-ready]');
-      return graph?.getAttribute('data-graph-ready') === 'true' && Number(graph.getAttribute('data-visible-node-count')) >= 2;
-    }, null, { timeout: 30_000 });
-    await graphPage.getByText('以列表浏览当前节点').click();
-    await graphPage.getByRole('button', { name: '社区生态证据', exact: true }).waitFor();
+      return graph?.getAttribute('data-graph-ready') === 'true' && Number(graph.getAttribute('data-visible-node-count')) === count;
+    }, expectedTextbookKnowledge.length, { timeout: 30_000 });
+    async function assertGraphKnowledge() {
+      const list = graph.locator('details').filter({ hasText: '以列表浏览当前节点' });
+      await list.locator('summary').click();
+      for (const expected of expectedTextbookKnowledge) await list.getByRole('button', { name: expected.name, exact: true }).waitFor();
+    }
+    await assertGraphKnowledge();
     await graphPage.screenshot({ path: path.join(output, 'teacher-textbook-real-graph.png') });
     await graphPage.reload({ waitUntil: 'domcontentloaded' });
-    await graphPage.waitForFunction(() => {
+    await graphPage.waitForFunction(count => {
       const graph = document.querySelector('[data-graph-ready]');
-      return graph?.getAttribute('data-graph-ready') === 'true' && Number(graph.getAttribute('data-visible-node-count')) >= 2;
-    }, null, { timeout: 30_000 });
-    assert.equal((await checkedRequest(teacher, 'GET', `/api/textbooks/${textbook.id}`)).concepts.length, 2);
-    record('textbook-real-docx-graph-and-evidence-persisted', '通过', '2 个知识点与原文证据，浏览器图谱绘制后刷新保持');
+      return graph?.getAttribute('data-graph-ready') === 'true' && Number(graph.getAttribute('data-visible-node-count')) === count;
+    }, expectedTextbookKnowledge.length, { timeout: 30_000 });
+    await assertGraphKnowledge();
+    assert.deepEqual(assertTextbookKnowledge(await checkedRequest(teacher, 'GET', `/api/textbooks/${textbook.id}`)), textbookKnowledgeSnapshot, '刷新后知识点身份、章节归属和原文证据必须保持');
+    record('textbook-real-docx-graph-and-evidence-persisted', '通过', '4 个具名知识点、各自原文证据与真实父子及同级顺序，浏览器图谱绘制后刷新保持');
     await graphPage.close();
   } catch (error) { record('textbook-real-docx-graph-and-evidence-persisted', '失败', String(error.message).slice(0, 300)); }
   const pdf = await PDFDocument.create();
@@ -1566,19 +1841,14 @@ try {
       name: '上线验收资源包课程', subject: '生态学', grade: '本科一年级', hours: 3,
     }, 201)).templateId;
     assert.ok(resourceTemplate);
-    const metadata = (resourceType) => `---\nhandoffFormatVersion: 1\nprojectId: "prelaunch-ecology"\nresourceType: ${resourceType}\nresourceVersion: 1\npackageId: "prelaunch-package"\npresentationVersion: 1\n---`;
-    const knowledge = `${metadata('KNOWLEDGE')}\n\n# 城市生态调查\n\n## 学习范围\n\n### 1. 城市生态证据\n\n- ID：urban-ecology\n- 范围：观察社区树木和鸟类。\n- 证据状态：SUPPORTED\n\n#### 观察记录\n\n- ID：observation\n- 内容：按时间和位置记录真实观察。\n- 来源：KB:1\n`;
-    const stages = [
-      ['教师导入', 'INTRODUCTION', 15], ['学生与AI讲师学习', 'AI_LEARNING', 30],
-      ['小组项目实践', 'PROJECT_WORK', 60], ['成果展示', 'SHOWCASE', 20], ['反思评价', 'REFLECTION', 10],
-    ].map(([title, id, minutes], index) => `### ${index + 1}. ${title}\n\n- ID：${id}\n- 时间与课次：第1课时，${minutes}分钟\n\n#### 教师行动\n\n- 引导观察并检查证据。\n\n#### 学生行动\n\n- 独立记录社区生态证据。\n\n#### AI职责\n\n- 提示观察维度，不代替学生判断。\n\n#### 阶段产出\n\n- 个人观察记录。\n\n#### 课次检查点\n\n- 保存当前观察记录。\n\n#### 观察与介入\n\n- 检查记录能否追溯来源。`).join('\n\n');
-    const lesson = `${metadata('LESSON_PLAN')}\n\n# 城市生态调查：初步教案设计\n\n## 本课概览\n\n- 课程：城市生态调查\n- 授课对象：本科一年级\n- 项目周期：3节课\n- 授课时间：3课时，每课时45分钟\n- 驱动问题：怎样用可复查的观察证据解释社区生态？\n- 成果形式：个人生态调查报告。\n- 完成方式：个人独立完成\n\n## 教学目标\n\n- 能够记录可追溯的生态观察证据。\n\n## 组织安排\n\n- AI使用原则：仅用于提示观察维度，不代替学生判断。\n\n## 课堂实施\n\n${stages}\n\n## 评价安排\n\n依据观察证据的准确性评价。\n\n## 学生反思\n\n1. 哪条证据最可靠？\n`;
-    const pptx = new PptxGenJS();
-    pptx.layout = 'LAYOUT_WIDE';
-    pptx.addSlide().addText('城市生态调查：项目启动', { x: 0.8, y: 0.8, w: 10, h: 1, fontSize: 28 });
-    const pptxBytes = Buffer.from(await pptx.write({ outputType: 'nodebuffer' }));
+    const { knowledge, lesson } = plainMarkdownSkillPackageFixture();
+    const presentation = await PDFDocument.create();
+    presentation.addPage([960, 540]).drawText('Knowledge representation: symbols and vectors', { x: 48, y: 350, size: 28 });
+    const teacherPdfBytes = Buffer.from(await presentation.save());
     const archive = new JSZip();
-    archive.file('知识点.md', knowledge); archive.file('教案.md', lesson); archive.file('项目启动.pptx', pptxBytes);
+    archive.file('SKILL.md', lesson);
+    archive.file('references/知识点.md', knowledge);
+    archive.file('assets/教师PPT.pdf', teacherPdfBytes);
     const archiveBytes = await archive.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     const uploadResponse = await teacher.request.post(`${origin}/api/uploads`, {
       multipart: { file: { name: 'prelaunch-package.zip', mimeType: 'application/zip', buffer: archiveBytes }, courseId: resourceTemplate, purpose: 'course-resource-package' },
@@ -1595,13 +1865,26 @@ try {
       await delay(1000);
     }
     assert.equal(resourceJob?.status, 'ready', `resource package processing: ${resourceJob?.status} ${resourceJob?.message || resourceJob?.error || ''}`);
-    assert.equal(resourceJob.package?.draft?.courseName, '城市生态调查');
-    assert.equal(resourceJob.package?.draft?.knowledgePoints?.length, 1);
+    assert.equal(resourceJob.package?.handoff?.handoffFormatVersion, 2);
+    assert.equal(resourceJob.package?.draft?.courseName, '认识知识表示');
+    assert.deepEqual(resourceJob.package.draft.knowledgePoints.map(point => [point.name, point.children.map(child => child.name)]), [
+      ['符号表示', ['三元组', '知识推理']], ['向量表示', ['语义相似度']],
+    ]);
+    assert.deepEqual(resourceJob.package.draft.teachingSchedule.map(period => [period.startMinute, period.endMinute]), [[0, 10], [10, 80], [80, 90], [90, 120], [120, 135]]);
     assert.equal(resourceJob.package?.draft?.stages?.length, 5);
     assert.ok(resourceJob.package?.launchResourceId);
-    const preview = await teacher.request.get(`${origin}/api/uploads/${resourceJob.package.launchResourceId}?variant=classroom`);
+    const resourceState = await checkedRequest(teacher, 'GET', `/api/courses/${resourceTemplate}/state`);
+    const teacherResource = resourceState.course.resources.find(resource => resource.id === resourceJob.package.launchResourceId);
+    assert.ok(teacherResource);
+    assert.equal(teacherResource.type, 'PDF');
+    assert.equal(teacherResource.previewType, 'PDF');
+    assert.equal(teacherResource.displayMode, 'slides');
+    assert.equal(teacherResource.previewUrl, teacherResource.url, '原始教师PDF应直接用于课堂预览');
+    const preview = await teacher.request.get(`${origin}${teacherResource.previewUrl}`);
     assert.equal(preview.status(), 200);
-    assert.equal((await PDFDocument.load(await preview.body())).getPageCount(), 1);
+    const persistedTeacherPdf = await preview.body();
+    assert.equal((await PDFDocument.load(persistedTeacherPdf)).getPageCount(), 1);
+    assert.equal(createHash('sha256').update(persistedTeacherPdf).digest('hex'), createHash('sha256').update(teacherPdfBytes).digest('hex'), '课堂应使用交接包内原始教师PDF');
     const requiredPlanningIssues = resourceJob.package.planningIssues?.filter((issue) => issue.requiresAcknowledgement).map((issue) => issue.id) ?? [];
     const confirmed = (await checkedRequest(teacher, 'PATCH', `/api/courses/${resourceTemplate}/resource-package`, {
       action: 'confirm', revision: resourceJob.package.revision, draft: resourceJob.package.draft,
@@ -1609,10 +1892,10 @@ try {
     })).job;
     assert.ok(confirmed?.package?.confirmedAt);
     assert.ok((await checkedRequest(teacher, 'GET', `/api/courses/${resourceTemplate}/resource-package`)).job?.package?.confirmedAt);
-    await pageCheck(teacher, 'teacher/resource-package-verified', `/teacher/prepare/${resourceTemplate}/verify`, '城市生态调查');
-    record('resource-package-real-zip-pptx-parse-pdf-confirm-persistence', '通过', `1 PPTX 页，${resourceJob.package.draft.stages.length} 阶段`);
+    await pageCheck(teacher, 'teacher/resource-package-verified', `/teacher/prepare/${resourceTemplate}/verify`, '认识知识表示');
+    record('resource-package-real-skill-zip-pdf-confirm-persistence', '通过', '两个完整知识主题及三个子点、五个原始教学时段、1页原始教师PDF与确认持久化');
   } catch (error) {
-    record('resource-package-real-zip-pptx-parse-pdf-confirm-persistence', '失败', String(error.message).slice(0, 350));
+    record('resource-package-real-skill-zip-pdf-confirm-persistence', '失败', String(error.message).slice(0, 350));
   }
   const offering = (await checkedRequest(teacher, 'POST', '/api/platform/offerings', {
     name: '上线验收课程：城市生态调查', description: '隔离数据库验收数据', term: '2026 秋季',
@@ -1716,7 +1999,14 @@ try {
     const pblCreated = await db.classroomTemplate.findUniqueOrThrow({ where: { id: pblCreatedId } });
     assert.equal(pblCreated.title, '上线验收 PBL 创建草稿');
     await pblCreatePage.reload({ waitUntil: 'domcontentloaded' });
-    await pblCreatePage.getByText('上线验收 PBL 创建草稿').first().waitFor();
+    assert.equal(new URL(pblCreatePage.url()).pathname, `/teacher/prepare/${pblCreatedId}/verify`);
+    const reloadedDraft = await checkedRequest(teacher, 'GET', `/api/courses/${pblCreatedId}/state`);
+    assert.equal(reloadedDraft.course.id, pblCreatedId);
+    assert.equal(reloadedDraft.course.name, pblCreated.title);
+    await pblCreatePage.getByRole('heading', { name: '选择备课方式', exact: true }).waitFor();
+    await pblCreatePage.getByRole('button', { name: '选择交接包', exact: true }).click({ trial: true });
+    await pblCreatePage.getByRole('textbox', { name: '课程想法', exact: true }).waitFor();
+    assert.equal(await pblCreatePage.getByRole('button', { name: '开始协同备课', exact: true }).isDisabled(), true);
     await pblCreatePage.screenshot({ path: path.join(output, 'teacher-pbl-draft-created.png') });
     record('teacher-pbl-browser-create-draft-persisted', '通过');
   } catch (error) {
@@ -1845,8 +2135,33 @@ try {
   const participationId = entered.participation?.id;
   assert.ok(participationId);
   await pageCheck(teacher, 'teacher/legacy-template-setup', `/teacher/teach/${template.id}/setup`, '上线验收课堂模板');
-  await pageCheck(teacher, 'teacher/live-classroom', `/teacher/teach/${instance.id}/classroom`, '课堂数据速览');
-  await pageCheck(student, 'student/live-classroom', `/student/classroom/${instance.id}`, '当前学习任务');
+  await pageCheck(teacher, 'teacher/live-classroom', `/teacher/teach/${instance.id}/classroom`, async page => {
+    assert.equal((await checkedRequest(teacher, 'GET', '/api/auth/me')).user.role, 'teacher');
+    const { course } = await checkedRequest(teacher, 'GET', `/api/courses/${instance.id}/state`);
+    assert.equal(course.id, instance.id); assert.equal(course.status, 'teaching');
+    const stage = course.stages[course.currentStageIndex];
+    await page.getByRole('heading', { level: 1, name: course.name, exact: true }).waitFor();
+    const progress = page.getByRole('progressbar', { name: '教学阶段', exact: true });
+    await progress.waitFor();
+    assert.equal(await progress.getAttribute('aria-valuenow'), String(course.currentStageIndex + 1));
+    assert.equal(await progress.getAttribute('aria-valuetext'), stage.label);
+    assert.equal(await page.getByRole('combobox', { name: '当前教学阶段', exact: true }).inputValue(), String(course.currentStageIndex));
+    await page.getByRole('button', { name: '全屏授课', exact: true }).click({ trial: true });
+    await page.getByRole('group', { name: '教学阶段切换', exact: true }).getByRole('button', { name: '下一教学阶段', exact: true }).click({ trial: true });
+  });
+  await pageCheck(student, 'student/live-classroom', `/student/classroom/${instance.id}`, async page => {
+    assert.equal((await checkedRequest(student, 'GET', '/api/auth/me')).user.role, 'student');
+    const { course } = await checkedRequest(student, 'GET', `/api/courses/${instance.id}/state`);
+    assert.equal(course.id, instance.id); assert.equal(course.status, 'teaching');
+    await page.locator('header').getByText(course.name, { exact: true }).filter({ visible: true }).first().waitFor();
+    const progress = page.getByRole('progressbar', { name: '课堂学习进度', exact: true });
+    await progress.waitFor();
+    assert.equal(await progress.getAttribute('aria-valuenow'), String(course.currentStageIndex + 1));
+    assert.equal(await progress.getAttribute('aria-valuetext'), `第 ${course.currentStageIndex + 1}/${course.stages.length} 阶段：${course.stages[course.currentStageIndex].label}`);
+    await page.getByRole('link', { name: '返回课程', exact: true }).click({ trial: true });
+    await page.getByRole('button', { name: '个人信息', exact: true }).click({ trial: true });
+    assert.equal(await page.getByRole('combobox', { name: '当前教学阶段', exact: true }).count(), 0);
+  });
   await checkedRequest(student, 'PATCH', `/api/platform/participations/${participationId}`, {
     version: 0, idempotencyKey: randomUUID(), document: '城市生态调查报告', code: 'print("你好，CoTeach")', stageKey: 'make',
   });
@@ -1957,12 +2272,29 @@ try {
   assert.ok(studentCourses.courses.some((entry) => entry.id === offering.id));
   record('teacher-and-student-reload-persisted-course', '通过');
 
-  const enrollment = await db.enrollment.findFirstOrThrow({ where: { offeringId: offering.id } });
-  const reset = await checkedRequest(teacher, 'POST', `/api/platform/offerings/${offering.id}/reset-password`, { enrollmentId: enrollment.id }, 201);
-  assert.ok(reset.token);
-  await pageCheck(student, 'student/reset-password', `/student/reset-password?token=${reset.token}`, '设置新密码');
+  const enrollment = await db.enrollment.findFirstOrThrow({ where: { offeringId: offering.id, user: { username: 'prelaunch-student' } }, include: { user: { select: { username: true, displayName: true } } } });
+  const resetRequestPath = '/api/platform/auth/password-reset-request';
+  const reset = await checkedRequest(student, 'POST', resetRequestPath, { username: enrollment.user.username, displayName: enrollment.user.displayName }, 201);
+  assert.ok(reset.request?.id);
+  assert.equal(reset.request.state, 'pending');
   const newPassword = `${password}New`;
-  await checkedRequest(student, 'POST', '/api/platform/auth/reset-password', { token: reset.token, password: newPassword });
+  assert.equal((await checkedRequest(student, 'POST', '/api/platform/auth/reset-password', { password: newPassword }, 403)).code, 'RESET_NOT_APPROVED');
+  const teacherResetPath = `/api/platform/offerings/${offering.id}/reset-password`;
+  const pendingReset = await checkedRequest(teacher, 'GET', `${teacherResetPath}?enrollmentId=${encodeURIComponent(enrollment.id)}`);
+  assert.equal(pendingReset.request.id, reset.request.id);
+  assert.equal(pendingReset.request.state, 'pending');
+  const approvedReset = await checkedRequest(teacher, 'POST', teacherResetPath, { enrollmentId: enrollment.id, requestId: reset.request.id, action: 'approve' });
+  assert.equal(approvedReset.request.id, reset.request.id);
+  assert.equal(approvedReset.request.state, 'approved');
+  assert.equal((await checkedRequest(student, 'GET', resetRequestPath)).request.state, 'approved');
+  await pageCheck(student, 'student/reset-password', '/student/reset-password', async page => {
+    await page.getByRole('heading', { name: '设置新密码', exact: true }).waitFor();
+    await page.getByLabel('新密码', { exact: true }).waitFor();
+    await page.getByLabel('确认新密码', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '保存新密码', exact: true }).click({ trial: true });
+  });
+  await checkedRequest(student, 'POST', '/api/platform/auth/reset-password', { password: newPassword });
+  assert.equal((await checkedRequest(student, 'GET', resetRequestPath)).request.state, 'used');
   await checkedRequest(student, 'GET', '/api/platform/courses', undefined, 401);
   const expiredPage = await student.newPage();
   await expiredPage.goto(`${origin}/student/courses/${offering.id}`);
@@ -2049,7 +2381,7 @@ try {
   }
   // Run after the classroom and browser scenarios so this protocol/cache proof
   // cannot prewarm the simultaneous student resource-loading measurements.
-  if (!completionReviewOnly && !incrementalOnly) record('static-runtime-http-and-browser-cache', '通过', await verifyStaticRuntime({
+  if (!completionReviewOnly && !incrementalOnly && !stage2NetworkOnly) record('static-runtime-http-and-browser-cache', '通过', await verifyStaticRuntime({
     root, baseURL: origin, browser, browserIdentity, output,
   }), 'browser-real-backend');
 } catch (error) {

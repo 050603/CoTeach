@@ -316,6 +316,29 @@ describe("document AI collaboration policy", () => {
     expect(decision.protectedCapability).toBe("核心结论");
   });
 
+  it.each(["请直接写出我们的核心结论", "请按我们刚才确定的思路帮我写出最终结论并替换原段落"])(
+    "assesses sidebar delegation contextually instead of deciding student ownership from keywords: %s", request => {
+      const decision = evaluateAiWorkPolicy({ intent: "delegate", request, scope: "document", hasStudentArtifact: true });
+      expect(decision).toMatchObject({ outcome: "delegated_edit", contextualBoundaryAssessment: true, requiresConfirmation: true });
+      expect(decision.protectedCapability).toBeUndefined();
+      expect(protectedBoundaryForPolicy(decision, request)).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { intent: "edit" as const, scope: "selection" as const, selectedText: "已有结论" },
+    { intent: "delegate" as const, scope: "selection" as const, selectedText: "已有结论" },
+    { intent: "delegate" as const, scope: "document" as const, selectedText: "已有结论" },
+    { intent: "organize" as const, scope: "document" as const },
+    { intent: "delegate" as const, scope: "document" as const, proactive: true },
+  ])("retains the core-work boundary outside unselected sidebar delegation: %j", input => {
+    const request = "请直接写出我们的核心结论";
+    const decision = evaluateAiWorkPolicy({ ...input, request, hasStudentArtifact: true });
+    expect(decision).toMatchObject({ outcome: "guide_only", allowedOperations: ["none"] });
+    expect(decision.contextualBoundaryAssessment).not.toBe(true);
+    expect(protectedBoundaryForPolicy(decision, request)).toBe("核心结论");
+  });
+
   it("keeps ordinary discussion guidance internal instead of presenting it as a boundary", () => {
     const decision = evaluateAiWorkPolicy({
       intent: "discuss",
@@ -399,7 +422,7 @@ describe("document AI collaboration policy", () => {
       hasStudentArtifact: true,
     });
     expect(decision.outcome).toBe("delegated_edit");
-    expect(decision.allowedOperations).toEqual(["insert", "append"]);
+    expect(decision.allowedOperations).toEqual(["replace", "insert", "append"]);
     expect(decision.requiresConfirmation).toBe(true);
   });
 

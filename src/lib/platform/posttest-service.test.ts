@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => {
     enrollment: { findUnique: vi.fn() },
     activityProgress: { findUnique: vi.fn(), upsert: vi.fn() },
     activitySubmission: { findFirst: vi.fn(), create: vi.fn() },
+    domainEvent: { create: vi.fn() },
   };
   return { db, transaction: vi.fn(), student: vi.fn(), auth: vi.fn(), csrf: vi.fn() };
 });
@@ -164,6 +165,40 @@ describe("independent posttest drafts", () => {
     expect(mocks.db.activityProgress.upsert).toHaveBeenCalledWith(expect.objectContaining({ update: expect.objectContaining({ status: "IN_PROGRESS", progressData: expect.objectContaining({ learningContext: "keep", posttestDraft: expect.objectContaining({ version: 3 }) }) }) }));
     await expect(savePostTestDraft(claims, "posttest", { ...input, version: 1 })).rejects.toMatchObject({ code: "DRAFT_VERSION_CONFLICT", status: 409 });
     expect(mocks.db.activityProgress.upsert).toHaveBeenCalledTimes(1);
+    expect(mocks.db.domainEvent.create).toHaveBeenCalledTimes(1);
+    expect(mocks.db.domainEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      actorId: "student", offeringId: "offering", researchKey: "research", eventType: "posttest-draft-updated",
+      idempotencyKey: `posttest-draft:enrollment:posttest:3:${version()}:3`,
+      payload: expect.objectContaining({ enrollmentId: "enrollment", activityId: "posttest", activityVersion: 3, phase: "posttest", draft: saved.draft }),
+    }) });
+    const event = mocks.db.domainEvent.create.mock.calls[0][0].data;
+    expect(event.payload.questions).toEqual(publicExperimentQuestions(config.questions));
+    expect(event.payload.questions.every((question: object) => !Object.hasOwn(question, "correctAnswer"))).toBe(true);
+  });
+
+  it("appends each accepted revision and keeps its previous content", async () => {
+    const first = await savePostTestDraft(claims, "posttest", { answers: { choice: "甲" }, currentPage: 0, version: 0, questionVersion: version() });
+    mocks.db.activityProgress.findUnique.mockResolvedValue({ progressData: { posttestDraft: first.draft } });
+    await savePostTestDraft(claims, "posttest", { answers: { choice: "乙" }, currentPage: 1, version: 1, questionVersion: version() });
+    const events = mocks.db.domainEvent.create.mock.calls.map(([{ data }]) => data);
+    expect(events.map(event => event.payload.draft.answers)).toEqual([{ choice: "甲" }, { choice: "乙" }]);
+    expect(events.map(event => event.payload.draft.version)).toEqual([1, 2]);
+    expect(new Set(events.map(event => event.idempotencyKey)).size).toBe(2);
+  });
+
+  it("does not reuse a history key when a changed form is later restored", async () => {
+    const first = await savePostTestDraft(claims, "posttest", { answers: { choice: "甲" }, currentPage: 0, version: 0, questionVersion: version() });
+    const replacement = PostTestConfigSchema.parse({ ...config, questions: [{ id: "new", type: "short-answer", prompt: "新题目" }] });
+    mocks.db.activity.findUnique.mockResolvedValue({ ...activity, version: 4, config: replacement });
+    mocks.db.activityProgress.findUnique.mockResolvedValue({ progressData: { posttestDraft: first.draft } });
+    const second = await savePostTestDraft(claims, "posttest", { answers: { new: "新作答" }, currentPage: 0, version: 0, questionVersion: version(replacement) });
+    mocks.db.activity.findUnique.mockResolvedValue({ ...activity, version: 5 });
+    mocks.db.activityProgress.findUnique.mockResolvedValue({ progressData: { posttestDraft: second.draft } });
+    await savePostTestDraft(claims, "posttest", { answers: { choice: "乙" }, currentPage: 0, version: 0, questionVersion: version() });
+    const events = mocks.db.domainEvent.create.mock.calls.map(([{ data }]) => data);
+    expect(events.map(event => event.payload.draft.version)).toEqual([1, 1, 1]);
+    expect(new Set(events.map(event => event.idempotencyKey)).size).toBe(3);
+    expect(events.map(event => event.payload.draft.answers)).toEqual([{ choice: "甲" }, { new: "新作答" }, { choice: "乙" }]);
   });
 
   it("drops a draft for old questions and rejects stale clients before writing", async () => {
@@ -173,6 +208,7 @@ describe("independent posttest drafts", () => {
     await expect(savePostTestDraft(claims, "posttest", { answers: draft.answers, currentPage: 0, version: 2, questionVersion: oldVersion })).rejects.toMatchObject({ code: "QUESTION_VERSION_CONFLICT", status: 409 });
     await expect(submitPostTestAssessment(claims, "posttest", { answers, questionVersion: oldVersion })).rejects.toMatchObject({ code: "QUESTION_VERSION_CONFLICT", status: 409 });
     expect(mocks.db.activityProgress.upsert).not.toHaveBeenCalled();
+    expect(mocks.db.domainEvent.create).not.toHaveBeenCalled();
     expect(mocks.db.activitySubmission.create).not.toHaveBeenCalled();
     expect((await savePostTestDraft(claims, "posttest", { answers: {}, currentPage: 0, version: 0, questionVersion: version() })).draft.version).toBe(1);
   });
@@ -195,6 +231,7 @@ describe("independent posttest drafts", () => {
   ])("rejects malformed draft values without changing progress", async ({ code, ...input }) => {
     await expect(savePostTestDraft(claims, "posttest", { ...input, questionVersion: version() })).rejects.toMatchObject({ code });
     expect(mocks.db.activityProgress.upsert).not.toHaveBeenCalled();
+    expect(mocks.db.domainEvent.create).not.toHaveBeenCalled();
   });
 
   it("does not overwrite a completed assessment with a delayed autosave", async () => {

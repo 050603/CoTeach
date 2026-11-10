@@ -47,6 +47,13 @@ describe("practice projection", () => {
     expect(screen.getByText("已经选中的公开作品")).toBeTruthy();
     expect(screen.queryByText("不应投影的私人提问")).toBeNull();
     expect(screen.queryByText("学生与 AI 协作对话")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索展示学生" }), { target: { value: "小明" } });
+    const content = screen.getByRole("region", { name: "小明的成果内容" });
+    content.scrollTop = 128;
+    fireEvent.scroll(content);
+    rerender(<AiCollaborationTeacherMonitor course={{ ...projectedCourse, stageVersion: 2 }} presentation="teaching" showStudentWork />);
+    expect(screen.getByRole("textbox", { name: "搜索展示学生" })).toHaveValue("小明");
+    expect(screen.getByRole("region", { name: "小明的成果内容" }).scrollTop).toBe(128);
     rerender(<AiCollaborationTeacherMonitor course={projectedCourse} presentation="analytics" />);
     rerender(<AiCollaborationTeacherMonitor course={projectedCourse} presentation="teaching" showStudentWork />);
     expect(screen.getByText("已经选中的公开作品")).toBeTruthy();

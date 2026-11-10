@@ -391,6 +391,18 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
     pending = true;
     window.requestAnimationFrame(function () { pending = false; broadcast(); });
   }
+  function retainLearnerAction(e) {
+    // Replay/apply-state and scripted setup must never count as learner actions.
+    if (!e.isTrusted) return;
+    var t = e.target && e.target.closest && e.target.closest('button,input,select,textarea,[role=button],[data-sync]');
+    if (!t || t.type === 'password' || t.type === 'hidden' || /password|token|secret|credential|api.?key/i.test((t.id || '') + ' ' + (t.name || '') + ' ' + (t.autocomplete || ''))) return;
+    var action = { event: e.type, control: String(t.id || t.name || t.getAttribute('data-sync') || t.tagName).slice(0,160), inputType: String(t.type || '').slice(0,32) };
+    if (t.type === 'checkbox' || t.type === 'radio') action.checked = !!t.checked;
+    if (typeof t.value === 'string') action.textLength = t.value.length;
+    try { window.parent.postMessage({ __maicInteractive: true, documentRevision: ${JSON.stringify(documentRevision ?? null).replace(/</g, '\\u003c')}, kind: 'learner-action', action: action }, '*'); } catch (error) {}
+  }
+  document.addEventListener('click', retainLearnerAction, true);
+  document.addEventListener('change', retainLearnerAction, true);
   document.addEventListener('input', scheduleBroadcast, true);
   document.addEventListener('change', scheduleBroadcast, true);
   document.addEventListener('click', function (e) {

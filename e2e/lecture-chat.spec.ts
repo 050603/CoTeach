@@ -49,6 +49,8 @@ async function installReaderStream(page: Page) {
 }
 
 async function mountLecture(page: Page, stream = false, courseMindMap?: CourseMindMap) {
+  // Q&A scenarios resume learning after the student's initial explanation.
+  await page.addInitScript(id => localStorage.setItem(`openpbl.learning-introduction.v1:${id}`, 'seen'), 'lecture-chat-student');
   const errors: string[] = [];
   const cancelledReads = new Set<string>();
   const failedReads: string[] = [];
@@ -161,7 +163,7 @@ async function mountLecture(page: Page, stream = false, courseMindMap?: CourseMi
   });
   if (stream) await installReaderStream(page);
   await page.goto(`${baseURL}/student/classroom/${courseId}`);
-  await expect(page.getByPlaceholder('这页没听懂？随手问问')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true })).toBeVisible();
   return {
     // WebKit reports intentionally aborted background polling during reload as
     // an access-control error. Ignore only a matching, confirmed cancellation;
@@ -365,7 +367,7 @@ test('maximizes the second-stage lesson without clipping slides or playback cont
     expect(geometry.slide.y).toBeGreaterThanOrEqual(geometry.frame.y - 1);
     expect(geometry.slide.bottom).toBeLessThanOrEqual(geometry.frame.bottom + 1);
     expect(geometry.overflow).toBeLessThanOrEqual(1);
-    await expect(page.getByPlaceholder('这页没听懂？随手问问')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true })).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole('button', { name: /下一页/ })).toBeInViewport({ ratio: 1 });
     await page.getByRole('button', { name: /下一页/ }).click({ trial: true });
   }
@@ -384,7 +386,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 480
     test('quiet input, IME, evidence, recovery and page isolation in the actual player', async ({ page }, info) => {
       test.setTimeout(60_000);
       const fixture = await mountLecture(page);
-      const input = page.getByPlaceholder('这页没听懂？随手问问');
+      const input = page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true });
       const entry = page.locator('[data-lecture-chat-entry]');
       const initialEntryHeight = (await entry.boundingBox())!.height;
       await expect(page.getByText('应保持相同观察时长。', { exact: true })).toHaveCount(0);
@@ -431,8 +433,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 480
       expect(expanded.topGap).toBeGreaterThanOrEqual(0);
       expect(expanded.topGap).toBeLessThanOrEqual(16);
       expect(expanded.resumeGap).toBeLessThanOrEqual(2);
-      const geometry = await page.evaluate(() => ({ overflow: document.documentElement.scrollWidth - innerWidth,
-        input: document.querySelector('textarea[placeholder="这页没听懂？随手问问"],input[placeholder="这页没听懂？随手问问"]')!.getBoundingClientRect().toJSON(), height: innerHeight }));
+      const geometry = await input.evaluate(element => ({ overflow: document.documentElement.scrollWidth - innerWidth,
+        input: element.getBoundingClientRect().toJSON(), height: innerHeight }));
       expect(geometry.overflow).toBeLessThanOrEqual(2);
       expect(geometry.input.bottom).toBeLessThanOrEqual(geometry.height);
       const canvas = page.locator('[class~="group/canvas"]').filter({ visible: true }).first();
@@ -597,14 +599,14 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 480
 test('shows supplementary knowledge without invented textbook sources and still renders a later textbook answer', async ({ page }) => {
   const fixture = await mountLecture(page);
   const release = fixture.holdSupplementaryAnswer();
-  await page.getByPlaceholder('这页没听懂？随手问问').fill('什么是劣构问题？');
+  await page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true }).fill('什么是劣构问题？');
   await page.getByRole('button', { name: '发送问题', exact: true }).click();
   try { await expect(page.getByRole('log').getByRole('status').locator('[data-ai-thinking-text]')).toHaveText('正在组织回答'); }
   finally { release(); }
   await expect(page.getByText(/劣构问题的目标、条件或评价标准不完全明确/)).toBeVisible();
   await expect(page.getByRole('log').getByRole('group', { name: '教材出处', exact: true })).toHaveCount(0);
   await expect(page.getByRole('log').getByText('随课答疑', { exact: true })).toBeVisible();
-  await page.getByPlaceholder('这页没听懂？随手问问').fill('比较观察结果时为什么要保持一致？');
+  await page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true }).fill('比较观察结果时为什么要保持一致？');
   await page.getByRole('button', { name: '发送问题', exact: true }).click();
   await page.getByRole('button', { name: '查看教材来源：科学观察教材', exact: true }).click();
   const source = page.getByRole('dialog', { name: '教材来源', exact: true });
@@ -620,7 +622,7 @@ test('shows supplementary knowledge without invented textbook sources and still 
 
 test('textbook icons preview on hover, pin for reading and close with Escape in the actual player', async ({ page }) => {
   const fixture = await mountLecture(page);
-  await page.getByPlaceholder('这页没听懂？随手问问').fill('为什么要记录观察时长？');
+  await page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true }).fill('为什么要记录观察时长？');
   await page.getByRole('button', { name: '发送问题', exact: true }).click();
   const trigger = page.getByRole('button', { name: '查看教材来源：科学观察教材', exact: true });
   const source = page.getByRole('dialog', { name: '教材来源', exact: true });
@@ -650,7 +652,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     test.use({ viewport });
     test('follows streamed text until the student scrolls up and resumes from the jump control', async ({ page }) => {
       const fixture = await mountLecture(page, true);
-      const input = page.getByPlaceholder('这页没听懂？随手问问');
+      const input = page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true });
       const reader = page.getByRole('log');
       const jump = page.getByRole('button', { name: '回到最新消息', exact: true });
       const stream = (operation: 'push' | 'finish', text = '') => page.evaluate(({ operation, text }) => {
@@ -748,7 +750,7 @@ test('typing cancels an already queued auto advance until explicit continue; qui
   const fixture = await mountLecture(page);
   await page.getByRole('button', { name: '继续讲解', exact: true }).click();
   await expect(page.getByText('即将播放下一页')).toBeVisible();
-  await page.getByPlaceholder('这页没听懂？随手问问').fill('等一下');
+  await page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true }).fill('等一下');
   await page.waitForTimeout(2300); // The original 2s advance deadline must expire without switching.
   await expect(page.locator('[data-stage-host-mode="student"]')).toHaveAttribute('data-active-scene-id', 'page-1');
   await expect(page.getByText(/^关于：/)).toHaveCount(0);
@@ -756,6 +758,6 @@ test('typing cancels an already queued auto advance until explicit continue; qui
   await page.getByRole('button', { name: '继续讲解', exact: true }).click();
   await expect(page.locator('[data-stage-host-mode="student"]')).toHaveAttribute('data-active-scene-id', 'page-2');
   await page.getByRole('button', { name: /下一页/ }).click();
-  await expect(page.getByPlaceholder('这页没听懂？随手问问')).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true })).toHaveCount(0);
   await expect.poll(() => fixture.errors, { message: fixture.failedReads.join('\n') }).toEqual([]);
 });

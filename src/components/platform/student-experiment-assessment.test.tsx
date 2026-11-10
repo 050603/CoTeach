@@ -1,10 +1,15 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StudentExperimentAssessment, paginateExperimentQuestions, type ExperimentQuestion } from "./student-experiment-assessment";
 import { parseDesignAnswer } from "@/lib/platform/experiment-design-answer";
 import { COTEACH_COMMUNITY_REFERENCE, createCoTeachAssessmentTemplate } from "@/lib/platform/experiment-templates";
 import { composeExperimentForms, publicExperimentQuestions } from "@/lib/platform/experiment";
+import { observeAssessmentActions } from "@/lib/browser/platform-action-events";
+
+vi.mock("@/lib/browser/platform-action-events", () => ({ observeAssessmentActions: vi.fn(() => vi.fn()) }));
+
+const classroomEndpoint = "/api/platform/classroom-instances/run-1/experiment";
 
 const group = { id: "g", title: "研究情境", instruction: "阅读情境后作答" };
 const questions: ExperimentQuestion[] = [
@@ -16,20 +21,229 @@ const questions: ExperimentQuestion[] = [
 ];
 
 function response(body: unknown, status = 200) {
-  return { ok: status >= 200 && status < 300, status, json: async () => body } as Response;
+  return { ok: status >= 200 && status < 300, status, statusText: "", headers: new Headers(),
+    json: async () => body, arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(body)).buffer } as Response;
 }
 function assessment(draft: unknown = null, submission: unknown = null) {
   return { enabled: true, available: true, questions, draft, submission, studentKey: "student-1" };
 }
 
 beforeEach(() => {
+  vi.mocked(observeAssessmentActions).mockClear();
   localStorage.clear();
   vi.stubGlobal("scrollTo", vi.fn());
   vi.stubGlobal("fetch", vi.fn());
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("student experiment assessment", () => {
+  it.each([
+    { props: { instanceId: "run-1", phase: "pretest" as const }, context: { classroomInstanceId: "run-1" } },
+    { props: { activityId: "test-1", phase: "posttest" as const }, context: { activityId: "test-1" } },
+  ])("observes actions only after an available assessment resolves its enrollment", async ({ props, context }) => {
+    let resolve!: (value: Response) => void;
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(done => { resolve = done; }));
+    render(<StudentExperimentAssessment {...props} />);
+    expect(observeAssessmentActions).not.toHaveBeenCalled();
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await act(async () => { resolve(response(assessment())); });
+    expect(observeAssessmentActions).toHaveBeenCalledWith({ enrollmentId: "student-1", phase: props.phase, ...context }, expect.any(Function), expect.any(Function));
+  });
+
+  it.each([
+    { ...assessment(), available: false },
+    { ...assessment(), studentKey: "" },
+    { ...assessment(), submission: { id: "done", answers: {}, submittedAt: "2026-11-10T05:00:00Z" } },
+  ])("does not observe unavailable, unidentified or submitted assessments", async value => {
+    vi.mocked(fetch).mockResolvedValue(response(value));
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1));
+    await act(async () => { await Promise.resolve(); });
+    expect(observeAssessmentActions).not.toHaveBeenCalled();
+  });
+
+  it("saves edits made during an acknowledged request even when the browser still reports offline", async () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    let acknowledge!: (value: Response) => void;
+    let puts = 0;
+    vi.mocked(fetch).mockImplementation(async (_url, options) => {
+      if (options?.method !== "PUT") return response({ ...assessment(), questions: [questions[3]] });
+      puts++;
+      if (puts === 1) return new Promise<Response>(resolve => { acknowledge = resolve; });
+      return response({ draft: { ...JSON.parse(String(options.body)), version: 2 } });
+    });
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    await screen.findByRole("radio", { name: "4 分" });
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("radio", { name: "4 分" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    expect(puts).toBe(1);
+    fireEvent.click(screen.getByRole("radio", { name: "5 分" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    expect(puts).toBe(1);
+    await act(async () => { acknowledge(response({ draft: { answers: { q4: "4" }, currentPage: 0, version: 1 } })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    expect(puts).toBe(2);
+    const calls = vi.mocked(fetch).mock.calls.filter(([, options]) => options?.method === "PUT");
+    expect(JSON.parse(String(calls[1][1]?.body))).toMatchObject({ answers: { q4: "5" }, version: 1 });
+    expect(JSON.parse(localStorage.getItem("experiment-draft:v1:student-1:run-1:posttest")!)).toMatchObject({ answers: { q4: "5" }, version: 2, pending: false });
+    expect(screen.getByText("已保存")).toBeInTheDocument();
+  });
+
+  it("retains unsaved answers and uses sparse automatic retries when the campus save actually fails", async () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    vi.mocked(fetch).mockImplementation(async (_url, options) => {
+      if (options?.method === "PUT") throw new TypeError("校园保存暂不可达");
+      return response({ ...assessment(), questions: [questions[3]] });
+    });
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    await screen.findByRole("radio", { name: "4 分" });
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    fireEvent.click(screen.getByRole("radio", { name: "4 分" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(vi.mocked(fetch).mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(3);
+    expect(screen.getByText("校园保存暂不可达")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("experiment-draft:v1:student-1:run-1:posttest")!)).toMatchObject({ answers: { q4: "4" }, pending: true });
+  });
+
+  it("bounds the initial assessment read and allows a fresh explicit retry", async () => {
+    vi.useFakeTimers();
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(() => {}))
+      .mockResolvedValue(response({ ...assessment(), questions: [questions[3]] }));
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByText("服务器响应超时，请检查网络后重试。").closest('[role="alert"]')).toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重新加载" })); });
+    expect(screen.getByRole("radio", { name: "4 分" })).toBeInTheDocument();
+  });
+
+  it.each(["headers", "body"])("times out stalled draft %s and automatically retries the preserved draft", async stalled => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    let puts = 0;
+    vi.mocked(fetch).mockImplementation(async (_url, options) => {
+      if (options?.method !== "PUT") return response({ ...assessment(), questions: [questions[3]] });
+      puts++;
+      if (puts === 1) return stalled === "headers" ? new Promise<Response>(() => {})
+        : { ...response({}), arrayBuffer: () => new Promise<ArrayBuffer>(() => {}) } as Response;
+      return response({ draft: { ...JSON.parse(String(options.body)), version: 1 } });
+    });
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    await screen.findByRole("radio", { name: "4 分" });
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("radio", { name: "4 分" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByText("服务器响应超时，请检查网络后重试。").closest('[role="alert"]')).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("experiment-draft:v1:student-1:run-1:posttest")!)).toMatchObject({ answers: { q4: "4" }, pending: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(14_999); });
+    expect(puts).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(puts).toBe(2);
+    const calls = vi.mocked(fetch).mock.calls.filter(([, options]) => options?.method === "PUT");
+    expect(calls[1][1]?.body).toBe(calls[0][1]?.body);
+    expect(screen.getByText("已保存")).toBeInTheDocument();
+  });
+
+  it("honors draft Retry-After across edits and wake events before sparse recovery", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    let puts = 0;
+    vi.mocked(fetch).mockImplementation(async (_url, options) => {
+      if (options?.method !== "PUT") return response({ ...assessment(), questions: [questions[3]] });
+      puts++;
+      if (puts === 1) return { ...response({ message: "服务器忙" }, 503), headers: new Headers({ "Retry-After": "45" }) } as Response;
+      return response({ draft: { ...JSON.parse(String(options.body)), version: 1 } });
+    });
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    await screen.findByRole("radio", { name: "4 分" });
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("radio", { name: "4 分" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    fireEvent.click(screen.getByRole("radio", { name: "5 分" }));
+    await act(async () => { window.dispatchEvent(new Event("online")); window.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(44_999); });
+    expect(puts).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(puts).toBe(2);
+    expect(screen.getByText("已保存")).toBeInTheDocument();
+  });
+
+  it.each([401, 403, 409])("stops automatic draft retries on HTTP %i and retains local answers", async status => {
+    vi.mocked(fetch).mockImplementation(async (_url, options) => options?.method === "PUT"
+      ? response({ message: "权限或版本已变化", ...(status === 409 ? { code: "ASSESSMENT_ACCESS_VERSION_CONFLICT" } : {}) }, status)
+      : response({ ...assessment(), questions: [questions[3]] }));
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    await screen.findByRole("radio", { name: "4 分" });
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("radio", { name: "4 分" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    await act(async () => { window.dispatchEvent(new Event("online")); window.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(vi.mocked(fetch).mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem("experiment-draft:v1:student-1:run-1:posttest")!)).toMatchObject({ answers: { q4: "4" }, pending: true });
+    if (status !== 409) {
+      vi.mocked(fetch).mockResolvedValue(response({ draft: { answers: { q4: "4" }, currentPage: 0, version: 1 } }));
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重试同步" })); });
+      expect(vi.mocked(fetch).mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(2);
+      expect(screen.getByText("已保存")).toBeInTheDocument();
+    }
+  });
+
+  it.each(["committed", "unknown", "malformed"])("bounds a lost final POST and reads back its %s outcome without replaying submission", async outcome => {
+    const onSubmitted = vi.fn();
+    let posts = 0;
+    let reads = 0;
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (url === classroomEndpoint && options?.method === "POST") { posts++; return outcome === "malformed" ? response({}) : new Promise<Response>(() => {}); }
+      if (url !== `${classroomEndpoint}?phase=posttest` || options?.method) throw new Error(`Unexpected assessment request: ${String(url)}`);
+      reads++;
+      if (posts && outcome === "unknown") return new Promise<Response>(() => {});
+      return response({ ...assessment({ answers: { q4: "4" }, version: 1, currentPage: 0 }, posts ? { id: "confirmed", answers: { q4: "4" }, submittedAt: "2026-01-01T00:00:00Z" } : null), questions: [questions[3]] });
+    });
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" onSubmitted={onSubmitted} />);
+    await screen.findByRole("radio", { name: "4 分" });
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "检查并提交" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认提交后测" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    if (outcome === "unknown") {
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByRole("button", { name: "确认提交后测" })).toBeEnabled();
+      expect(onSubmitted).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.getItem("experiment-draft:v1:student-1:run-1:posttest")!)).toMatchObject({ answers: { q4: "4" }, pending: true });
+    } else {
+      expect(screen.getByText("答案已锁定")).toBeInTheDocument();
+      expect(onSubmitted).toHaveBeenCalledOnce();
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(posts).toBe(1);
+    expect(reads).toBe(2);
+    const submissions = vi.mocked(fetch).mock.calls.filter(([url, options]) => url === classroomEndpoint && options?.method === "POST");
+    expect(submissions).toHaveLength(1);
+    expect(JSON.parse(String(submissions[0][1]?.body))).toEqual({ phase: "posttest", answers: { q4: "4" } });
+  });
+
+  it("aborts an in-flight draft on unmount and retains local pending without scheduling retries", async () => {
+    vi.mocked(fetch).mockImplementation(async (_url, options) => options?.method === "PUT"
+      ? new Promise<Response>(() => {}) : response({ ...assessment(), questions: [questions[3]] }));
+    const view = render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    await screen.findByRole("radio", { name: "4 分" });
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("radio", { name: "4 分" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    view.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    const calls = vi.mocked(fetch).mock.calls.filter(([, options]) => options?.method === "PUT");
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1]?.signal?.aborted).toBe(true);
+    expect(JSON.parse(localStorage.getItem("experiment-draft:v1:student-1:run-1:posttest")!)).toMatchObject({ answers: { q4: "4" }, pending: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("keeps stale browser answers isolated after a posttest is closed and reopened", async () => {
     localStorage.setItem("experiment-draft:v1:student-1:run-1:posttest:access-1", JSON.stringify({ answers: { q4: "5" }, currentPage: 0, version: 0, pending: true }));
     vi.mocked(fetch).mockResolvedValue(response({ ...assessment(), accessVersion: 3, questions: [questions[3]] }));
@@ -299,7 +513,7 @@ describe("student experiment assessment", () => {
     fireEvent.click(screen.getByRole("button", { name: "检查并提交" }));
     fireEvent.click(screen.getByRole("button", { name: "确认提交前测" }));
     await screen.findByText(/提交时间：/);
-    const post = fetchMock.mock.calls.find(([, options]) => options?.method === "POST");
+    const post = fetchMock.mock.calls.find(([url, options]) => url === classroomEndpoint && options?.method === "POST");
     const saved = JSON.parse(String(post?.[1]?.body));
     expect(parseDesignAnswer(saved.answers.design).values).toEqual({ 依据: "采用证据探究", 活动: "让学生比较两种背景的识别记录", 评价: "学生能说明条件变化后的差异" });
     expect(screen.getByRole("textbox", { name: /^依据：/ })).toHaveAttribute("readonly");
@@ -324,7 +538,7 @@ describe("student experiment assessment", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "跳题原因" }), { target: { value: "技术故障" } });
     fireEvent.click(screen.getByRole("button", { name: "确认提交后测" }));
     await screen.findByText(/提交时间：/);
-    const post = fetchMock.mock.calls.find(([, options]) => options?.method === "POST");
+    const post = fetchMock.mock.calls.find(([url, options]) => url === classroomEndpoint && options?.method === "POST");
     expect(JSON.parse(String(post?.[1]?.body)).answers).toEqual({ knowledge: "甲", __skipReason: "技术故障" });
   });
   it.each(["", "希望学习进度提示更清晰。"])("submits the full CoTeach posttest with optional final feedback %s and no skip reason", async (feedback) => {
@@ -351,7 +565,7 @@ describe("student experiment assessment", () => {
     expect(screen.getByRole("button", { name: "确认提交后测" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "确认提交后测" }));
     await screen.findByText(/提交时间：/);
-    const post = fetchMock.mock.calls.find(([, options]) => options?.method === "POST");
+    const post = fetchMock.mock.calls.find(([url, options]) => url === classroomEndpoint && options?.method === "POST");
     expect(JSON.parse(String(post?.[1]?.body)).answers).toEqual({ ...requiredAnswers, ...(feedback ? { F01: feedback } : {}) });
   });
 
@@ -386,7 +600,7 @@ describe("student experiment assessment", () => {
     expect(screen.getByText("所有题目已完成")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "确认提交后测" }));
     await screen.findByText(/提交时间：/);
-    const post = fetchMock.mock.calls.find(([, options]) => options?.method === "POST");
+    const post = fetchMock.mock.calls.find(([url, options]) => url === classroomEndpoint && options?.method === "POST");
     expect(JSON.parse(String(post?.[1]?.body)).answers).toEqual({ q1: "甲", q2: ["甲"], q3: "true", q4: "3", q5: "我的想法" });
     expect(screen.getByRole("textbox", { name: "第五题" })).toHaveAttribute("readonly");
   });

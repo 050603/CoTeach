@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
-import { connect } from 'node:net';
+import { connect, createServer as createTcpServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createMetadataJournal, diagnosticRoute, readNativeHttpRequestId } from './prelaunch-http-diagnostics.mjs';
 import { createHttpUpstreamAgent } from './http-upstream-policy.mjs';
+import { createSharedDownlink, pipeWithPropagation } from './shared-downlink.mjs';
 
 // Connection headers describe one hop, not the browser-to-app chain. Leave
 // credentials, cookies, origin, body framing length and end-to-end headers intact.
@@ -19,9 +20,48 @@ function forwardingHeaders(original) {
   return headers;
 }
 
+// Transparent TCP preserves TLS/ALPN/HTTP2 and meters their actual encrypted
+// wire bytes after Nginx compression. No per-browser bandwidth quotas exist.
+async function startPrelaunchTcpProxy({ port, appPort, networkProfile }) {
+  const downlink = networkProfile ? createSharedDownlink(networkProfile) : null;
+  const sockets = new Set(); const outages = []; let blocked = false; let wireBytes = 0;
+  const proxy = createTcpServer(incoming => {
+    if (blocked) { incoming.destroy(); return; }
+    sockets.add(incoming);
+    const cancellation = new AbortController();
+    const upstream = connect({ host: '127.0.0.1', port: appPort }); sockets.add(upstream);
+    incoming.setNoDelay(true); upstream.setNoDelay(true);
+    upstream.once('connect', () => pipeWithPropagation(incoming, upstream, downlink?.rttMs / 2 || 0, cancellation.signal));
+    if (downlink) {
+      const body = downlink.stream(upstream, cancellation.signal, chunk => { wireBytes += chunk.length; });
+      body.on('error', () => incoming.destroy());
+      pipeWithPropagation(body, incoming, downlink.rttMs / 2, cancellation.signal);
+    } else {
+      upstream.on('data', chunk => { wireBytes += chunk.length; }); upstream.pipe(incoming);
+    }
+    const stop = () => {
+      cancellation.abort();
+      incoming.destroy(); upstream.destroy(); sockets.delete(incoming); sockets.delete(upstream);
+    };
+    incoming.once('error', stop); upstream.once('error', stop);
+    incoming.once('close', stop); upstream.once('close', () => sockets.delete(upstream));
+  });
+  await new Promise((resolve, reject) => { proxy.once('error', reject); proxy.listen(port, '127.0.0.1', resolve); });
+  let closePromise;
+  return { port: proxy.address().port,
+    networkSnapshot: () => ({ transport: 'transparent-tls-tcp', profile: downlink?.snapshot() ?? null,
+      observedTlsWireBytes: wireBytes, blocked, outages: [...outages] }),
+    setNetworkBlocked: async value => { assert.equal(typeof value, 'boolean'); blocked = value; outages.push({ blocked, atEpochMs: Date.now() });
+      if (blocked) for (const socket of sockets) socket.destroy(); },
+    close: () => closePromise ??= (async () => { downlink?.close(); await new Promise((resolve, reject) => {
+      proxy.close(error => error ? reject(error) : resolve()); for (const socket of sockets) socket.destroy();
+    }); })(),
+  };
+}
+
 // A real, loopback-only reverse proxy lets the unmodified production browser
 // bundle use its same-origin /ws URL against disposable application services.
-async function startPrelaunchProxyServer({ port, appPort, websocketPort, tracePath }) {
+async function startPrelaunchProxyServer({ port, appPort, websocketPort, tracePath, networkProfile }) {
   for (const [name, value] of Object.entries({ port, appPort, websocketPort })) {
     assert.ok(Number.isInteger(value) && value >= (name === 'port' ? 0 : 1) && value <= 65535, `Invalid ${name}`);
   }
@@ -41,8 +81,19 @@ async function startPrelaunchProxyServer({ port, appPort, websocketPort, tracePa
   // Node 22/24 globalAgent already keeps sockets alive; this makes ownership
   // and normal/aborted lifecycle explicit rather than assuming no prior reuse.
   const upstreamAgent = createHttpUpstreamAgent();
+  const downlink = networkProfile ? createSharedDownlink(networkProfile) : null;
+  let networkBlocked = false;
+  const outages = [];
   let websocketsBlocked = false;
   const proxy = createServer((incoming, outgoing) => {
+    if (networkBlocked) { incoming.socket.destroy(); return; }
+    const cancellation = new AbortController();
+    const networkTimers = new Set();
+    const afterNetworkDelay = action => {
+      if (!downlink?.rttMs) { action(); return; }
+      const timer = setTimeout(() => { networkTimers.delete(timer); if (!cancellation.signal.aborted) action(); }, downlink.rttMs / 2);
+      networkTimers.add(timer);
+    };
     const route = journal && diagnosticRoute(incoming.method, (incoming.url ?? '/').split('?', 1)[0]);
     const started = performance.now();
     const trace = route ? { traceId: `${tracePrefix}-${++requestSequence}`, proxyPid: process.pid,
@@ -74,13 +125,29 @@ async function startPrelaunchProxyServer({ port, appPort, websocketPort, tracePa
         const httpRequestId = readNativeHttpRequestId(response.headers['x-openpbl-http-request-id']);
         if (httpRequestId) trace.httpRequestId = httpRequestId;
       }
-      outgoing.writeHead(response.statusCode ?? 502, responseHeaders(response.headers));
-      response.pipe(outgoing);
+      const observeChunk = chunk => {
+        if (trace) { mark('upstreamFirstBodyMs'); trace.upstreamBodyBytes += chunk.byteLength; }
+      };
+      afterNetworkDelay(() => {
+        outgoing.writeHead(response.statusCode ?? 502, responseHeaders(response.headers));
+        if (downlink) {
+          const body = downlink.stream(response, cancellation.signal, observeChunk, packet => {
+            if (!trace) return;
+            trace.sharedDownlinkQueueWaitMs = (trace.sharedDownlinkQueueWaitMs ?? 0) + packet.queueWaitMs;
+            trace.sharedDownlinkReservedBytes = (trace.sharedDownlinkReservedBytes ?? 0) + packet.bytes;
+            trace.sharedDownlinkPackets = (trace.sharedDownlinkPackets ?? 0) + 1;
+          });
+          body.on('error', () => { if (!outgoing.destroyed) outgoing.destroy(); });
+          body.pipe(outgoing);
+        } else {
+          response.on('data', observeChunk);
+          response.pipe(outgoing);
+        }
+      });
       if (trace) {
         // Count the existing pipe's compressed body chunks without copying or
         // retaining bytes. This is upstream body size, not browser delivery or
         // HTTP framing. Aborted responses retain their observed prefix only.
-        response.on('data', chunk => { mark('upstreamFirstBodyMs'); trace.upstreamBodyBytes += chunk.byteLength; });
         response.once('end', () => { mark('upstreamEndMs'); trace.upstreamBodyComplete = response.complete; });
       }
     });
@@ -103,11 +170,13 @@ async function startPrelaunchProxyServer({ port, appPort, websocketPort, tracePa
     });
     incoming.once('aborted', () => upstream.destroy());
     outgoing.once('close', () => {
+      cancellation.abort();
+      for (const timer of networkTimers) clearTimeout(timer);
       // A normal response close is not a browser cancellation. Node already
       // guards released requests today; avoid relying on that event ordering.
       if (!outgoing.writableFinished) upstream.destroy();
     });
-    incoming.pipe(upstream);
+    afterNetworkDelay(() => incoming.pipe(upstream));
   });
   proxy.on('connection', socket => {
     if (journal) connections.set(socket, { id: ++connectionSequence, acceptedEpochMs: Date.now() });
@@ -115,6 +184,7 @@ async function startPrelaunchProxyServer({ port, appPort, websocketPort, tracePa
     socket.on('close', () => sockets.delete(socket));
   });
   proxy.on('upgrade', (incoming, socket, head) => {
+    if (networkBlocked) { socket.destroy(); return; }
     if (new URL(incoming.url ?? '/', 'http://127.0.0.1').pathname !== '/ws') {
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       return;
@@ -149,6 +219,15 @@ async function startPrelaunchProxyServer({ port, appPort, websocketPort, tracePa
   let closePromise;
   return {
     port: proxy.address().port,
+    networkSnapshot: () => ({ profile: downlink?.snapshot() ?? null, blocked: networkBlocked, outages: [...outages] }),
+    setNetworkBlocked: async blocked => {
+      assert.equal(typeof blocked, 'boolean');
+      networkBlocked = blocked; outages.push({ blocked, atEpochMs: Date.now() });
+      if (blocked) {
+        for (const socket of sockets) socket.destroy();
+        upstreamAgent.destroy();
+      }
+    },
     disconnectWebSockets,
     setWebSocketsBlocked: async blocked => {
       assert.equal(typeof blocked, 'boolean');
@@ -157,6 +236,7 @@ async function startPrelaunchProxyServer({ port, appPort, websocketPort, tracePa
     },
     close: () => closePromise ??= (async () => {
       upstreamAgent.destroy();
+      downlink?.close();
       await new Promise((resolve, reject) => {
         proxy.close(error => error ? reject(error) : resolve());
         for (const socket of sockets) socket.destroy();
@@ -191,12 +271,18 @@ process.on('message', message => {
       assert.ok(Number.isSafeInteger(id) && id > 0, 'Invalid proxy command ID');
       if (action === 'start') {
         assert.ok(!proxy && !stopping, 'Isolated proxy already started or stopped');
-        proxy = await startPrelaunchProxyServer(value);
+        assert.ok(value.transport === undefined || value.transport === 'tls-tcp', 'Unknown isolated proxy transport');
+        proxy = value.transport === 'tls-tcp' ? await startPrelaunchTcpProxy(value) : await startPrelaunchProxyServer(value);
         await send({ id, ok: true, value: { port: proxy.port, pid: process.pid } });
       } else if (action === 'close') {
         await proxy?.close();
         await send({ id, ok: true });
         await stop();
+      } else if (action === 'networkSnapshot') {
+        await send({ id, ok: true, value: proxy.networkSnapshot() });
+      } else if (action === 'setNetworkBlocked') {
+        await proxy.setNetworkBlocked(value);
+        await send({ id, ok: true });
       } else {
         assert.ok(proxy && !stopping, 'Isolated proxy is not running');
         if (action === 'disconnectWebSockets') await proxy.disconnectWebSockets();

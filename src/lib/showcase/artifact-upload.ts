@@ -4,7 +4,8 @@ import { prisma } from '@/lib/db/client';
 import { lockCourseMutation } from '@/lib/db/course-mutation-lock';
 import { hasCourseMutationAdmission, runMutationTransaction } from '@/lib/db/transaction-retry';
 import { encodeEventCursor } from '@/lib/realtime/event-cursor';
-import { getStagesForSystemMode } from '@/lib/system-mode';
+import { getStagesForCourseStagePlan } from '@/lib/system-mode';
+import type { CourseStagePlan } from '@/lib/resource-package/types';
 import { assertEarlyProjectWriteAccess } from '@/lib/courses/early-project-write-scope';
 import { PlatformError } from '@/lib/platform/repository';
 
@@ -156,14 +157,20 @@ export async function persistArtifactUpload(input: ArtifactUploadInput & { uploa
       if (!previous) throw new Error('Artifact receipt disappeared under the course lock');
       return { response: previous, duplicate: true };
     }
-    const stages = Array.isArray(scope.runtimeStages) ? scope.runtimeStages
-      : Array.isArray(scope.templateStages) ? scope.templateStages : getStagesForSystemMode();
-    const keys = Array.isArray(stages) ? stages.map(stage => object(stage).key) : [];
-    const activeStage = String(keys[Number(scope.currentStageIndex ?? 0)]);
+    if (scope.status !== 'TEACHING' || scope.archivedAt || scope.offeringStatus !== 'OPEN') {
+      throw new ArtifactUploadError('ARTIFACT_SUBMISSION_INACTIVE', '只能在项目实践或成果汇报阶段上传项目材料。', 409);
+    }
+    // Resolve indices from the same enabled stage plan as the live classroom.
+    // Legacy runtime/template stage arrays can still contain disabled slots.
+    const [design] = await tx.$queryRaw<Array<{ stagePlan: CourseStagePlan | null }>>`
+      SELECT tv.snapshot #> '{design,content,stagePlan}' AS "stagePlan"
+      FROM "ClassroomInstance" ci JOIN "ClassroomTemplateVersion" tv ON tv.id = ci."templateVersionId"
+      WHERE ci.id = ${input.courseId}`;
+    if (!design) throw new ArtifactUploadError('COURSE_NOT_FOUND', '课程不存在。', 404);
+    const stages = getStagesForCourseStagePlan(design.stagePlan ?? undefined);
+    const activeStage = stages[Number(scope.currentStageIndex ?? 0)]?.key;
     let earlyProject = false;
-    // The canonical stage plan can omit launch; do not infer the lecture
-    // boundary from a stale template's unfiltered stage array.
-    if (scope.status === 'TEACHING') {
+    if (activeStage === 'ai-learning') {
       try { earlyProject = await assertEarlyProjectWriteAccess(tx, input.courseId, input.studentId, 'make'); }
       catch (error) {
         if (error instanceof PlatformError && error.code === 'EARLY_PROJECT_ENTRY_REQUIRED') {
@@ -172,9 +179,7 @@ export async function persistArtifactUpload(input: ArtifactUploadInput & { uploa
         throw error;
       }
     }
-    if (scope.status !== 'TEACHING' || scope.archivedAt || scope.offeringStatus !== 'OPEN'
-      || (!earlyProject && (keys.join(',') !== 'launch,ai-learning,make,showcase,reflection'
-        || !['make', 'showcase'].includes(activeStage)))) {
+    if (!earlyProject && activeStage !== 'make' && activeStage !== 'showcase') {
       throw new ArtifactUploadError('ARTIFACT_SUBMISSION_INACTIVE', '只能在项目实践或成果汇报阶段上传项目材料。', 409);
     }
     if (!scope.participationId || scope.enrollmentStatus !== 'ACTIVE') throw new ArtifactUploadError('STUDENT_NOT_FOUND', '学生尚未加入项目空间。', 404);

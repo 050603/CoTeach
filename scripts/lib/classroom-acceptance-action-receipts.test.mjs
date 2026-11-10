@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeEventCursor } from '../../src/lib/realtime/event-cursor.ts';
+import * as eventCursorModule from '../../src/lib/realtime/event-cursor.ts';
 import { browserLearningEventReceipt, createBrowserActionReceipts } from './classroom-acceptance-action-receipts.mjs';
-import { nativeLearningFixture } from '../../e2e/fixtures/native-learning.ts';
+import * as fixtureModule from '../../e2e/fixtures/native-learning.ts';
+
+const { decodeEventCursor } = eventCursorModule.default ?? eventCursorModule;
+const { nativeLearningFixture } = fixtureModule.default ?? fixtureModule;
 
 const timestamp = '2026-10-16T12:00:00.000Z';
 const request = { requestId: 'original', expectedVersion: 1, action: { type: 'UPSERT_SUBMISSION', payload: {
@@ -64,6 +67,15 @@ test('learning-event fixture acknowledges exactly all supplied valid IDs without
   const replayed = { ...batch, events: [batch.events[0], structuredClone(batch.events[0]), batch.events[1]] };
   assert.deepEqual(browserLearningEventReceipt(replayed, learningClock).body.acceptedIds, ['first', 'second']);
   assert.throws(() => browserLearningEventReceipt(batch), /explicit clock/);
+});
+
+test('learning-event fixture accepts current classroom action events without a false failure overlay', () => {
+  for (const type of ['stage-exit', 'playback-action', 'ui-action', 'interaction-action', 'quiz-evidence']) {
+    const event = { ...learningEvent(type), type };
+    assert.deepEqual(browserLearningEventReceipt({ ...learningBatch(), events: [event] }, learningClock), {
+      status: 200, body: { acceptedIds: [event.id] },
+    });
+  }
 });
 
 test('learning-event fixture fails malformed batches atomically instead of inventing an acknowledgement', () => {

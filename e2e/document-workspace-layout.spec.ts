@@ -58,6 +58,9 @@ async function fixture(page: Page, { startInClassroom = false, slideLesson = fal
     if (path.startsWith('/api/openmaic/interactive-runtime/') && request.method() === 'GET') return route.continue();
     requests.push(`${request.method()} ${path}`);
     if (path === '/api/auth/me') return route.fulfill({ json: { user: { id: studentId, role: 'student', name: '组员工作台验收' } } });
+    if (path === '/api/openmaic/classroom-preparation' && request.method() === 'GET') {
+      return route.fulfill({ status: 404, json: { success: false } });
+    }
     const body = request.postData() ? request.postDataJSON() : {};
     if (path === '/api/project-practice/submissions/finalize' && request.method() === 'POST') {
       const draft = course.submissions?.find(item => item.id === body.submissionId);
@@ -900,6 +903,132 @@ test.describe('touch divider', () => {
   });
 });
 
+test('sidebar document delegation ignores an active selection and applies only the located teacher paragraph', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const paragraphs = [
+    '课堂导入：先回顾上节课的观察记录。',
+    '教师话术：现在开始讨论，请说说自己的想法。',
+    '学生答案：我认为需要先检查观察条件是否相同。',
+    '课堂总结：由学生结合原始记录说明判断依据。',
+  ];
+  const teacherRevision = '教师话术：请先联系刚才的观察记录，再说明你想讨论的问题。';
+  const original = paragraphs.map(text => `<p>${text}</p>`).join('');
+  const audit = await fixture(page, { documentHtml: original });
+  const submitted: Array<{ intent: string; selectedText?: string; documentHtml: string; message: string }> = [];
+  await page.route(/\/api\/ai-collaboration\/document(?:\?.*)?$/, async route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { conversationId: 'legacy', messages: [], requests: [] } });
+    if (route.request().method() !== 'POST') return route.fallback();
+    const body = route.request().postDataJSON();
+    submitted.push(body);
+    const result = {
+      kind: 'work-delivery', message: '教师话术的修改已准备好，请审阅。',
+      deliverable: {
+        title: '优化教师话术', summary: '衔接已有观察与课堂讨论', content: teacherRevision,
+        documentActions: [{ operation: 'replace', targetText: paragraphs[1], content: teacherRevision, description: '仅优化教师话术的衔接' }],
+        sources: [], researchMode: 'model',
+      },
+    };
+    return route.fulfill({ json: { requestId: body.requestId, status: 'completed', conversationId: 'legacy', result, messages: [] } });
+  });
+  await page.route('**/api/ai-collaboration/events', route => {
+    const event = route.request().postDataJSON();
+    return route.fulfill({ json: { ok: true, event: { ...event, id: `event-${event.requestId}` } } });
+  });
+  const member = await openMember(page);
+  await member.getByRole('textbox', { name: '发给 AI 组员的消息' }).fill('只改教师话术，保留学生答案');
+  const editor = page.locator('[data-slate-editor="true"][contenteditable="true"]').first();
+  const studentAnswer = editor.locator('[data-slate-node="element"]').filter({ hasText: paragraphs[2] });
+  await studentAnswer.click();
+  await studentAnswer.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+  await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe(paragraphs[2]);
+  await expect(page.getByRole('button', { name: '询问 AI 组员', exact: true })).toBeVisible();
+  await member.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
+  await expect.poll(() => submitted.length).toBe(1);
+  expect(submitted[0]).toMatchObject({ intent: 'delegate', documentHtml: original, message: '只改教师话术，保留学生答案' });
+  expect(submitted[0]).not.toHaveProperty('selectedText');
+  const pending = page.getByRole('region', { name: '待审阅的 AI 组员交付物', exact: true });
+  await expect(pending.getByRole('button', { name: '确认并应用到文档', exact: true })).toBeVisible();
+  expect(audit.course.submissions![0].content).toBe(original);
+  expect(audit.submissionWrites).toEqual([]);
+  await pending.getByRole('button', { name: '确认并应用到文档', exact: true }).click();
+  await expect(pending).toHaveCount(0);
+  const expected = paragraphs.map((text, index) => index === 1 ? teacherRevision : text);
+  await expect(editor.locator('[data-slate-node="element"]')).toHaveText(expected);
+  await expect.poll(() => audit.submissionWrites.length).toBeGreaterThan(0);
+  const savedParagraphs = await page.evaluate(html => {
+    const document = new DOMParser().parseFromString(html, 'text/html');
+    return Array.from(document.body.children, element => element.textContent);
+  }, audit.course.submissions![0].content);
+  expect(savedParagraphs).toEqual(expected);
+  expect(audit.errors).toEqual([]);
+  expect(audit.unexpected).toEqual([]);
+});
+
+test('sidebar document delegation edits one table row while preserving other rows and student answers', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const rows = [
+    ['时间', '环节', '教师活动', '学生活动', '设计意图'],
+    ['2—5分钟', '揭示三步', '先看信息，再想规则，最后做动作。', '跟读并做手势', '建立简单模型'],
+    ['5—8分钟', '学生讨论', '请说明自己的依据。', '学生答案：我认为要比较相同条件。', '保留学生判断'],
+  ];
+  const replacement = [rows[1][0], rows[1][1], '先看信息，再选哪个动作，最后做动作。', '在判断处停下并说出选择', '区分感知、判断和行动'];
+  const speech = '“规则改变，决策可能改变。”';
+  const added = '“先看是感知，中间选择是判断，做出来是行动。”';
+  const original = `<p>学生原有结论：尚需验证。</p><table><tbody>${rows.map(row => `<tr>${row.map(cell => `<td><p>${cell}</p></td>`).join('')}</tr>`).join('')}</tbody></table><p>${speech}</p><p>课后任务：保留原文。</p>`;
+  const audit = await fixture(page, { documentHtml: original });
+  await page.route(/\/api\/ai-collaboration\/document(?:\?.*)?$/, async route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { conversationId: 'legacy', messages: [], requests: [] } });
+    if (route.request().method() !== 'POST') return route.fallback();
+    const body = route.request().postDataJSON();
+    return route.fulfill({ json: { requestId: body.requestId, status: 'completed', conversationId: 'legacy', messages: [], result: {
+      kind: 'work-delivery', message: '表格行和对应话术的修改已准备好。', deliverable: {
+        title: '优化揭示三步', summary: '明确判断环节', content: replacement.join('\n') + '\n' + added,
+        documentActions: [
+          { operation: 'replace', targetText: rows[1].join('\n'), content: replacement.join('\n'), description: '仅修改揭示三步这一行' },
+          { operation: 'insert-after', targetText: speech, content: added, description: '补充对应教师话术' },
+        ], sources: [], researchMode: 'model',
+      },
+    } } });
+  });
+  await page.route('**/api/ai-collaboration/events', route => {
+    const event = route.request().postDataJSON();
+    return route.fulfill({ json: { ok: true, event: { ...event, id: `event-${event.requestId}` } } });
+  });
+  const member = await openMember(page);
+  await member.getByRole('textbox', { name: '发给 AI 组员的消息' }).fill('请按刚才讨论修改揭示三步这一行，并补充对应教师话术。');
+  await member.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
+  const editor = page.locator('[data-slate-editor="true"][contenteditable="true"]').first();
+  const pending = page.getByRole('region', { name: '待审阅的 AI 组员交付物', exact: true });
+  await expect(pending.getByRole('button', { name: '确认并应用到文档', exact: true })).toBeVisible();
+  await expect(editor.locator('table')).toHaveCount(1);
+  await expect(editor.locator('tr')).toHaveCount(3);
+  expect(audit.submissionWrites).toEqual([]);
+  await pending.getByRole('button', { name: '确认并应用到文档', exact: true }).click();
+  await expect(pending).toHaveCount(0);
+  for (const [index, row] of [rows[0], replacement, rows[2]].entries()) {
+    await expect(editor.locator('tr').nth(index).locator('td[data-slate-node="element"], th[data-slate-node="element"]')).toHaveText(row);
+  }
+  await expect(editor).toContainText('学生原有结论：尚需验证。');
+  await expect(editor).toContainText('课后任务：保留原文。');
+  await expect.poll(() => audit.submissionWrites.length).toBeGreaterThan(0);
+  const saved = audit.course.submissions![0].content;
+  expect(saved).toContain(added);
+  expect(saved).not.toContain('suggestionTransient');
+  await page.reload();
+  await expect(editor.locator('tr')).toHaveCount(3);
+  await expect(editor.locator('tr').nth(1).locator('td[data-slate-node="element"], th[data-slate-node="element"]')).toHaveText(replacement);
+  expect(audit.course.submissions![0].content).toBe(saved);
+  expect(audit.errors).toEqual([]);
+  expect(audit.unexpected).toEqual([]);
+});
+
 for (const width of [1440, 390]) {
   test(`AI document edits remain colored previews until the student decides in chat (${width}px)`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 900 });
@@ -939,7 +1068,7 @@ for (const width of [1440, 390]) {
       const change = messages.find(message => message.change?.contributionId === body.payload?.contributionId)?.change;
       if (change && body.eventType === 'decision') change.status = body.payload.reason === 'revision' ? 'revision' : body.payload.decision;
       if (change && body.eventType === 'undo') change.status = 'undone';
-      return route.fulfill({ json: { success: true } });
+      return route.fulfill({ json: { ok: true, event: { ...body, id: `event-${body.requestId}` } } });
     });
     const editor = page.locator('[data-slate-editor="true"]').first();
     const member = page.getByRole('region', { name: 'AI 组员工作区', exact: true });

@@ -10,20 +10,69 @@ import { loadInstanceCourse, json } from "@/lib/db/v2-course-projection";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { canAccessLegacyCourse, getPlatformUser } from "@/lib/platform/access";
 import { PlatformError } from "@/lib/platform/repository";
+import { createPblTemplateCourse, decodePblTemplate } from "@/lib/platform/pbl-template";
+import { evaluationContractVersion } from "@/lib/platform/experiment";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
-import type { Course } from "@/lib/session/types";
+import type { Course, StudentAiProgress } from "@/lib/session/types";
+import { getStagesForCourseStagePlan } from "@/lib/system-mode";
 import { earlyProjectClassroomId, getEarlyProjectAccess, getEarlyProjectEligibility, getStudentEarlyProjectEntry,
-  isEarlyProjectWindow, type EarlyProjectAccess, type EarlyProjectEntry } from "@/lib/classroom/early-project-access";
+  isEarlyProjectWindow, normalizeEarlyProjectAccess, normalizeEarlyProjectEntry, type EarlyProjectAccess, type EarlyProjectEntry } from "@/lib/classroom/early-project-access";
 
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+type StudentEntryRow = {
+  status: string; runtime: unknown; snapshot: unknown; templateId: string; templateVersionId: string;
+  activityId: string; title: string; offeringId: string; offeringStatus: string;
+  activityArchivedAt: Date | null; chapterArchivedAt: Date | null;
+  participationId: string | null; studentId: string | null; joinedAt: Date | null; stageProgress: unknown; progress: StudentAiProgress | null;
+};
+async function studentEntryCourse(db: Prisma.TransactionClient, courseId: string, studentId: string, name: string): Promise<Course> {
+  // Read only admission evidence, under the same course lock and fresh access
+  // checks. Large peer histories, documents and monitoring data are unrelated.
+  const [row] = await db.$queryRaw<StudentEntryRow[]>`
+    SELECT ci.status, jsonb_build_object('version', ci."runtimeConfig" -> 'version',
+      'stageVersion', ci."runtimeConfig" -> 'stageVersion', 'currentStageIndex', ci."runtimeConfig" -> 'currentStageIndex',
+      'earlyProjectAccess', ci."runtimeConfig" -> 'earlyProjectAccess',
+      'evaluationContractVersion', ci."runtimeConfig" -> 'evaluationContractVersion') AS runtime,
+      tv.snapshot, tv."templateId", ci."templateVersionId", ci."activityId", a.title,
+      o.id AS "offeringId", o.status AS "offeringStatus", a."archivedAt" AS "activityArchivedAt", c."archivedAt" AS "chapterArchivedAt",
+      p.id AS "participationId", e."userId" AS "studentId", COALESCE(p."firstEnteredAt", e."joinedAt") AS "joinedAt", p."stageProgress",
+      w."projectState" -> 'aiLearningProgress' AS progress
+    FROM "ClassroomInstance" ci JOIN "ClassroomTemplateVersion" tv ON tv.id = ci."templateVersionId"
+    JOIN "Activity" a ON a.id = ci."activityId" JOIN "Chapter" c ON c.id = a."chapterId"
+    JOIN "CourseOffering" o ON o.id = c."offeringId"
+    LEFT JOIN "Enrollment" e ON e."offeringId" = o.id AND e."userId" = ${studentId}
+    LEFT JOIN "ClassroomParticipation" p ON p."instanceId" = ci.id AND p."enrollmentId" = e.id
+    LEFT JOIN "StudentProjectWorkspace" w ON w."participationId" = p.id
+    WHERE ci.id = ${courseId}`;
+  if (!row) throw new PlatformError("NOT_FOUND", "课堂不存在", 404);
+  if (row.status.toUpperCase() !== "TEACHING" || row.activityArchivedAt || row.chapterArchivedAt
+    || row.offeringStatus.toUpperCase() !== "OPEN") throw new PlatformError("CLASSROOM_READ_ONLY", "课堂当前不可修改", 409);
+  const runtime = object(row.runtime);
+  const base = createPblTemplateCourse(courseId, decodePblTemplate(row.snapshot) ?? { name: row.title });
+  return { ...base, status: "teaching", version: Number(runtime.version ?? 1), stageVersion: Number(runtime.stageVersion ?? 1),
+    currentStageIndex: Number(runtime.currentStageIndex ?? 0),
+    evaluationContractVersion: evaluationContractVersion(runtime) === 2 ? 2 : undefined,
+    stages: getStagesForCourseStagePlan(base.content.stagePlan, evaluationContractVersion(runtime)),
+    earlyProjectAccess: normalizeEarlyProjectAccess(runtime.earlyProjectAccess, `${courseId}:initial`),
+    platformContext: { offeringId: row.offeringId, activityId: row.activityId, templateId: row.templateId, templateVersionId: row.templateVersionId },
+    students: row.participationId && row.studentId && row.joinedAt ? [{ id: row.studentId, name, joinedAt: row.joinedAt.toISOString(),
+      stageProgress: object(row.stageProgress).progress as Record<string, number> ?? {}, earlyProjectEntry: normalizeEarlyProjectEntry(object(row.stageProgress).earlyProjectEntry) }] : [],
+    aiLearningProgress: row.studentId && row.progress ? { [row.studentId]: row.progress } : {},
+  };
 }
 async function authorizedCourse(db: Prisma.TransactionClient, courseId: string, claims: AuthClaims, mode: "read" | "write") {
   const user = await getPlatformUser(claims, db);
   if (!user || user.sessionVersion !== claims.sv || !await canAccessLegacyCourse(claims, courseId, mode, db)) {
     throw new PlatformError("FORBIDDEN", "无权访问当前课堂或登录状态已变化", 403);
   }
-  const course = await loadInstanceCourse(courseId, db);
+  if (mode === "write" && claims.role === "student" && claims.sub) return studentEntryCourse(db, courseId, claims.sub, user.displayName);
+  // Entry only reads the requesting student's eligibility; its commit updates
+  // runtime/participation fields directly, never persists this projection as an
+  // aggregate. Avoid loading every peer's private history under the course lock.
+  const course = await loadInstanceCourse(courseId, db,
+    claims.role === "student" && claims.sub ? { studentId: claims.sub } : undefined);
   if (!course) throw new PlatformError("NOT_FOUND", "课堂不存在", 404);
   if (mode === "write") {
     const instance = await db.classroomInstance.findUnique({ where: { id: courseId }, select: {
@@ -124,7 +173,7 @@ export async function enterProjectEarly(courseId: string, claims: AuthClaims, wi
     const next = { ...access, lockedAt: access.lockedAt ?? entry.enteredAt };
     const event = await commitEvent(db, course, claims, next, "STUDENT_ENTERED_PROJECT_EARLY", entry);
     return { access: next, entry, event };
-  });
+  }, { lowPriorityCourseId: courseId });
   await notify(courseId, result.event, studentId);
   return { access: result.access, entry: result.entry };
 }

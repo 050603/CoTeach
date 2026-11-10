@@ -4,12 +4,110 @@ import type { QuizQuestion } from "@openmaic/lib/types/stage";
 import type { KnowledgeLectureAttempt } from "@/lib/session/types";
 import { KnowledgeLectureQuizLockProvider } from "@/components/openmaic-bridge/knowledge-lecture-quiz-lock";
 import { I18nProvider } from "@openmaic/lib/hooks/use-i18n";
+import { LearningActionContext, LearningActionScopeContext } from "@/components/openmaic-bridge/learning-action-context";
 import { KNOWLEDGE_LECTURE_EXPLAIN_EVENT, QuizView } from "./quiz-view";
 import { gradeShortAnswerQuestion } from "./quiz-grade-client";
 
 vi.mock("./quiz-grade-client", () => ({ gradeShortAnswerQuestion: vi.fn() }));
 
 describe("QuizView single-attempt review", () => {
+  it('retains exact draft changes, formal submission, question snapshots and grading in bounded linked parts', async () => {
+    const record = vi.fn();
+    const sceneId = 'retained-quiz';
+    const question: QuizQuestion = { id: 'retained-question', type: 'single', question: '依据'.repeat(3500),
+      options: [{ value: 'A', label: '正确选项' }, { value: 'B', label: '其他选项' }], answer: ['A'], points: 2 };
+    const view = render(<I18nProvider><LearningActionScopeContext.Provider value="student-a:course-a">
+      <LearningActionContext.Provider value={record}><QuizView questions={[question]} sceneId={sceneId} /></LearningActionContext.Provider>
+    </LearningActionScopeContext.Provider></I18nProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /开始答题|Start Quiz/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /正确选项/ }));
+    const reconstruct = (kind: string) => {
+      const parts = record.mock.calls.filter(([, , metadata]) => metadata.kind === kind).map(([, , metadata]) => metadata);
+      expect(parts.length).toBeGreaterThanOrEqual(1);
+      expect(new Set(parts.map(part => part.evidenceId)).size).toBe(1);
+      expect(parts.every(part => part.partCount === parts.length && part.payload.length <= 3000)).toBe(true);
+      expect(parts.map(part => part.partIndex)).toEqual(parts.map((_, index) => index));
+      return JSON.parse(parts.map(part => part.payload).join(''));
+    };
+    expect(reconstruct('question-snapshot')).toMatchObject({ question, answer: '', answerRevision: 0, formalSubmission: false });
+    expect(reconstruct('answer-change')).toMatchObject({ questionId: question.id, baseRevision: 0, nextRevision: 1, delta: { start: 0, deleteCount: 0, insert: 'A' }, formalSubmission: false });
+    expect(reconstruct('answer-change')).not.toHaveProperty('question');
+    expect(record.mock.calls.every(([type]) => type === 'quiz-evidence')).toBe(true);
+    expect(record.mock.calls.some(([, , metadata]) => metadata.kind === 'submitted')).toBe(false);
+    const attemptId = record.mock.calls[0][2].attemptId;
+    fireEvent.click(screen.getByRole('button', { name: /Submit Answers|提交答案/ }));
+    expect(reconstruct('submitted')).toEqual({ questions: [question], answers: { 'retained-question': 'A' }, formalSubmission: true });
+    await waitFor(() => expect(record.mock.calls.some(([, , metadata]) => metadata.kind === 'graded')).toBe(true));
+    expect(reconstruct('graded')).toMatchObject({ answers: { 'retained-question': 'A' }, results: [{ questionId: 'retained-question', correct: true, earned: 2 }] });
+    expect(new Set(record.mock.calls.map(([, , metadata]) => metadata.attemptId))).toEqual(new Set([attemptId]));
+    view.unmount();
+    record.mockClear();
+    render(<I18nProvider><LearningActionScopeContext.Provider value="student-a:course-a"><LearningActionContext.Provider value={record}>
+      <QuizView questions={[question]} sceneId={sceneId} readOnly />
+    </LearningActionContext.Provider></LearningActionScopeContext.Provider></I18nProvider>);
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('reconstructs every text edit from one question anchor and small ordered deltas', async () => {
+    const record = vi.fn();
+    const question: QuizQuestion = { id: 'delta-q', type: 'short_answer', question: '说明推理'.repeat(1000) };
+    render(<I18nProvider><LearningActionContext.Provider value={record}><QuizView questions={[question]} sceneId="delta-quiz" /></LearningActionContext.Provider></I18nProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /开始答题|Start Quiz/ }));
+    const input = await screen.findByRole('textbox');
+    const edits = ['甲乙丙', '甲新乙丙', '甲新丙', '', '🙂推理', '🙂推理完成'];
+    for (const value of edits) fireEvent.change(input, { target: { value } });
+    const groups = new Map<string, Array<Record<string, unknown>>>();
+    for (const [, , metadata] of record.mock.calls) groups.set(metadata.evidenceId, [...(groups.get(metadata.evidenceId) ?? []), metadata]);
+    const snapshots = [...groups.values()].map(parts => ({ kind: parts[0].kind, payload: JSON.parse(parts.sort((a, b) => Number(a.partIndex) - Number(b.partIndex)).map(part => part.payload).join('')) }));
+    expect(snapshots.filter(snapshot => snapshot.kind === 'question-snapshot')).toHaveLength(1);
+    let answer = snapshots[0].payload.answer;
+    const changes = snapshots.filter(snapshot => snapshot.kind === 'answer-change');
+    expect(changes).toHaveLength(edits.length);
+    for (let index = 0; index < changes.length; index++) {
+      const change = changes[index].payload;
+      expect(change).toMatchObject({ questionId: question.id, baseRevision: index, nextRevision: index + 1 });
+      expect(change).not.toHaveProperty('question');
+      answer = answer.slice(0, change.delta.start) + change.delta.insert + answer.slice(change.delta.start + change.delta.deleteCount);
+      expect(answer).toBe(edits[index]);
+      expect(JSON.stringify(change).length).toBeLessThan(350);
+    }
+  });
+
+  it('keeps a draft attempt stable after remount and separates students on a shared browser', async () => {
+    const record = vi.fn();
+    const question: QuizQuestion = { id: 'q', type: 'single', question: '选择', options: [{ value: 'A', label: '同意' }, { value: 'B', label: '不同意' }], answer: ['A'] };
+    const page = (scope: string) => <I18nProvider><LearningActionScopeContext.Provider value={scope}><LearningActionContext.Provider value={record}>
+      <QuizView questions={[question]} sceneId="shared-draft-scene" />
+    </LearningActionContext.Provider></LearningActionScopeContext.Provider></I18nProvider>;
+    const first = render(page('student-one'));
+    fireEvent.click(screen.getByRole('button', { name: /开始答题|Start Quiz/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^A/ }));
+    const firstAttempt = record.mock.calls.at(-1)![2].attemptId;
+    first.unmount();
+    const restored = render(page('student-one'));
+    fireEvent.click(await screen.findByRole('button', { name: /^B/ }));
+    expect(record.mock.calls.at(-1)![2].attemptId).toBe(firstAttempt);
+    restored.unmount();
+    render(page('student-two'));
+    fireEvent.click(await screen.findByRole('button', { name: /^A/ }));
+    expect(record.mock.calls.at(-1)![2].attemptId).not.toBe(firstAttempt);
+  });
+
+  it('reports oversized evidence explicitly while preserving the learner input and avoiding truncated payloads', async () => {
+    const record = vi.fn();
+    const question: QuizQuestion = { id: 'long-answer', type: 'short_answer', question: '说明原因' };
+    render(<I18nProvider><LearningActionContext.Provider value={record}><QuizView questions={[question]} sceneId="oversized-evidence" /></LearningActionContext.Provider></I18nProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /开始答题|Start Quiz/ }));
+    const input = await screen.findByRole('textbox');
+    const answer = '长'.repeat(256001);
+    fireEvent.change(input, { target: { value: answer } });
+    expect(input).toHaveValue(answer);
+    expect(screen.getByRole('alert')).toHaveTextContent('超过保存上限');
+    const failure = record.mock.calls.find(([, , metadata]) => metadata.status === 'not-recorded');
+    expect(failure).toEqual(['quiz-evidence', 'oversized-evidence', expect.objectContaining({ kind: 'answer-change', status: 'not-recorded', reason: 'payload-too-large' })]);
+    expect(failure![2]).not.toHaveProperty('payload');
+  });
+
   it("locates the next unanswered question and explains the submission boundary", async () => {
     const sceneId = "locate-unanswered";
     const scroll = vi.fn();

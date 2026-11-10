@@ -22,6 +22,7 @@ import {
 import { CoTeachLogoMark } from "@/components/brand/coteach-logo";
 import { cn } from "@/lib/utils";
 import { teacherSettingsHref } from "@/lib/navigation/teacher-return";
+import { clearAllClassroomResourceCaches } from "@/lib/browser/classroom-resource-cache";
 import { COURSE_STATUS_LABEL } from "@/lib/session/types";
 import type { Course, CourseStatus } from "@/lib/session/types";
 import { StudentClassroomHeaderStatus } from "@/components/classroom/student-classroom-header-status";
@@ -231,6 +232,7 @@ export function DashboardTopBar({
       headers: { "X-OpenPBL-Role": role },
     });
     if (!response.ok) return;
+    if (!isTeacher) await clearAllClassroomResourceCaches().catch(() => undefined);
     window.location.assign(isTeacher ? "/teacher/login" : "/student");
   }
 

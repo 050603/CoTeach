@@ -17,6 +17,17 @@ export function isCompletionConsoleNavigationCancellation(entry, windows, traffi
       && row.status === 0 && row.networkFailure === 'net::ERR_ABORTED' && Math.abs(row.finishedAtMs - entry.at) < 2000);
 }
 
+/** Keep the performance budget independent from transport recovery deadlines.
+ * A rare slow success must not disappear inside aggregate P95. Navigation
+ * aborts remain with the existing cancellation classifier and are not invented
+ * as completed native samples here.
+ */
+export function completionProjectionLatencyViolations(traffic, budgetMs = 750) {
+  return traffic.filter(row => row.method === 'GET' && /^\/api\/courses\/[^/]+\/projection$/.test(row.path)
+    && row.status >= 200 && row.status < 400 && row.timingSource === 'browser-resource-timing'
+    && Number.isFinite(row.elapsedMs) && row.elapsedMs > budgetMs);
+}
+
 /** A native abort alone cannot distinguish navigation from boundedFetch's
  * deadline. Match the explicit session timeout to one same-client
  * projection abort. Collector callbacks may arrive in either order; keep a

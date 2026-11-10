@@ -312,7 +312,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       // past it immediately, with no submission or understanding confirmation.
       await selectPage(page, '第 3 页：后续证据整理');
       await expect(player.getByRole('button', { name: '继续讲解', exact: true })).toBeVisible();
-      await expect(page.getByPlaceholder('这里没听懂？问一下')).toHaveCount(0);
+      await expect(page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true })).toHaveCount(0);
       await reachable(player.getByRole('button', { name: '继续讲解', exact: true }));
       await player.getByRole('button', { name: '继续讲解', exact: true }).click();
       await expect(player.getByRole('button', { name: '暂停讲解', exact: true })).toBeVisible();

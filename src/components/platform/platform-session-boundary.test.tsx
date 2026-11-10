@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 const route = vi.hoisted(() => ({ pathname: "/student/courses/demo", search: "" }));
 vi.mock("next/navigation", () => ({ usePathname: () => route.pathname, useSearchParams: () => new URLSearchParams(route.search) }));
 vi.mock("@/lib/session/store", () => ({ SessionProvider: ({ children, search }: { children: React.ReactNode; search?: string }) => <div data-testid="classroom-session" data-session-search={search}>{children}</div> }));
+vi.mock("@/components/classroom/student-action-retention", () => ({ StudentActionRetention: () => null }));
 vi.mock("@/components/classroom/learning-display-guard", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/components/classroom/learning-display-guard")>(),
   LearningDisplayGuard: ({ children }: { children: React.ReactNode }) => <div data-testid="learning-display-guard">{children}</div>,

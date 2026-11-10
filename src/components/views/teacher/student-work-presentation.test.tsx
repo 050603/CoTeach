@@ -92,3 +92,16 @@ it("retains the artifact roster filter and each student's reading position acros
   rerender(<StudentWorkPresentation rows={rows} selectedStudentId="s1" onSelectStudent={vi.fn()} />);
   expect(screen.getByRole("region", { name: "小明的成果内容" }).scrollTop).toBe(210);
 });
+
+it("restores the selected work's reading position after a version-bound read clears and reloads its data", () => {
+  const { rerender } = render(<StudentWorkPresentation rows={[row]} selectedStudentId="s1" onSelectStudent={vi.fn()} />);
+  const content = screen.getByRole("region", { name: "小明的成果内容" });
+  content.scrollTop = 210;
+  fireEvent.scroll(content);
+  rerender(<StudentWorkPresentation rows={[]} selectedStudentId="s1" loading onSelectStudent={vi.fn()} />);
+  expect(screen.queryByRole("region", { name: "小明的成果内容" })).toBeNull();
+  rerender(<StudentWorkPresentation rows={[{ ...row, artifact: undefined }]} selectedStudentId="s1" loading onSelectStudent={vi.fn()} />);
+  fireEvent.scroll(screen.getByRole("region", { name: "小明的成果内容" }));
+  rerender(<StudentWorkPresentation rows={[row]} selectedStudentId="s1" onSelectStudent={vi.fn()} />);
+  expect(screen.getByRole("region", { name: "小明的成果内容" }).scrollTop).toBe(210);
+});

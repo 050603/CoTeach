@@ -77,7 +77,7 @@ async function persistedMediaPaths(classroomId: string): Promise<Set<string>> {
 }
 
 /** Only server-written generation output proves origin; editable snapshots/requests do not. */
-async function generatedMediaOwners(classroomId: string, database: PlatformDb): Promise<Set<string>> {
+export async function generatedMediaOwners(classroomId: string, database: PlatformDb): Promise<Set<string>> {
   const jobs = await database.generationJob.findMany({
     where: {
       targetType: 'CLASSROOM_TEMPLATE',

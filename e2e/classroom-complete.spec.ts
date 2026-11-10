@@ -80,7 +80,11 @@ async function openReview(page: Page, baseURL: string, mode: 'graded' | 'pending
     .setProtectedHeader({ alg: 'HS256' }).setSubject(studentId).setIssuer('openpbl').setAudience('openpbl-app')
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
   await page.context().addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
-  await page.addInitScript(() => localStorage.setItem('locale', 'zh-CN'));
+  // Completion/review fixtures represent a student who already saw onboarding.
+  await page.addInitScript(id => {
+    localStorage.setItem('locale', 'zh-CN');
+    localStorage.setItem(`openpbl.learning-introduction.v1:${id}`, 'seen');
+  }, studentId);
   await page.routeWebSocket('**/*', socket => socket.close());
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/api/**', async route => {
@@ -111,12 +115,14 @@ async function openReview(page: Page, baseURL: string, mode: 'graded' | 'pending
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
   });
   await page.goto(`${baseURL}/student/classroom/${courseId}`);
-  await expect(page.getByPlaceholder('这里没听懂？问一下')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '展开页面目录', exact: true })).toHaveCount(0);
   for (let index = 0; index < scenes.length; index += 1) {
     await page.getByRole('button', { name: '下一页', exact: true }).click();
     if (index < scenes.length - 1) {
-      await expect(page.getByText(`${index + 2} / ${scenes.length + 1}`, { exact: true })).toBeVisible();
+      // Compact layouts omit the teacher rail's counter. Confirm the actual
+      // displayed scene before advancing again on every viewport.
+      await expect(page.locator('[data-stage-host-mode="student"]')).toHaveAttribute('data-active-scene-id', scenes[index + 1].id);
     }
   }
   const review = page.getByRole('region', { name: '本课学习完成' });
@@ -184,7 +190,7 @@ for (const viewport of [
       await expect(review).toBeVisible();
       await review.getByRole('button', { name: '回顾本课内容' }).click();
       await expect(review).toHaveCount(0);
-      await expect(page.getByPlaceholder('这里没听懂？问一下')).toBeVisible();
+      await expect(page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true })).toBeVisible();
       await expect(page.getByRole('complementary', { name: 'AI 授课字幕与播放控制' })).toBeVisible();
       await expect(panel).toBeVisible();
       await expect(directory).toHaveCount(0);
@@ -225,7 +231,7 @@ for (const viewport of [
         await expect(controls.at(-1)!).toBeFocused();
       }
       await panel.getByRole('button', { name: '第 2 页：比较证据', exact: true }).click();
-      await expect(page.getByText('2 / 4', { exact: true })).toBeVisible();
+      await expect(page.locator('[data-stage-host-mode="student"]')).toHaveAttribute('data-active-scene-id', 'evidence');
       if (await page.evaluate(() => innerWidth <= 1023)) {
         await expect(panel).toBeHidden();
         await expect(directory).toBeFocused();

@@ -61,12 +61,12 @@ describe("student classroom player ownership", () => {
     }
   });
 
-  it("shows review after the classroom ends and ignores stale live projections", () => {
+  it("shows review after the classroom ends and ignores stale live projections", async () => {
     course.status = "finished";
     course.resources = [{ id: "upload" }] as Course["resources"];
     course.uiState = { teacherResourceProjection: projection("forced"), resourceProjection: { resourceId: "upload", title: "Old projection", stageKey: "ai-learning", startedAt: "2026-09-26T00:00:00Z" } };
     render(<StudentClassroomPage />);
-    expect(screen.getByText("课后只读回看")).toBeVisible();
+    expect(await screen.findByText("课后只读回看")).toBeVisible();
     expect(screen.getByText("只读回看")).toBeVisible();
     expect(screen.queryByText("上传资源投屏")).toBeNull();
     expect(screen.queryByText("教师投屏播放器")).toBeNull();

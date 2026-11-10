@@ -22,7 +22,7 @@ const questions: ExperimentQuestion[] = [
 
 function course(): Course {
   return {
-    id: courseId, version: 1, name: "校园节能项目", subject: "科学", grade: "七年级", hours: 1,
+    id: courseId, version: 1, evaluationContractVersion: 2, name: "校园节能项目", subject: "科学", grade: "七年级", hours: 1,
     summary: "", drivingQuestion: "如何节约校园能源？", status: "teaching",
     stages: DEFAULT_STAGES.map((stage) => ({ ...stage })), currentStageIndex: 4,
     students: [{ id: studentId, name: "测试学生", joinedAt: fixedTime, stageProgress: {} }],
@@ -36,6 +36,8 @@ function course(): Course {
 type FixtureRequest = { method: string; path: string };
 type ClassroomFixtureOptions = {
   finished?: boolean;
+  posttestOpen?: boolean;
+  learningCompleted?: boolean;
   closeOnDraftSave?: boolean;
   submittedAnswers?: Record<string, string | string[]>;
   requests?: FixtureRequest[];
@@ -56,9 +58,13 @@ async function mockClassroom(page: Page, role: "student" | "teacher", assessment
   await page.context().addCookies([{ name: role === "student" ? "openpbl_student" : "openpbl_teacher", value: token, domain: new URL(baseURL).hostname, path: "/", httpOnly: true, sameSite: "Lax" }]);
 
   const state = course();
-  if (options.finished) state.status = "finished";
-  if (role === "student" && !assessmentPhase) state.platformContext = undefined;
-  let assessmentAvailable = !options.finished;
+  if (options.finished ?? assessmentPhase === "posttest") state.status = "finished";
+  let posttestOpen = options.posttestOpen ?? assessmentPhase === "posttest";
+  const learningCompleted = options.learningCompleted ?? state.status === "finished";
+  let accessVersion = 1;
+  const assessmentAvailable = () => assessmentPhase === "pretest" ? state.status !== "finished"
+    : state.status === "finished" && learningCompleted && posttestOpen;
+  const blockedReason = "后测暂未开放，请先完成课堂学习，并在课堂结束后等待教师开放；已提交答案仍可查看。";
   let draft = { answers: {} as Record<string, string | string[]>, currentPage: 0, version: 0, updatedAt: fixedTime };
   let submission: { id: string; answers: typeof draft.answers; submittedAt: string } | null = options.submittedAnswers
     ? { id: "submitted", answers: options.submittedAnswers, submittedAt: fixedTime } : null;
@@ -75,6 +81,9 @@ async function mockClassroom(page: Page, role: "student" | "teacher", assessment
     options.requests?.push({ method, path });
     const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
     if (path === "/api/auth/me") return json({ user: { id: role === "student" ? studentId : "e2e-posttest-teacher", role, name: role === "student" ? "测试学生" : "测试教师", displayName: role === "student" ? "测试学生" : "测试教师" } });
+    if (path === "/api/platform/offerings") return json({ offerings: [{ id: "offering", name: "科学课", chapters: [{ id: "chapter", title: "校园观察",
+      activities: [{ id: "activity", title: state.name, type: "Classroom", version: 1, config: { experiment: createCoTeachAssessmentTemplate() } }] }] }] });
+    if (path === "/api/platform/activities/activity/experiment") return json({ instances: [{ id: courseId, runNo: 1, status: state.status }] });
     if (path === "/api/courses") return json({ courses: [state], user: { role, name: "测试用户" }, studentId, studentName: "测试学生", ...(role === "student" ? { joinedCourseId: courseId } : {}), hydrated: true, updatedAt: fixedTime });
     if (path === `/api/courses/${courseId}/state`) return json({ course: state, eventCursor: "0" });
     if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: "0", hasMore: false, courseVersion: 1 });
@@ -84,18 +93,41 @@ async function mockClassroom(page: Page, role: "student" | "teacher", assessment
     if (path === "/api/platform/activities/activity") return json({ activity: {
       id: "activity", type: "Classroom", title: "校园节能项目", description: null, isOpen: true,
       offering: { id: "offering", name: "科学课", status: "open" }, chapter: { title: "校园观察" },
-      progress: { status: "in_progress" },
-      instance: { id: courseId, status: state.status, startedAt: fixedTime, endedAt: state.status === "finished" ? fixedTime : null, canWrite: state.status === "teaching", posttestAvailable: true,
+      progress: { status: learningCompleted ? "completed" : "in_progress" },
+      instance: { id: courseId, runNo: 1, status: state.status, evaluationContractVersion: 2,
+        startedAt: fixedTime, endedAt: state.status === "finished" ? fixedTime : null, completedAt: learningCompleted ? fixedTime : null,
+        canWrite: state.status === "teaching", posttestAvailable: assessmentAvailable(),
         pretestSubmitted: assessmentPhase === "pretest" ? Boolean(submission) : true,
         posttestSubmitted: assessmentPhase === "posttest" ? Boolean(submission) : false,
         experiment: { enabled: true, pretest: assessmentQuestions, posttest: assessmentQuestions } },
     } });
-    if (path === `/api/platform/classroom-instances/${courseId}/experiment/results`) return json({ enabled: true, status: "teaching", enrollmentCount: 1, pretestCount: 1, posttestCount: 0, posttestDraftCount: 1, posttestOpenedAt: fixedTime, studentRows: [{ student: { id: studentId, displayName: "测试学生" }, status: "in-progress" }], variantCounts: { aPreBPost: 0, bPreAPost: 0 }, submissions: [] });
+    if (path === `/api/platform/classroom-instances/${courseId}/experiment/access` && method === "POST") {
+      const input = route.request().postDataJSON();
+      if (state.status !== "finished" || input.version !== accessVersion) return json({ message: "课堂状态或后测版本已变化" }, 409);
+      posttestOpen = input.status === "open";
+      accessVersion++;
+      return json({ access: { status: posttestOpen ? "open" : "closed", version: accessVersion } });
+    }
+    if (path === `/api/platform/classroom-instances/${courseId}/experiment/results`) {
+      const record = (phase: "pretest" | "posttest", answers: Record<string, string | string[]>) => ({
+        id: `submitted-${phase}`, phase, variant: "none", student: { id: studentId, displayName: "测试学生", username: "test-student" },
+        submittedAt: fixedTime, questionnaire: { pretest: assessmentQuestions, posttest: assessmentQuestions }, answers,
+        objectiveScore: 0, objectiveTotal: 0,
+      });
+      return json({ enabled: true, status: state.status, evaluationContractVersion: 2,
+        posttestAccess: { status: posttestOpen ? "open" : "closed", version: accessVersion },
+        enrollmentCount: 1, participantCount: 1, pretestCount: 1, posttestCount: submission ? 1 : 0,
+        posttestDraftCount: !submission && draft.version ? 1 : 0, posttestOpenedAt: posttestOpen ? fixedTime : null,
+        studentRows: [{ student: { id: studentId, displayName: "测试学生" }, status: submission ? "submitted" : draft.version ? "in-progress" : "not-started" }],
+        variantCounts: { aPreBPost: 0, bPreAPost: 0 },
+        submissions: [record("pretest", { q1: "甲：记录数据" }), ...(submission ? [record("posttest", submission.answers)] : [])],
+      });
+    }
     if (path === `/api/platform/classroom-instances/${courseId}/experiment`) {
-      if (method === "GET") return json({ enabled: true, available: assessmentAvailable, studentKey: studentId, questions: assessmentQuestions, introduction: assessmentPhase === "pretest" ? createCoTeachAssessmentTemplate().pretestIntroduction : createCoTeachAssessmentTemplate().posttestIntroduction, draft: draft.version ? draft : null, submission,
-        blockedReason: assessmentAvailable ? null : "本场课堂已结束，后测作答已关闭。" });
-      if (method === "PUT" && options.closeOnDraftSave) { assessmentAvailable = false; state.status = "finished"; }
-      if (!assessmentAvailable && ["PUT", "POST"].includes(method)) return json({ code: "ASSESSMENT_UNAVAILABLE", message: "本场课堂已结束，后测作答已关闭。" }, 409);
+      if (method === "GET") return json({ enabled: true, available: assessmentAvailable(), accessVersion, studentKey: studentId, questions: assessmentQuestions, introduction: assessmentPhase === "pretest" ? createCoTeachAssessmentTemplate().pretestIntroduction : createCoTeachAssessmentTemplate().posttestIntroduction, draft: draft.version ? draft : null, submission,
+        blockedReason: assessmentAvailable() ? null : blockedReason });
+      if (method === "PUT" && options.closeOnDraftSave) { posttestOpen = false; accessVersion++; }
+      if (!assessmentAvailable() && ["PUT", "POST"].includes(method)) return json({ code: "ASSESSMENT_UNAVAILABLE", message: "当前无法保存测验草稿" }, 409);
       if (method === "PUT") {
         const input = route.request().postDataJSON() as { answers: typeof draft.answers; currentPage: number; version: number };
         if (input.version !== draft.version) return json({ message: "版本冲突" }, 409);
@@ -133,7 +165,7 @@ async function answerFixtureQuestions(page: Page) {
 
 test.describe("finished classroom posttest", () => {
   test.use({ viewport: { width: 1366, height: 768 }, reducedMotion: "reduce" });
-  const draftKey = `experiment-draft:v1:${studentId}:${courseId}:posttest`;
+  const draftKey = `experiment-draft:v1:${studentId}:${courseId}:posttest:access-1`;
   const endpoint = `/api/platform/classroom-instances/${courseId}/experiment`;
   const assessmentPath = `/student/activities/activity/assessments/${courseId}/posttest`;
   const writes = (requests: FixtureRequest[]) => requests.filter(request => !["GET", "HEAD", "OPTIONS"].includes(request.method));
@@ -153,7 +185,7 @@ test.describe("finished classroom posttest", () => {
 
   async function expectClosed(page: Page) {
     await expect(page.getByRole("heading", { name: "暂时无法作答后测", exact: true })).toBeVisible();
-    await expect(page.getByText("本场课堂已结束，后测作答已关闭。", { exact: true })).toBeVisible();
+    await expect(page.getByText("后测暂未开放，请先完成课堂学习，并在课堂结束后等待教师开放；已提交答案仍可查看。", { exact: true })).toBeVisible();
     await expect(page.getByRole("radio")).toHaveCount(0);
     await expect(page.getByRole("checkbox")).toHaveCount(0);
     await expect(page.getByRole("textbox")).toHaveCount(0);
@@ -170,13 +202,14 @@ test.describe("finished classroom posttest", () => {
     await page.waitForTimeout(900);
   }
 
-  test("hides ended posttest entry and preserves an unsynced local draft", async ({ page }) => {
+  test("hides a closed posttest entry and preserves an unsynced local draft after class", async ({ page }) => {
     const requests: FixtureRequest[] = [];
     const originalDraft = await seedPendingDraft(page);
-    const baseURL = await mockClassroom(page, "student", "posttest", questions.slice(0, 1), { finished: true, requests });
+    const baseURL = await mockClassroom(page, "student", "posttest", questions.slice(0, 1), { finished: true, posttestOpen: false, requests });
     await page.goto(`${baseURL}/student/activities/activity`);
     await expect(page.getByRole("heading", { name: "回顾本次课堂", exact: true })).toBeVisible();
-    // The fixture deliberately retains the old posttestAvailable=true flag.
+    // An ended classroom may still allow its independent posttest. This
+    // fixture explicitly closes it in both the activity and assessment APIs.
     await expect(page.getByRole("link", { name: "开始后测", exact: true })).toHaveCount(0);
     await expect(page.getByText("已关闭", { exact: true })).toBeVisible();
     expect(await cachedDraft(page)).toBe(originalDraft);
@@ -220,7 +253,7 @@ test.describe("finished classroom posttest", () => {
     const requests: FixtureRequest[] = [];
     const originalDraft = await seedPendingDraft(page);
     const baseURL = await mockClassroom(page, "student", "posttest", questions.slice(0, 1), {
-      finished: true, submittedAnswers: { q1: "甲：记录数据" }, requests,
+      finished: true, posttestOpen: false, submittedAnswers: { q1: "甲：记录数据" }, requests,
     });
     await page.goto(`${baseURL}${assessmentPath}`);
     const saved = page.getByRole("radio", { name: "甲：记录数据", exact: true });
@@ -375,7 +408,7 @@ for (const viewport of templateViewports) {
     const template = page.getByRole("region", { name: "前后测模板", exact: true });
     const description = await template.getByText(COTEACH_ASSESSMENT_TEMPLATE.description, { exact: true }).boundingBox();
     expect(description && description.width > 200).toBe(true);
-    await page.getByRole("button", { name: "一键应用前后测模板" }).click();
+    await template.getByRole("button", { name: `应用${COTEACH_ASSESSMENT_TEMPLATE.title}`, exact: true }).click();
     await expect(page.getByRole("tab", { name: "共用题 9" })).toBeVisible();
     await expect(page.getByRole("tab", { name: "后测专属 45" })).toBeVisible();
     await page.getByRole("tab", { name: "学生视角预览" }).click();
@@ -571,8 +604,12 @@ for (const { phase, viewport, short } of [
 for (const viewport of desktopAcceptanceViewports([{ width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1366, height: 768 }])) {
   test(`student posttest works at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
-    const baseURL = await mockClassroom(page, "student");
-    await page.goto(`${baseURL}/student/classroom/${courseId}`);
+    const requests: FixtureRequest[] = [];
+    const baseURL = await mockClassroom(page, "student", "posttest", questions, { finished: true, posttestOpen: true, requests });
+    await page.goto(`${baseURL}/student/activities/activity`);
+    await expect(page.getByRole("heading", { name: "完成本次课堂后测", exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "开始后测", exact: true }).click();
+    await expect(page).toHaveURL(`${baseURL}/student/activities/activity/assessments/${courseId}/posttest`);
     await expect(page.getByRole("heading", { name: "后测", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "观察与证据" })).toBeVisible();
     const initialScreenshot = info.outputPath(`posttest-student-start-${viewport.width}.png`);
@@ -582,7 +619,10 @@ for (const viewport of desktopAcceptanceViewports([{ width: 390, height: 844 }, 
     await page.getByRole("button", { name: /检查并提交/ }).click();
     await expect(page.getByText("所有题目已完成")).toBeVisible();
     await page.getByRole("button", { name: "确认提交后测" }).click();
+    await expect(page).toHaveURL(`${baseURL}/student/activities/activity`);
+    await page.getByRole("link", { name: "查看后测答案", exact: true }).click();
     await expect(page.getByText("答案已锁定")).toBeVisible();
+    expect(requests.filter(request => request.method === "POST" && request.path.endsWith("/experiment"))).toHaveLength(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     const screenshot = info.outputPath(`posttest-student-${viewport.width}.png`);
     await page.screenshot({ path: screenshot, fullPage: true });
@@ -591,12 +631,27 @@ for (const viewport of desktopAcceptanceViewports([{ width: 390, height: 844 }, 
 }
 
 for (const viewport of desktopAcceptanceViewports([{ width: 390, height: 844 }, { width: 1366, height: 768 }])) {
-  test(`teacher posttest shows status and roster at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+  test(`teacher independent posttest shows access status and student records at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
-    const baseURL = await mockClassroom(page, "teacher");
-    await page.goto(`${baseURL}/teacher/teach/${courseId}/classroom`);
-    await expect(page.getByRole("heading", { name: "后测", exact: true })).toBeVisible();
-    await expect(page.getByLabel("后测进度")).toContainText("作答中");
+    const requests: FixtureRequest[] = [];
+    const baseURL = await mockClassroom(page, "teacher", "posttest", questions, {
+      finished: true, posttestOpen: true, submittedAnswers: { q1: "甲：记录数据" }, requests,
+    });
+    await page.goto(`${baseURL}/teacher/classes/offering/activities/activity/experiment`);
+    const extension = page.getByRole("region", { name: "实验拓展管理", exact: true });
+    await expect(extension.getByRole("combobox", { name: "实验拓展课堂场次", exact: true })).toHaveValue(courseId);
+    const records = extension.getByRole("region", { name: "实验模式前后测记录", exact: true });
+    await expect(records.getByText("实验拓展 · 后测已开放", { exact: true })).toBeVisible();
+    await expect(records.getByText("已交后测 · 本场参与", { exact: true }).locator("..")).toContainText("1/1");
+    const posttest = records.locator("details").filter({ hasText: "测试学生 · 后测" });
+    await posttest.locator("summary").click();
+    await expect(posttest.getByText("学生作答：甲：记录数据", { exact: true })).toBeVisible();
+    await records.getByRole("button", { name: "关闭后测", exact: true }).click();
+    await expect(records.getByText("实验拓展 · 后测已关闭", { exact: true })).toBeVisible();
+    await expect(posttest.getByText("学生作答：甲：记录数据", { exact: true })).toBeVisible();
+    await records.getByRole("button", { name: "开放后测", exact: true }).click();
+    await expect(records.getByText("实验拓展 · 后测已开放", { exact: true })).toBeVisible();
+    expect(requests.filter(request => request.method === "POST" && request.path.endsWith("/experiment/access"))).toHaveLength(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     const screenshot = info.outputPath(`posttest-teacher-${viewport.width}.png`);
     await page.screenshot({ path: screenshot, fullPage: true });

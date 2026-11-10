@@ -39,7 +39,7 @@ function TabBar<T extends string>({ id, label, tabs, value, onChange }: { id: st
 
 export function TeacherProjectAnalytics({ course, active = true, degraded = false, onStudentWork }: { course: Course; active?: boolean; degraded?: boolean; onStudentWork: (studentId: string) => void }) {
   // A classroom/stage change resets local browsing; ordinary view switches keep it mounted.
-  return <ProjectAnalytics key={`${course.id}:${course.currentStageIndex}:${course.stageVersion ?? 1}`} course={course} active={active} degraded={degraded} onStudentWork={onStudentWork} />;
+  return <ProjectAnalytics key={`${course.id}:${course.currentStageIndex}:${course.stageTransitions?.at(-1)?.id ?? ""}`} course={course} active={active} degraded={degraded} onStudentWork={onStudentWork} />;
 }
 function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course: Course; active: boolean; degraded: boolean; onStudentWork: (studentId: string) => void }) {
   const id = useId();
@@ -65,8 +65,8 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
   const panels = useRef<Partial<Record<ProjectTab, HTMLElement | null>>>({});
   const scroll = useRef<Record<ProjectTab, number>>({ overview: 0, progress: 0, collaboration: 0 });
   useLayoutEffect(() => {
-    if (active && panels.current[tab]) panels.current[tab]!.scrollTop = scroll.current[tab];
-  }, [active, tab]);
+    if (active && panels.current[tab] && summary.data && !summary.loading && !summary.error) panels.current[tab]!.scrollTop = scroll.current[tab];
+  }, [active, tab, summary.data, summary.loading, summary.error]);
   const reminderCounts = useMemo(() => {
     if (!documentMode) return new Map<string, { pendingCount: number; reviewedCount: number; dismissedCount: number }>();
     if (!summary.data) return undefined;
@@ -100,7 +100,7 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
   function openReminders() { setDetail({ studentId: "", tab: "reminders", open: true }); }
   const panelProps = (value: ProjectTab) => ({ id: `${id}-${value}-panel`, role: "tabpanel" as const, "aria-labelledby": `${id}-${value}`, hidden: tab !== value, className: styles.panel });
   function rememberScroll(value: ProjectTab, event: UIEvent<HTMLElement>) {
-    if (active && tab === value) scroll.current[value] = event.currentTarget.scrollTop;
+    if (active && tab === value && summary.data && !summary.error) scroll.current[value] = event.currentTarget.scrollTop;
   }
   const pendingCount = rows.reduce((total, row) => total + row.reminderCounts.pendingCount, 0);
   const reminderLabel = `外部内容提醒${pendingCount ? `（${pendingCount} 待核实）` : ""}${summary.error ? " · 同步失败" : ""}`;

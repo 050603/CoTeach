@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { StudentClassroomActivity } from "./student-classroom-detail.types";
+import { boundedFetch } from "@/lib/browser/bounded-fetch";
 
 /** Refresh classroom state without recording another activity visit. */
 export function useStudentClassroomDetail(initialActivity: StudentClassroomActivity) {
@@ -30,13 +31,13 @@ export function useStudentClassroomDetail(initialActivity: StudentClassroomActiv
   const resumeRefresh = useCallback(() => { suspended.current = false; }, []);
 
   const refresh = useCallback(async () => {
-    if (suspended.current || unavailable.current || request.current || document.hidden || navigator.onLine === false) return;
+    if (suspended.current || unavailable.current || request.current || document.hidden) return;
     const controller = new AbortController();
     request.current = controller;
     const current = ++sequence.current;
     setRefreshing(true);
     try {
-      const response = await fetch(`/api/platform/activities/${encodeURIComponent(activityId)}?refresh=1`, { cache: "no-store", signal: controller.signal });
+      const response = await boundedFetch(`/api/platform/activities/${encodeURIComponent(activityId)}?refresh=1`, { cache: "no-store", signal: controller.signal });
       const data = await response.json().catch(() => ({}));
       if (controller.signal.aborted || sequence.current !== current) return;
       if (!response.ok) {
@@ -65,7 +66,7 @@ export function useStudentClassroomDetail(initialActivity: StudentClassroomActiv
     let timer: ReturnType<typeof setInterval> | undefined;
     function schedule(immediate: boolean) {
       clearInterval(timer);
-      if (document.hidden || navigator.onLine === false) {
+      if (document.hidden) {
         cancelRequest();
         setRefreshing(false);
         return;
@@ -78,14 +79,12 @@ export function useStudentClassroomDetail(initialActivity: StudentClassroomActiv
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("focus", resume);
     window.addEventListener("online", resume);
-    window.addEventListener("offline", resume);
     return () => {
       clearInterval(timer);
       cancelRequest();
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("focus", resume);
       window.removeEventListener("online", resume);
-      window.removeEventListener("offline", resume);
     };
   }, [cancelRequest, refresh]);
 

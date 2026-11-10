@@ -52,6 +52,19 @@ python3 deploy/backup/classroom-research-backup.py status --session "$research_s
 每 5 分钟检查一次；云端间隔 15 分钟备份，内容未变且此前回读成功时不新增快照。
 定时器仅含本次保护窗口的日期，不是每日重复计划。
 更改教学班或时间应使用新的 session，避免复用标签改变证据范围。
+共享网络带宽紧张时，将云传输延后至课后，保留原教学时段与独立本机恢复服务：
+
+```bash
+python3 deploy/backup/classroom-research-backup.py defer-cloud \
+  --session "$research_session" \
+  --cloud-after "${CLASSROOM_CLOUD_AFTER:?设置课后且早于封存截止的带时区时间}" \
+  --install-timer
+```
+
+`defer-cloud` 只改变云传输时间，不改变教学班、上课时段及封存截止。定时器从指定时间起运行；
+即使提前手动触发 `tick` 或 `backup`，也不会在延后时间之前导出上传。
+本机学生数据写入、持续 WAL 和本地恢复点继续运行，不占用阿里云传输带宽；它们仍使用本机磁盘与计算资源。
+课后仍执行原下载校验与稳定封存流程，不能用本地正常替代云端成功回执。
 既有本地每 5 分钟恢复点及持续 WAL 保持运行；没有新增每日轮转策略。
 课前显式执行 `backup --force-base` 会先创建并校验新基础备份，即使上一份尚未满 24 小时；
 可避免基础备份恰好在课堂高并发时过期。校验失败不会更新成功恢复点。

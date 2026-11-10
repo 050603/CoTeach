@@ -38,6 +38,8 @@ import {
 } from '@openmaic/components/roundtable/lecture-subtitle-dock';
 import { useDisplayScale } from '@/hooks/use-display-scale';
 import { useInstructorIdentity } from '@/components/openmaic-bridge/instructor-identity-context';
+import { useStageStore } from '@openmaic/lib/store';
+import { useLearningActionRecorder } from '@/components/openmaic-bridge/learning-action-context';
 import { CourseKnowledgeGraphButton } from './course-knowledge-graph-button';
 import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
 
@@ -225,6 +227,7 @@ export function Roundtable({
   const setTTSVolume = useSettingsStore((s) => s.setTTSVolume);
   const autoPlayLecture = useSettingsStore((s) => s.autoPlayLecture);
   const setAutoPlayLecture = useSettingsStore((s) => s.setAutoPlayLecture);
+  const recordLearningAction = useLearningActionRecorder();
   const playbackSpeed = useSettingsStore((s) => s.playbackSpeed);
   const setPlaybackSpeed = useSettingsStore((s) => s.setPlaybackSpeed);
   const [isInputOpen, setIsInputOpen] = useState(false);
@@ -624,7 +627,8 @@ export function Roundtable({
     const currentIndex = PLAYBACK_SPEEDS.indexOf(playbackSpeed as (typeof PLAYBACK_SPEEDS)[number]);
     const nextIndex = (currentIndex + 1) % PLAYBACK_SPEEDS.length;
     setPlaybackSpeed(PLAYBACK_SPEEDS[nextIndex]);
-  }, [playbackSpeed, setPlaybackSpeed]);
+    recordLearningAction?.('playback-action', useStageStore.getState().currentSceneId ?? undefined, { action: 'speed', previousSpeed: playbackSpeed, speed: PLAYBACK_SPEEDS[nextIndex], source: 'student-control' });
+  }, [playbackSpeed, setPlaybackSpeed, recordLearningAction]);
 
   // Intentionally non-reactive: agent metadata is treated as immutable during a classroom session.
   const agentRegistry = useAgentRegistry.getState();

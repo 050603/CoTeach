@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createCompletionResponseTracker, isCompletionResponseCleanupCancellation, isCompletionConsoleNavigationCancellation, inspectCompletionBrowserTraffic } from './completion-review-response-tracker.mjs';
+import { createCompletionResponseTracker, isCompletionResponseCleanupCancellation, isCompletionConsoleNavigationCancellation, inspectCompletionBrowserTraffic, completionProjectionLatencyViolations } from './completion-review-response-tracker.mjs';
 
 function fixture() {
   const completed = []; const failures = [];
@@ -144,4 +144,19 @@ test('navigation cancellations keep their existing rules and a later successful 
   assert.equal(result.apiFailures.length, 1); assert.equal(result.apiFailures[0].finishedAtMs, timedOut.finishedAtMs);
   const layout = inspectCompletionBrowserTraffic([navigation, entry], [], [cancelled, timedOut, success], 'layout');
   assert.deepEqual(layout.requestTimeouts, []); assert.deepEqual(layout.apiFailures, []); assert.deepEqual(layout.unexpectedBrowserErrors, []);
+});
+
+test('a successful projection over 750ms fails independently of aggregate P95 and a longer transport deadline', () => {
+  const native = elapsedMs => ({ client: 'student-1', phase: 'review', method: 'GET', path: '/api/courses/course/projection',
+    status: 200, elapsedMs, timingSource: 'browser-resource-timing' });
+  const fast = Array.from({ length: 100 }, () => native(40));
+  const slow = Object.freeze({ ...native(800), phase: 'preparation' });
+  assert.deepEqual(completionProjectionLatencyViolations([...fast, native(750), slow, native(2900)]), [slow, native(2900)]);
+  assert.equal(slow.status, 200); assert.equal(slow.elapsedMs, 800);
+  assert.deepEqual(completionProjectionLatencyViolations([
+    { ...native(900), status: 0, networkFailure: 'net::ERR_ABORTED' },
+    { ...native(900), status: 502 }, { ...native(900), timingSource: 'unavailable' },
+    { ...native(900), method: 'POST' }, { ...native(900), path: '/api/courses/course/state' },
+    { ...native(40), observerElapsedMs: 1800 },
+  ]), []);
 });

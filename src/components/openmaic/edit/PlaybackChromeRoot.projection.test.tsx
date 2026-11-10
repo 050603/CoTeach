@@ -6,11 +6,15 @@ import type { PlaybackEngineCallbacks } from '@openmaic/lib/playback/types';
 import { useSettingsStore } from '@openmaic/lib/store/settings';
 import { useStageStore } from '@openmaic/lib/store';
 import { dispatchPlaybackModalBlock } from '@openmaic/lib/playback/activity-events';
+import { useWidgetIframeStore } from '@openmaic/lib/store/widget-iframe';
+import { LearningActionContext } from '@/components/openmaic-bridge/learning-action-context';
+import { StudentResourceCacheProvider } from '@/components/classroom/student-resource-cache-context';
 
 const playback = vi.hoisted(() => ({ engines: [] as Array<{
   mode: string; cursor: number; complete: () => void; pause: ReturnType<typeof vi.fn>; resume: ReturnType<typeof vi.fn>;
   continuePlayback: ReturnType<typeof vi.fn>; restoreFromSnapshot: ReturnType<typeof vi.fn>;
-}>, tts: { pause: vi.fn(), resume: vi.fn(), cleanup: vi.fn() } }));
+}>, audioScopes: [] as Array<(() => unknown) | undefined>, resourceWindow: vi.fn(), tts: { pause: vi.fn(), resume: vi.fn(), cleanup: vi.fn() } }));
+vi.mock('@/lib/browser/classroom-resource-cache', () => ({ setClassroomResourceWindow: playback.resourceWindow }));
 
 vi.mock('@openmaic/lib/playback', () => ({
   computePlaybackView: () => ({ isTopicActive: false, isInLiveFlow: false }),
@@ -30,14 +34,19 @@ vi.mock('@openmaic/lib/playback', () => ({
   },
 }));
 vi.mock('@openmaic/lib/action/engine', () => ({ ActionEngine: class {} }));
-vi.mock('@openmaic/lib/utils/audio-player', () => ({ createAudioPlayer: () => ({
-  requestPlaybackWarmup: vi.fn(), setMuted: vi.fn(), setVolume: vi.fn(), setPlaybackRate: vi.fn(),
-  pause: vi.fn(), resume: vi.fn(), isPlaying: () => false, hasActiveAudio: () => false, destroy: vi.fn(),
-}) }));
+vi.mock('@openmaic/lib/utils/audio-player', () => ({
+  createAudioPlayer: (options?: { getCacheScope?: () => unknown }) => {
+    playback.audioScopes.push(options?.getCacheScope);
+    return {
+      requestPlaybackWarmup: vi.fn(), setMuted: vi.fn(), setVolume: vi.fn(), setPlaybackRate: vi.fn(),
+      pause: vi.fn(), resume: vi.fn(), isPlaying: () => false, hasActiveAudio: () => false, destroy: vi.fn(),
+    };
+  },
+}));
 vi.mock('@openmaic/lib/hooks/use-discussion-tts', () => ({ useDiscussionTTS: () => playback.tts }));
 vi.mock('@openmaic/lib/hooks/use-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@openmaic/components/stage/scene-sidebar', () => ({ SceneSidebar: () => null }));
-vi.mock('@openmaic/components/canvas/canvas-area', () => ({ CanvasArea: () => <div>Projected canvas</div> }));
+vi.mock('@openmaic/components/canvas/canvas-area', () => ({ CanvasArea: ({ onPlayPause }: { onPlayPause: () => void }) => <div>Projected canvas<button onClick={onPlayPause}>Toggle playback</button></div> }));
 vi.mock('@openmaic/components/roundtable', () => ({ Roundtable: () => null }));
 vi.mock('@openmaic/components/roundtable/lecture-subtitle-dock', () => ({ mergeFragmentedLectureCues: (cues: unknown) => cues }));
 vi.mock('@openmaic/components/chat/chat-area', () => ({ ChatArea: () => null }));
@@ -52,6 +61,9 @@ import { PlaybackChromeRoot } from './PlaybackChromeRoot';
 
 beforeEach(() => {
   playback.engines.length = 0;
+  playback.audioScopes.length = 0;
+  playback.resourceWindow.mockClear();
+  useWidgetIframeStore.setState({ sendMessageByScene: {}, activeSceneId: null });
   const scene = { id: 'one', stageId: 'room', title: '投屏页面', type: 'slide', order: 0,
     actions: [{ id: 'speech', type: 'speech', text: '教师讲解。' }],
     content: { type: 'slide', canvas: { id: 'canvas', viewportSize: 1000, viewportRatio: 0.5625,
@@ -71,6 +83,74 @@ const state = (version: number, actionIndex: number): PlaybackSyncState => ({ ve
   snapshot: { sceneId: 'one', sceneIndex: 0, actionIndex, consumedDiscussions: [] } });
 
 describe('projected resource display interruption', () => {
+  it('records successful student pause/resume controls without counting background modal pauses', async () => {
+    const record = vi.fn();
+    const view = render(<LearningActionContext.Provider value={record}><PlaybackChromeRoot experience="student-course" /></LearningActionContext.Provider>);
+    const engine = playback.engines.at(-1)!;
+    engine.mode = 'playing';
+    await act(async () => { fireEvent.click(view.getByText('Toggle playback')); });
+    expect(record).toHaveBeenLastCalledWith('playback-action', 'one', { action: 'pause', source: 'student-control' });
+    await act(async () => { fireEvent.click(view.getByText('Toggle playback')); });
+    expect(record).toHaveBeenLastCalledWith('playback-action', 'one', { action: 'resume', source: 'student-control' });
+    act(() => dispatchPlaybackModalBlock({ source: 'learning-display', blocked: true }));
+    expect(record).toHaveBeenCalledTimes(2);
+  });
+
+  it('advances the student resource window with the visible scene while paused without rebuilding playback', () => {
+    const scope = { studentId: 'student', courseId: 'course', classroomId: 'room', version: 'v1' };
+    const view = render(<StudentResourceCacheProvider value={scope}><PlaybackChromeRoot experience="student-course" /></StudentResourceCacheProvider>);
+    expect(playback.resourceWindow).toHaveBeenLastCalledWith(scope, 'one');
+    const engine = playback.engines[0]; engine.mode = 'paused';
+    act(() => useStageStore.setState({ currentSceneId: 'adaptive' }));
+    expect(playback.resourceWindow).toHaveBeenLastCalledWith(scope, 'adaptive');
+    expect(engine.mode).toBe('paused');
+    view.rerender(<StudentResourceCacheProvider value={scope}><PlaybackChromeRoot active={false} experience="student-course" /></StudentResourceCacheProvider>);
+    expect(playback.resourceWindow).toHaveBeenLastCalledWith(scope, null);
+  });
+
+  it('does not open a resource window for a teacher without a student cache scope', () => {
+    render(<PlaybackChromeRoot experience="teacher-resource" />);
+    expect(playback.resourceWindow).not.toHaveBeenCalled();
+  });
+
+  it('updates the resource-cache scope through a ref without rebuilding playback or moving its cursor', () => {
+    const view = render(<StudentResourceCacheProvider value={null}><PlaybackChromeRoot experience="student-course" /></StudentResourceCacheProvider>);
+    const engine = playback.engines[0];
+    engine.mode = 'playing';
+    engine.cursor = 5;
+    const initialAudioScope = playback.audioScopes[0];
+    expect(initialAudioScope?.()).toBeUndefined();
+    const first = { studentId: 'student', courseId: 'course', classroomId: 'room', version: 'v1' };
+    view.rerender(<StudentResourceCacheProvider value={first}><PlaybackChromeRoot experience="student-course" /></StudentResourceCacheProvider>);
+    expect(playback.engines).toHaveLength(1);
+    expect(engine.mode).toBe('playing');
+    expect(engine.cursor).toBe(5);
+    expect(initialAudioScope?.()).toEqual(first);
+    const updated = { ...first, version: 'v2' };
+    view.rerender(<StudentResourceCacheProvider value={updated}><PlaybackChromeRoot experience="student-course" /></StudentResourceCacheProvider>);
+    expect(playback.engines).toHaveLength(1);
+    expect(engine.cursor).toBe(5);
+    expect(initialAudioScope?.()).toEqual(updated);
+  });
+
+  it('restores the latest interaction after the scene iframe registers late', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(<PlaybackChromeRoot experience="projected-readonly" interactionState={{ slider: { value: '12' } }} />);
+      const latest = { slider: { value: '73' } };
+      view.rerender(<PlaybackChromeRoot experience="projected-readonly" interactionState={latest} />);
+      const send = vi.fn();
+      act(() => useWidgetIframeStore.getState().registerIframe('one', send));
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+      expect(send).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledWith('apply-state', { __maicInteractive: true, kind: 'apply-state', state: latest });
+      const replacement = vi.fn();
+      act(() => useWidgetIframeStore.getState().registerIframe('one', replacement));
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+      expect(replacement).toHaveBeenCalledWith('apply-state', expect.objectContaining({ state: latest }));
+    } finally { vi.useRealTimers(); }
+  });
+
   it('does not start a newly mounted projection behind an existing block and catches up to the latest teacher state on return', () => {
     dispatchPlaybackModalBlock({ source: 'learning-display', blocked: true, restorePlayback: false });
     const view = render(<PlaybackChromeRoot experience="projected-readonly" playbackState={state(1, 1)} />);

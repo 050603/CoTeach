@@ -493,8 +493,13 @@ export type LearningEventType =
   | "scene-replay"
   | "knowledge_explanation_view"
   | "interaction-result"
+  | "interaction-action"
   | "artifact-change"
   | "stage-enter"
+  | "stage-exit"
+  | "playback-action"
+  | "ui-action"
+  | "quiz-evidence"
   | "stage-goal-complete"
   /** First exposure to a stage-scoped resource (student or teacher projection). */
   | "resource-open"

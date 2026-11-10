@@ -1,10 +1,12 @@
 import { useMemo } from 'react';
 import type { SlideBackground } from '@openmaic/dsl';
+import { useStudentCachedResourceUrl } from '@/hooks/use-student-cached-resource-url';
 
 /**
  * Convert slide background data to CSS styles
  */
 export function useSlideBackgroundStyle(background: SlideBackground | undefined) {
+  const cachedImage = useStudentCachedResourceUrl(background?.type === 'image' ? background.image?.src : undefined);
   const backgroundStyle = useMemo<React.CSSProperties>(() => {
     if (!background) return { backgroundColor: '#fff' };
 
@@ -16,7 +18,8 @@ export function useSlideBackgroundStyle(background: SlideBackground | undefined)
     // Image background mode
     // Includes: background image, background size, whether to repeat
     if (type === 'image' && image) {
-      const { src, size } = image;
+      const { size } = image;
+      const src = cachedImage.src;
       if (!src) return { backgroundColor: '#fff' };
       if (size === 'repeat') {
         return {
@@ -46,7 +49,7 @@ export function useSlideBackgroundStyle(background: SlideBackground | undefined)
     }
 
     return { backgroundColor: '#fff' };
-  }, [background]);
+  }, [background, cachedImage.src]);
 
   return {
     backgroundStyle,

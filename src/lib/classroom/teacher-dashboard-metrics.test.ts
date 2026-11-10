@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   Course,
   KnowledgeLectureAttempt,
@@ -12,6 +12,10 @@ import {
   deriveReflectionDashboardMetrics,
   deriveShowcaseDashboardMetrics,
 } from "./teacher-dashboard-metrics";
+
+vi.mock("@/components/views/teacher/ai-learning", () => {
+  throw new Error("Shared dashboard statistics must not load teacher UI or its lesson player");
+});
 
 const student = (id: string, name = id): Student => ({ id, name, joinedAt: "2026-01-01T00:00:00.000Z", stageProgress: {} });
 

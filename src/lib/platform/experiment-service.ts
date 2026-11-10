@@ -127,7 +127,19 @@ export async function saveExperimentAssessmentDraft(claims: AuthClaims, instance
     const draft = existing
       ? await tx.experimentAssessmentDraft.update({ where: key, data: { answers: answers as Prisma.InputJsonValue, currentPage: input.currentPage, version: { increment: 1 } } })
       : await tx.experimentAssessmentDraft.create({ data: { id: randomUUID(), assignmentId: assignment.id, phase: input.phase, answers: answers as Prisma.InputJsonValue, currentPage: input.currentPage } });
-    await tx.domainEvent.create({ data: { id: randomUUID(), idempotencyKey: randomUUID(), actorId: student.id, offeringId: instance.activity.chapter.offeringId, classroomInstanceId: instanceId, researchKey: enrollment.researchKey, eventType: "experiment-draft-updated", payload: { scope: "student", studentId: student.id, phase: input.phase } } });
+    // The mutable draft is deleted on submission. Keep every accepted revision
+    // with its assignment and public questions in the same transaction.
+    await tx.domainEvent.create({ data: {
+      id: randomUUID(), idempotencyKey: `experiment-draft:${assignment.id}:${input.phase}:${draft.version}`,
+      actorId: student.id, offeringId: instance.activity.chapter.offeringId, classroomInstanceId: instanceId,
+      researchKey: enrollment.researchKey, eventType: "experiment-draft-updated",
+      payload: {
+        schemaVersion: 1, scope: "student", studentId: student.id, enrollmentId: enrollment.id,
+        activityId: instance.activity.id, assignmentId: assignment.id, phase: input.phase,
+        questions: publicExperimentQuestions(assignedQuestions(assignment, input.phase)),
+        draft: { answers, currentPage: draft.currentPage, version: draft.version, updatedAt: draft.updatedAt.toISOString() },
+      } as Prisma.InputJsonValue,
+    } });
     return { draft: draftView(draft) };
   });
   await notifyExperimentChanged(instanceId, claims.sub ?? "");

@@ -32,7 +32,7 @@ export function AiCollaborationTeacherMonitor({ course, presentation = "teaching
   }));
   return <>
     {summary.error && active ? <p role="status">{summary.error}</p> : null}
-    <StudentWorkPresentation active={active} key={`${course.id}:${course.currentStageIndex}:${course.stageVersion ?? 1}`} rows={rows} selectedStudentId={selected} selectedWork={detail.data?.row} loading={detail.loading && !detail.data} error={detail.error} onSelectStudent={onSelectStudent ?? setLocalStudentId} />
+    <StudentWorkPresentation active={active} key={`${course.id}:${course.currentStageIndex}:${course.stageTransitions?.at(-1)?.id ?? ""}`} rows={rows} selectedStudentId={selected} selectedWork={detail.data?.row} loading={detail.loading && !detail.data} error={detail.error} onSelectStudent={onSelectStudent ?? setLocalStudentId} />
     {presentation !== "analytics" && !showStudentWork ? <div className="teacher-presentation-content"><StageTaskPresentation course={course} timerControls={projectTimerControls} /></div> : null}
   </>;
 }

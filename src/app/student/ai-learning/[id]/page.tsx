@@ -5,6 +5,8 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { AdaptiveAiLearningRuntime } from '@/components/views/student/adaptive-ai-learning-runtime';
 import { useCourse, useHydrated, useSession } from '@/lib/session/store';
 import { useRealtimeSync } from '@/hooks/use-realtime-sync';
+import { useClassroomResourcePreparation } from '@/hooks/use-classroom-resource-preparation';
+import { StudentResourceCacheProvider } from '@/components/classroom/student-resource-cache-context';
 
 function LoadingShell() {
   return (
@@ -30,6 +32,8 @@ function AiLearningPlayer() {
   const studentId = session.studentId;
   const studentName = session.studentName ?? session.user.name;
   const backHref = course?.platformContext?.offeringId ? `/student/courses/${encodeURIComponent(course.platformContext.offeringId)}` : '/student';
+  const cache = useClassroomResourcePreparation({ courseId, classroomId, studentId, status: course?.status,
+    enabled: hydrated && session.user.role === 'student' && Boolean(studentId && course) });
 
   if (!classroomId || !courseId) {
     return (
@@ -58,14 +62,14 @@ function AiLearningPlayer() {
   }
 
   return (
-    <AdaptiveAiLearningRuntime
+    <StudentResourceCacheProvider value={cache.scope} getScope={cache.getScope} confirmation={cache.confirmation}><AdaptiveAiLearningRuntime
       course={course}
       classroomId={classroomId}
       studentId={studentId}
       studentName={studentName}
       backHref={backHref}
       variant="fullscreen"
-    />
+    /></StudentResourceCacheProvider>
   );
 }
 

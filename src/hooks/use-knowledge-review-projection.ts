@@ -9,6 +9,7 @@ import type { ProjectionStateSnapshot } from "@/lib/realtime/projection-state";
 import type { Course, TeacherResourceProjection } from "@/lib/session/types";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
 import { useSession } from "@/lib/session/store";
+import { useInteractionSyncStore } from "@openmaic/lib/store/interaction-sync";
 
 type Intent = { projection: TeacherResourceProjection | null; baseline: number; sequence: number };
 
@@ -20,6 +21,17 @@ export function useKnowledgeReviewProjection(course: Course, active: boolean) {
   const needsTakeover = Boolean(course.uiState?.projectionController && !controlsProjection);
   const [intent, setIntent] = useState<Intent>();
   const [receipt, setReceipt] = useState<{ sequence: number; error?: string }>({ sequence: 0 });
+  const projectedSceneId = projection?.sceneId;
+  const interactionState = useInteractionSyncStore((state) => projectedSceneId ? state.states[projectedSceneId] : undefined);
+  const interactionVersion = useInteractionSyncStore((state) => projectedSceneId ? state.versions[projectedSceneId] : undefined);
+
+  useEffect(() => {
+    if (!active || !controlsProjection || course.status !== "teaching" || !projection
+      || projection.classroomId !== course.aiLearningClassroomId || projection.sceneType !== "interactive"
+      || !interactionState || JSON.stringify(interactionState) === JSON.stringify(projection.interactionState)) return;
+    setUiState(course.id, { teacherResourceProjection: { ...projection,
+      version: (projection.version ?? 0) + 1, updatedAt: new Date().toISOString(), interactionState } });
+  }, [active, controlsProjection, course.id, course.status, course.aiLearningClassroomId, projection, interactionState, interactionVersion, setUiState]);
 
   function issue(next: TeacherResourceProjection | null, takeover = false) {
     setIntent((previous) => ({ projection: next, baseline: course.uiState?.projectionVersion ?? 0, sequence: (previous?.sequence ?? 0) + 1 }));

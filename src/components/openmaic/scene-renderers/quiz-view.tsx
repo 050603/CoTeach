@@ -36,6 +36,8 @@ import { gradeShortAnswerQuestion } from './quiz-grade-client';
 import matchingStyles from './matching-question.module.css';
 import { useLockedKnowledgeLectureAttempt } from '@/components/openmaic-bridge/knowledge-lecture-quiz-lock';
 import { StudentCourseReviewContext, useStudentCourseReview } from '@/components/openmaic-bridge/student-course-review-context';
+import { browserRandomUUID } from '@/lib/browser/random-uuid';
+import { useLearningActionRecorder, useLearningActionScope } from '@/components/openmaic-bridge/learning-action-context';
 import { useTeacherPreviewLearning } from '@/components/openmaic-bridge/teacher-preview-context';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -915,6 +917,44 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
   const { quizStorageSceneId } = useTeacherPreviewLearning();
   const storageSceneId = quizStorageSceneId(sceneId);
   const readOnly = readOnlyProp || courseReview;
+  const recordLearningAction = useLearningActionRecorder();
+  const learningActionScope = useLearningActionScope();
+  const quizAttempt = useRef<{ key: string; id: string } | null>(null);
+  const answerEvidence = useRef<{ key: string; segmentId: string; questions: Map<string, { answer: string | string[]; revision: number }> } | null>(null);
+  const [evidenceError, setEvidenceError] = useState<string | null>(null);
+  const recordQuizEvidence = useCallback((kind: 'question-snapshot' | 'answer-change' | 'submitted' | 'graded' | 'server-graded', payload: unknown) => {
+    if (readOnly || !recordLearningAction) return false;
+    const key = `quizAttempt:${learningActionScope ?? 'standalone'}:${storageSceneId}`;
+    try {
+      if (quizAttempt.current?.key !== key) {
+        const saved = localStorage.getItem(key);
+        const id = saved || browserRandomUUID();
+        localStorage.setItem(key, id);
+        quizAttempt.current = { key, id };
+      }
+      const serialized = JSON.stringify(payload);
+      const evidenceId = browserRandomUUID();
+      // 3000 UTF-16 units remain below 32000 serialized event characters even
+      // if every unit needs a JSON escape. Parts reconstruct the exact JSON.
+      if (serialized.length > 256000) {
+        recordLearningAction('quiz-evidence', sceneId, { kind, attemptId: quizAttempt.current.id, evidenceId,
+          status: 'not-recorded', reason: 'payload-too-large', payloadCharacters: serialized.length });
+        setEvidenceError('本次小测过程快照超过保存上限，请保持页面打开并联系教师；答题仍可继续。');
+        return false;
+      }
+      const partCount = Math.max(1, Math.ceil(serialized.length / 3000));
+      for (let partIndex = 0; partIndex < partCount; partIndex++) recordLearningAction('quiz-evidence', sceneId, {
+        kind, attemptId: quizAttempt.current.id, evidenceId, schemaVersion: 1,
+        partIndex, partCount, encoding: 'json-chunks', payloadCharacters: serialized.length,
+        payload: serialized.slice(partIndex * 3000, (partIndex + 1) * 3000),
+      });
+      setEvidenceError(null);
+      return true;
+    } catch {
+      setEvidenceError('本次小测过程记录未能暂存，请保持页面打开并联系教师，避免刷新后丢失记录。');
+      return false;
+    }
+  }, [learningActionScope, readOnly, recordLearningAction, sceneId, storageSceneId]);
   const { t, locale } = useI18n();
   const prefersReducedMotion = useReducedMotion();
   const lockedAttempt = useLockedKnowledgeLectureAttempt(sceneId, quizOutlineId);
@@ -979,12 +1019,13 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
     const handleServerGrade = (event: Event) => {
       const detail = (event as CustomEvent<{ sceneId?: string; results?: QuestionResult[] }>).detail;
       if (detail?.sceneId !== sceneId || !Array.isArray(detail.results)) return;
+      recordQuizEvidence('server-graded', { questions, results: detail.results });
       setResults(detail.results);
       setPhase('reviewing');
     };
     window.addEventListener('openpbl:knowledge-lecture-server-graded', handleServerGrade);
     return () => window.removeEventListener('openpbl:knowledge-lecture-server-graded', handleServerGrade);
-  }, [sceneId]);
+  }, [sceneId, questions, recordQuizEvidence]);
 
   // Draft cache for quiz answers, keyed by sceneId to isolate across classrooms
   const {
@@ -1026,22 +1067,50 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
   const handleSetAnswer = useCallback(
     (questionId: string, value: string | string[]) => {
       if (readOnly) return;
+      const question = questions.find(item => item.id === questionId);
+      if (question && recordLearningAction) {
+        const key = `${learningActionScope ?? 'standalone'}:${storageSceneId}`;
+        if (answerEvidence.current?.key !== key) answerEvidence.current = { key, segmentId: browserRandomUUID(), questions: new Map() };
+        const segment = answerEvidence.current;
+        let previous = segment.questions.get(questionId);
+        if (!previous) {
+          const answer = answers[questionId] ?? (Array.isArray(value) ? [] : '');
+          if (recordQuizEvidence('question-snapshot', { question, answer, answerRevision: 0, editSegmentId: segment.segmentId, formalSubmission: false })) {
+            previous = { answer, revision: 0 };
+            segment.questions.set(questionId, previous);
+          }
+        }
+        if (previous) {
+          const common = { questionId, editSegmentId: segment.segmentId, baseRevision: previous.revision, nextRevision: previous.revision + 1, formalSubmission: false };
+          let change: Record<string, unknown>;
+          if (typeof value === 'string' && typeof previous.answer === 'string') {
+            const before = previous.answer;
+            let start = 0;
+            while (start < before.length && start < value.length && before[start] === value[start]) start++;
+            let end = 0;
+            while (end < before.length - start && end < value.length - start && before[before.length - 1 - end] === value[value.length - 1 - end]) end++;
+            change = { delta: { start, deleteCount: before.length - start - end, insert: value.slice(start, value.length - end) } };
+          } else change = { value };
+          if (recordQuizEvidence('answer-change', { ...common, ...change })) segment.questions.set(questionId, { answer: value, revision: previous.revision + 1 });
+        }
+      }
       setAnswers((prev) => {
         const next = { ...prev, [questionId]: value };
         updateAnswersCache(next);
         return next;
       });
     },
-    [readOnly, updateAnswersCache],
+    [answers, learningActionScope, questions, readOnly, recordLearningAction, recordQuizEvidence, storageSceneId, updateAnswersCache],
   );
 
   const handleSubmit = useCallback(() => {
     if (readOnly) return;
+    recordQuizEvidence('submitted', { questions, answers, formalSubmission: true });
     setPhase('grading');
     clearAnswersCache();
     writeSubmittedAnswers(storageSceneId, answers);
     if (stagedPlayback) dispatchPlaybackActivityComplete({ sceneId, purpose: 'quiz-submit' });
-  }, [clearAnswersCache, answers, readOnly, sceneId, stagedPlayback, storageSceneId]);
+  }, [clearAnswersCache, answers, questions, readOnly, recordQuizEvidence, sceneId, stagedPlayback, storageSceneId]);
 
   // When entering grading phase, grade choice questions locally + call API for short-answer
   useEffect(() => {
@@ -1072,6 +1141,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
         return result ? [{ ...result, points: q.points ?? 1 }] : [];
       });
 
+      recordQuizEvidence('graded', { questions, answers, results: ordered, gradingSource: 'local-objective-and-ai-short-answer' });
       setResults(ordered);
       setPhase('reviewing');
       writeSubmittedResults(storageSceneId, ordered);
@@ -1080,7 +1150,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
     return () => {
       cancelled = true;
     };
-  }, [phase, questions, answers, locale, readOnly, storageSceneId]);
+  }, [phase, questions, answers, locale, readOnly, recordQuizEvidence, storageSceneId]);
 
   const hasIncorrectAnswer = useMemo(
     () => results.some((result) => result.status === 'incorrect'),
@@ -1120,6 +1190,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
     <StudentCourseReviewContext.Provider value={readOnly}>
     <MotionConfig reducedMotion={prefersReducedMotion ? 'always' : 'user'}>
       <div className="flex h-full min-h-0 w-full flex-col overflow-x-hidden overflow-y-auto bg-[var(--pbl-bg)] text-[var(--pbl-text)]">
+        {evidenceError && <p role="alert" className="shrink-0 px-4 py-2 text-sm text-[var(--pbl-danger)]">{evidenceError}</p>}
         <AnimatePresence mode="wait">
           {phase === 'not_started' && (
             <motion.div

@@ -1,10 +1,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Blob as NodeBlob } from 'node:buffer';
 import type { ActionEngine } from '@openmaic/lib/action/engine';
+import type { SpeechAction } from '@openmaic/lib/types/action';
 import { PlaybackEngine } from '@openmaic/lib/playback/engine';
-import type { Scene } from '@openmaic/lib/types/stage';
+import type { Scene, SlideContent } from '@openmaic/lib/types/stage';
 import { AudioPlayer } from './audio-player';
 import { db } from './database';
+
+const localCache = vi.hoisted(() => ({ active: vi.fn(), preparing: vi.fn(), read: vi.fn(), acquire: vi.fn(), release: vi.fn(), invalidate: vi.fn() }));
+vi.mock('@/lib/browser/classroom-resource-cache', () => ({
+  isClassroomResourceCacheActive: localCache.active,
+  isClassroomResourcePreparationActive: localCache.preparing,
+  readCachedClassroomResource: localCache.read,
+  acquireClassroomForeground: localCache.acquire,
+  invalidateClassroomResource: localCache.invalidate,
+}));
+const cacheScope = { studentId: 'student', courseId: 'course', classroomId: 'classroom', version: 'v1' };
+
+function emptySlide(): SlideContent {
+  return { type: 'slide', canvas: {
+    id: 'audio-slide', viewportSize: 1000, viewportRatio: 0.5625,
+    theme: { backgroundColor: '#fff', themeColors: ['#16766d'], fontColor: '#222', fontName: 'sans-serif' },
+    elements: [],
+  } };
+}
+
+// Activity speech extends the DSL action in generation/activity-gate.ts.
+function activityPause(id: string, seconds: number, purpose: 'quiz' | 'quiz-submit'):
+  SpeechAction & { activityPauseSec: number; activityPausePurpose: 'quiz' | 'quiz-submit' } {
+  return { id, type: 'speech', text: '', activityPauseSec: seconds, activityPausePurpose: purpose };
+}
 
 class FakeAudio extends EventTarget {
   src = '';
@@ -16,6 +41,7 @@ class FakeAudio extends EventTarget {
   buffered: TimeRanges = { length: 0, start: () => 0, end: () => 0 };
   paused = true;
   ended = false;
+  error: { code: number } | null = null;
   play = vi.fn(async () => {
     this.paused = false;
     this.ended = false;
@@ -27,10 +53,30 @@ class FakeAudio extends EventTarget {
   removeAttribute = vi.fn((name: string) => { if (name === 'src') this.src = ''; });
 }
 
+function useDownloadFallback() {
+  class FallbackAudio extends FakeAudio {
+    override play = vi.fn(async () => {
+      if (!this.src.startsWith('blob:')) throw new TypeError('Network media failed');
+      this.paused = false;
+    });
+  }
+  vi.stubGlobal('Audio', FallbackAudio);
+  vi.stubGlobal('Blob', NodeBlob);
+  vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:loaded'), revokeObjectURL: vi.fn() });
+  return { ok: true, blob: async () => new NodeBlob(['audio'], { type: 'audio/mpeg' }) };
+}
+
 describe('AudioPlayer playback', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
     vi.stubGlobal('Audio', FakeAudio);
+    localCache.active.mockReset().mockReturnValue(false);
+    localCache.preparing.mockReset().mockReturnValue(false);
+    localCache.read.mockReset().mockResolvedValue(undefined);
+    localCache.release.mockReset();
+    localCache.invalidate.mockReset();
+    localCache.acquire.mockReset().mockReturnValue(localCache.release);
   });
 
   afterEach(() => {
@@ -202,6 +248,135 @@ describe('AudioPlayer playback', () => {
     expect(player.hasActiveAudio()).toBe(false);
   });
 
+  it.each(['network', 429, 502, 503, 504])('retries a transient %s fallback download within the startup budget', async failure => {
+    const success = useDownloadFallback();
+    const fetchAudio = vi.fn();
+    if (failure === 'network') fetchAudio.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    else fetchAudio.mockResolvedValueOnce({ ok: false, status: failure });
+    fetchAudio.mockResolvedValue(success);
+    vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer();
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(499);
+    expect(fetchAudio).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(651);
+    await expect(playback).resolves.toBe(true);
+    expect(fetchAudio).toHaveBeenCalledTimes(2);
+    expect(fetchAudio.mock.calls.every(([url]) => url === '/current.mp3')).toBe(true);
+    player.stop();
+  });
+
+  it.each([401, 403, 404])('does not retry a denied or missing fallback download (%s)', async status => {
+    useDownloadFallback();
+    const fetchAudio = vi.fn().mockResolvedValue({ ok: false, status });
+    vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer();
+    const result = player.play('', '/current.mp3').catch(error => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await result as Error).message).toContain(String(status));
+    expect(fetchAudio).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('spreads fallback retries with jitter instead of reconnecting all students on one tick', async () => {
+    const success = useDownloadFallback();
+    vi.mocked(Math.random).mockReturnValue(0.8);
+    const fetchAudio = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(success);
+    vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer();
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(899);
+    expect(fetchAudio).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(651);
+    await expect(playback).resolves.toBe(true);
+    expect(fetchAudio).toHaveBeenCalledTimes(2);
+    player.stop();
+  });
+
+  it.each(['seconds', 'HTTP date'])('honors a bounded Retry-After expressed as %s', async format => {
+    const success = useDownloadFallback();
+    // Align HTTP dates to seconds so the exact wait remains observable.
+    vi.setSystemTime(new Date('2026-11-09T00:00:00.000Z'));
+    const header = format === 'seconds' ? '2' : new Date(Date.now() + 2_000).toUTCString();
+    const fetchAudio = vi.fn().mockResolvedValueOnce({ ok: false, status: 429, headers: new Headers({ 'Retry-After': header }) })
+      .mockResolvedValue(success);
+    vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer();
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(fetchAudio).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(651);
+    await expect(playback).resolves.toBe(true);
+    expect(fetchAudio).toHaveBeenCalledTimes(2);
+    player.stop();
+  });
+
+  it('does not extend the startup budget or retry early for an excessive Retry-After', async () => {
+    useDownloadFallback();
+    const fetchAudio = vi.fn().mockResolvedValue({ ok: false, status: 503, headers: new Headers({ 'Retry-After': '30' }) });
+    vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer();
+    const result = player.play('', '/current.mp3').catch(error => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await result as Error).message).toContain('503');
+    expect(fetchAudio).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not reset the original download deadline when a retry response stalls', async () => {
+    useDownloadFallback();
+    let signal!: AbortSignal;
+    const fetchAudio = vi.fn().mockResolvedValueOnce({ ok: false, status: 503, headers: new Headers({ 'Retry-After': '14' }) })
+      .mockImplementation(async (_url, init: { signal: AbortSignal }) => {
+        signal = init.signal;
+        return { ok: true, blob: () => new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }) };
+      });
+    vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer();
+    const result = player.play('', '/current.mp3').catch(error => error);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(fetchAudio).toHaveBeenCalledTimes(2);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await result as Error).message).toContain('加载超时');
+    expect(signal.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds repeated transient download failures to three requests', async () => {
+    useDownloadFallback();
+    const fetchAudio = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer();
+    const result = player.play('', '/current.mp3').catch(error => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await result).toBeInstanceOf(TypeError);
+    expect(fetchAudio).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['pause', 'stop', 'page change'])('cancels a pending fallback retry on %s', async action => {
+    useDownloadFallback();
+    const fetchAudio = vi.fn().mockResolvedValue({ ok: false, status: 503 });
+    vi.stubGlobal('fetch', fetchAudio);
+    vi.spyOn(db.audioFiles, 'get').mockResolvedValue(undefined);
+    const player = new AudioPlayer();
+    const result = player.play('', '/current.mp3').catch(error => error);
+    await vi.advanceTimersByTimeAsync(100);
+    const signal = fetchAudio.mock.calls[0][1].signal as AbortSignal;
+    if (action === 'pause') player.pause();
+    else if (action === 'stop') player.stop();
+    else await player.play('missing');
+    await vi.advanceTimersByTimeAsync(15_000);
+    if (action === 'pause') expect((await result as Error).message).toContain('已暂停');
+    else expect(await result).toBe(false);
+    expect(signal.aborted).toBe(true);
+    expect(fetchAudio).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('does not redownload media when the browser requires a user gesture', async () => {
     class BlockedAudio extends FakeAudio {
       override play = vi.fn(async () => { throw new DOMException('user gesture required', 'NotAllowedError'); });
@@ -239,10 +414,11 @@ describe('AudioPlayer playback', () => {
     const player = new AudioPlayer();
     const onError = vi.fn();
     const onSpeechStart = vi.fn();
-    const scene = { id: 'lesson', type: 'slide', actions: [
+    const scene: Scene = { id: 'lesson', stageId: 'audio-stage', title: 'Audio lesson', order: 0,
+      type: 'slide', content: emptySlide(), actions: [
       { id: 'current', type: 'speech', text: '当前讲解', audioUrl: '/current.mp3' },
       { id: 'next', type: 'speech', text: '下一段', audioUrl: '/next.mp3' },
-    ] } as Scene;
+    ] };
     const engine = new PlaybackEngine([scene], {
       clearEffects: vi.fn(), restoreWhiteboard: vi.fn().mockResolvedValue(undefined),
     } as unknown as ActionEngine, player, { onSpeechStart, onError });
@@ -266,6 +442,392 @@ describe('AudioPlayer playback', () => {
     original.dispatchEvent(new Event('error'));
     expect(onError).toHaveBeenCalledOnce();
     engine.stop();
+  });
+
+  it('recovers a short network interruption at the current position without restarting the speech', async () => {
+    const player = new AudioPlayer();
+    const onError = vi.fn();
+    player.onError(onError);
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    audio.currentTime = 3;
+    audio.error = { code: 2 };
+    audio.load.mockImplementation(() => {
+      audio.error = null;
+      audio.currentTime = 0;
+    });
+    audio.dispatchEvent(new Event('error'));
+
+    expect(onError).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(audio.load).toHaveBeenCalledOnce();
+    expect(audio.currentTime).toBe(3);
+    expect(audio.play).toHaveBeenCalledTimes(3);
+    expect(player.hasActiveAudio()).toBe(true);
+    player.stop();
+  });
+
+  it.each(['stop', 'page change'])('cancels network recovery metadata waits on %s', async reason => {
+    const player = new AudioPlayer();
+    const onError = vi.fn();
+    player.onError(onError);
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    audio.currentTime = 3;
+    audio.error = { code: 2 };
+    audio.load.mockImplementation(() => { audio.duration = Number.NaN; });
+    audio.dispatchEvent(new Event('error'));
+    await vi.advanceTimersByTimeAsync(500);
+    if (reason === 'stop') player.stop();
+    else await player.play('', '/next.mp3');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    player.stop();
+  });
+
+  it('honors pause during network recovery and resumes at the interrupted position', async () => {
+    const player = new AudioPlayer();
+    const onError = vi.fn();
+    player.onError(onError);
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    audio.currentTime = 3;
+    audio.error = { code: 2 };
+    audio.dispatchEvent(new Event('error'));
+    player.pause();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    expect(audio.load).not.toHaveBeenCalled();
+    player.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audio.currentTime).toBe(3);
+    expect(audio.play).toHaveBeenCalledTimes(3);
+    expect(onError).not.toHaveBeenCalled();
+    player.stop();
+  });
+
+  it('stops automatic recovery after two failed transport attempts and leaves explicit retry available', async () => {
+    const player = new AudioPlayer();
+    const onError = vi.fn();
+    player.onError(onError);
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    audio.currentTime = 3;
+    audio.error = { code: 2 };
+    audio.load.mockImplementation(() => { audio.dispatchEvent(new Event('error')); });
+    audio.dispatchEvent(new Event('error'));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(onError).toHaveBeenCalledOnce();
+    // Two recovery loads and the final release of the failed element.
+    expect(audio.load).toHaveBeenCalledTimes(3);
+    expect(player.hasActiveAudio()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(player.play('', '/current.mp3')).resolves.toBe(true);
+    player.stop();
+  });
+
+  it('keeps network recovery inside the existing buffering deadline', async () => {
+    const player = new AudioPlayer();
+    const onError = vi.fn();
+    player.onError(onError);
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    audio.load.mockImplementation(() => { audio.duration = Number.NaN; });
+    audio.dispatchEvent(new Event('waiting'));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(audio.load).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(onError).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onError).toHaveBeenCalledOnce();
+    expect(player.hasActiveAudio()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['/api/openmaic/classroom-media/lesson/audio/current.wav?version=2#speech', '/api/openmaic/classroom-media/lesson/audio/current.wav?version=2&audio=compact#speech'],
+    ['/api/openmaic/classroom-media/lesson/audio/current.mp3?version=2', '/api/openmaic/classroom-media/lesson/audio/current.mp3?version=2'],
+    ['https://other.example/api/openmaic/classroom-media/lesson/audio/current.wav', 'https://other.example/api/openmaic/classroom-media/lesson/audio/current.wav'],
+    ['/other-audio/current.wav', '/other-audio/current.wav'],
+  ])('negotiates compact classroom audio for %s only', async (url, expected) => {
+    const player = new AudioPlayer();
+    const playback = player.play('', url);
+    await vi.advanceTimersByTimeAsync(650);
+    await playback;
+    expect((player as unknown as { audio: FakeAudio }).audio.src).toBe(expected);
+    player.stop();
+  });
+
+  it('uses the same compact URL for preload and play without creating another request', async () => {
+    const instances: FakeAudio[] = [];
+    class PreloadAudio extends FakeAudio {
+      override buffered = { length: 1, start: () => 0, end: () => 10 };
+      constructor() { super(); instances.push(this); }
+    }
+    vi.stubGlobal('Audio', PreloadAudio);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const player = new AudioPlayer();
+    const current = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await current;
+    const url = '/api/openmaic/classroom-media/lesson/audio/next.wav?version=2';
+    player.preloadNext(url);
+    expect(instances[1].src).toBe(`${url}&audio=compact`);
+    await expect(player.play('', url)).resolves.toBe(true);
+    expect(instances).toHaveLength(2);
+    expect(instances[1].load).toHaveBeenCalledOnce();
+    player.stop();
+  });
+
+  it.each(['ended', 'stop', 'page change'])('plays an authorized local blob without HTTP and revokes it on %s', async reason => {
+    localCache.active.mockImplementation((_url, scope) => Boolean(scope));
+    localCache.read.mockResolvedValue(new NodeBlob(['cached narration'], { type: 'audio/mpeg' }));
+    const createObjectURL = vi.fn(() => 'blob:cached'); const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+    const fetchAudio = vi.fn(); vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer({ getCacheScope: () => cacheScope });
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650); await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    expect(audio.src).toBe('blob:cached'); expect(fetchAudio).not.toHaveBeenCalled();
+    expect(localCache.read).toHaveBeenCalledWith('/current.mp3', { scope: cacheScope, signal: expect.any(AbortSignal) });
+    expect(localCache.release).toHaveBeenCalledOnce();
+    if (reason === 'ended') { audio.ended = true; audio.dispatchEvent(new Event('ended')); }
+    else if (reason === 'stop') player.stop();
+    else { localCache.read.mockResolvedValue(undefined); await player.play('', '/next.mp3'); }
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:cached');
+    player.stop();
+  });
+
+  it('streams normally when the optional cache read unexpectedly rejects', async () => {
+    localCache.active.mockReturnValue(true);
+    localCache.read.mockRejectedValue(new Error('CacheStorage failure'));
+    const fetchAudio = vi.fn(); vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer({ getCacheScope: () => cacheScope });
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await expect(playback).resolves.toBe(true);
+    expect((player as unknown as { audio: FakeAudio }).audio.src).toBe('/current.mp3');
+    expect(fetchAudio).not.toHaveBeenCalled();
+    player.stop();
+  });
+
+  it('replaces an undecodable cached blob with ordinary streaming before attempting a full download', async () => {
+    localCache.active.mockReturnValue(true);
+    localCache.read.mockResolvedValue(new NodeBlob(['bad audio']));
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:bad'), revokeObjectURL: vi.fn() });
+    class CachedFailureAudio extends FakeAudio {
+      override play = vi.fn(async () => {
+        if (this.src.startsWith('blob:')) throw new Error('Decode failed');
+        this.paused = false;
+      });
+    }
+    vi.stubGlobal('Audio', CachedFailureAudio);
+    const fetchAudio = vi.fn(); vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer({ getCacheScope: () => cacheScope });
+    const playback = player.play('', '/current.mp3', 0.3);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(playback).resolves.toBe(true);
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    expect(audio.src).toBe('/current.mp3');
+    expect(audio.currentTime).toBe(3);
+    expect(fetchAudio).not.toHaveBeenCalled();
+    expect(localCache.invalidate).toHaveBeenCalledWith('/current.mp3', cacheScope);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:bad');
+    player.stop();
+  });
+
+  it.each([2, 3, 4])('recovers cached media error %s through HTTP at the same second without ending or repeating the cue', async code => {
+    localCache.active.mockReturnValue(true);
+    localCache.read.mockResolvedValue(new NodeBlob(['bad tail']));
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:tail'), revokeObjectURL: vi.fn() });
+    const player = new AudioPlayer({ getCacheScope: () => cacheScope });
+    const onError = vi.fn(); const onEnded = vi.fn();
+    player.onError(onError); player.onEnded(onEnded);
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650); await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    audio.currentTime = 3; audio.error = { code };
+    audio.load.mockImplementation(() => { audio.currentTime = 0; audio.duration = 12; audio.error = null; });
+    audio.dispatchEvent(new Event('error'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(audio.src).toBe('/current.mp3');
+    expect(audio.currentTime).toBe(3);
+    expect(audio.play).toHaveBeenCalledTimes(3);
+    expect(localCache.invalidate).toHaveBeenCalledOnce();
+    expect(localCache.read).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled(); expect(onEnded).not.toHaveBeenCalled();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:tail');
+    player.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('abandons a cached blob whose play never settles after a short local deadline', async () => {
+    localCache.active.mockReturnValue(true);
+    localCache.read.mockResolvedValue(new NodeBlob(['unresponsive decoder']));
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:stuck'), revokeObjectURL: vi.fn() });
+    class StuckCachedAudio extends FakeAudio {
+      override play = vi.fn(() => this.src.startsWith('blob:') ? new Promise<void>(() => {}) : Promise.resolve());
+    }
+    vi.stubGlobal('Audio', StuckCachedAudio);
+    const player = new AudioPlayer({ getCacheScope: () => cacheScope });
+    const playback = player.play('', '/current.mp3', 0.3);
+    await vi.advanceTimersByTimeAsync(1_499);
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    expect(audio.src).toBe('blob:stuck');
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(playback).resolves.toBe(true);
+    expect(audio.src).toBe('/current.mp3');
+    expect(audio.currentTime).toBe(3);
+    expect(localCache.invalidate).toHaveBeenCalledOnce();
+    player.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels a cached-media HTTP recovery when the page is left', async () => {
+    localCache.active.mockReturnValue(true);
+    localCache.read.mockResolvedValue(new NodeBlob(['bad tail']));
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:tail'), revokeObjectURL: vi.fn() });
+    const player = new AudioPlayer({ getCacheScope: () => cacheScope });
+    const onError = vi.fn(); player.onError(onError);
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650); await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    audio.error = { code: 3 }; audio.currentTime = 3;
+    audio.dispatchEvent(new Event('error'));
+    player.stop();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    expect(onError).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('automatically reloads persistent buffering while preserving time and the original deadline', async () => {
+    const player = new AudioPlayer(); const onError = vi.fn(); player.onError(onError);
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650); await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    audio.currentTime = 4;
+    audio.load.mockImplementation(() => { audio.currentTime = 0; });
+    audio.dispatchEvent(new Event('stalled'));
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(audio.load).toHaveBeenCalledOnce();
+    expect(audio.currentTime).toBe(4);
+    audio.currentTime = 4.2; audio.dispatchEvent(new Event('timeupdate'));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(onError).not.toHaveBeenCalled();
+    player.stop();
+  });
+
+  it('streams normally on a cache miss and gives the foreground download priority until it is buffered', async () => {
+    localCache.active.mockReturnValue(true);
+    localCache.preparing.mockReturnValue(true);
+    const player = new AudioPlayer({ getCacheScope: () => cacheScope });
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650); await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    expect(audio.src).toBe('/current.mp3'); expect(localCache.release).not.toHaveBeenCalled();
+    audio.buffered = { length: 1, start: () => 0, end: () => 10 };
+    audio.dispatchEvent(new Event('progress'));
+    expect(localCache.release).toHaveBeenCalledOnce();
+    player.preloadNext('/next.mp3');
+    expect((player as unknown as { prefetchedAudio: unknown }).prefetchedAudio).toBeNull();
+    player.stop();
+  });
+
+  it('retains native next-clip buffering when an authorized resource has no usable preparation queue', async () => {
+    localCache.active.mockReturnValue(true);
+    const player = new AudioPlayer({ getCacheScope: () => cacheScope });
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650); await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    player.preloadNext('/next.mp3');
+    expect((player as unknown as { prefetchedAudio: unknown }).prefetchedAudio).toBeNull();
+    audio.buffered = { length: 1, start: () => 0, end: () => 10 };
+    audio.dispatchEvent(new Event('progress'));
+    expect((player as unknown as { prefetchedAudio: { audio: FakeAudio } }).prefetchedAudio.audio.src).toBe('/next.mp3');
+    player.stop();
+  });
+
+  it('does not start a duplicate native prefetch when preparation takes over during foreground buffering', async () => {
+    const player = new AudioPlayer({ getCacheScope: () => cacheScope });
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650); await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    player.preloadNext('/next.mp3');
+    localCache.preparing.mockReturnValue(true);
+    audio.buffered = { length: 1, start: () => 0, end: () => 10 };
+    audio.dispatchEvent(new Event('progress'));
+    expect((player as unknown as { prefetchedAudio: unknown }).prefetchedAudio).toBeNull();
+    player.stop();
+  });
+
+  it.each(['buffered', 'cancel', 'handover'])('releases the native prefetch reservation on %s', async reason => {
+    const releases: ReturnType<typeof vi.fn>[] = [];
+    localCache.acquire.mockImplementation(() => { const release = vi.fn(); releases.push(release); return release; });
+    const player = new AudioPlayer();
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650); await playback;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    audio.buffered = { length: 1, start: () => 0, end: () => 10 };
+    audio.dispatchEvent(new Event('progress'));
+    player.preloadNext('/next.mp3');
+    const next = (player as unknown as { prefetchedAudio: { audio: FakeAudio } }).prefetchedAudio.audio;
+    expect(releases[1]).not.toHaveBeenCalled();
+    if (reason === 'buffered') {
+      next.buffered = { length: 1, start: () => 0, end: () => 10 };
+      next.dispatchEvent(new Event('progress'));
+    } else if (reason === 'handover') await player.play('', '/next.mp3');
+    else player.stop();
+    expect(releases[1]).toHaveBeenCalledOnce();
+    player.stop();
+    expect(releases[1]).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a late cache lookup after leaving the page without allocating a stale object URL', async () => {
+    localCache.active.mockReturnValue(true);
+    let finishLookup!: (blob: NodeBlob) => void;
+    localCache.read.mockImplementation(() => new Promise(resolve => { finishLookup = resolve; }));
+    const createObjectURL = vi.fn(); vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+    const player = new AudioPlayer({ getCacheScope: () => cacheScope });
+    const playback = player.play('', '/current.mp3');
+    const signal = localCache.read.mock.calls[0][1].signal as AbortSignal;
+    player.stop(); finishLookup(new NodeBlob(['late']));
+    await expect(playback).resolves.toBe(false);
+    expect(signal.aborted).toBe(true); expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('does not consult student cache state for a teacher player without an explicit scope', async () => {
+    const player = new AudioPlayer();
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650); await playback;
+    expect(localCache.read).not.toHaveBeenCalled();
+    expect(localCache.acquire).toHaveBeenCalledWith('/current.mp3', undefined);
+    player.stop();
+  });
+
+  it('releases foreground priority after a failed uncached download', async () => {
+    useDownloadFallback(); localCache.active.mockReturnValue(true);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 403 }));
+    const player = new AudioPlayer({ getCacheScope: () => cacheScope });
+    const result = player.play('', '/current.mp3').catch(error => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await result as Error).message).toContain('403');
+    expect(localCache.acquire).toHaveBeenCalledTimes(2);
+    expect(localCache.release).toHaveBeenCalledTimes(2);
   });
 
   it.each(['progress', 'pause', 'ended', 'page change'] as const)('does not treat %s as a stalled playback failure', async (recovery) => {
@@ -633,11 +1195,12 @@ describe('AudioPlayer playback', () => {
     }
     const player = new AudioPlayer();
     const onSpeechStart = vi.fn();
-    const scene = { id: 'loading-audio', type: 'slide', actions: [
+    const scene: Scene = { id: 'loading-audio', stageId: 'audio-stage', title: 'Loading audio', order: 0,
+      type: 'slide', content: emptySlide(), actions: [
       { id: 'target', type: 'speech', text: '目标讲词', audioId: 'pending', audioDurationSec: 10,
         ...(source === 'URL download' ? { audioUrl: '/long.mp3' } : {}) },
       { id: 'next', type: 'speech', text: '下一段讲词', audioUrl: '/next.mp3' },
-    ] } as Scene;
+    ] };
     const engine = new PlaybackEngine([scene], {
       clearEffects: vi.fn(), restoreWhiteboard: vi.fn().mockResolvedValue(undefined),
       execute: vi.fn().mockResolvedValue(undefined),
@@ -743,15 +1306,17 @@ describe('AudioPlayer playback', () => {
   });
 
   it('plays quiz feedback after confirmation without repeating the introduction', async () => {
-    const scene = {
+    const scene: Scene = {
       id: 'quiz-1',
+      stageId: 'audio-stage', title: 'Quiz audio', order: 0,
       type: 'quiz',
+      content: { type: 'quiz', questions: [] },
       actions: [
         { id: 'intro', type: 'speech', text: '请完成答题', audioUrl: '/intro.mp3' },
-        { id: 'gate', type: 'speech', text: '', activityPauseSec: 60, activityPausePurpose: 'quiz' },
+        activityPause('gate', 60, 'quiz'),
         { id: 'feedback', type: 'speech', text: '继续学习下一部分', audioUrl: '/feedback.mp3' },
       ],
-    } as Scene;
+    };
     const player = new AudioPlayer();
     const onSpeechStart = vi.fn();
     const onActivityStart = vi.fn();
@@ -785,17 +1350,19 @@ describe('AudioPlayer playback', () => {
   });
 
   it('plays staged quiz audio in submission, review, and handoff order', async () => {
-    const scene = {
+    const scene: Scene = {
       id: 'staged-quiz-audio',
+      stageId: 'audio-stage', title: 'Staged quiz audio', order: 0,
       type: 'quiz',
+      content: { type: 'quiz', questions: [] },
       actions: [
         { id: 'intro', type: 'speech', text: '请独立作答', audioUrl: '/intro.mp3' },
-        { id: 'submit', type: 'speech', text: '', activityPauseSec: 60, activityPausePurpose: 'quiz-submit' },
+        activityPause('submit', 60, 'quiz-submit'),
         { id: 'review', type: 'speech', text: '提交后请看解析', audioUrl: '/review.mp3' },
-        { id: 'confirm', type: 'speech', text: '', activityPauseSec: 20, activityPausePurpose: 'quiz' },
+        activityPause('confirm', 20, 'quiz'),
         { id: 'handoff', type: 'speech', text: '接下来进入下一节', audioUrl: '/handoff.mp3' },
       ],
-    } as Scene;
+    };
     const player = new AudioPlayer();
     const onSpeechStart = vi.fn();
     const onActivityStart = vi.fn();

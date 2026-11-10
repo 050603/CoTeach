@@ -421,6 +421,46 @@ class ClassroomResearchBackupTest(unittest.TestCase):
         with backup.locked():
             pass
 
+    def test_deferred_cloud_does_no_export_or_upload_during_class_even_on_manual_tick(self):
+        self.session['cloudNotBeforeEpoch'] = 2200
+        with patch.object(backup, 'export_package') as export, patch.object(backup, 'upload_package') as upload:
+            state = backup.session_tick(self.session, now=2100)
+        self.assertEqual(state['state'], 'cloud-deferred')
+        export.assert_not_called()
+        upload.assert_not_called()
+        with patch.object(backup.time, 'time', return_value=2100), patch.object(backup, 'export_package') as export:
+            with self.assertRaisesRegex(RuntimeError, 'deferred'):
+                backup.backup_session(self.session)
+        export.assert_not_called()
+
+    def test_deferred_cloud_resumes_existing_postclass_verification(self):
+        self.session['cloudNotBeforeEpoch'] = 2200
+        _, manifest = self.package()
+        state, upload, _ = self.tick(2200, manifest)
+        self.assertEqual(state['state'], 'protecting')
+        upload.assert_called_once()
+
+    def test_defer_cloud_changes_only_transfer_timing_and_installs_no_in_class_entries(self):
+        args = argparse.Namespace(session=self.session['session'], offering=OFFERING,
+                                  start='2026-10-20T13:30:00+08:00', end='2026-10-20T17:00:00+08:00', install_timer=False)
+        original = backup.arm_session(args)
+        source = backup.PROJECT / 'deploy/systemd/openpbl-classroom-backup@.service'
+        source.parent.mkdir(parents=True)
+        shutil.copyfile(REPOSITORY / 'deploy/systemd/openpbl-classroom-backup@.service', source)
+        with patch.object(Path, 'home', return_value=self.root / 'home'), patch.object(backup.subprocess, 'run'):
+            delayed = backup.defer_cloud(original, '2026-10-20T17:05:00+08:00', install=True)
+        self.assertEqual({key: delayed[key] for key in original}, original)
+        self.assertEqual(backup.load_session(args.session), delayed)
+        timer = (self.root / ('home/.config/systemd/user/openpbl-classroom-backup@' + args.session + '.timer')).read_text()
+        entries = [line for line in timer.splitlines() if line.startswith('OnCalendar=')]
+        self.assertEqual(entries[0], 'OnCalendar=2026-10-20 17:05:00 Asia/Shanghai')
+        self.assertEqual(entries[-1], 'OnCalendar=2026-10-20 18:00:00 Asia/Shanghai')
+        self.assertEqual(len(entries), 12)
+        for invalid in ('2026-10-20T16:59:00+08:00', '2026-10-20T18:00:00+08:00', '2026-10-20T17:05:00'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                backup.defer_cloud(delayed, invalid)
+            self.assertEqual(backup.load_session(args.session), delayed)
+
 
 if __name__ == "__main__":
     unittest.main()

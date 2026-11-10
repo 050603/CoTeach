@@ -105,16 +105,18 @@ async function installClassroom(page: Page, initialStage = 2) {
 async function enterShowcase(page: Page, fullscreen: boolean) {
   if (fullscreen) {
     await page.getByRole("button", { name: "全屏授课", exact: true }).filter({ visible: true }).click();
-    await page.getByLabel("全屏教学阶段").selectOption("3");
+    await page.getByLabel("当前教学阶段").selectOption("3");
   } else {
-    await page.getByRole("button", { name: /结束「项目实践」并进入「成果汇报(?:与评价)?」/ }).click();
+    await page.getByRole("button", { name: "下一教学阶段", exact: true }).click();
   }
   const dialog = page.getByRole("dialog", { name: "切换教学阶段", exact: true });
   await dialog.getByRole("button", { name: /进入.*成果汇报/ }).click();
 }
 
 async function expectShowcaseReady(page: Page) {
-  await expect(page.locator(".classroom-stage").getByRole("heading", { name: /^(选择汇报学生|成果汇报(?:与评价)?)$/ })).toBeVisible();
+  await expect(page.getByLabel("当前教学阶段")).toHaveValue("3");
+  await expect(page.getByRole("main", { name: "学生作品浏览", exact: true })
+    .getByRole("heading", { name: "尚无可展示作品", exact: true })).toBeVisible();
 }
 
 for (const fullscreen of [false, true]) {
@@ -125,12 +127,12 @@ for (const fullscreen of [false, true]) {
     await enterShowcase(page, fullscreen);
     await expect(page.getByRole("status")).toHaveText("正在切换到成果汇报…");
     await expect.poll(() => fixture.actions.length).toBe(1);
-    await expect(page.getByLabel(fullscreen ? "全屏教学阶段" : "当前教学阶段")).toBeDisabled();
+    await expect(page.getByLabel("当前教学阶段")).toBeDisabled();
     await expect(page.locator('footer[aria-label="课堂操作栏"]').getByRole("button", { name: "结束课堂", exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "工具", exact: true }).click();
     const tools = page.getByRole("dialog", { name: "课堂工具", exact: true });
     await expect(tools.getByRole("button", { name: "结束课堂", exact: true })).toBeDisabled();
-    await tools.getByRole("button", { name: "关闭", exact: true }).click();
+    await tools.getByRole("button", { name: "关闭对话框", exact: true }).click();
     // Hold longer than the previous ordinary polling interval.
     await page.waitForTimeout(3_300);
     expect(fixture.showcaseReads).toEqual([]);
@@ -189,11 +191,11 @@ test("client navigation restores the pending optimistic stage before reading sho
   await page.goto(`/teacher/teach/${courseId}/classroom`);
   await enterShowcase(page, false);
   await expect(page.getByRole("status")).toHaveText("正在切换到成果汇报…");
-  await page.getByRole("button", { name: /^阶段 4\/5/ }).click();
-  await page.getByRole("link", { name: /另一间阶段验收课堂/ }).click();
-  await expect(page).toHaveURL(new RegExp(`/teacher/teach/${otherCourseId}/classroom$`));
-  await page.getByRole("button", { name: /^阶段 3\/5/ }).click();
-  await page.getByRole("link", { name: /第四阶段切换验收/ }).click();
+  // The presentation now links back to its workbench. Follow that real client
+  // navigation and the browser Back action while the original save is pending.
+  await page.getByRole("link", { name: "返回教学工作台", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/teacher/teach/${courseId}/setup$`));
+  await page.goBack();
   await expect(page).toHaveURL(new RegExp(`/teacher/teach/${courseId}/classroom$`));
   await expect(page.getByRole("status")).toHaveText("正在切换到成果汇报…");
   expect(fixture.showcaseReads).toEqual([]);

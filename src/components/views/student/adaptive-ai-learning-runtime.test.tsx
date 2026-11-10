@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdaptiveBranchOutline, Course, StudentAdaptiveLearningState } from "@/lib/session/types";
 
 vi.mock("@/components/openmaic-bridge/student-stage-host", () => ({
@@ -12,9 +12,11 @@ vi.mock("@/components/openmaic-bridge/student-stage-host", () => ({
     onSceneComplete,
     adaptiveInsertions = [],
     readOnly,
+    prefetchClassroomIds = [],
   }: {
     classroomId: string;
     readOnly?: boolean;
+    prefetchClassroomIds?: string[];
     adaptiveInsertions?: Array<{ id: string; classroomId: string; anchorSceneId?: string }>;
     onSceneComplete?: (detail: {
       scene: {
@@ -34,6 +36,7 @@ vi.mock("@/components/openmaic-bridge/student-stage-host", () => ({
       data-insertion-anchor={adaptiveInsertions[0]?.anchorSceneId}
       data-testid="stage-host"
       data-readonly={readOnly}
+      data-prefetch-classrooms={JSON.stringify(prefetchClassroomIds)}
       onClick={() => onSceneComplete?.({
         scene: classroomId === "main-classroom"
           ? {
@@ -68,6 +71,7 @@ vi.mock("@openmaic/lib/quiz/persistence", () => ({
 }));
 
 import { AdaptiveAiLearningRuntime } from "./adaptive-ai-learning-runtime";
+import { prefetchAdaptiveClassroom } from "@/components/openmaic-bridge/student-stage-host";
 
 const adaptiveState: StudentAdaptiveLearningState = {
   enabled: true,
@@ -154,10 +158,34 @@ const course = {
 } as unknown as Course;
 
 describe("AdaptiveAiLearningRuntime seamless sequencing", () => {
+  beforeEach(() => { vi.mocked(prefetchAdaptiveClassroom).mockClear(); });
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('does not preload unselected plan branches before a learner has an authorized run', async () => {
+    render(<AdaptiveAiLearningRuntime backHref="/student" classroomId="main-classroom" course={structuredClone(course)} studentId="student-1" studentName="张三" />);
+    await act(async () => undefined);
+    expect(screen.getByTestId('stage-host')).toHaveAttribute('data-prefetch-classrooms', '[]');
+    expect(prefetchAdaptiveClassroom).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('passes only the learner ready resources and legitimate completed review resources (readOnly=%s)', async readOnly => {
+    const own = structuredClone(course);
+    if (readOnly) own.status = 'finished';
+    const state = own.aiLearningProgress!['student-1'].adaptiveLearning!;
+    state.branchRuns = [
+      { id: 'own-ready', branchOutlineId: 'resource-1', kind: 'application', status: 'ready', classroomId: 'own-ready-classroom', reason: '本人已入列', createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'own-completed', branchOutlineId: 'resource-1', kind: 'application', status: 'completed', classroomId: 'own-completed-classroom', reason: '本人已完成', createdAt: '2026-01-01T00:00:00Z' },
+    ];
+    render(<AdaptiveAiLearningRuntime backHref="/student" classroomId="main-classroom" course={own} studentId="student-1" studentName="张三" />);
+    await act(async () => undefined);
+    expect(JSON.parse(screen.getByTestId('stage-host').getAttribute('data-prefetch-classrooms')!)).toEqual(readOnly
+      ? ['own-ready-classroom', 'own-completed-classroom'] : ['own-ready-classroom']);
+    expect(screen.getByTestId('stage-host')).toHaveAttribute('data-insertions', readOnly ? '2' : '1');
+    expect(prefetchAdaptiveClassroom).not.toHaveBeenCalled();
   });
 
   it("opens an ended course without a warm-up, new branches or progress writes", async () => {

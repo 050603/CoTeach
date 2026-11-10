@@ -18,10 +18,36 @@ const instance = { id: "course", status: "TEACHING", runtimeConfig: { version: 8
 beforeEach(() => {
   vi.resetAllMocks();
   learningEventBatchSize.reset();
-  mocks.user.mockResolvedValue({ id: "student" }); mocks.instance.mockResolvedValue(instance);
+  mocks.user.mockResolvedValue({ id: "student", status: 'ACTIVE', role: 'student', sessionVersion: 1 }); mocks.instance.mockResolvedValue(instance);
   mocks.participation.mockResolvedValue({ id: "participation", enrollmentId: "enrollment", enrollment: { status: "ACTIVE", researchKey: "research" } });
   mocks.events.mockImplementation(({ where }) => Promise.resolve(where.idempotencyKey ? [] : []));
   mocks.signals.mockResolvedValue([]); mocks.count.mockResolvedValue(40); mocks.query.mockImplementation(async (query, ...values) => {
+    if (query.join('').includes('WITH context AS MATERIALIZED')) {
+      const current = await mocks.instance(); const participant = await mocks.participation(); const user = await mocks.user();
+      const facts = JSON.parse(values[4]);
+      const previous = await mocks.events({ where: { idempotencyKey: true } });
+      const existing = previous.filter((row: { idempotencyKey: string }) => facts.some((fact: { idempotencyKey: string }) => fact.idempotencyKey === row.idempotencyKey));
+      const conflict = existing.some((row: { idempotencyKey: string; classroomInstanceId: string; participationId: string; metadata: { requestFingerprint?: string; legacy: unknown } }) => {
+        const fact = facts.find((item: { idempotencyKey: string }) => item.idempotencyKey === row.idempotencyKey);
+        return row.classroomInstanceId !== current?.id || row.participationId !== participant?.id
+          || (row.metadata.requestFingerprint ? row.metadata.requestFingerprint !== fact.metadata.requestFingerprint : JSON.stringify(row.metadata.legacy) !== JSON.stringify(fact.metadata.legacy));
+      });
+      const archived = Boolean(current?.activity.archivedAt || current?.activity.chapter.archivedAt || current?.activity.chapter.offering.archivedAt);
+      const allowed = Boolean(user?.status === 'ACTIVE' && user.role === values[0] && user.sessionVersion === values[1]
+        && current && participant?.id && ['ACTIVE', 'COMPLETED'].includes(participant.enrollment.status)
+        && ['TEACHING', 'FINISHED'].includes(current.status) && ['OPEN', 'CLOSED', 'FINISHED'].includes(current.activity.chapter.offering.status) && !archived);
+      const fresh = allowed && !conflict ? facts.filter((fact: { idempotencyKey: string }) => !existing.some((row: { idempotencyKey: string }) => row.idempotencyKey === fact.idempotencyKey)) : [];
+      if (fresh.length) await mocks.insert({ data: fresh.map((row: { metadata: object }) => ({ ...row,
+        userId: 'student', researchKey: participant.enrollment.researchKey, offeringId: 'offering', enrollmentId: participant.enrollmentId,
+        chapterId: 'chapter', activityId: 'activity', classroomInstanceId: current.id, participationId: participant.id,
+        metadata: { ...row.metadata, auditReceipt: { classroomStatus: current.status, offeringStatus: current.activity.chapter.offering.status,
+          receivedAfterClassroomFinished: current.status === 'FINISHED' } },
+      })) });
+      return user ? [{ actorStatus: user.status, actorRole: user.role, actorSessionVersion: user.sessionVersion,
+        instanceId: current?.id, classroomStatus: current?.status, offeringStatus: current?.activity.chapter.offering.status,
+        participationId: participant?.id, enrollmentId: participant?.enrollmentId, enrollmentStatus: participant?.enrollment.status,
+        archived, allowed, conflict, existingCount: existing.length, insertedCount: fresh.length }] : [];
+    }
     if (query.join("").includes('WITH facts AS')) {
       await mocks.insert({ data: JSON.parse(values[8]).map((row: object) => ({ ...row, userId: values[0], researchKey: values[1], offeringId: values[2], enrollmentId: values[3], chapterId: values[4], activityId: values[5], classroomInstanceId: values[6], participationId: values[7] })) });
       if (values[10].length) await mocks.remove({ where: { participationId: values[9], id: { in: values[10] } } });
@@ -56,6 +82,91 @@ describe("narrow classroom telemetry transaction", () => {
     expect(metric.values).toContainEqual(expect.objectContaining({ metricName: "openpbl_learning_event_batch_size_count", value: 2 }));
     expect(metric.values).toContainEqual(expect.objectContaining({ metricName: "openpbl_learning_event_batch_size_sum", value: 2 }));
     expect(mocks.insert).toHaveBeenCalledTimes(1);
+  });
+  it.each(['playback-action', 'stage-exit', 'ui-action', 'interaction-action', 'quiz-evidence'] as const)('persists %s with its original action metadata', async type => {
+    const batch = input();
+    batch.events[0] = { ...batch.events[0], type, metadata: { action: 'pause', source: 'student-control' } };
+    await ingestClassroomLearningEvents(claims, batch);
+    expect(mocks.insert.mock.calls[0][0].data[0]).toMatchObject({ eventType: type, metadata: { legacy: { type, metadata: { action: 'pause' } } } });
+    expect(mocks.admission).not.toHaveBeenCalled();
+    expect(mocks.version).not.toHaveBeenCalled();
+    expect(mocks.notification).not.toHaveBeenCalled();
+    expect(mocks.publish).not.toHaveBeenCalled();
+    expect(mocks.signals).not.toHaveBeenCalled();
+    expect(mocks.count).not.toHaveBeenCalled();
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+    const sql = mocks.query.mock.calls[0][0].join('');
+    expect(sql).toContain('FROM incoming f CROSS JOIN context ctx WHERE ctx.allowed');
+    expect(sql).not.toContain('FOR UPDATE');
+    expect(sql).not.toContain('LearningSignal');
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+  it('accepts a fully escaped maximum quiz evidence chunk without truncation', async () => {
+    const batch = input();
+    const payload = '\u0000'.repeat(3000);
+    batch.events[0] = { ...batch.events[0], type: 'quiz-evidence', metadata: { kind: 'answer-change', payload, partIndex: 0, partCount: 1 } };
+    await ingestClassroomLearningEvents(claims, batch);
+    expect(mocks.insert.mock.calls[0][0].data[0].metadata.legacy.metadata.payload).toBe(payload);
+  });
+  it.each(['OPEN', 'CLOSED', 'FINISHED'])('retains new audit facts after class finishes with offering %s without changing teaching state', async offeringStatus => {
+    mocks.instance.mockResolvedValue({ ...instance, status: 'FINISHED', activity: { ...instance.activity,
+      chapter: { ...instance.activity.chapter, offering: { status: offeringStatus } } } });
+    mocks.participation.mockResolvedValue({ id: 'participation', enrollmentId: 'enrollment', enrollment: { status: 'COMPLETED', researchKey: 'research' } });
+    const audit = { ...event, type: 'ui-action' as const, metadata: { action: 'page-leave' } };
+    expect(await ingestClassroomLearningEvents(claims, input([audit]))).toMatchObject({ acceptedIds: ['event'], duplicateCount: 0 });
+    expect(mocks.insert.mock.calls[0][0].data[0]).toMatchObject({ metadata: { legacy: audit,
+      auditReceipt: { classroomStatus: 'FINISHED', offeringStatus, receivedAfterClassroomFinished: true } } });
+    expect(mocks.admission).not.toHaveBeenCalled(); expect(mocks.version).not.toHaveBeenCalled();
+    expect(mocks.notification).not.toHaveBeenCalled(); expect(mocks.publish).not.toHaveBeenCalled();
+    expect(mocks.signals).not.toHaveBeenCalled(); expect(mocks.count).not.toHaveBeenCalled();
+    await expect(ingestClassroomLearningEvents(claims, input())).rejects.toMatchObject({ code: 'COURSE_LOCKED' });
+    expect(mocks.insert).toHaveBeenCalledOnce();
+  });
+  it('acknowledges audit replays by immutable fingerprint and rejects altered bodies, IDs and foreign stored scope', async () => {
+    const audit = { ...event, type: 'quiz-evidence' as const };
+    await ingestClassroomLearningEvents(claims, input([audit]));
+    const row = mocks.insert.mock.calls[0][0].data[0]; mocks.events.mockResolvedValue([row]);
+    expect(await ingestClassroomLearningEvents(claims, input([{ ...audit, metadata: { b: 'two', a: 1 } }]), { replay: true }))
+      .toMatchObject({ duplicateCount: 1, acceptedIds: ['event'] });
+    for (const changed of [{ ...audit, id: 'changed' }, { ...audit, metadata: { a: 2 } }]) {
+      await expect(ingestClassroomLearningEvents(claims, input([changed]))).rejects.toMatchObject({ code: 'LEARNING_EVENT_CONFLICT' });
+    }
+    mocks.events.mockResolvedValue([{ ...row, participationId: 'foreign' }]);
+    await expect(ingestClassroomLearningEvents(claims, input([audit]))).rejects.toMatchObject({ code: 'LEARNING_EVENT_CONFLICT' });
+    expect(mocks.insert).toHaveBeenCalledOnce();
+  });
+  it('rejects conflicting audit keys within one batch before inserting any fact', async () => {
+    const audit = { ...event, type: 'ui-action' as const };
+    await expect(ingestClassroomLearningEvents(claims, input([audit, { ...audit, id: 'changed' }]))).rejects.toMatchObject({ code: 'LEARNING_EVENT_CONFLICT' });
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it.each(['activity', 'chapter', 'offering', 'archived-status'])('rejects audit writes for %s archive boundaries', async boundary => {
+    const current = structuredClone(instance);
+    if (boundary === 'activity') Object.assign(current.activity, { archivedAt: new Date() });
+    if (boundary === 'chapter') Object.assign(current.activity.chapter, { archivedAt: new Date() });
+    if (boundary === 'offering') Object.assign(current.activity.chapter.offering, { archivedAt: new Date() });
+    if (boundary === 'archived-status') current.activity.chapter.offering.status = 'ARCHIVED';
+    mocks.instance.mockResolvedValue(current);
+    await expect(ingestClassroomLearningEvents(claims, input([{ ...event, type: 'ui-action' }]))).rejects.toMatchObject({ code: 'COURSE_LOCKED' });
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it.each(['disabled-user', 'revoked-session', 'revoked-enrollment', 'missing-participation'])('does not append an audit fact after %s', async boundary => {
+    if (boundary === 'disabled-user') mocks.user.mockResolvedValue({ status: 'DISABLED', role: 'student', sessionVersion: 1 });
+    if (boundary === 'revoked-session') mocks.user.mockResolvedValue({ status: 'ACTIVE', role: 'student', sessionVersion: 2 });
+    if (boundary === 'revoked-enrollment') mocks.participation.mockResolvedValue({ id: 'participation', enrollmentId: 'enrollment', enrollment: { status: 'WITHDRAWN' } });
+    if (boundary === 'missing-participation') mocks.participation.mockResolvedValue(null);
+    await expect(ingestClassroomLearningEvents(claims, input([{ ...event, type: 'ui-action' }]))).rejects.toMatchObject({ status: boundary.includes('user') || boundary.includes('session') ? 401 : 403 });
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it('does not acknowledge an incomplete or failed audit append', async () => {
+    mocks.query.mockResolvedValueOnce([{ actorStatus: 'ACTIVE', actorRole: 'student', actorSessionVersion: 1,
+      instanceId: 'course', participationId: 'participation', enrollmentId: 'enrollment', enrollmentStatus: 'ACTIVE',
+      allowed: true, conflict: false, existingCount: 0, insertedCount: 0 }]);
+    await expect(ingestClassroomLearningEvents(claims, input([{ ...event, type: 'ui-action' }]))).rejects.toMatchObject({ status: 503 });
+    mocks.insert.mockRejectedValueOnce(new Error('audit DB failure'));
+    await expect(ingestClassroomLearningEvents(claims, input([{ ...event, type: 'ui-action' }]))).rejects.toThrow('audit DB failure');
+    expect(mocks.publish).not.toHaveBeenCalled();
   });
   it("keeps combined personal→course→row admission before fresh scope reads and writes", async () => {
     await ingestClassroomLearningEvents(claims, input());

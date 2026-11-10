@@ -98,6 +98,8 @@ const nextConfig: NextConfig = {
   // same-origin route. They are read with fs at request time, so explicitly
   // retain them in the standalone image.
   outputFileTracingIncludes: {
+    // Local playback encoder is invoked as a subprocess at request time.
+    "/api/openmaic/classroom-media/**": ["./scripts/encode-classroom-audio.py"],
     // file-type loads strtok3's Node entry dynamically when detecting staged
     // uploads. NFT sees its static core import, but misses FileTokenizer and
     // the Node entry; retain them for both pnpm and flat standalone layouts.

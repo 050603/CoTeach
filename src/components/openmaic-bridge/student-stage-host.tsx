@@ -15,7 +15,7 @@ import { browserRandomUUID } from '@/lib/browser/random-uuid';
  * 不修改 OpenMAIC 任何核心算法逻辑，仅作为适配层挂载 Stage。
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import type { GenerationPreviewStatus } from '@/lib/course-generation/preview-status';
 import type { CourseMindMap } from '@/lib/course-mind-map/types';
@@ -47,6 +47,7 @@ import { TeachingKnowledgeGraphProvider } from '@/components/openmaic-bridge/kno
 import { LectureChatProvider } from '@/components/openmaic-bridge/lecture-chat-context';
 import { TeacherPreviewLearningProvider } from '@/components/openmaic-bridge/teacher-preview-learning';
 import { StudentCourseReviewContext } from '@/components/openmaic-bridge/student-course-review-context';
+import { LearningActionContext, LearningActionScopeContext, type LearningActionRecorder } from './learning-action-context';
 import { PLAYBACK_MODAL_BLOCK_EVENT, readPlaybackModalBlock, type PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
 import {
   InstructorIdentityProvider,
@@ -65,6 +66,8 @@ import {
   isReliableAiProgress,
 } from '@openmaic/lib/progress/completion-model';
 import { toast } from '@/components/ui';
+import { StudentResourceCacheProvider, useClassroomResourceCacheAccess } from '@/components/classroom/student-resource-cache-context';
+import { acquireClassroomForeground, invalidateClassroomResource, isClassroomResourceCacheActive, isClassroomResourceCacheUsable, matchesClassroomResourceVersion, readCachedClassroomResource, retainCachedClassroomResource, type ClassroomResourceCacheScope } from '@/lib/browser/classroom-resource-cache';
 
 const log = createLogger('StudentStageHost');
 
@@ -108,11 +111,28 @@ function waitForClassroomPoll(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 // Only reads are retried. Failed progress writes retain their outbox identity.
+const transientReadStatuses = new Set([408, 429, 500, 502, 503, 504]);
+
+function classroomRetryAt(response: Response): number {
+  const value = response.headers.get('Retry-After');
+  if (!value?.trim()) return 0;
+  const seconds = Number(value);
+  const timestamp = Number.isFinite(seconds) ? Date.now() + Math.max(0, seconds) * 1_000 : Date.parse(value);
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp) : 0;
+}
+
+class ClassroomLoadError extends Error {
+  constructor(message: string, readonly recoverable: boolean, readonly retryAt = 0) { super(message); }
+}
+
 async function readClassroomResource(url: string, init: RequestInit = {}): Promise<Response> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       const response = await boundedFetch(url, init);
-      if (attempt || ![408, 500, 502, 503, 504].includes(response.status)) return response;
+      // Overload responses use the bounded outer recovery window. Do not add
+      // an immediate second request or hold the loading screen for Retry-After.
+      if (attempt || !transientReadStatuses.has(response.status)
+        || response.status === 429 || classroomRetryAt(response) > Date.now()) return response;
     } catch (error) {
       if (attempt || init.signal?.aborted || !(error instanceof TypeError)) throw error;
     }
@@ -120,20 +140,36 @@ async function readClassroomResource(url: string, init: RequestInit = {}): Promi
   }
 }
 
-const preparedClassroomCache = new Map<string, Promise<ClassroomPayload>>();
+type PreparedClassroomRead = {
+  controller: AbortController;
+  request: Promise<ClassroomPayload>;
+  consumers: number;
+  settled: boolean;
+};
+const preparedClassroomCache = new Map<string, PreparedClassroomRead>();
+const MAX_PREPARED_CLASSROOMS = 32;
 
 export function prefetchAdaptiveClassroom(
   preparedClassroomId: string,
+  options: { signal?: AbortSignal; scope?: string } = {},
 ): Promise<ClassroomPayload> {
-  const cached = preparedClassroomCache.get(preparedClassroomId);
-  if (cached) return cached;
-  const request = readClassroomResource(
-    `/api/openmaic/classroom?id=${encodeURIComponent(preparedClassroomId)}`,
-    { cache: 'no-cache' },
-  )
-    .then(async (response) => {
+  const { signal, scope } = options;
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  // Reuse a private prepared lesson only inside its explicit learner/course
+  // scope. Unknown actors revalidate instead of sharing another account's data.
+  const key = scope ? JSON.stringify([scope, preparedClassroomId]) : undefined;
+  let shared = key ? preparedClassroomCache.get(key) : undefined;
+  if (key && shared) { preparedClassroomCache.delete(key); preparedClassroomCache.set(key, shared); }
+  if (!shared) {
+    const controller = new AbortController();
+    const next: PreparedClassroomRead = { controller, request: undefined!, consumers: 0, settled: false };
+    next.request = readClassroomResource(
+      `/api/openmaic/classroom?id=${encodeURIComponent(preparedClassroomId)}`,
+      { cache: 'no-cache', signal: controller.signal },
+    ).then(async (response) => {
       if (!response.ok) {
-        throw new Error(`Prepared classroom failed to load (${response.status})`);
+        throw new ClassroomLoadError(`Prepared classroom failed to load (${response.status})`,
+          transientReadStatuses.has(response.status), classroomRetryAt(response));
       }
       const payload = (await response.json()) as {
         success: boolean;
@@ -143,13 +179,43 @@ export function prefetchAdaptiveClassroom(
         throw new Error('Prepared classroom is empty');
       }
       return payload.classroom;
-    })
-    .catch((error) => {
-      preparedClassroomCache.delete(preparedClassroomId);
-      throw error;
     });
-  preparedClassroomCache.set(preparedClassroomId, request);
-  return request;
+    const finish = () => { next.settled = true; };
+    void next.request.then(finish, () => {
+      finish();
+      if (key && preparedClassroomCache.get(key) === next) preparedClassroomCache.delete(key);
+    });
+    if (key) {
+      while (preparedClassroomCache.size >= MAX_PREPARED_CLASSROOMS) {
+        const oldest = [...preparedClassroomCache].find(([, entry]) => entry.settled)?.[0]
+          ?? preparedClassroomCache.keys().next().value!;
+        // Eviction drops reuse only. Active consumers still own their request.
+        preparedClassroomCache.delete(oldest);
+      }
+      preparedClassroomCache.set(key, next);
+    }
+    shared = next;
+  }
+  const entry = shared;
+  entry.consumers += 1;
+  return new Promise((resolve, reject) => {
+    let released = false;
+    const release = () => {
+      if (released) return false;
+      released = true;
+      signal?.removeEventListener('abort', abort);
+      entry.consumers -= 1;
+      if (!entry.settled && entry.consumers === 0) {
+        if (key && preparedClassroomCache.get(key) === entry) preparedClassroomCache.delete(key);
+        entry.controller.abort();
+      }
+      return true;
+    };
+    const abort = () => { if (release()) reject(signal?.reason); };
+    signal?.addEventListener('abort', abort, { once: true });
+    entry.request.then(value => { if (release()) resolve(value); }, error => { if (release()) reject(error); });
+    if (signal?.aborted) abort();
+  });
 }
 
 interface ProgressEntry {
@@ -373,15 +439,36 @@ export function StudentStageHost({
 }: StudentStageHostProps) {
   const [state, setState] = useState<LoadState>('loading');
   const [errorMsg, setErrorMsg] = useState<string | undefined>();
+  const [loadErrorVersion, setLoadErrorVersion] = useState(0);
   const [loadingMessage, setLoadingMessage] = useState('正在加载知识讲授课堂...');
   const [activeMediaClassroomId, setActiveMediaClassroomId] = useState(classroomId);
+  const inheritedCache = useClassroomResourceCacheAccess();
+  const cacheAccessRef = useRef(inheritedCache);
+  useLayoutEffect(() => { cacheAccessRef.current = inheritedCache; }, [inheritedCache]);
+  const loadedClassroomResponseRef = useRef<{
+    courseId: string; studentId: string; classroomId: string; confirmation: number;
+    url: string; etag?: string; response?: Response;
+  } | null>(null);
+  const [loadedCacheScope, setLoadedCacheScope] = useState<ClassroomResourceCacheScope | null>(null);
+  const cacheScope = mode === 'student' && !standalone && courseId && studentId
+    && loadedCacheScope?.courseId === courseId && loadedCacheScope.studentId === studentId
+    && loadedCacheScope.classroomId === classroomId && inheritedCache.scope?.version === loadedCacheScope.version
+    && inheritedCache.scope.studentId === studentId && inheritedCache.scope.courseId === courseId
+    && inheritedCache.scope.classroomId === classroomId ? loadedCacheScope : null;
   const [autoplaySceneId, setAutoplaySceneId] = useState<string>();
   const reviewScope = JSON.stringify([mode, readOnly, courseId, studentId, classroomId]);
+  const preparedReadScope = mode === 'student' && courseId && studentId
+    ? JSON.stringify([courseId, studentId, classroomId]) : undefined;
   const reviewKey = courseReviewKey(courseId, studentId, classroomId);
   const [reviewAccess, setReviewAccess] = useState<{ scope: string; pages: string; unlocked: boolean }>();
   const [reviewSidebarCollapsed, setReviewSidebarCollapsed] = useState(true);
   const reviewAccessRef = useRef(reviewAccess);
   const reviewTelemetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const actionTelemetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (actionTelemetryTimerRef.current !== null) clearTimeout(actionTelemetryTimerRef.current);
+    actionTelemetryTimerRef.current = null;
+  }, [reviewScope]);
   useEffect(() => { reviewAccessRef.current = reviewAccess; }, [reviewAccess]);
   const adaptiveReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sceneAdvanceBlockersRef = useRef(new Set<string>());
@@ -420,6 +507,7 @@ export function StudentStageHost({
   // writes ordered so an older request cannot finish last and move the saved
   // cursor backwards.
   const classroomLoadControllerRef = useRef<AbortController | null>(null);
+  const loadRecoveryRef = useRef({ recoverable: false, attempts: 0, retryAt: 0 });
   // store 订阅卸载函数
   const unsubscribeRef = useRef<(() => void) | null>(null);
   // 是否已成功 hydrate store（用于阻止 hydrate 前的 subscribe 触发误报）
@@ -458,7 +546,16 @@ export function StudentStageHost({
         body: JSON.stringify({ ...body, requestId: body.requestId ?? entryId }),
         keepalive: true,
       });
-      if (!response.ok) throw new Error(`学习进度尚未同步（HTTP ${response.status}），恢复连接后将自动重试。`);
+      if (!response.ok) throw Object.assign(
+        new Error(`学习进度尚未同步（HTTP ${response.status}），恢复连接后将自动重试。`),
+        { status: response.status, retryAfterMs: Math.max(0, classroomRetryAt(response) - Date.now()) },
+      );
+      const receipt = await response.json().catch(() => null);
+      const saved = receipt?.data?.progress;
+      if (response.status !== 200 || receipt?.success !== true
+        || saved?.studentId !== body.studentId || saved?.classroomId !== body.classroomId) {
+        throw Object.assign(new Error('学习进度尚未收到有效保存回执，将自动重试。'), { retryable: true });
+      }
       window.dispatchEvent(new CustomEvent('openpbl:learning-progress-saved', { detail: { courseId, studentId } }));
     });
   }, [courseId, progressScope, studentId, trackingEnabled]);
@@ -477,6 +574,10 @@ export function StudentStageHost({
   }, [variant]);
 
   const flushTelemetry = useCallback(async (coalesce = false) => {
+    if (actionTelemetryTimerRef.current !== null) {
+      clearTimeout(actionTelemetryTimerRef.current);
+      actionTelemetryTimerRef.current = null;
+    }
     if (reviewTelemetryTimerRef.current !== null) {
       clearTimeout(reviewTelemetryTimerRef.current);
       reviewTelemetryTimerRef.current = null;
@@ -580,10 +681,29 @@ export function StudentStageHost({
     }
   }, [courseId, studentId, trackingEnabled]);
 
+  const recordLearningAction = useCallback<LearningActionRecorder>((type, sceneId, metadata) => {
+    if (!hydratedRef.current || !sceneId || useStageStore.getState().currentSceneId !== sceneId) return;
+    queueTelemetry(type, sceneId, { metadata });
+    if (type === 'interaction-result' || type === 'quiz-evidence' && metadata.kind !== 'answer-change') {
+      void flushTelemetry();
+    } else if (actionTelemetryTimerRef.current === null) {
+      // Retain each original action immediately; a fixed deadline batches
+      // transfer without postponing it while a learner keeps editing.
+      actionTelemetryTimerRef.current = setTimeout(() => {
+        actionTelemetryTimerRef.current = null;
+        void flushTelemetry();
+      }, 5_000);
+    }
+  }, [flushTelemetry, queueTelemetry]);
+
   const loadClassroom = useCallback(async () => {
+    if (loadRecoveryRef.current.retryAt > Date.now()) return;
     classroomLoadControllerRef.current?.abort();
     const loadController = new AbortController();
     classroomLoadControllerRef.current = loadController;
+    loadRecoveryRef.current.recoverable = false;
+    setLoadedCacheScope(null);
+    loadedClassroomResponseRef.current = null;
     setState('loading');
     setErrorMsg(undefined);
     setLoadingMessage('正在加载知识讲授课堂...');
@@ -591,10 +711,75 @@ export function StudentStageHost({
       // These independent reads share cancellation, but progress must still be
       // restored before mounting the player. Handle rejection immediately so a
       // slow classroom body cannot leave an unhandled progress failure.
-      const firstClassroomRead = readClassroomResource(
-        `/api/openmaic/classroom?id=${encodeURIComponent(classroomId)}`,
-        { cache: 'no-cache', signal: loadController.signal },
-      );
+      const firstClassroomRead = (async () => {
+        const url = `/api/openmaic/classroom?id=${encodeURIComponent(classroomId)}`;
+        const record = mode === 'student' && !standalone && courseId && studentId
+          ? { courseId, studentId, classroomId, confirmation: cacheAccessRef.current.confirmation, url,
+            etag: undefined as string | undefined, response: undefined as Response | undefined } : null;
+        loadedClassroomResponseRef.current = record;
+        let release: () => void = () => undefined;
+        let authorizedScope: ClassroomResourceCacheScope | undefined;
+        try {
+          if (mode === 'student' && !standalone && courseId && studentId) {
+            // Give an already prepared learner a bounded fresh authorization
+            // round trip before looking locally. A first cold entry retains its
+            // original short total budget rather than waiting for preparation.
+            const deadline = performance.now() + 200;
+            const access = cacheAccessRef.current;
+            const hasPreparedScope = access.scope?.studentId === studentId && access.scope.courseId === courseId
+              && access.scope.classroomId === classroomId && isClassroomResourceCacheActive(url, access.scope);
+            const failedCache = hasPreparedScope && !isClassroomResourceCacheUsable(url, access.scope!);
+            let scope = failedCache ? null : access.scope;
+            if (!failedCache && access.getScope) scope = await access.getScope(hasPreparedScope ? 2_000 : 200, loadController.signal, true).catch(() => null);
+            if (loadController.signal.aborted) throw loadController.signal.reason ?? new DOMException('Aborted', 'AbortError');
+            if (scope?.studentId === studentId && scope.courseId === courseId && scope.classroomId === classroomId) {
+              authorizedScope = scope;
+              setLoadedCacheScope(scope);
+              release = acquireClassroomForeground(url, scope);
+              const remaining = hasPreparedScope ? 200 : Math.max(0, deadline - performance.now());
+              const blob = remaining > 0 ? await readCachedClassroomResource(url, {
+                scope, signal: loadController.signal, timeoutMs: remaining,
+              }).catch(() => undefined) : undefined;
+              if (blob) {
+                try {
+                  const cached = JSON.parse(await blob.text()) as { success?: boolean; classroom?: ClassroomPayload };
+                  if (!cached.success || !cached.classroom?.stage || !Array.isArray(cached.classroom.scenes)
+                    || cached.classroom.scenes.some(scene => !scene || typeof scene.id !== 'string')) {
+                    throw new Error('Invalid cached classroom');
+                  }
+                  return Response.json(cached);
+                } catch {
+                  // A storage hit is not proof of usable teaching content.
+                  // Retry the normal authorized endpoint in this same entry
+                  // attempt instead of leaving the learner on an error screen.
+                  invalidateClassroomResource(url, scope);
+                  setLoadedCacheScope(null);
+                  authorizedScope = undefined;
+                }
+              }
+            }
+          }
+          const response = await readClassroomResource(url, { cache: 'no-cache', signal: loadController.signal });
+          if (record && loadedClassroomResponseRef.current === record && response.ok) {
+            record.etag = response.headers.get('ETag') ?? undefined;
+            if (authorizedScope && (!record.etag || !matchesClassroomResourceVersion(authorizedScope, url, record.etag))) {
+              setLoadedCacheScope(null);
+              authorizedScope = undefined;
+            }
+            if (!authorizedScope && record.etag) record.response = response.clone();
+          }
+          if (authorizedScope && response.ok) {
+            // Foreground already obtained the whole JSON body. Retain an exact
+            // validated clone without delaying parsing/progress restoration or
+            // letting the background queue download this same body again.
+            const afterRetention = release;
+            release = () => undefined;
+            void retainCachedClassroomResource(url, response.clone(), authorizedScope)
+              .catch(() => undefined).finally(afterRetention);
+          }
+          return response;
+        } finally { release(); }
+      })();
       const progressRead = !standalone && mode === 'student' && courseId && studentId
         ? readClassroomResource(
           `/api/openmaic/progress?courseId=${encodeURIComponent(courseId)}&studentId=${encodeURIComponent(studentId)}`,
@@ -609,7 +794,8 @@ export function StudentStageHost({
           { cache: 'no-cache', signal: loadController.signal },
         ));
         if (!res.ok) {
-          throw new Error(res.status === 404 ? '知识讲授课堂不存在或已被移除' : `加载失败（HTTP ${res.status}）`);
+          throw new ClassroomLoadError(res.status === 404 ? '知识讲授课堂不存在或已被移除' : `加载失败（HTTP ${res.status}）`,
+            transientReadStatuses.has(res.status), classroomRetryAt(res));
         }
         const json = (await res.json()) as { success: boolean; classroom?: ClassroomPayload };
         if (!json.success || !json.classroom) throw new Error('知识讲授课堂内容为空');
@@ -662,11 +848,12 @@ export function StudentStageHost({
           if ('error' in result) throw result.error;
           const progRes = result.response;
           if (!progRes.ok) {
-            throw new Error(`学习进度恢复失败（HTTP ${progRes.status}）`);
+            throw new ClassroomLoadError(`学习进度恢复失败（HTTP ${progRes.status}）`,
+              transientReadStatuses.has(progRes.status), classroomRetryAt(progRes));
           }
           const progJson = (await progRes.json()) as ProgressResponse;
           const entry = progJson.data?.progress?.[studentId];
-          if (entry && isReliableAiProgress(entry)) {
+          if (entry?.classroomId === classroomId && isReliableAiProgress(entry)) {
             restoredIndex = Math.min(
               entry.currentSceneIndex ?? 0,
               Math.max(0, studentScenes.length - 1),
@@ -683,9 +870,7 @@ export function StudentStageHost({
           ) {
             throw error;
           }
-          throw new Error(
-            error instanceof Error ? error.message : '学习进度恢复失败',
-          );
+          throw error instanceof Error ? error : new Error('学习进度恢复失败');
         }
       }
       if (trackingEnabled) {
@@ -698,8 +883,8 @@ export function StudentStageHost({
       completedRef.current = new Set(restoredCompleted);
       if (loadController.signal.aborted) return;
       lastReportedSceneRef.current = studentScenes[restoredIndex]?.id ?? null;
-      // 已上报过完成：恢复进度中已完成场景数 >= 总场景数
-      completionReportedRef.current = restoredCompleted.length >= studentScenes.length;
+      // Only completion of every current page can suppress a new completion report.
+      completionReportedRef.current = studentScenes.every(scene => completedRef.current.has(scene.id));
 
       // 3. hydrate useStageStore（与 OpenMAIC classroom page 一致）
       const migrated = studentScenes.map(migrateScene);
@@ -708,7 +893,7 @@ export function StudentStageHost({
       const restoredMainSceneId = migrated[restoredIndex]?.id ?? migrated[0]?.id ?? null;
       const preparedPrerequisites = await Promise.all(
         initialPrerequisiteInsertionsRef.current.map(async (insertion) => {
-          const classroom = await prefetchAdaptiveClassroom(insertion.classroomId);
+          const classroom = await prefetchAdaptiveClassroom(insertion.classroomId, { signal: loadController.signal, scope: preparedReadScope });
           const preparedStudentScenes = selectStudentLearningScenes(classroom.scenes);
           return {
             insertion,
@@ -777,6 +962,7 @@ export function StudentStageHost({
       }
       log.info('Stage store hydrated for classroom:', classroomId);
 
+      loadRecoveryRef.current.attempts = 0;
       setState('ready');
     } catch (err) {
       if (
@@ -786,7 +972,11 @@ export function StudentStageHost({
         return;
       }
       log.error('Failed to load classroom:', err);
+      loadRecoveryRef.current.recoverable = err instanceof TypeError
+        || err instanceof ClassroomLoadError && err.recoverable;
+      loadRecoveryRef.current.retryAt = err instanceof ClassroomLoadError && err.recoverable ? err.retryAt : 0;
       setErrorMsg(err instanceof Error ? err.message : '网络异常，请稍后重试');
+      setLoadErrorVersion(version => version + 1);
       setState('error');
     } finally {
       loadController.abort();
@@ -794,7 +984,7 @@ export function StudentStageHost({
         classroomLoadControllerRef.current = null;
       }
     }
-  }, [classroomId, courseId, flushTelemetry, mode, onActiveSceneChange, queueTelemetry, readOnly, requirePreparedAudio, standalone, studentId, trackingEnabled, progressScope, reviewKey, reviewScope]);
+  }, [classroomId, courseId, flushTelemetry, mode, onActiveSceneChange, preparedReadScope, queueTelemetry, readOnly, requirePreparedAudio, standalone, studentId, trackingEnabled, progressScope, reviewKey, reviewScope]);
 
   const refreshGenerationPreview = useCallback(async (beforePlaybackSceneId?: string) => {
     const epoch = previewEpochRef.current;
@@ -900,10 +1090,34 @@ export function StudentStageHost({
   }, [mode, previewStatus, refreshGenerationPreview, state]);
 
   const loadPreparedClassroom = useCallback(
-    (preparedClassroomId: string) =>
-      prefetchAdaptiveClassroom(preparedClassroomId),
-    [],
+    (preparedClassroomId: string, signal?: AbortSignal) =>
+      prefetchAdaptiveClassroom(preparedClassroomId, { signal, scope: preparedReadScope }),
+    [preparedReadScope],
   );
+
+  useEffect(() => {
+    const record = loadedClassroomResponseRef.current;
+    const scope = inheritedCache.scope;
+    if (state !== 'ready' || mode !== 'student' || standalone || !record?.etag || !scope
+      || scope.studentId !== studentId || scope.courseId !== courseId || scope.classroomId !== classroomId
+      || record.studentId !== studentId || record.courseId !== courseId || record.classroomId !== classroomId
+      || inheritedCache.confirmation <= record.confirmation
+      || !matchesClassroomResourceVersion(scope, record.url, record.etag)) return;
+    // A slow fresh manifest may finish after foreground HTTP. Enable only the
+    // exact bytes already loaded, without hydrating or rebuilding playback.
+    queueMicrotask(() => {
+      if (loadedClassroomResponseRef.current !== record || cacheAccessRef.current.scope?.version !== scope.version
+        || !matchesClassroomResourceVersion(scope, record.url, record.etag!)) return;
+      setLoadedCacheScope(current => current?.version === scope.version && current.studentId === scope.studentId
+        && current.courseId === scope.courseId && current.classroomId === scope.classroomId ? current : scope);
+      const response = record.response;
+      record.response = undefined;
+      if (response) {
+        const release = acquireClassroomForeground(record.url, scope);
+        void retainCachedClassroomResource(record.url, response, scope).catch(() => undefined).finally(release);
+      }
+    });
+  }, [classroomId, courseId, inheritedCache.confirmation, inheritedCache.scope, mode, standalone, state, studentId]);
 
   useEffect(() => {
     if (state !== 'ready' || !trackingEnabled) return;
@@ -932,11 +1146,17 @@ export function StudentStageHost({
   }, [state, trackingEnabled, queueTelemetry, flushTelemetry]);
 
   useEffect(() => {
-    if (!prefetchClassroomKey) return;
-    for (const preparedClassroomId of prefetchClassroomIds) {
-      void loadPreparedClassroom(preparedClassroomId).catch(() => undefined);
-    }
-  }, [loadPreparedClassroom, prefetchClassroomIds, prefetchClassroomKey]);
+    if (state !== 'ready' || !prefetchClassroomKey) return;
+    const controller = new AbortController();
+    void (async () => {
+      for (const preparedClassroomId of prefetchClassroomKey.split('|')) {
+        if (controller.signal.aborted) break;
+        try { await loadPreparedClassroom(preparedClassroomId, controller.signal); }
+        catch { /* Selected resources retain their explicit retry/error path. */ }
+      }
+    })();
+    return () => { controller.abort(); };
+  }, [loadPreparedClassroom, prefetchClassroomKey, state]);
 
   useEffect(() => {
     if (state !== 'ready') return;
@@ -945,10 +1165,11 @@ export function StudentStageHost({
     );
     if (!pending.length) return;
     let cancelled = false;
+    const controller = new AbortController();
     void (async () => {
       const prepared = await Promise.all(
         pending.map(async (insertion) => {
-          const classroom = await loadPreparedClassroom(insertion.classroomId);
+          const classroom = await loadPreparedClassroom(insertion.classroomId, controller.signal);
           const studentScenes = selectStudentLearningScenes(classroom.scenes);
           return {
             insertion,
@@ -976,6 +1197,7 @@ export function StudentStageHost({
         currentSceneId: nextQueue.activatedSceneId ?? storeState.currentSceneId,
       });
     })().catch((error) => {
+      if (cancelled || controller.signal.aborted) return;
       log.error('Failed to insert prepared adaptive classroom:', error);
       toast.error('额外学习资源加载失败', {
         id: `adaptive-resource-${courseId}-${studentId}`,
@@ -984,6 +1206,7 @@ export function StudentStageHost({
     });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [adaptiveInsertions, courseId, loadPreparedClassroom, state, studentId]);
 
@@ -1249,6 +1472,7 @@ export function StudentStageHost({
   // 初次加载
   useEffect(() => {
     let disposed = false;
+    loadRecoveryRef.current = { recoverable: false, attempts: 0, retryAt: 0 };
     queueMicrotask(() => {
       if (!disposed) void loadClassroom();
     });
@@ -1256,12 +1480,14 @@ export function StudentStageHost({
     return () => {
       disposed = true;
       classroomLoadControllerRef.current?.abort();
+      loadedClassroomResponseRef.current = null;
       previewEpochRef.current += 1;
       previewRefreshRef.current = null;
       const currentSceneId = useStageStore.getState().currentSceneId;
       if (mode === 'teacher-preview' && courseId && currentSceneId) {
         teacherPreviewCursorRef.current = { courseId, sceneId: currentSceneId };
       }
+      if (hydratedRef.current) queueTelemetry('stage-exit', currentSceneId, { metadata: { source: 'component-unmount' } });
       queueTelemetry('scene-leave', currentSceneId, {
         durationMs: Math.max(0, Date.now() - (sceneEnteredAtRef.current ?? Date.now())),
         visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
@@ -1272,6 +1498,35 @@ export function StudentStageHost({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [classroomId, courseId, mode, readOnly, flushTelemetry, queueTelemetry]);
+
+  useEffect(() => {
+    if (state !== 'error' || !loadRecoveryRef.current.recoverable) return;
+    const retry = (event?: Event) => {
+      if (document.visibilityState === 'hidden'
+        || classroomLoadControllerRef.current || loadRecoveryRef.current.retryAt > Date.now()) return;
+      if (event) loadRecoveryRef.current.attempts = 0;
+      else if (loadRecoveryRef.current.attempts >= 3) return;
+      loadRecoveryRef.current.attempts += 1;
+      void loadClassroom();
+    };
+    // OS internet detection may report offline while the campus server is
+    // reachable. Only actual same-origin requests determine recovery here.
+    // Bound and jitter background retries; a later reconnect/focus opens a new
+    // recovery window. Authorization and missing-content failures never enter it.
+    const timer = loadRecoveryRef.current.attempts < 3
+      ? window.setTimeout(retry, Math.max(1_500 * 2 ** loadRecoveryRef.current.attempts,
+        loadRecoveryRef.current.retryAt - Date.now()) + Math.random() * 500)
+      : undefined;
+    window.addEventListener('online', retry);
+    window.addEventListener('focus', retry);
+    document.addEventListener('visibilitychange', retry);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('online', retry);
+      window.removeEventListener('focus', retry);
+      document.removeEventListener('visibilitychange', retry);
+    };
+  }, [loadClassroom, loadErrorVersion, state]);
 
   const activePreviewMedia = previewSceneId ? previewStatus?.scenes[previewSceneId] : undefined;
   const mediaLabel = activePreviewMedia?.phase === 'alignment' ? '教学动作对齐' : '音频生成';
@@ -1288,6 +1543,7 @@ export function StudentStageHost({
       <I18nProvider>
         <ServerProvidersInit />
         <MediaStageProvider value={activeMediaClassroomId}>
+          <StudentResourceCacheProvider value={cacheScope}>
           <div
             data-openpbl-embed
             data-stage-host-mode={mode}
@@ -1319,7 +1575,7 @@ export function StudentStageHost({
                 <div className="max-w-md text-center">
                   <p className="mb-4 text-sm text-destructive">{errorMsg}</p>
                   <button
-                    onClick={() => void loadClassroom()}
+                    onClick={() => { loadRecoveryRef.current.attempts = 0; void loadClassroom(); }}
                     className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary/90"
                   >
                     <RefreshCw size={16} /> 重试
@@ -1336,6 +1592,8 @@ export function StudentStageHost({
                     ? { courseId, classroomId, studentId: `teacher-preview:${previewTeacherId}`, teacherPreview: true }
                     : mode === 'student' && !standalone && courseId && studentId ? { courseId, classroomId, studentId, readOnly } : null}>
                   <PlaybackPreparationContext.Provider value={previewStatus ? preparePreviewPlayback : undefined}>
+                  <LearningActionScopeContext.Provider value={trackingEnabled ? progressScope : undefined}>
+                  <LearningActionContext.Provider value={trackingEnabled ? recordLearningAction : undefined}>
                   <Stage
                     active={active}
                     autoplaySceneId={autoplaySceneId}
@@ -1347,6 +1605,8 @@ export function StudentStageHost({
                     sidebarCollapsed={mode === 'student' ? reviewSidebarCollapsed : sidebarCollapsed}
                     onSidebarCollapsedChange={mode === 'student' ? setReviewSidebarCollapsed : onSidebarCollapsedChange}
                   />
+                  </LearningActionContext.Provider>
+                  </LearningActionScopeContext.Provider>
                   </PlaybackPreparationContext.Provider>
                   </LectureChatProvider>
                   </StudentCourseReviewContext.Provider>
@@ -1355,6 +1615,7 @@ export function StudentStageHost({
               </InstructorIdentityProvider>
             )}
           </div>
+          </StudentResourceCacheProvider>
         </MediaStageProvider>
       </I18nProvider>
     </ThemeProvider>

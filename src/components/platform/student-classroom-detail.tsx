@@ -8,6 +8,7 @@ import { studentClassroomHref } from "@/lib/platform/classroom-entry";
 import { studentExperimentHref } from "@/lib/platform/experiment-entry";
 import { classroomExperiment, type StudentClassroomActivity, type StudentClassroomInstance } from "./student-classroom-detail.types";
 import { useStudentClassroomDetail } from "./use-student-classroom-detail";
+import { useClassroomResourcePreparation } from "@/hooks/use-classroom-resource-preparation";
 import styles from "./student-classroom-detail.module.css";
 
 type Phase = "pretest" | "posttest";
@@ -60,6 +61,8 @@ export function StudentClassroomDetail({ initialActivity }: { initialActivity: S
   const pretest = instance ? assessmentState(activity, instance, "pretest") : null;
   const posttest = instance ? assessmentState(activity, instance, "posttest") : null;
   const pretestPending = Boolean(pretest?.count && !pretest.submitted);
+  useClassroomResourcePreparation({ courseId: instance?.id, status: instance?.status, accessLost,
+    enabled: activity.isOpen && activity.offering.status === "open" && !pretestPending });
   const canEnter = Boolean(instance?.status === "teaching" && instance.canWrite && activity.isOpen && activity.offering.status === "open" && !pretestPending);
   const history = (activity.instances ?? []).filter((item) => item.status === "finished" && item.id !== instance?.id);
   // The API orders by creation time; do not infer an order from missing dates.

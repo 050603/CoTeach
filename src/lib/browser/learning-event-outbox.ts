@@ -1,6 +1,7 @@
 import type { LearningEvent } from '@/lib/session/types';
+import { isLearningAnalysisEvent } from '@/lib/learning-analytics/event-kind';
 import { postLearningEvents } from '@/lib/learning-analytics/telemetry';
-import { acknowledgeLearningWrites, enqueueLearningWrite, learningWriteScopes, readLearningWrites, type OutboxEntry } from './learning-outbox';
+import { acknowledgeLearningWrites, clearLearningWriteRetry, learningWriteRetryError, pauseLearningWriteRetry, scheduleLearningWriteRetry, enqueueLearningWrite, learningWriteScopes, readLearningWrites, type OutboxEntry } from './learning-outbox';
 
 type Lane = {
   pending: Map<string, LearningEvent>; revision: number; flight?: Promise<void>;
@@ -104,6 +105,9 @@ function waitForBatch(lane: Lane, milliseconds: number): Promise<void> {
 export function flushLearningEvents(courseId: string, studentId: string, options?: { coalesce?: boolean }): Promise<void> {
   const scope = scopeFor(courseId, studentId);
   const lane = laneFor(scope);
+  const cooldown = learningWriteRetryError(scope);
+  if (cooldown) return Promise.reject(cooldown);
+  pauseLearningWriteRetry(scope);
   lane.revision++;
   lane.coalesceMs = options?.coalesce ? REVIEW_COALESCE_MS : 0;
   if (!lane.coalesceMs) lane.wake?.();
@@ -114,12 +118,32 @@ export function flushLearningEvents(courseId: string, studentId: string, options
   if (lane.flight) return lane.flight;
   const sendBatches = async () => {
     const batchScope = `learning-event-batch:${JSON.stringify([courseId, studentId])}`;
+    const auditBatchScope = `learning-event-audit-batch:${JSON.stringify([courseId, studentId])}`;
     for (;;) {
       persistPending(scope, lane);
       let checkpoint = batchCheckpoint(batchScope);
+      if (checkpoint) {
+        if (!Array.isArray(checkpoint.value) || !checkpoint.value.length || checkpoint.value.length > 20) throw new Error('学习记录发送批次异常，请保留原记录。');
+        validateEvents(checkpoint.value, courseId, studentId);
+      }
+      const originalCheckpoint = checkpoint;
+      let activeBatchScope = batchScope;
       let replay = Boolean(checkpoint);
+      // Old checkpoints may mix process evidence with progress. Audit facts
+      // must still drain if closure rejects the progress request. Partition
+      // only the envelope: every original event body and identity is retained.
+      const availableAudit = [...new Map([
+        ...(checkpoint?.value ?? []), ...pendingEvents(courseId, studentId),
+      ].filter(item => !isLearningAnalysisEvent(item.entry.value)).map(item => [`${item.scope}:${item.entry.id}`, item])).values()];
+      const auditCheckpoint = batchCheckpoint(auditBatchScope);
+      if (auditCheckpoint || availableAudit.length) {
+        checkpoint = auditCheckpoint ?? enqueueLearningWrite(auditBatchScope, availableAudit.slice(0, 20), 'flight');
+        activeBatchScope = auditBatchScope;
+        replay = Boolean(auditCheckpoint || originalCheckpoint);
+      }
       if (!checkpoint) {
         let available = pendingEvents(courseId, studentId);
+        if (availableAudit.length) available = availableAudit;
         if (!available.length) return;
         const delay = lane.coalesceMs && lane.lastAckAt !== undefined
           ? Math.max(0, lane.lastAckAt + lane.coalesceMs - performance.now()) : 0;
@@ -131,13 +155,16 @@ export function flushLearningEvents(courseId: string, studentId: string, options
           checkpoint = batchCheckpoint(batchScope);
           replay = Boolean(checkpoint);
           available = pendingEvents(courseId, studentId);
+          const audit = available.filter(item => !isLearningAnalysisEvent(item.entry.value));
+          if (audit.length) available = audit;
         }
         // Persist the selected batch before sending: lost ACK + reload retries
         // the identical payload before incorporating any subsequently added fact.
         if (!checkpoint) {
           const batch = available.slice(0, 20);
           if (!batch.length) return;
-          checkpoint = enqueueLearningWrite(batchScope, batch, 'flight');
+          activeBatchScope = batch.every(item => !isLearningAnalysisEvent(item.entry.value)) ? auditBatchScope : batchScope;
+          checkpoint = enqueueLearningWrite(activeBatchScope, batch, 'flight');
         }
       }
       if (!Array.isArray(checkpoint.value) || !checkpoint.value.length || checkpoint.value.length > 20) throw new Error('学习记录发送批次异常，请保留原记录。');
@@ -149,7 +176,18 @@ export function flushLearningEvents(courseId: string, studentId: string, options
       else await postLearningEvents(input);
       lane.lastAckAt = performance.now();
       for (const item of checkpoint.value) acknowledgeLearningWrites(item.scope, [item.entry]);
-      acknowledgeLearningWrites(batchScope, [checkpoint]);
+      acknowledgeLearningWrites(activeBatchScope, [checkpoint]);
+      if (activeBatchScope === auditBatchScope && originalCheckpoint) {
+        // Only after durable audit ACK may an old mixed envelope forget those
+        // facts. Its progress snapshots survive even if their original keys
+        // were already removed before a prior page crashed.
+        const remaining = originalCheckpoint.value.filter(item => !checkpoint.value.some(acknowledged =>
+          item.scope === acknowledged.scope && JSON.stringify(item.entry) === JSON.stringify(acknowledged.entry)));
+        if (remaining.length !== originalCheckpoint.value.length) {
+          if (remaining.length) enqueueLearningWrite(batchScope, remaining, 'flight');
+          else acknowledgeLearningWrites(batchScope, [originalCheckpoint]);
+        }
+      }
     }
   };
   const flight = (async () => {
@@ -163,8 +201,11 @@ export function flushLearningEvents(courseId: string, studentId: string, options
         const revision = lane.revision;
         if (typeof navigator !== 'undefined' && navigator.locks?.request) await navigator.locks.request(scope, sendBatches);
         else await sendBatches();
-        if (revision === lane.revision) return;
+        if (revision === lane.revision) { clearLearningWriteRetry(scope); return; }
       }
+    } catch (error) {
+      scheduleLearningWriteRetry(scope, error, () => flushLearningEvents(courseId, studentId));
+      throw error;
     } finally {
       // Clear in the same continuation as the empty check. A completion-time
       // enqueue must start a new flight rather than join an already-ended loop.

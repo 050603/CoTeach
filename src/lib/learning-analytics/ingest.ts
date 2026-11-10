@@ -7,7 +7,7 @@ import { PlatformError } from "@/lib/platform/repository";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
 import { encodeEventCursor } from "@/lib/realtime/event-cursor";
 import type { CourseContent, LearningEvent, LearningSignal } from "@/lib/session/types";
-import { aggregateCommonIssues, analyzeStudentLearning } from "./analyzer";
+import { aggregateCommonIssues, analyzeStudentLearning, isLearningAnalysisEvent } from "./analyzer";
 import { timeProgress } from "@/lib/observability/progress-request-timing";
 import { learningEventBatchSize } from "@/lib/observability/learning-event-batches";
 
@@ -15,7 +15,7 @@ const text = z.string().min(1).max(500);
 const seconds = z.number().finite().nonnegative().optional();
 const eventSchema = z.object({
   id: text, idempotencyKey: text, courseId: text, studentId: text, stageKey: text,
-  sceneId: text.optional(), type: z.enum(["scene-enter", "scene-leave", "scene-complete", "heartbeat", "scene-replay", "knowledge_explanation_view", "interaction-result", "artifact-change", "stage-enter", "stage-goal-complete", "resource-open", "resource-progress", "resource-complete"]),
+  sceneId: text.optional(), type: z.enum(["scene-enter", "scene-leave", "scene-complete", "heartbeat", "scene-replay", "knowledge_explanation_view", "interaction-result", "interaction-action", "artifact-change", "stage-enter", "stage-exit", "playback-action", "ui-action", "quiz-evidence", "stage-goal-complete", "resource-open", "resource-progress", "resource-complete"]),
   occurredAt: z.string().datetime(), durationMs: z.number().int().min(0).max(2_147_483_647).optional(),
   expectedDurationSec: seconds, ttsDurationSec: seconds, plannedStudentActivitySec: seconds,
   visible: z.boolean().optional(), progressMarker: z.string().optional(),
@@ -121,6 +121,84 @@ async function readCommittedLearningRetry(claims: AuthClaims, courseId: string, 
     notification: undefined };
 }
 
+/** Audit-only writes use a statement snapshot for authorization and append.
+ * They neither enter the classroom writer queue nor mutate teaching state. */
+async function ingestAuditFacts(claims: AuthClaims, courseId: string, studentId: string, events: LearningEvent[]) {
+  const facts = events.map(event => ({ id: randomUUID(), idempotencyKey: key(courseId, event),
+    eventType: event.type, occurredAt: event.occurredAt, durationMs: event.durationMs ?? null,
+    metadata: { legacy: event, requestFingerprint: fingerprint(event) } }));
+  const seen = new Map<string, string>();
+  for (const fact of facts) {
+    const previous = seen.get(fact.idempotencyKey);
+    if (previous !== undefined && previous !== fact.metadata.requestFingerprint) {
+      throw new PlatformError('LEARNING_EVENT_CONFLICT', '事件标识已用于不同内容，请保留原始记录', 409);
+    }
+    seen.set(fact.idempotencyKey, fact.metadata.requestFingerprint);
+  }
+  const uniqueFacts = [...new Map(facts.map(fact => [fact.idempotencyKey, fact])).values()];
+  return runMutationTransaction(async tx => {
+    const [receipt] = await tx.$queryRaw<Array<{
+      actorStatus: string; actorRole: string; actorSessionVersion: number;
+      instanceId: string | null; classroomStatus: string | null; offeringStatus: string | null;
+      participationId: string | null; enrollmentId: string | null; enrollmentStatus: string | null;
+      archived: boolean; allowed: boolean; conflict: boolean; existingCount: number; insertedCount: number;
+    }>>`WITH context AS MATERIALIZED (
+      SELECT u.id AS "userId", u.status AS "actorStatus", u.role AS "actorRole", u."sessionVersion" AS "actorSessionVersion",
+        ci.id AS "instanceId", ci.status AS "classroomStatus", ci."activityId", a."chapterId", c."offeringId",
+        o.status AS "offeringStatus", p.id AS "participationId", e.id AS "enrollmentId", e.status AS "enrollmentStatus", e."researchKey",
+        (a."archivedAt" IS NOT NULL OR c."archivedAt" IS NOT NULL OR o."archivedAt" IS NOT NULL) AS archived,
+        COALESCE(upper(u.status) = 'ACTIVE' AND lower(u.role) = ${claims.role} AND u."sessionVersion" = ${claims.sv}
+          AND p.id IS NOT NULL AND upper(e.status) IN ('ACTIVE', 'COMPLETED')
+          AND upper(ci.status) IN ('TEACHING', 'FINISHED') AND upper(o.status) IN ('OPEN', 'CLOSED', 'FINISHED')
+          AND a."archivedAt" IS NULL AND c."archivedAt" IS NULL AND o."archivedAt" IS NULL, false) AS allowed
+      FROM "User" u LEFT JOIN "ClassroomInstance" ci ON ci.id = ${courseId}
+      LEFT JOIN "Activity" a ON a.id = ci."activityId" LEFT JOIN "Chapter" c ON c.id = a."chapterId"
+      LEFT JOIN "CourseOffering" o ON o.id = c."offeringId"
+      LEFT JOIN "Enrollment" e ON e."userId" = u.id AND e."offeringId" = o.id
+      LEFT JOIN "ClassroomParticipation" p ON p."instanceId" = ci.id AND p."enrollmentId" = e.id
+      WHERE u.id = ${studentId}
+    ), incoming AS MATERIALIZED (
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(uniqueFacts)}::jsonb)
+        AS f(id text, "idempotencyKey" text, "eventType" text, "occurredAt" timestamptz, "durationMs" integer, metadata jsonb)
+    ), existing AS MATERIALIZED (
+      SELECT le.*, COALESCE(le."classroomInstanceId" = ctx."instanceId" AND le."participationId" = ctx."participationId"
+        AND le."enrollmentId" = ctx."enrollmentId" AND le."offeringId" = ctx."offeringId"
+        AND le."chapterId" = ctx."chapterId" AND le."activityId" = ctx."activityId"
+        AND CASE WHEN le.metadata ? 'requestFingerprint'
+          THEN le.metadata ->> 'requestFingerprint' = f.metadata ->> 'requestFingerprint'
+          ELSE le.metadata -> 'legacy' = f.metadata -> 'legacy' END, false) AS matches
+      FROM "LearningEvent" le JOIN incoming f ON f."idempotencyKey" = le."idempotencyKey"
+      CROSS JOIN context ctx WHERE le."userId" = ctx."userId"
+    ), facts AS (
+      INSERT INTO "LearningEvent" (id, "userId", "idempotencyKey", "researchKey", "offeringId", "enrollmentId", "chapterId", "activityId", "classroomInstanceId", "participationId", "eventType", "occurredAt", "durationMs", source, metadata)
+      SELECT f.id, ctx."userId", f."idempotencyKey", ctx."researchKey", ctx."offeringId", ctx."enrollmentId", ctx."chapterId", ctx."activityId", ctx."instanceId", ctx."participationId",
+        f."eventType", f."occurredAt", f."durationMs", 'legacy-classroom',
+        f.metadata || jsonb_build_object('auditReceipt', jsonb_build_object('classroomStatus', ctx."classroomStatus",
+          'offeringStatus', ctx."offeringStatus", 'receivedAfterClassroomFinished', upper(ctx."classroomStatus") = 'FINISHED'))
+      FROM incoming f CROSS JOIN context ctx WHERE ctx.allowed AND NOT EXISTS (SELECT 1 FROM existing WHERE NOT matches)
+        AND NOT EXISTS (SELECT 1 FROM existing e WHERE e."idempotencyKey" = f."idempotencyKey")
+      ON CONFLICT ("userId", "idempotencyKey") DO NOTHING RETURNING id
+    ) SELECT ctx.*, EXISTS (SELECT 1 FROM existing WHERE NOT matches) AS conflict,
+      (SELECT count(*)::int FROM existing) AS "existingCount", (SELECT count(*)::int FROM facts) AS "insertedCount"
+      FROM context ctx`;
+    if (!receipt || receipt.actorStatus.toUpperCase() !== 'ACTIVE' || receipt.actorRole.toLowerCase() !== claims.role
+      || receipt.actorSessionVersion !== claims.sv) throw new PlatformError('UNAUTHENTICATED', '请重新登录', 401);
+    if (!receipt.instanceId) throw new PlatformError('COURSE_NOT_FOUND', '课堂不存在', 404);
+    if (!receipt.participationId || !receipt.enrollmentId || !['ACTIVE', 'COMPLETED'].includes(receipt.enrollmentStatus?.toUpperCase() ?? '')) {
+      throw new PlatformError('STUDENT_SCOPE_MISMATCH', '未加入该课堂或学习记录已撤销', 403);
+    }
+    if (!receipt.allowed) throw new PlatformError('COURSE_LOCKED', '课堂审计记录当前不可写入', 409);
+    if (receipt.conflict) throw new PlatformError('LEARNING_EVENT_CONFLICT', '事件标识已用于不同内容，请保留原始记录', 409);
+    // A competing insertion may have committed after the statement snapshot.
+    // Roll back this whole batch; its identical retry can verify that receipt.
+    if (receipt.existingCount + receipt.insertedCount !== uniqueFacts.length) {
+      throw new PlatformError('COURSE_BUSY', '课堂记录保存繁忙，请保留原事件稍后重试', 503);
+    }
+    return { acceptedIds: [...new Set(events.map(event => event.id))], duplicateCount: events.length - receipt.insertedCount,
+      signals: [], commonIssues: [] };
+  });
+}
+
 /** Append-only evidence and derived signals commit together, without a full Course projection. */
 export async function ingestClassroomLearningEvents(claims: AuthClaims, input: unknown, options: { replay?: boolean } = {}) {
   const parsed = batchSchema.safeParse(input);
@@ -129,13 +207,14 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
   if (claims.role !== "student" || studentId !== claims.sub) throw new PlatformError("STUDENT_SCOPE_MISMATCH", "无权写入其他学生的记录", 403);
   if (events.some(event => event.courseId !== courseId || event.studentId !== studentId || Date.parse(event.occurredAt) > Date.now() + 300_000)) throw new PlatformError("INVALID_EVENTS", "学习事件归属或时间无效", 400);
   learningEventBatchSize.observe(events.length);
+  if (events.every(event => !isLearningAnalysisEvent(event))) return ingestAuditFacts(claims, courseId, studentId, events);
   // Normal first attempts perform no extra query. An existing browser batch
   // checkpoint may be retried after navigation, disconnect or a lost receipt.
   const committedRetry = options.replay
     ? await timeProgress("learning-context", () => readCommittedLearningRetry(claims, courseId, studentId, events)) : null;
   // Stage completion affects every scene in that stage. Other events need only
   // their own scene plus stage-wide completion evidence; retain received order.
-  const historyScopes = [...new Map(events.map(event => [scope(event), {
+  const historyScopes = [...new Map(events.filter(isLearningAnalysisEvent).map(event => [scope(event), {
     stageKey: event.stageKey, sceneId: event.sceneId ?? "",
   }])).values()];
   const completedStages = [...new Set(events.filter(event => event.type === "stage-goal-complete").map(event => event.stageKey))];
@@ -164,6 +243,7 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
           FROM "LearningEvent" le WHERE le."userId" = u.id AND le."idempotencyKey" = ANY(${events.map(event => key(courseId, event))}::text[])), '[]'::jsonb) AS existing,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('metadata', jsonb_build_object('legacy', (le.metadata -> 'legacy') - 'metadata')) ORDER BY le."receivedAt")
           FROM "LearningEvent" le WHERE le."userId" = u.id AND le."classroomInstanceId" = ci.id AND le."participationId" = p.id
+          AND le."eventType" NOT IN ('ui-action', 'playback-action', 'interaction-action', 'stage-exit', 'quiz-evidence')
           AND EXISTS (SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(historySelection)}::jsonb)
             AS affected("stageKey" text, "sceneId" text, "wholeStage" boolean)
             WHERE le.metadata #>> '{legacy,stageKey}' = affected."stageKey"
@@ -211,9 +291,10 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
     let notification: { cursor: string; at: string; courseVersion: number } | undefined;
     // Durable retries can still be acknowledged after closure; no new fact can.
     if (accepted.length) {
-      const learningEvents = [...history.map(row => object(row.metadata).legacy as LearningEvent).filter(Boolean), ...incoming];
+      const analysisIncoming = incoming.filter(isLearningAnalysisEvent);
+      const learningEvents = [...history.map(row => object(row.metadata).legacy as LearningEvent).filter(Boolean), ...analysisIncoming].filter(isLearningAnalysisEvent);
       const previousComponents = ownSignalRows.flatMap(row => signalComponents(row.payload));
-      const affected = new Set(incoming.map(scope));
+      const affected = new Set(analysisIncoming.map(scope));
       for (const event of incoming) if (event.type === "stage-goal-complete") {
         for (const previous of [...learningEvents, ...previousComponents]) if (previous.stageKey === event.stageKey) affected.add(scope(previous));
       }

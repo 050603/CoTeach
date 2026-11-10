@@ -69,7 +69,9 @@ export function CoTeachLogo({
         width={width}
         height={height}
         priority={priority}
-        unoptimized
+        // Classroom marks render at 28–36px; avoid transferring the 1254px
+        // original to every student. Next shares and caches sized variants.
+        unoptimized={variant !== "icon"}
         style={{
           display: "block",
           height,

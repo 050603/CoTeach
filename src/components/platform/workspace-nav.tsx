@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { CoTeachLogo } from "@/components/brand/coteach-logo";
 import { teacherSettingsHref } from "@/lib/navigation/teacher-return";
+import { clearAllClassroomResourceCaches } from "@/lib/browser/classroom-resource-cache";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -82,6 +83,7 @@ export function WorkspaceAccountMenu({
         headers: { "X-OpenPBL-Role": role },
       });
       if (!response.ok) throw new Error("退出失败");
+      if (!teacher) await clearAllClassroomResourceCaches().catch(() => undefined);
       window.location.assign(teacher ? "/teacher/login" : "/student/login");
     } catch {
       setAccountError("退出失败，请重试");

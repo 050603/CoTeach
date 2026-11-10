@@ -12,9 +12,9 @@ vi.mock('@/lib/db/client', () => ({ prisma: {
   $queryRaw: mocks.query, textbookRetrievalItem: { findMany: mocks.records },
 } }));
 vi.mock('@openmaic/lib/server/classroom-storage', () => ({
-  readClassroom: mocks.read,
   isValidClassroomId: (id: string) => /^[a-zA-Z0-9_-]+$/.test(id),
 }));
+vi.mock('@openmaic/lib/server/classroom-response-cache', () => ({ readReadonlyClassroom: mocks.read }));
 vi.mock('@/lib/textbook/service', () => ({ searchTextbookEvidence: mocks.search }));
 vi.mock('@/lib/platform/repository', () => ({ PlatformError: class extends Error {
   constructor(public code: string, message: string, public status: number) { super(message); }
@@ -106,6 +106,34 @@ describe('updated course question sources', () => {
 });
 
 describe('lecture chat authored context and access', () => {
+  it('rechecks every students database scope while reading shared immutable page content', async () => {
+    const shared = Object.freeze({ id: 'main-classroom', scenes: Object.freeze(structuredClone(mainScenes)) });
+    for (const scene of shared.scenes) Object.freeze(scene);
+    mocks.read.mockResolvedValue(shared);
+    const contexts = await Promise.all(Array.from({ length: 40 }, (_, index) =>
+      loadLectureChatContext('course', `student-${index}`, page, position)));
+    expect(mocks.query).toHaveBeenCalledTimes(40);
+    expect(new Set(contexts.map(context => context.studentId)).size).toBe(40);
+    expect(new Set(contexts.map(context => context.sceneFingerprint)).size).toBe(1);
+    expect(() => { contexts[0].slideScene!.title = '污染其他学生'; }).toThrow(TypeError);
+    expect(contexts[1].pageTitle).toBe('惯性的含义');
+    row.userStatus = 'DISABLED';
+    await expect(loadLectureChatContext('course', 'student-1', page, position)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mocks.query).toHaveBeenCalledTimes(41);
+    expect(mocks.read).toHaveBeenCalledTimes(40);
+  });
+
+  it('keeps the prior page snapshot isolated while an updated cached page gets a new fingerprint', async () => {
+    const original = await loadLectureChatContext('course', 'student', page, position);
+    mainScenes = [lectureScene({ title: '新版解释' }), mainScenes[1]];
+    const changed = await loadLectureChatContext('course', 'student', page, position);
+    expect(changed.sceneFingerprint).not.toBe(original.sceneFingerprint);
+    expect(original.slideScene!.title).toBe('惯性的含义');
+    expect(changed.pageTitle).toBe('新版解释');
+    mocks.read.mockResolvedValue(null);
+    await expect(loadLectureChatContext('course', 'student', page, position)).rejects.toMatchObject({ code: 'CLASSROOM_NOT_FOUND' });
+  });
+
   it('resolves complete authored text only from the authorized page and its exact version', async () => {
     mainScenes[0] = lectureScene({ content: { type: 'slide', canvas: { elements: [
       { id: 'concept', type: 'text', content: '<p>关键定义 &amp; 条件</p><p>完整的第二段。</p>' },

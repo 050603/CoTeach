@@ -5,6 +5,26 @@ export const MODEL_HISTORY_MAX_MESSAGES = 6;
 export const MODEL_HISTORY_MAX_CHARS = 2_400;
 const MODEL_HISTORY_MAX_MESSAGE_CHARS = 600;
 
+export type ConversationHistoryBudget = {
+  maxMessages: number;
+  maxChars: number;
+  maxMessageChars: number;
+};
+
+const DEFAULT_MODEL_HISTORY_BUDGET: ConversationHistoryBudget = {
+  maxMessages: MODEL_HISTORY_MAX_MESSAGES,
+  maxChars: MODEL_HISTORY_MAX_CHARS,
+  maxMessageChars: MODEL_HISTORY_MAX_MESSAGE_CHARS,
+};
+
+// Document editing needs the agreed scope and the full proposed revision,
+// which often span more than the compact general conversation window.
+export const DOCUMENT_MODEL_HISTORY_BUDGET: Readonly<ConversationHistoryBudget> = {
+  maxMessages: 12,
+  maxChars: 24_000,
+  maxMessageChars: 8_000,
+};
+
 function belongsToConversation(message: CompanionMessage, conversationId: string): boolean {
   if (conversationId === LEGACY_CONVERSATION_ID) {
     return !message.conversationId || message.conversationId === LEGACY_CONVERSATION_ID;
@@ -36,19 +56,20 @@ export function visibleConversationMessages(
 export function modelConversationHistory(
   messages: CompanionMessage[],
   conversationId: string,
+  budget: Readonly<ConversationHistoryBudget> = DEFAULT_MODEL_HISTORY_BUDGET,
 ): Array<{ role: "user" | "assistant"; content: string }> {
   const candidates = messages.filter((message) =>
     belongsToConversation(message, conversationId)
     && !message.excludedFromAiAt
     && (message.role === "student" || message.role === "agent"));
   const selected: Array<{ role: "user" | "assistant"; content: string }> = [];
-  let remainingChars = MODEL_HISTORY_MAX_CHARS;
+  let remainingChars = budget.maxChars;
 
   for (let index = candidates.length - 1; index >= 0; index -= 1) {
-    if (selected.length >= MODEL_HISTORY_MAX_MESSAGES || remainingChars <= 0) break;
+    if (selected.length >= budget.maxMessages || remainingChars <= 0) break;
     const message = candidates[index];
     const content = message.content.trim().slice(0, Math.min(
-      MODEL_HISTORY_MAX_MESSAGE_CHARS,
+      budget.maxMessageChars,
       remainingChars,
     ));
     if (!content) continue;
