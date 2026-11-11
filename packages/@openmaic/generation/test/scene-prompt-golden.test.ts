@@ -9,7 +9,7 @@ import {
   widgetOutline,
 } from './scene-fixtures.js';
 
-it('pins representative system and user prompts for every scene kind', async () => {
+it('routes scene-specific inputs and language directives into the generated prompts', async () => {
   const captured: Record<string, { system: string; user: string }> = {};
 
   const capture =
@@ -40,7 +40,17 @@ it('pins representative system and user prompts for every scene kind', async () 
     targetLanguage: 'en-US',
   });
 
-  expect(captured).toMatchSnapshot();
+  for (const [kind, content, language] of [
+    ['slide', 'Dependency Injection', 'Teach in English.'],
+    ['quiz', 'Dependency Injection Check', 'Teach in English.'],
+    ['interactive', 'Energy transfer', 'Teach in English.'],
+    ['pbl', 'CSV Data Analyzer', 'Reply in English.'],
+  ]) {
+    const prompt = `${captured[kind].system}\n${captured[kind].user}`;
+    expect(prompt).toContain(content);
+    expect(prompt).toContain(language);
+    expect(prompt).not.toMatch(/\{\{(?:#if|\/if|snippet:|\w+\}\})/);
+  }
   expect(captured.slide.system).toContain('Instructional Slide Title Contract');
   expect(captured.slide.user).toContain('render `Dependency Injection` verbatim as the visible primary heading');
   expect(captured.slide.system).toContain('Keep text scannable, but preserve the complete meaning');

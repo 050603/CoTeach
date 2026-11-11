@@ -107,7 +107,7 @@ node scripts/run-prelaunch-audit.mjs --desktop-compat
 
 独立学生播放器使用应用自托管的六个原始字体，资源与原许可证位于 `public/fonts/openmaic/`，保留原字族和二进制文件；`src/app/openmaic/fonts.css` 与应用的同源字体安全策略配套，不再依赖外部字体 CDN。
 
-入口复用平台、教学、素材故障及 Playwright 场景，包含正常内容、长文本、错误恢复、真实播放器、图表/公式、教材库网格/列表与阅读图谱、课件编辑、文档/代码恢复工具栏和五阶段课堂操作。完整前后测模板、指代说明、学生作答与固定操作栏沿用 `posttest-stage` 桌面回归。`e2e/fixtures/desktop-coverage.ts` 维护师生页面路由与检查的对应关系；库存测试会拒绝遗漏的新页面。Server Component 的开课配置、历史记录需要以下隔离后端检查，浏览器内 API 夹具不能替代这些页面的数据读取：
+入口复用平台、教学、素材故障及 Playwright 场景，包含正常内容、长文本、错误恢复、真实播放器、图表/公式、教材库网格/列表与阅读图谱、课件编辑、文档/代码恢复工具栏和五阶段课堂操作。完整前后测模板、指代说明、学生作答与固定操作栏沿用 `posttest-stage` 桌面回归。`e2e/fixtures/desktop-coverage.ts` 为业务专项回归提供共享的视口、缩放和截图工具。Server Component 的开课配置、历史记录需要以下隔离后端检查，浏览器内 API 夹具不能替代这些页面的数据读取：
 
 ```bash
 PRELAUNCH_REUSE_BUILD=1 PRELAUNCH_DESKTOP_LAYOUT=1 \

@@ -8,10 +8,10 @@
 | --- | --- | --- |
 | 改动后的混合负载补测 | `PRELAUNCH_INCREMENTAL=1` 的隔离功能入口 | 独立 PostgreSQL、Redis、应用与 WebSocket；按实际专项报告 |
 | 三堂连续课堂 | `pnpm test:classroom-acceptance` | 隔离业务环境；默认真实 Chrome/Edge、30 学生、每堂 90 分钟 |
-| 旧 40 人容量协议与部署恢复 | `scripts/verify-classroom-capacity.mjs` | 写入指定宿主环境，长测可重启已安装服务；仅在维护窗口使用 |
+| 历史容量证据对账与恢复 | 只读核对工具及[恢复操作单](../../docs/operations/classroom-capacity-restore.md) | 保留原报告、备份与精确清理能力 |
 | 数据约束与持久队列 | `scripts/verify-research-database.mjs` 的专项开关 | 标记隔离数据库；结构验证不等于真实模型质量 |
 
-**现有整课和旧容量工具存在兼容缺口。** 当前[文档接口](../../src/lib/ai-collaboration/document-handlers.ts)已停用自动段落批注，旧动作返回 `410 DOCUMENT_AUTOMATIC_REVIEW_RETIRED`，学生仍可主动提问、检查和确认修改；但[整课必需检查](../../scripts/lib/classroom-acceptance-evidence.mjs)、[文档专项](../../scripts/lib/classroom-acceptance-document-ai.mjs)和[旧容量浏览器工具](../../scripts/verify-capacity-document-browser.mjs)仍包含自动批注或其收尾门槛。不能按旧说明等待自动批注，也不能删除失败结果后宣称整课通过。使用这些入口时须保留缺口及实际失败；需要完整现行产品验收前，先同步相关测试场景与判定合同。本文移除退役功能的旧操作规程，保留可用工具和历史证据的解释入口。
+**现有整课工具存在兼容缺口。** 当前[文档接口](../../src/lib/ai-collaboration/document-handlers.ts)已停用自动段落批注，旧动作返回 `410 DOCUMENT_AUTOMATIC_REVIEW_RETIRED`，学生仍可主动提问、检查和确认修改；但[整课必需检查](../../scripts/lib/classroom-acceptance-evidence.mjs)和[文档专项](../../scripts/lib/classroom-acceptance-document-ai.mjs)仍包含自动批注或其收尾门槛。不能按旧说明等待自动批注，也不能删除失败结果后宣称整课通过。使用这些入口时须保留缺口及实际失败；需要完整现行产品验收前，先同步相关测试场景与判定合同。
 
 研究接口现有七种导出类型，见[研究数据导出](../../docs/database/research-export.md)。整课工具的 `researchExportFields` 仍核对其中六种，另行读取 AI 历史；它不等于覆盖 `ai_messages` 分页合同。该接口的专门验证见[研究留存验证入口](../../docs/database/research-integrity.md#验证入口)，增量工具另有消息导出校验。
 
@@ -109,41 +109,11 @@ AI HTTP 报告中，兼容字段 `firstAttemptFailures` 与新增 `failedHttpAtt
 
 AI 批注高亮使用显示范围，不通过拆分、设置或清除正文节点写入撤销历史。编辑器回归启用生产环境的节点身份，覆盖一次工具栏撤销/重做、批注刷新、跨高亮编辑、普通批注及 AI 修改确认。归档先保留每人的真实提交回执和下载摘要，再分别核对已保存表格的行列与完整文字、图片字节及服务端恢复；前置编辑失败与归档丢失分别记录，后续教师预览仍须单独核验。
 
-## 宿主 40 学生容量工具（兼容入口）
+## 历史容量证据、恢复与清理
 
-当前工具以真实账号和独立运行 UUID 验证课堂、AI、文件与恢复。下列容量工具会写入目标环境并调用真实 Provider，正式长测还会重启应用；在已安排的维护窗口执行。隔离数据库命令使用独立容器。工具约束是验收要求，不代表当前部署已经通过。
+历史宿主 40 人压测生成器及其浏览器续测已退役。现行隔离功能验证使用 `pnpm verify:prelaunch`，整课验证使用 `pnpm test:classroom-acceptance`，并遵守上文兼容边界。历史报告和备份继续保留，删除工具不改变原有通过、失败或未验证结论。
 
-```bash
-# 小规模真实 HTTP 冒烟（同样创建仅属于本次运行的测试数据）
-CAPACITY_CONNECT_HOST=127.0.0.1 CAPACITY_STUDENTS=2 CAPACITY_MINUTES=0 CAPACITY_REAL_AI=1 pnpm exec tsx scripts/verify-classroom-capacity.mjs
-
-# 正式维护窗口：2 位教师、40 位学生，120 分钟，含真实 AI 与语音
-CAPACITY_CONNECT_HOST=127.0.0.1 CAPACITY_STUDENTS=40 CAPACITY_MINUTES=120 CAPACITY_REAL_AI=1 CAPACITY_RESTART_SERVICE=1 \
-  pnpm exec tsx scripts/verify-classroom-capacity.mjs
-
-# 不接触正式库的真实 PostgreSQL 并发与事务恢复验证
-OPENPBL_VERIFY_CONCURRENCY_ONLY=1 node scripts/verify-research-database.mjs
-
-# 短测：100 次投屏、42 个实际 WebSocket；分别报告实践负载与额外跨阶段压力
-CAPACITY_CONNECT_HOST=127.0.0.1 pnpm exec tsx scripts/verify-projection-http-contention.mjs
-
-# 隔离数据库：批注/无批注的完整原文、决策、幂等和失败回滚
-OPENPBL_VERIFY_REVIEW_ONLY=1 node scripts/verify-research-database.mjs
-```
-
-保留现有域名 `https://coteach.cn`，默认把 HTTP、WebSocket 和浏览器连接固定到本机反向代理 `127.0.0.1`，不使用公网 DNS 路径。用 `CAPACITY_CONNECT_HOST` 指定实际的本机校园内网地址；连接地址必须为私有或回环 IP。可用 `CAPACITY_BASE_URL` 指定其他内网入口。数据库通过本机 `deploy/secrets/database_url.txt` 加载，可用 `CAPACITY_DATABASE_URL` 指定隔离环境；不要把凭据放进报告、命令参数或共享日志。课堂文件写入本机 `.openpbl-data/classrooms`，工具适用于当前宿主部署。负载机在宿主服务器上，经校园内网地址请求反向代理；报告验证服务器和应用容量，不代表师生终端至服务器之间的 Wi-Fi 覆盖与丢包情况。
-
-每次生成独立 UUID 课程、教师与学生，真实登录、前测/问卷、课堂进入、学习测验与进度、文档保存、两次最终归档、集中上传、展示评价与后测。持续负载分为 AI 知识学习和文档实践各60分钟：前半程每15秒读取学习进度、每分钟读取真实课件；后半程40名学生每5秒保存一次。全程42用户每10秒心跳，42个WebSocket持续订阅，15秒投屏更新必须送达所有身份。学习阶段每10秒读取课堂快照并写学习心跳，实践阶段每5秒读取快照、每分钟写实践事件。授课媒体按真实片段时长持续下载并核验；投屏操作分散在整个5秒请求周期内。逐学生核验保存内容、版本、每次已确认保存回执的正文 SHA-256 和归档 SHA-256。真实40人文档AI集中请求期间同时运行5秒自动保存和状态刷新，在学习半程完成后再进行一轮40人文档AI。`CAPACITY_DOCUMENT_REPEATS` 默认 120，可在 30–1000 内调整协议草稿规模；报告记录实际字节数。AI请求单独统计并核对完整任务、消息、原始模型输出与审计归属。服务明确标记可重试的429/503/504最多重试一次，原requestId和正文不变，总期限60秒；原失败计入错误率，非流式文档AI首个可用答案耗时包含重试和等待。
-
-真实AI模式先生成供应商语音并上传本次课程，40个独立浏览器上下文（每10人一个Chromium进程）同时打开真实学生课件、点击讲解，持续至少3分钟观察原生Audio解码及播放时间推进；小规模冒烟观察10秒。测试机每个浏览器进程使用独立实时PulseAudio输出，避免宿主共享音频输出的并发限制；不修改原生播放时间、下载或解码。此方案仅影响测试机音频输出，自动清理，不改变系统默认声卡。这项浏览器播放证据与上述120分钟协议负载分别报告，不能把协议时长写成40个浏览器连续播放120分钟。
-
-报告位于 `.openpbl-data/capacity-evidence/<runId>/report.json`，与 Playwright 可清空的 `test-results/` 分开保存；旧路径仅用于仍存在的历史报告。只有完整人数、时长、真实 AI、应用重启恢复、数据对账和性能门槛全部满足，结果才能标为 `passed`；缩小运行标记 `partial`，故障保留 `failed` 现场。工具同时以真实浏览器校验投屏渲染、观察教师只读与接管、离线60秒后10秒内恢复；长压测后 `CAPACITY_RESTART_SERVICE=1` 会实际重启本机 `openpbl.service` 并核对保存回执及重连。进度在初次、重启后、结课后重放同一请求，核对唯一过程事实和完整原回执，并验证纯重放不改变数据库版本或活跃时间。
-
-文档与两轮集中上传使用稳定请求标识并验证重复回执：普通附件约1.6MiB/人；实际“提交本地成果”入口使用1–2MiB/人，验证首次201、重放200、同编号换内容409、版本不额外递增，全部逐一下载核对SHA-256。其中保留的自动段落审阅步骤受上文兼容缺口限制，不作为现行功能操作说明。
-
-另以两个真实学生浏览器验证编辑、服务器回执、刷新、断网60秒期间本机草稿、关闭页面后重新打开续传、AI回答期间继续编辑。恢复后对账学习事件、协作事件、已接收任务、原文、决策与审计事实；自动审阅的旧断言单独记录兼容失败。旧页面及新页面的完整请求/回执分别留证；已有 mock 浏览器故障用例见 `e2e/classroom-reliability.spec.ts`，与这些真实入口检查分开报告。
-
-开跑及运行中每分钟验证监测可读、数据库/AI/待补写指标有效、备份恢复点不超过15分钟，并检查磁盘与可用内存；异常停止负载并保存现场。数据核对工具以只读数据库连接执行：
+历史报告通常位于 `.openpbl-data/capacity-evidence/<runId>/report.json`；仍存在的旧报告也可使用其原完整路径。文件和 AI 记录核对工具使用只读数据库连接：
 
 ```bash
 capacity_report="${CAPACITY_REPORT:?设置本次报告的完整路径}"
@@ -151,29 +121,29 @@ node scripts/verify-capacity-files.mjs "$capacity_report"
 node scripts/verify-capacity-ai-records.mjs "$capacity_report"
 ```
 
-清理先 dry-run，再检查计划：
+包含最终数据的本机恢复支持只读逐学生校验，见[恢复操作单](../../docs/operations/classroom-capacity-restore.md)。先留存报告、核对记录并恢复验证，再清理明确所属的测试样本：
 
 ```bash
 node scripts/cleanup-capacity-run.mjs "$capacity_report"
 node scripts/cleanup-capacity-run.mjs "$capacity_report" --execute
 ```
 
-失败或缩小运行需显式添加 `--abort-run=<完整runId>`。清理器校验 UUID、账号前缀及跨课程外键，只删除该运行的数据与文件，保留原报告和清理证据。已有研究记录按归属与外键限制清理，不能使用无作用域级联删除。
+第一条命令仅预览，执行前须检查计划。失败或缩小运行需显式添加 `--abort-run=<完整runId>`；投屏短测须同时指定 `--kind=projection-contention`，见[精确清理规则](../../docs/operations/classroom-capacity-cleanup.md)。清理器校验 UUID、账号前缀及跨课程外键，只删除该运行的数据与文件，保留原报告和清理证据。已有研究记录按归属与外键限制清理，不能使用无作用域级联删除。
 
-### 失败夹具中的文档浏览器专项
-
-需要单独诊断文档恢复时，可对明确指定的本次失败 UUID 运行：
+以下独立专项继续保留，各自结果只代表实际检查范围：
 
 ```bash
-CAPACITY_CONNECT_HOST=127.0.0.1 node scripts/verify-capacity-document-resume.mjs \
-  "${CAPACITY_RUN_ID:?设置原失败运行的完整capacity-UUID}"
+# 不接触正式库的真实 PostgreSQL 并发与事务恢复验证
+OPENPBL_VERIFY_CONCURRENCY_ONLY=1 node scripts/verify-research-database.mjs
+
+# 短测：100 次投屏、42 个实际 WebSocket；写入指定宿主环境，仅在维护窗口执行
+CAPACITY_CONNECT_HOST=127.0.0.1 pnpm exec tsx scripts/verify-projection-http-contention.mjs
+
+# 隔离数据库：批注/无批注的完整原文、决策、幂等和失败回滚
+OPENPBL_VERIFY_REVIEW_ONLY=1 node scripts/verify-research-database.mjs
 ```
 
-工具校验测试用户命名、课堂归属与原始草稿版本，使用短时内存凭据，保留原失败报告，将后续写入记到独立的 `document-resume-<时间戳>.json`。该专项不能替代完整 40 人验收；原始草稿版本已变化时会拒绝继续，不自动覆盖已有文档。
-
-### 最终备份、恢复与清理
-
-包含最终数据的本机恢复支持只读逐学生校验；使用 [恢复操作单](../../docs/operations/classroom-capacity-restore.md)。清理默认仅预览；投屏短测必须显式指定 `--kind=projection-contention` 及完整 `--abort-run=capacity-UUID`，见[精确清理规则](../../docs/operations/classroom-capacity-cleanup.md)。先留存报告、核对记录并恢复验证，再清理明确所属的测试样本。
+投屏短测默认经 `127.0.0.1` 连接宿主反向代理，数据库配置读取本机 `deploy/secrets/database_url.txt`；可用 `CAPACITY_BASE_URL`、`CAPACITY_DATABASE_URL` 显式指定内网隔离环境。不要把凭据放进报告、命令参数或共享日志。协议负载不能代替现场师生终端至服务器的 Wi-Fi 验收。
 
 ## 稳定性复验与连续课堂
 

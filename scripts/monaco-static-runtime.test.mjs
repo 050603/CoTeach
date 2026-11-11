@@ -165,6 +165,12 @@ for (const exitCode of [0, 2]) {
     await writeFile(path.join(f.root, 'scripts/lib/production-assets.mjs'), 'export async function snapshotProductionAssets() {} export async function verifyBuildAssetSnapshot() {} export async function verifyProductionAssets() {} export async function retainPdfRuntimeVersions() {} export async function writeReleaseAssetManifest() {} export async function writeReleaseReady() {} export async function verifyReleaseReady() {}');
     // This fixture verifies child-exit publication ordering only. Real worker
     // artifact/Prisma isolation has its own native tests; no fake proof here.
+    await writeFile(path.join(f.root, 'scripts/lib/course-generation-worker-artifact.mjs'),
+      'export async function verifyCourseGenerationWorkerRuntime(){throw new Error("unexpected start/prepare in build fixture");}');
+    await writeFile(path.join(f.root, 'scripts/lib/course-generation-worker-dependencies.mjs'),
+      'export async function materializeCourseGenerationWorkerRuntime() {}');
+    await mkdir(path.join(f.root, 'workers'), { recursive: true });
+    await writeFile(path.join(f.root, 'workers/course-generation-worker-manifest.json'), '{}');
     await writeFile(path.join(f.root, 'scripts/check-course-read-worker.mjs'), 'export async function verifyCourseReadWorkerRuntime(){throw new Error("unexpected start/prepare in build fixture");}');
     await writeFile(path.join(f.root, 'scripts/lib/course-read-worker-artifact.mjs'),
       'import {writeFile} from "node:fs/promises"; export async function materializeCourseReadPrismaRuntime(p){if(!p.endsWith("/build/standalone"))throw new Error("wrong fixture output");await writeFile("worker-finalized", "fixture-only");}');

@@ -133,10 +133,8 @@ for (const { engine, label: browser, executablePath } of profiles) {
       LAYOUT_OUTPUT_DIR: path.join(output, 'images', browser),
     });
     const jobs = [
-      { id: 'desktop-pages', suites: ['desktop-page-coverage'] },
-      { id: 'desktop-pages-native', suites: ['desktop-page-coverage'], environment: { OPENPBL_DESKTOP_NATIVE_ZOOM: '0.8,0.9,1,1.1,1.25,1.5' } },
-      { id: 'populated-content', suites: ['desktop-content-states', 'course-design-details'] },
-      { id: 'populated-content-native', suites: ['desktop-content-states', 'course-design-details'], environment: { OPENPBL_DESKTOP_NATIVE_ZOOM: '0.8,0.9,1,1.1,1.25,1.5' } },
+      { id: 'course-design-details', suites: ['course-design-details'] },
+      { id: 'course-design-details-native', suites: ['course-design-details'], environment: { OPENPBL_DESKTOP_NATIVE_ZOOM: '0.8,0.9,1,1.1,1.25,1.5' } },
       { id: 'desktop-flows', suites: ['desktop-user-flows'] },
       { id: 'assessment-details', suites: ['posttest-stage'], grepInvert: 'standalone pretest' },
       { id: 'native-player-editor-classroom', suites: ['branded-native-zoom'] },

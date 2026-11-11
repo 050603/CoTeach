@@ -15,7 +15,7 @@ if (executablePath && browserName !== 'chromium') throw new Error('Branded Chrom
 const baseURL = process.env.LAYOUT_BASE_URL || 'http://127.0.0.1:3000';
 if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseURL).hostname)) throw new Error('Layout audit only supports a local instance');
 // Equivalent layout viewport coverage; native browser zoom is tested separately
-// by e2e/native-browser-zoom.spec.ts. DPR alone is not page zoom.
+// by e2e/branded-native-zoom.spec.ts. DPR alone is not page zoom.
 const zoom = Number(process.env.LAYOUT_ZOOM || 1);
 if (!Number.isFinite(zoom) || zoom < 0.8 || zoom > 2) throw new Error('LAYOUT_ZOOM must be between 0.8 and 2');
 const nativeZoom = process.env.LAYOUT_NATIVE_ZOOM === '1';

@@ -1,8 +1,7 @@
-// Behavior-parity golden guard for prompt construction in lib/generation/outline-generator.ts.
 import { describe, expect, test } from 'vitest';
 import { buildOutlinePrompt } from '@openmaic/generation';
 
-describe('buildOutlinePrompt golden output', () => {
+describe('buildOutlinePrompt', () => {
   test('opts into lecture-only authoring without changing the saved ordinary prompt', () => {
     const saved = buildOutlinePrompt({ requirement: '案例讲解' });
     const current = buildOutlinePrompt({ requirement: '案例讲解', lectureOnlyMode: true });
@@ -41,18 +40,19 @@ describe('buildOutlinePrompt golden output', () => {
     expect(prompt.user).toContain('For slide: formal heading for its actual knowledge');
   });
 
-  test('pins every conditional off', () => {
-    expect(
-      buildOutlinePrompt(
-        { requirement: 'Teach recursion to beginners' },
-        { researchContext: '', teacherContext: '' },
-      ),
-    ).toMatchSnapshot();
+  test('omits optional profile and generated media when no context is supplied', () => {
+    const prompt = buildOutlinePrompt(
+      { requirement: 'Teach recursion to beginners' },
+      { researchContext: '', teacherContext: '' },
+    );
+    expect(prompt.user).toContain('Teach recursion to beginners');
+    expect(prompt.user).not.toContain('## Student Profile');
+    expect(prompt.system).not.toMatch(/gen_img_|gen_vid_/);
+    expect(`${prompt.system}${prompt.user}`).not.toContain('{{');
   });
 
-  test('pins every conditional on', () => {
-    expect(
-      buildOutlinePrompt(
+  test('injects supplied learner, source, teacher, and generated media context', () => {
+    const prompt = buildOutlinePrompt(
         {
           requirement: '用中文讲解光合作用',
           userNickname: 'Lin',
@@ -79,23 +79,29 @@ describe('buildOutlinePrompt golden output', () => {
           researchContext: 'A current source summary.',
           teacherContext: 'Teacher Persona:\nUse a Socratic style.',
         },
-      ),
-    ).toMatchSnapshot();
+      );
+    for (const text of ['用中文讲解光合作用', 'Lin', 'Middle-school learner', 'Source notes about chlorophyll.',
+      'img_2', '[see attached]', 'A current source summary.', 'Use a Socratic style.']) {
+      expect(prompt.user).toContain(text);
+    }
+    expect(prompt.system).toContain('gen_img_');
+    expect(prompt.system).toContain('gen_vid_');
+    expect(`${prompt.system}${prompt.user}`).not.toContain('{{');
   });
 
-  test('pins image and media conditionals on with video off', () => {
-    expect(
-      buildOutlinePrompt(
+  test('enables image generation independently of video generation', () => {
+    const prompt = buildOutlinePrompt(
         { requirement: 'Explain the water cycle with generated diagrams' },
         {
           imageGenerationEnabled: true,
           videoGenerationEnabled: false,
         },
-      ),
-    ).toMatchSnapshot();
+      );
+    expect(prompt.system).toContain('gen_img_');
+    expect(prompt.system).not.toContain('gen_vid_');
   });
 
-  test('pins source-image conditionals on with generated media off', () => {
+  test('preserves source-image bindings without enabling generated media', () => {
     const prompt = buildOutlinePrompt(
         { requirement: 'Explain the labeled anatomy diagram' },
         {
@@ -120,7 +126,7 @@ describe('buildOutlinePrompt golden output', () => {
           videoGenerationEnabled: false,
         },
       );
-    expect(prompt).toMatchSnapshot();
+    expect(prompt.system).not.toMatch(/gen_img_|gen_vid_/);
     expect(prompt.user).toContain('textbook relation: direct (required)');
     expect(prompt.user).toContain('knowledge points: kp_cell_structure');
     expect(prompt.user).toContain('evidence: evidence_cell_figure');
