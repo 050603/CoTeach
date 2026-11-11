@@ -68,10 +68,11 @@ async function fixture(t, defect) {
     const nativeId = observed && defect !== 'legacy-baseline' ? `http-${nativeNonce}-${defect === 'reused-native-id' ? 1 : ++nativeSequence}` : undefined;
     const raw = incoming.headers.cookie ?? ''; const cookies = Object.fromEntries(raw.split(';').map(part => part.trim().split('=')));
     const sign = async (value, tolerance) => { try { return (await jwtVerify(value, new TextEncoder().encode(secret), { issuer: 'openpbl', audience: 'openpbl-app', algorithms: ['HS256'], clockTolerance: tolerance })).payload; } catch { return null; } };
-    let status = 200; let body = ''; let handler = false;
+    let status = 200; let body = ''; let handler = false; let stageKey;
     const headers = { 'content-security-policy': policy(defect === 'legacy-baseline' && !oldFive ? origin : undefined), ...(nativeId ? { 'x-openpbl-http-request-id': nativeId } : {}) };
     const finish = () => {
-      seen.push({ method, path: url.pathname, bodyBytes: Buffer.byteLength(rawBody), body: parsedBody, transferEncoding: incoming.headers['transfer-encoding'], status });
+      seen.push({ method, path: url.pathname, bodyBytes: Buffer.byteLength(rawBody), body: parsedBody, transferEncoding: incoming.headers['transfer-encoding'], status, stageKey,
+        ...(body ? { error: (() => { try { const value = JSON.parse(body); return value.error ?? value.code; } catch { return undefined; } })() } : {}) });
       if (handler && observed && !(defect === 'missing-expanded-clock' && !oldFive)) {
         const row = { ...(String(incoming.headers['x-request-id']).startsWith('acceptance-') ? { requestId: incoming.headers['x-request-id'] } : {}),
           ...(nativeId ? { httpRequestId: nativeId } : {}), pid: process.pid, nodeHttpReceivedAtMs: began,
@@ -112,16 +113,40 @@ async function fixture(t, defect) {
     const access = claims.role === 'teacher' ? teacherAccess : Boolean(enrollment && ['ACTIVE', 'COMPLETED'].includes(enrollment.status));
     const course = { id: instance.id, name: '隔离读取协议', students: [...db.tables.enrollment.values()].filter(row => claims.role === 'teacher' || row.userId === claims.sub).map(row => ({ id: row.userId })) };
     const deny = (code, value) => { status = code; body = JSON.stringify({ error: value }); finish(); };
+    const collaboration = ['/api/ai-collaboration/code', '/api/ai-collaboration/document'].includes(normal);
+    if (collaboration) {
+      const design = db.tables.classroomTemplateVersion.get(instance.templateVersionId).snapshot.design;
+      // Full mutation projections use canonical stages; history reads may use
+      // design stages. The fixture must bind both through its real stage plan.
+      const planned = design.content.stagePlan?.stages ?? (normal.endsWith('/code') && ['POST', 'DELETE'].includes(method)
+        ? ['launch', 'ai-learning', 'make', 'showcase', 'reflection'].map(key => ({ key })) : design.stages);
+      stageKey = planned[instance.runtimeConfig.currentStageIndex]?.key;
+      const requested = ['GET', 'HEAD', 'DELETE'].includes(method) ? url.searchParams.get('stageKey') : parsedBody?.stageKey;
+      if (requested && stageKey !== requested) { deny(409, 'STAGE_CHANGED'); return; }
+    }
     if (!['GET', 'HEAD'].includes(method)) {
       if (incoming.headers.origin !== origin) { deny(403, 'FORBIDDEN'); return; }
+      if (privateApi) {
+        if (!access || parsedBody?.studentId && parsedBody.studentId !== claims.sub
+          || url.searchParams.get('studentId') && url.searchParams.get('studentId') !== claims.sub) { deny(403, 'STUDENT_SCOPE_MISMATCH'); return; }
+        if (instance.status !== 'TEACHING' || enrollment?.status !== 'ACTIVE') { deny(409, 'COURSE_LOCKED'); return; }
+      }
       if (normal.endsWith('/presence')) { deny(403, 'FORBIDDEN'); return; }
+      if (normal.endsWith('/showcase/presentation') && method === 'PATCH') { deny(403, 'FORBIDDEN'); return; }
       if (normal === '/api/learning-events') {
         deny(parsedBody?.studentId !== claims.sub && parsedBody?.events?.length ? 403 : 400,
           parsedBody?.studentId !== claims.sub && parsedBody?.events?.length ? 'STUDENT_SCOPE_MISMATCH' : 'INVALID_EVENTS'); return;
       }
       if (defect === 'rejected-fact-write') db.tables.aiTask.set('unexpected-proof-task', { id: 'unexpected-proof-task', offeringId: [...db.tables.courseOffering.keys()][0] });
       if (defect === 'large-body-reset' && rawBody.length > 10 * 1024 * 1024) { outgoing.destroy(); return; }
-      if (method === 'DELETE' && ['/api/ai-collaboration/code', '/api/ai-collaboration/document'].includes(normal)) { deny(409, 'CONVERSATION_CHANGED'); return; }
+      if (method === 'DELETE' && collaboration) {
+        const key = normal.endsWith('/code') ? 'ai-code-collaboration:make:python' : 'ai-collaboration:make';
+        const own = [...db.tables.aiConversation.values()].find(row => row.userId === claims.sub && row.metadata.legacyStageKey === key);
+        const messages = [...db.tables.aiMessage.values()].filter(row => row.conversationId === own?.id);
+        const active = messages.reverse().find(row => row.metadata.triggerKind === 'conversation-reset')?.metadata.conversationId ?? 'legacy';
+        if (url.searchParams.get('conversationId') !== active) { deny(409, 'CONVERSATION_CHANGED'); return; }
+        deny(400, 'MISSING_PARAMETERS'); return;
+      }
       const error = normal === '/api/ai-collaboration/code' ? 'INVALID_ARTIFACT'
         : normal === '/api/ai-collaboration/document' ? 'INVALID_COMMENT_THREAD'
           : normal === '/api/ai-collaboration/memory' ? method === 'DELETE' ? 'MISSING_PARAMETERS' : 'INVALID_ACTION' : 'INVALID_ACTION';
@@ -214,10 +239,17 @@ test('real short HTTP protocol covers method/CSP/JWT/cache checks and deletes on
   assert.equal(result.httpIdentity.uniqueNativeIds, 4);
   assert.ok(result.coveredRoutes.every(row => row.requestCount >= 14));
   const showcase = result.coveredRoutes.find(row => row.route === '/api/courses/:courseId/showcase/presentation');
-  assert.equal(showcase.optionsAllow, 'GET, HEAD, OPTIONS, POST');
+  assert.equal(showcase.optionsAllow, 'GET, HEAD, OPTIONS, PATCH, POST');
   assert.equal(showcase.clockState, 'measured');
   assert.ok(f.seen.some(row => row.path.endsWith('/showcase/presentation') && row.method === 'GET' && row.status === 409));
   assert.ok(f.seen.some(row => row.path.endsWith('/showcase/presentation') && row.method === 'POST' && row.status === 400));
+  assert.ok(f.seen.some(row => row.path.endsWith('/showcase/presentation') && row.method === 'PATCH' && row.status === 403));
+  for (const [route, error] of [['code', 'INVALID_ARTIFACT'], ['document', 'INVALID_COMMENT_THREAD']]) {
+    assert.ok(f.seen.some(row => row.path === `/api/ai-collaboration/${route}` && row.method === 'POST' && row.status === 400
+      && row.stageKey === 'make' && row.error === error));
+    assert.ok(f.seen.some(row => row.path === `/api/ai-collaboration/${route}` && row.method === 'DELETE' && row.status === 409
+      && row.stageKey === 'make' && row.error === 'CONVERSATION_CHANGED'));
+  }
   assert.ok(result.bodyTransferObservations.some(row => row.kind === 'over-default-10MiB-proxy-clone' && row.requestBytes > 10 * 1024 * 1024));
   assert.ok(result.bodyTransferObservations.some(row => row.kind === 'showcase-over-default-10MiB-proxy-clone' && row.requestBytes > 10 * 1024 * 1024));
   assert.ok(f.seen.some(row => row.transferEncoding === 'chunked'), 'Real short HTTP fixture must observe chunked transfer');

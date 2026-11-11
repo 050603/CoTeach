@@ -153,11 +153,11 @@ test('normal AI HTTP failures cannot disappear behind successful text or cancell
 
 
 test('repeated AI HTTP failures retain every attempt while one same-ID recovery counts once', () => {
-  const ai = overrides => row({ path: '/api/ai-collaboration/document', operation: 'proactive-document-comments',
+  const ai = overrides => row({ path: '/api/ai-collaboration/document', operation: 'send-message',
     category: 'ai-or-quiz', requestId: 'same', ...overrides });
   const result = Object.values(summarizeClassroomAiTraffic([
-    ai({ status: 503, errorCode: 'AI_PROACTIVE_REVIEW_BUSY' }),
-    ai({ status: 503, errorCode: 'AI_PROACTIVE_REVIEW_BUSY', startedAtMs: 6000, finishedAtMs: 6100 }),
+    ai({ status: 503, errorCode: 'AI_CAPACITY_BUSY' }),
+    ai({ status: 503, errorCode: 'AI_CAPACITY_BUSY', startedAtMs: 6000, finishedAtMs: 6100 }),
     ai({ startedAtMs: 12000, finishedAtMs: 13000, elapsedMs: 1000 }),
   ], 'make'))[0];
   assert.equal(result.firstAttemptFailures, 2); assert.equal(result.failedHttpAttempts, 2);
@@ -165,11 +165,11 @@ test('repeated AI HTTP failures retain every attempt while one same-ID recovery 
   assert.equal(result.unrecoveredLogicalRequests, 0); assert.equal(result.unrecoveredFailures, 0);
   assert.equal(result.recoveredFailures, 2);
   assert.deepEqual(result.failedAttempts.map(attempt => [attempt.requestId, attempt.status, attempt.errorCode]),
-    [['same', 503, 'AI_PROACTIVE_REVIEW_BUSY'], ['same', 503, 'AI_PROACTIVE_REVIEW_BUSY']]);
+    [['same', 503, 'AI_CAPACITY_BUSY'], ['same', 503, 'AI_CAPACITY_BUSY']]);
 });
 
 test('AI logical failure counts separate students and request IDs without changing the strict gate', () => {
-  const ai = overrides => row({ path: '/api/ai-collaboration/document', operation: 'proactive-document-comments',
+  const ai = overrides => row({ path: '/api/ai-collaboration/document', operation: 'send-message',
     category: 'ai-or-quiz', requestId: 'shared', status: 503, ...overrides });
   const result = Object.values(summarizeClassroomAiTraffic([
     ai({}), ai({ startedAtMs: 1200, finishedAtMs: 1300 }),
@@ -183,7 +183,7 @@ test('AI logical failure counts separate students and request IDs without changi
 });
 
 test('AI failures without usable IDs remain individually visible and cannot infer a shared retry', () => {
-  const ai = overrides => row({ path: '/api/ai-collaboration/document', operation: 'proactive-document-comments',
+  const ai = overrides => row({ path: '/api/ai-collaboration/document', operation: 'send-message',
     category: 'ai-or-quiz', ...overrides });
   const result = Object.values(summarizeClassroomAiTraffic([
     ai({ status: 503 }), ai({ status: 503 }), ai({ requestId: '', status: 503 }),
@@ -199,7 +199,7 @@ test('AI failures without usable IDs remain individually visible and cannot infe
 });
 
 test('a later same-ID failure cannot inherit recovery from an earlier successful response', () => {
-  const ai = overrides => row({ path: '/api/ai-collaboration/document', operation: 'proactive-document-comments',
+  const ai = overrides => row({ path: '/api/ai-collaboration/document', operation: 'send-message',
     category: 'ai-or-quiz', requestId: 'same', ...overrides });
   const result = Object.values(summarizeClassroomAiTraffic([
     ai({ status: 503 }), ai({ startedAtMs: 2000, finishedAtMs: 2100 }),
@@ -213,7 +213,7 @@ test('a later same-ID failure cannot inherit recovery from an earlier successful
 
 test('same-ID success without a usable client cannot manufacture scope or recovery', () => {
   for (const client of [undefined, '', ' ']) {
-    const ai = overrides => row({ client, path: '/api/ai-collaboration/document', operation: 'proactive-document-comments',
+    const ai = overrides => row({ client, path: '/api/ai-collaboration/document', operation: 'send-message',
       category: 'ai-or-quiz', requestId: 'same', ...overrides });
     const result = Object.values(summarizeClassroomAiTraffic([
       ai({ status: 503 }), ai({ startedAtMs: 2000, finishedAtMs: 2100 }),
@@ -226,61 +226,6 @@ test('same-ID success without a usable client cannot manufacture scope or recove
   }
 });
 
-const reviewScope = 'course-1:user-1:make:document';
-const reviewTraffic = overrides => row({ client: 'student-1', path: '/api/ai-collaboration/document',
-  operation: 'proactive-document-comments', category: 'ai-or-quiz', requestId: 'review-1',
-  documentReviewScope: reviewScope, status: 202, ...overrides });
-const settledReview = () => ({ status: 'passed', students: [{ index: 1, userId: 'user-1', status: 'passed',
-  requestScope: reviewScope,
-  recovery: { status: 'completed', scope: 'Existing durable review queue before reload/new-paragraph stimulus; natural browser retries only' },
-  proof: { settled: true }, finalPendingKeys: [],
-  tasks: [{ requestId: 'review-1', status: 'COMPLETED' }], browserAttempts: [{ requestId: 'review-1', phase: 'make' }] }] });
-const aiSummary = (traffic, documentReviewSettlement) => Object.values(summarizeClassroomAiTraffic(traffic, 'make', { documentReviewSettlement }))[0];
-
-test('90 accepted review attempts are HTTP completions and never 90 final successes', () => {
-  const result = aiSummary(Array.from({ length: 90 }, (_, index) => reviewTraffic({ requestId: `review-${index}` })));
-  assert.equal(result.attempts, 90); assert.equal(result.completedResponses, 90); assert.equal(result.httpResponsesCompleted, 90);
-  assert.equal(result.acceptedPending, 90); assert.equal(result.httpAcceptedPending, 90);
-  assert.equal(result.successes, 0); assert.equal(result.httpSuccessfulResponses, 0);
-  assert.equal(result.businessCompletedRequests, null); assert.equal(result.businessCompletionEvidence, null);
-  assert.equal(result.businessUnverifiedRequests, 90);
-  assert.match(result.semantics.completedResponses, /not business completion/);
-});
-
-test('actual settlement counts one scope/request once and preserves every failed HTTP attempt', () => {
-  const result = aiSummary([reviewTraffic({ status: 503 }), reviewTraffic({}), reviewTraffic({}),
-    reviewTraffic({ requestId: 'unverified-review' })], settledReview());
-  assert.equal(result.businessCompletedRequests, 1); assert.equal(result.businessUnverifiedRequests, 1);
-  assert.equal(result.businessCompletionEvidence, 'document-all-student-review-settlement');
-  assert.equal(result.successes, 0); assert.equal(result.acceptedPending, 3);
-  assert.equal(result.failedHttpAttempts, 1); assert.equal(result.failedLogicalRequests, 1);
-  assert.equal(result.unrecoveredFailures, 1); assert.equal(result.recoveredFailures, 0);
-  assert.equal(result.failedAttempts[0].status, 503, 'Durable completion cannot erase a failed transport attempt');
-});
-
-test('missing, wrong-scope or incomplete settlement cannot invent business completion from 202 or 200', () => {
-  for (const change of [student => { student.index = 2; }, student => { student.requestScope = 'another:user-1:make:document'; },
-    student => { delete student.requestScope; },
-    student => { student.status = 'failed'; }, student => { student.recovery.status = 'failed'; },
-    student => { student.proof.settled = false; }, student => { student.finalPendingKeys = ['pending']; },
-    student => { delete student.finalPendingKeys; }, student => { student.tasks[0].status = 'FAILED'; },
-    student => { student.tasks[0].requestId = 'another'; }, student => { student.browserAttempts[0].phase = 'share'; }]) {
-    const evidence = settledReview(); change(evidence.students[0]);
-    const result = aiSummary([reviewTraffic({})], evidence);
-    assert.equal(result.businessCompletedRequests, null); assert.equal(result.businessUnverifiedRequests, 1);
-  }
-  assert.equal(aiSummary([reviewTraffic({ documentReviewScope: undefined })], settledReview()).businessCompletedRequests, null);
-  const httpOnly = aiSummary([reviewTraffic({ status: 200 })]);
-  assert.equal(httpOnly.successes, 1); assert.equal(httpOnly.businessCompletedRequests, null);
-});
-
-test('classifier retains exact document review scope for settlement without classifying generic HTTP as business proof', () => {
-  const request = { path: '/api/ai-collaboration/document', method: 'POST', body: { action: 'proactive-document-comments',
-    requestId: 'review-1', courseId: 'course-1', studentId: 'user-1', stageKey: 'make', workspaceKind: 'document' } };
-  assert.equal(classifyClassroomRequest(request).documentReviewScope, reviewScope);
-  assert.equal(classifyClassroomRequest({ ...request, body: { ...request.body, courseId: undefined } }).documentReviewScope, undefined);
-  assert.equal(classifyClassroomRequest({ ...request, body: { ...request.body, action: 'reply-document-comment' } }).documentReviewScope, undefined);
-});
 for (const path of ['/api/ai-collaboration/code', '/api/ai-collaboration/document']) {
   test(path + ' task-status classification follows production query-key presence without exposing IDs', () => {
     const cases = [

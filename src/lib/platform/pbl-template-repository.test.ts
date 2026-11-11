@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ user: vi.fn(), template: vi.fn(), findVersion: vi.fn(), createTemplate: vi.fn(), updateTemplate: vi.fn(), createVersion: vi.fn(), updateVersion: vi.fn(), files: vi.fn(), transaction: vi.fn(), lock: vi.fn(), readClassroom: vi.fn() }));
 vi.mock("@/lib/db/client", () => ({ prisma: { $transaction: mocks.transaction } }));
 vi.mock("@/lib/openmaic/server/classroom-storage", () => ({ readClassroom: mocks.readClassroom, isValidClassroomId: (value: string) => Boolean(value) }));
@@ -7,6 +7,10 @@ import { getPblTemplatePublicationState, getPblTemplateVersionHistory, restorePb
 const now = new Date("2026-09-01T00:00:00Z");
 const course = createPblTemplateCourse("template", { name: "Original" });
 function template(status = "DRAFT") { return { id: "template", ownerId: "teacher", status: "ACTIVE", createdAt: now, updatedAt: now, versions: [{ id: "v1", version: 1, status, snapshot: encodePblTemplate(course) }] }; }
+beforeAll(async () => {
+  // Load the real publication guard before timing persistence behavior.
+  await import("@/lib/course-quality-review/review-service");
+}, 30_000);
 beforeEach(() => {
   vi.resetAllMocks(); mocks.user.mockResolvedValue({role: "TEACHER", status: "ACTIVE"}); mocks.template.mockResolvedValue(template()); mocks.files.mockResolvedValue([]); mocks.readClassroom.mockResolvedValue({ id: "classroom" });
   mocks.transaction.mockImplementation((fn) => fn({

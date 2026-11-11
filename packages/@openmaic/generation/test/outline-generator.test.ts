@@ -1,5 +1,4 @@
-// Behavior-parity port of lib/generation/outline-generator.ts assertions from
-// tests/generation/media-prompt-wiring.test.ts and procedural-skill-content-gates.test.ts.
+// Core outline generation, parsing, and fallback contracts.
 import { describe, expect, test, vi } from 'vitest';
 import {
   DEFAULT_LANGUAGE_DIRECTIVE,
@@ -202,6 +201,7 @@ describe('sanitizeProceduralSkillOutline', () => {
 
   test('strips every task-engine field and preserves unrelated widget fields', () => {
     const safe = sanitizeProceduralSkillOutline(procedural);
+    expect(applyOutlineFallbacks(procedural, true)).toEqual(safe);
     expect(safe.widgetType).toBe('diagram');
     expect(safe.widgetOutline).toEqual({
       concept: 'calibration procedure',
@@ -217,8 +217,9 @@ describe('sanitizeProceduralSkillOutline', () => {
   });
 
   test('retains procedural-skill only when explicitly allowed', () => {
-    expect(applyOutlineFallbacks(procedural, true, { allowProceduralSkill: true }).widgetType).toBe(
-      'procedural-skill',
-    );
+    expect(applyOutlineFallbacks(procedural, true, { allowProceduralSkill: true })).toMatchObject({
+      widgetType: 'procedural-skill',
+      widgetOutline: { errorConsequences: ['stop'] },
+    });
   });
 });

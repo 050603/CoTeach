@@ -174,15 +174,23 @@ async function prepareExpandedFixture(db, fixture, created) {
   created.push(peer.id);
   const enrollment = await db.enrollment.create({ data: { userId: peer.id, offeringId: owned.offering, status: 'ACTIVE' } });
   const participation = await db.classroomParticipation.create({ data: { instanceId: owned.instance, enrollmentId: enrollment.id } });
+  const stages = [
+    ['launch', '项目启动', 'simple-resource'], ['ai-learning', '知识讲授', 'ai-learning'],
+    ['make', '项目制作', 'ai-collaboration'], ['showcase', '成果汇报', 'showcase-reporting'],
+    ['reflection', '项目评价', 'pbl-evaluation'],
+  ].map(([key, label, view]) => ({ key, label, view, description: '隔离范围验收' }));
+  const stagePlan = { schemaVersion: 2, source: 'teacher-input', stageMode: 'default', totalMinutes: 5,
+    lessonCount: 1, minutesPerLesson: 5, evaluationCriteria: '仅检验原生协议', reflectionQuestions: [],
+    stages: stages.map(stage => ({ key: stage.key, title: stage.label, durationMin: 1,
+      requirements: '隔离范围验收', outputs: '', teacherActions: '', aiActions: '' })) };
   const classroomId = `native-proof-${randomUUID()}`; const version = await db.classroomTemplateVersion.create({ data: {
     templateId: owned.template, version: 2, status: 'PUBLISHED', snapshot: { schemaVersion: 2, kind: 'pbl-course', design: {
       name: '隔离读取协议', subject: '科学', grade: '七年级', hours: 1,
-      stages: [{ key: 'make', label: '项目制作', view: 'make', description: '隔离范围验收' }],
-      aiLearningClassroomId: classroomId, content: { _openmaicClassroomId: classroomId }, pblConfig: { makeArtifactMode: 'document' },
+      stages, aiLearningClassroomId: classroomId, content: { _openmaicClassroomId: classroomId, stagePlan }, pblConfig: { makeArtifactMode: 'document' },
     } },
   } });
   await db.classroomInstance.update({ where: { id: owned.instance }, data: { templateVersionId: version.id,
-    status: 'TEACHING', runtimeConfig: { version: 2, currentStageIndex: 0, uiState: {} } } });
+    status: 'TEACHING', runtimeConfig: { version: 2, currentStageIndex: stages.findIndex(stage => stage.key === 'make'), uiState: {} } } });
   const markers = { own: `own-private-${randomUUID()}`, peer: `peer-private-${randomUUID()}`, hidden: `teacher-only-${randomUUID()}` };
   for (const [actor, participationId, marker] of [[fixture.student, owned.participation, markers.own], [peer, participation.id, markers.peer]]) {
     for (const stageKey of ['ai-collaboration:make', 'ai-code-collaboration:make:python']) {
@@ -225,7 +233,8 @@ async function verifyExpandedApiBoundary({ db, fixture, created, send, token, te
       // denial rather than changing business state to make a GET appear valid.
       // Active showcase success is exercised by the original classroom flow.
       { route: course('showcase/presentation'), readStatus: 409, readError: 'SHOWCASE_INACTIVE',
-        write: { POST: { body: {}, expected: [400], errors: ['INVALID_ACTION'] } } },
+        write: { POST: { body: {}, expected: [400], errors: ['INVALID_ACTION'] },
+          PATCH: { body: {}, expected: [403], errors: ['FORBIDDEN'] } } },
       { route: course('presence'), write: Object.fromEntries(['PUT', 'DELETE'].map(method => [method, {
         route: `/api/courses/${extra.absentCourseId}/presence`, expected: [403], body: undefined }])) },
       { route: `/api/openmaic/classroom?id=${extra.classroomId}`, write: {} },

@@ -95,7 +95,6 @@ import {
   formatFatalCourseDesignError,
   transientInfrastructureRetryDelayMs,
 } from "@/lib/course-design/failure-policy";
-import { editCourseDesignStage } from "@/lib/course-design/stage-editor";
 import { createLogger } from "@openmaic/lib/logger";
 import {
   DURABLE_GENERATION_TRANSIENT_RETRIES,
@@ -2156,68 +2155,6 @@ export async function generatePositioningDetails(
     },
     drivingQuestion: drivingQuestion || (typeof fallback.drivingQuestion === "string" ? fallback.drivingQuestion.trim() : ""),
   };
-}
-
-export async function revisePositioningCandidate(
-  current: Course,
-  request: QuickDesignRequest,
-  issues: string[],
-  signal: AbortSignal,
-): Promise<Course> {
-  return editCourseDesignStage({
-    label: "课程定位",
-    current: {
-      summary: current.summary,
-      learningObjectives: current.learningObjectives,
-      learnerProfile: current.learnerProfile,
-      drivingQuestion: current.drivingQuestion,
-    },
-    preserveValueOnMalformedEdit: current,
-    issues,
-    fixedConstraints: {
-      teacherBrief: request.teacherBrief,
-      name: current.name,
-      subject: current.subject,
-      grade: current.grade,
-      hours: current.hours,
-      totalMinutes: Math.round(current.hours * 60),
-      drivingQuestionRule: "唯一核心挑战，只含一个问句；包含真实情境、项目行动、成果或改变及证据边界",
-    },
-    outputSchema: {
-      summary: "完整课程说明",
-      learningObjectives: ["3-4 个服务同一驱动问题的可观察目标"],
-      learnerProfile: {
-        priorKnowledge: "string",
-        learningNeeds: "string",
-        familiarContexts: "string",
-      },
-      drivingQuestion: "一个统领整门课程和最终项目的问句？",
-    },
-    abortSignal: signal,
-    parse: (value) => {
-      const parsed = value && typeof value === "object" ? value as Record<string, unknown> : {};
-      const objectives = Array.isArray(parsed.learningObjectives)
-        ? parsed.learningObjectives.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()).slice(0, 4)
-        : [];
-      const rawProfile = parsed.learnerProfile && typeof parsed.learnerProfile === "object"
-        ? parsed.learnerProfile as Record<string, unknown>
-        : {};
-      const drivingQuestion = typeof parsed.drivingQuestion === "string" ? parsed.drivingQuestion.trim() : "";
-      return {
-        ...current,
-        summary: typeof parsed.summary === "string" && parsed.summary.trim() ? parsed.summary.trim() : current.summary,
-        learningObjectives: objectives.length >= 3 ? objectives : current.learningObjectives,
-        learnerProfile: {
-          priorKnowledge: typeof rawProfile.priorKnowledge === "string" ? rawProfile.priorKnowledge.trim() : current.learnerProfile?.priorKnowledge,
-          learningNeeds: typeof rawProfile.learningNeeds === "string" ? rawProfile.learningNeeds.trim() : current.learnerProfile?.learningNeeds,
-          familiarContexts: typeof rawProfile.familiarContexts === "string" ? rawProfile.familiarContexts.trim() : current.learnerProfile?.familiarContexts,
-        },
-        drivingQuestion: drivingQuestion
-          ? /[？?]$/.test(drivingQuestion) ? drivingQuestion : `${drivingQuestion}？`
-          : current.drivingQuestion,
-      };
-    },
-  });
 }
 
 export async function generatePositioning(

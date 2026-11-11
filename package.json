@@ -33,7 +33,6 @@
     "test:e2e": "playwright test",
     "verify:prelaunch": "node scripts/run-prelaunch-audit.mjs",
     "verify:teacher-generation-db": "tsx scripts/verify-teacher-generation-database.ts",
-    "test:classroom-acceptance": "node scripts/run-classroom-acceptance.mjs",
     "test:classroom-flow": "node scripts/verify-research-database.mjs",
     "test:e2e:ui": "playwright test --ui",
     "test:projection-sync": "node scripts/measure-projection-sync.mjs",

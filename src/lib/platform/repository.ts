@@ -641,14 +641,6 @@ export async function createPrivateTemplate(claims: AuthClaims, input: { title: 
   });
 }
 
-/** V2 deliberately does not import legacy Course rows. */
-export async function importLegacyCourseTemplate(_claims: AuthClaims, _courseId: string, _title?: string): Promise<never> {
-  void _claims;
-  void _courseId;
-  void _title;
-  throw new PlatformError("LEGACY_NOT_SUPPORTED", "V2 不支持导入旧课程，请直接创建课堂模板", 410);
-}
-
 export async function createTemplateVersion(claims: AuthClaims, templateId: string, input: { snapshot: unknown; mediaRefs?: unknown }) {
   return runMutationTransaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "ClassroomTemplate" WHERE "id" = ${templateId} FOR UPDATE`;
@@ -765,19 +757,6 @@ export async function resetOfferingInvitation(claims: AuthClaims, offeringId: st
     const code = generateInviteCode(6);
     return tx.courseInvitation.create({ data: { offeringId, code: normalizeInviteCode(code), status: input.disabled ? "DISABLED" : "ACTIVE", expiresAt: dateOrNull(input.expiresAt), disabledAt: input.disabled ? new Date() : null, createdById: teacher.id } });
   });
-}
-
-/** Removed compatibility write path. */
-export async function mirrorLegacyLearningEvents(_claims: AuthClaims, _offeringId: string, _events: unknown[]): Promise<never> {
-  void _claims;
-  void _offeringId;
-  void _events;
-  throw new PlatformError("LEGACY_NOT_SUPPORTED", "请使用 V2 学习事件接口", 410);
-}
-
-/** Kept as a harmless alias for callers being removed from the UI. */
-export function legacyStudentIdFor(_offeringId: string, userId: string): string {
-  return userId;
 }
 
 export { PlatformError } from "./platform-error";

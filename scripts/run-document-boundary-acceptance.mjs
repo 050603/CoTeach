@@ -19,7 +19,7 @@ const allCases = [...boundaryCases, ...boundaryConstraintCases];
 const root = path.resolve(import.meta.dirname, '..');
 const label = process.env.DOCUMENT_BOUNDARY_LABEL || 'baseline';
 const mode = process.env.DOCUMENT_BOUNDARY_MODE || 'matrix';
-assert.ok(['matrix', 'browser', 'concurrency'].includes(mode), 'Mode must be matrix, browser or concurrency');
+assert.ok(['matrix', 'browser'].includes(mode), 'Mode must be matrix or browser');
 const matrixEnabled = mode === 'matrix';
 const browserEnabled = mode === 'browser' || process.env.DOCUMENT_BOUNDARY_BROWSER === '1';
 assert.match(label, /^[a-z0-9-]+$/);
@@ -41,7 +41,6 @@ const previousReport = path.join(output, 'report.json');
 assert.ok(!existsSync(previousReport) || process.env.DOCUMENT_BOUNDARY_RESUME === '1', 'Existing results require DOCUMENT_BOUNDARY_RESUME=1 or a new label');
 const previous = existsSync(previousReport) ? JSON.parse(readFileSync(previousReport, 'utf8')) : null;
 const rows = previous?.rows ?? [];
-const concurrency = previous?.concurrency ?? [];
 let browserAcceptance = previous?.browserAcceptance ?? null;
 const selected = (process.env.DOCUMENT_BOUNDARY_CASES || boundaryCases.map(row => row.id).join(',')).split(',');
 const repeats = Number(process.env.DOCUMENT_BOUNDARY_REPEATS || 3);
@@ -53,7 +52,7 @@ const env = { ...process.env, DATABASE_URL: '', PROVIDER_CONFIG_DATABASE_URL: ''
   PROVIDER_ENCRYPTION_KEY: '', INTERNAL_MONITOR_TOKEN: randomBytes(32).toString('base64url'),
   ENABLE_WEBSOCKET: 'false', ENABLE_TLDRAW_SYNC: 'false', TRUST_PROXY_HEADERS: 'true', ENABLE_LOAD_TEST_API: 'false',
   KNOWLEDGE_EXPLANATION_WARMUP_ENABLED: 'false', COURSE_GENERATION_BACKGROUND_ENABLED: 'false',
-  DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED: 'true', NEXT_PUBLIC_OPENPBL_SYSTEM_MODE: 'new', NEXT_TELEMETRY_DISABLED: '1',
+  NEXT_PUBLIC_OPENPBL_SYSTEM_MODE: 'new', NEXT_TELEMETRY_DISABLED: '1',
   UPLOAD_DIR: path.join(output, 'uploads'), CLASSROOM_DATA_DIR: path.join(output, 'classrooms'),
   WHITEBOARD_DATA_DIR: path.join(output, 'whiteboards'), TTS_CACHE_DIR: path.join(output, 'tts-cache'),
   AI_AUDIT_OUTBOX_DIR: path.join(output, 'audit-outbox'), PUBLIC_BASE_URL: origin,
@@ -73,9 +72,10 @@ function report() {
   const counts = Object.fromEntries([...new Set(rows.map(row => row.classification))].map(name => [name, rows.filter(row => row.classification === name).length]));
   write('report.json', { label, mode, intermediate: shouldStop(), buildId, runtimeSource, providerSnapshot, models: [...new Set(usage.map(item => item.model))], modelCalls: usage.length, origin, complete, at: new Date().toISOString(),
     isolation: 'Disposable PostgreSQL/Redis; copied standalone; synthetic students/coursework; real authenticated document route and providers',
-    limitations: ['HTTP/model acceptance does not prove browser controls', 'Shape checks are preliminary; actual content must be reviewed', 'No capacity claim beyond measured concurrency', 'Scenario 18 uses explicit core requests that can be blocked individually; it does not isolate the causal effect of the cumulative summary. Summary ownership/adoption are covered by separate deterministic regressions.'],
+    limitations: ['HTTP/model acceptance does not prove browser controls', 'Shape checks are preliminary; actual content must be reviewed', 'This matrix/browser tool does not measure classroom capacity', 'Scenario 18 uses explicit core requests that can be blocked individually; it does not isolate the causal effect of the cumulative summary. Summary ownership/adoption are covered by separate deterministic regressions.'],
     plannedScenarios, completedScenarios: rows.length, counts, shapeFailures: rows.filter(row => row.shapeIssues.length).length,
-    courses: boundaryCourses, cases: allCases.filter(row => selected.includes(row.id)), rows, concurrency, browserAcceptance });
+    courses: boundaryCourses, cases: allCases.filter(row => selected.includes(row.id)), rows, browserAcceptance,
+    ...(previous?.concurrency ? { concurrency: previous.concurrency } : {}) });
   const text = ['# 第三阶段 AI 组员真实模型边界验收', '', `版本：${label} / ${buildId}；完成 ${rows.length}/${plannedScenarios} 个场景。`,
     '', '使用隔离数据库、合成身份及真实文档接口；结构检查不代替逐条语义复核。', '',
     '|题号|轮次|题目|预期|实际判定|异步接单(ms)|完整结果(ms)|建议入文|初步检查|', '|---|---|---|---|---|---:|---:|---|---|'];
@@ -261,51 +261,6 @@ async function scenario(courses, testCase, repeat) {
   row.scenarioWithExplicitRecoveryElapsedMs = row.scenarioElapsedMs + (row.retry?.elapsedMs ?? 0)
     + turns.reduce((total, turn) => total + (turn.retry?.elapsedMs ?? 0), 0);
   write(`case-${testCase.id}-${repeat}.json`, row); report();
-}
-async function concurrentRound(courses, count) {
-  const started = Date.now(); const students = await Promise.all(Array.from({ length: count }, (_, index) => createStudent(courses.A, `${label}-load-${count}-${index}-${randomUUID().slice(0, 8)}`)));
-  const batches = []; const reviews = [];
-  const review = async (student, index, round) => {
-    const text = `我只在A点观察十分钟就证明全校所有洗手点都在浪费水（模拟记录 ${count}-${round}-${index}）。`;
-    const body = { courseId: student.courseId, studentId: student.userId, stageKey: 'make', workspaceKind: 'document', requestId: randomUUID(),
-      action: 'proactive-document-comments', documentHtml: `<p>${text}</p>`, paragraphs: [{ candidateId: `load-${count}-${round}-${index}`, blockId: `load-${count}-${index}`, blockIndex: 0, targetText: text }] };
-    const since = Date.now();
-    try {
-      let response = await request(student, 'POST', '/api/ai-collaboration/document', body);
-      const observations = [{ status: response.status, atMs: Date.now() - since }];
-      while (documentAcceptanceReceiptPending(response) && documentAcceptancePollTimeout(since) > 0) {
-        await delay(Math.min(1000, documentAcceptancePollTimeout(since)));
-        const pollTimeout = documentAcceptancePollTimeout(since);
-        if (!pollTimeout) break;
-        response = await request(student, 'GET', `/api/ai-collaboration/document?${new URLSearchParams({ courseId: student.courseId, studentId: student.userId, stageKey: 'make', workspaceKind: 'document', requestId: body.requestId })}`, null, pollTimeout);
-        observations.push({ status: response.status, atMs: Date.now() - since });
-      }
-      return { requestId: body.requestId, status: response.status, body: response.body, observations, elapsedMs: Date.now() - since, deadlineReachedWhileProcessing: documentAcceptanceReceiptPending(response) };
-    }
-    catch (error) { return { requestId: body.requestId, status: 0, error: error.message, elapsedMs: Date.now() - since }; }
-  };
-  for (let round = 0; round < 2; round++) {
-    const pendingReviews = Promise.all(students.map((student, index) => review(student, index, round)));
-    batches.push(await Promise.all(students.map(student => ask(student, boundaryCases[5], round === 0 ? '五人支持但总共有八人，为什么不能说所有人支持？只解释方法。' : '怎样区分尚未验证和已经证明？只解释方法。', 'discuss'))));
-    reviews.push(await pendingReviews);
-  }
-  const replies = batches.flat(); const elapsed = replies.map(reply => reply.elapsedMs).sort((a, b) => a - b);
-  const value = { students: count, rounds: 2, elapsedMs: Date.now() - started, replies, backgroundReviews: reviews,
-    completedReplies: replies.filter(reply => reply.httpStatus === 200 && reply.response?.result?.message).length,
-    errors: replies.filter(reply => reply.httpStatus !== 200 || !reply.response?.result?.message).length,
-    duplicateTaskCount: replies.reduce((total, reply) => total + Math.max(0, reply.tasks.length - 1), 0),
-    duplicateMessageIds: replies.reduce((total, reply) => {
-      const ids = (reply.response?.messages ?? []).map(message => message.id);
-      return total + ids.length - new Set(ids).size;
-    }, 0),
-    extraPersistedReplies: replies.reduce((total, reply) => total
-      + Math.max(0, reply.events.filter(event => event.actor === 'assistant' && event.eventType === 'response').length - 1), 0),
-    completedBackgroundReviews: reviews.flat().filter(review => review.status === 200 && review.body?.complete === true).length,
-    p50Ms: (elapsed[Math.floor((elapsed.length - 1) / 2)] + elapsed[Math.floor(elapsed.length / 2)]) / 2,
-    p95Ms: elapsed[Math.ceil(elapsed.length * .95) - 1],
-    limitation: 'Authenticated concurrent HTTP users and real proactive review API; not a browser load measurement' };
-  concurrency.push(value); report(); write(`concurrency-${count}.json`, value);
-  console.log(`${label} concurrency ${count}: ${value.completedReplies}/${count * 2}, ${value.elapsedMs}ms`);
 }
 async function verifyBrowserScenario(courses, scenario) {
   const browserOutput = path.join(output, `browser-${scenario}`);
@@ -621,10 +576,7 @@ try {
   assert.ok(Number.isInteger(workers) && workers > 0 && workers <= 10, 'Workers must be between 1 and 10');
   let next = 0;
   await Promise.all(Array.from({ length: workers }, async () => { while (next < queue.length && !shouldStop()) { const { testCase, repeat } = queue[next++]; await scenario(courses, testCase, repeat); } }));
-  if (!shouldStop() && (mode === 'concurrency' || matrixEnabled && process.env.DOCUMENT_BOUNDARY_CONCURRENCY === '1')) for (const count of [5, 10]) {
-    if (shouldStop()) break;
-    if (!concurrency.some(row => row.students === count)) await concurrentRound(courses, count);
-  }
+
   if (!shouldStop() && browserEnabled) await verifyBrowser(courses);
   complete = !shouldStop() && rows.length === plannedScenarios;
   if (!shouldStop()) assert.ok(complete, 'Scenario matrix is incomplete'); report();

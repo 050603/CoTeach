@@ -28,9 +28,6 @@ export function classifyClassroomRequest({ path, method, body, query }) {
   const taskStatus = method === 'GET' && /^\/api\/ai-collaboration\/(code|document)$/.test(path)
     && query instanceof URLSearchParams && query.has('requestId');
   return { requestId, operation: taskStatus ? 'task-status' : operation ?? method, category,
-    ...(path === '/api/ai-collaboration/document' && operation === 'proactive-document-comments'
-      && [body?.courseId, body?.studentId, body?.stageKey].every(value => typeof value === 'string' && value.trim())
-      ? { documentReviewScope: `${body.courseId}:${body.studentId}:${body.stageKey}:${body.workspaceKind ?? 'document'}` } : {}),
     ...(path === '/api/knowledge-lecture' && operation === 'tutor-message'
       ? { tutorQuestionFingerprint: tutorQuestionFingerprint(body) } : {}) };
 }
@@ -117,11 +114,11 @@ export function summarizeClassroomTraffic(traffic, phase, { timeoutRequests = ne
  * completedResponses remains an HTTP-response count, including errors/202.
  * successes is an HTTP-success compatibility alias, now excluding pending 202;
  * neither field proves task/model/UI completion. Durable business completion
- * is separately reconciled with exact scope/ID settlement evidence, or null.
+ * remains unverified here and must be checked by the relevant business scenario.
  * A logical request is recovered only when every failed attempt is covered by
  * the existing same-ID or independently verified tutor UI recovery evidence.
  */
-export function summarizeClassroomAiTraffic(traffic, phase, { tutorUiRecoveries = [], documentReviewSettlement } = {}) {
+export function summarizeClassroomAiTraffic(traffic, phase, { tutorUiRecoveries = [] } = {}) {
   const rows = traffic.filter(row => row.phase === phase && !row.injected && row.category === 'ai-or-quiz');
   const grouped = new Map();
   for (const row of rows) {
@@ -153,31 +150,19 @@ export function summarizeClassroomAiTraffic(traffic, phase, { tutorUiRecoveries 
     const httpAcceptedPending = entries.filter(row => row.status === 202).length;
     const logical = new Map();
     for (const entry of entries) {
-      const key = identifiedRequest(entry) ? JSON.stringify([entry.client, entry.requestId, entry.documentReviewScope]) : Symbol();
+      const key = identifiedRequest(entry) ? JSON.stringify([entry.client, entry.requestId]) : Symbol();
       if (!logical.has(key)) logical.set(key, entry);
     }
-    // Settlement verifies durable receipts/checkpoints, audit integrity and an
-    // empty actual browser outbox. It does not replace the separate browser
-    // receipt, model deadline or comment-UI feature gates.
-    const businessCompleted = [...logical.values()].filter(entry => phase === 'make'
-      && entry.path === '/api/ai-collaboration/document' && entry.operation === 'proactive-document-comments'
-      && identifiedRequest(entry) && typeof entry.documentReviewScope === 'string'
-      && documentReviewSettlement?.students?.some(student => student.status === 'passed'
-        && entry.client === `student-${student.index}` && student.recovery?.status === 'completed'
-        && entry.documentReviewScope === student.requestScope
-        && student.proof?.settled === true && Array.isArray(student.finalPendingKeys) && student.finalPendingKeys.length === 0
-        && student.tasks?.some(task => task.requestId === entry.requestId && task.status === 'COMPLETED')
-        && student.browserAttempts?.some(attempt => attempt.requestId === entry.requestId && attempt.phase === phase)));
     return [operation, { attempts: entries.length, completedResponses: httpResponsesCompleted,
       successes: httpSuccessfulResponses, acceptedPending: httpAcceptedPending,
       httpResponsesCompleted, httpSuccessfulResponses, httpAcceptedPending,
       semantics: { completedResponses: 'HTTP responses including errors and 202; not business completion',
         successes: 'HTTP 2xx/3xx excluding pending 202; not business completion',
         acceptedPending: 'HTTP 202 attempts; not unique tasks or final success',
-        businessCompletedRequests: 'Unique scope/request IDs verified by durable settlement; null when no matching evidence' },
-      businessCompletedRequests: businessCompleted.length || null,
-      businessCompletionEvidence: businessCompleted.length ? 'document-all-student-review-settlement' : null,
-      businessUnverifiedRequests: logical.size - businessCompleted.length,
+        businessCompletedRequests: 'HTTP transport alone cannot prove business completion' },
+      businessCompletedRequests: null,
+      businessCompletionEvidence: null,
+      businessUnverifiedRequests: logical.size,
       firstAttemptFailures: failures.length, recoveredFailures: recovered.length,
       failedHttpAttempts: failures.length, failedLogicalRequests: failedRequests.size,
       recoveredLogicalRequests: failedRequests.size - unrecoveredRequests.size,

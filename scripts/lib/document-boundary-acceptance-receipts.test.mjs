@@ -18,9 +18,8 @@ test('every poll fits both the 8 second single-read limit and the original 120 s
   assert.equal(documentAcceptancePollTimeout(1000, 130000), 0);
 });
 
-test('browser and concurrency-only runs have a zero matrix denominator', () => {
+test('browser-only runs have a zero matrix denominator', () => {
   assert.equal(documentAcceptanceScenarioCount('matrix', 18, 3), 54);
   assert.equal(documentAcceptanceScenarioCount('matrix', 3, 3), 9);
   assert.equal(documentAcceptanceScenarioCount('browser', 18, 3), 0);
-  assert.equal(documentAcceptanceScenarioCount('concurrency', 18, 3), 0);
 });

@@ -8,7 +8,7 @@ import { COURSE_FIRST_PASS_CONTRACT_VERSION } from '@/lib/course-generation/firs
 import { COURSE_GENERATION_POLICY_VERSION } from '../generation/course-generation-policy';
 import { compileOriginalSlideDraft } from '../generation/slide-infographic-layout';
 import type { Scene } from '../types/stage';
-import { TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
+import { TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION, TEACHER_EXPLANATION_GUIDANCE_VERSION } from '../generation/manuscript-visual-actions';
 
 const mocks = vi.hoisted(() => ({ ai: vi.fn(), persist: vi.fn(), contextual: vi.fn(), previousPageInputs: new Map<string, string>(),
   previousActionInputs: new Map<string, string>(), v36PageInputs: new Map<string, string>(),
@@ -191,7 +191,8 @@ describe('completed PPT checkpoints from the previous visual authoring policy', 
     [true, 'teaching-animation-v4', true],
     [false, 'teaching-animation-v4', false, true],
   ] as const)('persists independent resources and restores them without another model call (directory manuscript=%s, policy=%s, source issue=%s, required plan=%s)', async (directoryManuscript, policy, missingSource: boolean = false, requiredPlan: boolean = false) => {
-    const revision = policy === 'teaching-animation-v4' ? TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION : policy === 'teaching-animation-v3' ? TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION : policy === 'teaching-animation-v2' ? TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION : TEACHING_ANIMATION_VISUAL_ACTION_VERSION;
+    const animationRevision = policy === 'teaching-animation-v4' ? TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION : policy === 'teaching-animation-v3' ? TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION : policy === 'teaching-animation-v2' ? TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION : TEACHING_ANIMATION_VISUAL_ACTION_VERSION;
+    const revision = `${animationRevision}:continuous-lecture-process-guidance-v1:${TEACHER_EXPLANATION_GUIDANCE_VERSION}`;
     const source: SceneOutline = { ...page,
       ...(requiredPlan ? { teachingToolPlan: [{ id: 'confirmed-board', tool: 'whiteboard' as const, required: true,
         trigger: '解释依据时', purpose: '依据与表达的区别', content: ['独立来源支持事实判断', '表达流畅不能证明事实'] }] } : {}),

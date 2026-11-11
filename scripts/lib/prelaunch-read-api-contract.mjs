@@ -13,7 +13,7 @@ export const READ_API_NATIVE_PROTOCOL_CHECKS = Object.freeze([
 export const READ_API_NATIVE_ROUTES = Object.freeze([
   ['/api/server-providers', ['GET']], ['/api/courses', ['GET']],
   ...['state', 'events', 'projection'].map(name => [`/api/courses/:courseId/${name}`, ['GET']]),
-  ['/api/courses/:courseId/showcase/presentation', ['GET', 'POST']],
+  ['/api/courses/:courseId/showcase/presentation', ['GET', 'POST', 'PATCH']],
   ['/api/courses/:courseId/presence', ['GET', 'PUT', 'DELETE']],
   ['/api/openmaic/classroom', ['GET']], ['/api/openmaic/progress', ['GET', 'POST']],
   ['/api/learning-events', ['POST']],

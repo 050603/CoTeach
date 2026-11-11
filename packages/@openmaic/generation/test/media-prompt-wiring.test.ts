@@ -1,40 +1,9 @@
 import { describe, expect, test } from 'vitest';
-import { generateSceneOutlinesFromRequirements } from '@openmaic/generation';
 import { generateSceneContent } from '@openmaic/generation';
-import type { SceneOutline, UserRequirements } from '@openmaic/generation';
+import type { SceneOutline } from '@openmaic/generation';
 import type { AICallFn } from '@openmaic/generation';
 
 describe('media prompt condition wiring', () => {
-  test('outline generation passes media enable flags into conditional snippets', async () => {
-    let capturedPrompt = '';
-    const aiCall: AICallFn = async (system, user) => {
-      capturedPrompt = `${system}\n${user}`;
-      return JSON.stringify({
-        languageDirective: 'Teach in English.',
-        courseTitle: 'Evaporation',
-        outlines: [],
-      });
-    };
-
-    const requirements: UserRequirements = {
-      requirement: 'Teach evaporation with an animation',
-    };
-
-    const result = await generateSceneOutlinesFromRequirements(
-      requirements,
-      undefined,
-      undefined,
-      aiCall,
-      { imageGenerationEnabled: false, videoGenerationEnabled: true },
-    );
-
-    expect(result.success).toBe(true);
-    expect(capturedPrompt).toContain('gen_vid_1');
-    expect(capturedPrompt).not.toContain('gen_img_');
-    expect(capturedPrompt).not.toContain('suggestedImageIds');
-    expect(capturedPrompt).not.toContain('{{');
-  });
-
   test('slide content generation exposes only media element rules backed by outline media', async () => {
     let capturedPrompt = '';
     let capturedUser = '';
@@ -92,60 +61,5 @@ describe('media prompt condition wiring', () => {
     expect(capturedPrompt).toContain('Do not copy a fixed title-plus-bullets composition');
     expect(capturedUser).not.toContain('Point One');
     expect(capturedPrompt).not.toContain('{{');
-  });
-});
-
-describe('outline courseTitle parsing', () => {
-  const baseRequirements: UserRequirements = { requirement: 'Teach photosynthesis' };
-
-  async function runWith(raw: unknown) {
-    const aiCall: AICallFn = async (_system, _user) => JSON.stringify(raw);
-    return generateSceneOutlinesFromRequirements(baseRequirements, undefined, undefined, aiCall);
-  }
-
-  test('adopts a string courseTitle from the wrapper object', async () => {
-    const result = await runWith({
-      languageDirective: 'Teach in English.',
-      courseTitle: 'Photosynthesis Basics',
-      outlines: [],
-    });
-
-    expect(result.success).toBe(true);
-    expect(result.data?.courseTitle).toBe('Photosynthesis Basics');
-  });
-
-  test('trims whitespace and caps overlong courseTitle defensively', async () => {
-    const long = 'A '.repeat(80); // 160 chars
-    const result = await runWith({
-      languageDirective: 'Teach in English.',
-      courseTitle: `  ${long}  `,
-      outlines: [],
-    });
-
-    expect(result.success).toBe(true);
-    expect(result.data?.courseTitle?.length).toBeLessThanOrEqual(120);
-    // trimmed
-    expect(result.data?.courseTitle?.startsWith(' ')).toBe(false);
-  });
-
-  test('returns undefined courseTitle when the field is missing (graceful fallback)', async () => {
-    const result = await runWith({
-      languageDirective: 'Teach in English.',
-      outlines: [],
-    });
-
-    expect(result.success).toBe(true);
-    expect(result.data?.courseTitle).toBeUndefined();
-  });
-
-  test('ignores a non-string / empty courseTitle', async () => {
-    const result = await runWith({
-      languageDirective: 'Teach in English.',
-      courseTitle: '   ',
-      outlines: [],
-    });
-
-    expect(result.success).toBe(true);
-    expect(result.data?.courseTitle).toBeUndefined();
   });
 });

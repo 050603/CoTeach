@@ -18,11 +18,9 @@ import { stage2LinkProfile } from './lib/stage2-network-contract.mjs';
 import { startPrelaunchProxy } from './lib/prelaunch-proxy.mjs';
 import { createAppRequestJournal } from './lib/prelaunch-http-diagnostics.mjs';
 import { snapshotAcceptanceProviders } from './lib/classroom-acceptance-provider-snapshot.mjs';
-import { removeAcknowledgedDocumentDrafts } from './lib/classroom-acceptance-document-review-settlement.mjs';
-import { observeSubmissionSaveReceipts, confirmSubmissionSave } from './lib/classroom-acceptance-save-confirmation.mjs';
-import { observeQuietClassroom, evaluateClassroomSoak } from './lib/classroom-acceptance-soak.mjs';
+import { observeSubmissionSaveReceipts, confirmSubmissionSave, removeAcknowledgedDocumentDrafts } from './lib/classroom-acceptance-save-confirmation.mjs';
 import { captureProcessTreeMemoryAnchor, sampleProcessTreeMemory } from './lib/process-tree-memory.mjs';
-import { assertIsolatedRestoreDatabase, restoredClassroomEnvironment, runFileCommand, stopIsolatedApplication } from './lib/classroom-acceptance-restored-app.mjs';
+import { runFileCommand, stopIsolatedApplication } from './lib/classroom-acceptance-restored-app.mjs';
 import { verifyStaticRuntime } from './lib/prelaunch-static-runtime.mjs';
 import { verifyReadApiBoundaryHttp } from './lib/prelaunch-read-api-boundary.mjs';
 import { HTTP_UPSTREAM_POLICY } from './lib/http-upstream-policy.mjs';
@@ -32,6 +30,9 @@ import { withCleanupRejectionGuard } from './lib/classroom-acceptance-promise-li
 import { courseReadExperimentPrimaryURL, courseReadWorkerSettings, provisionCourseReadRole, readCourseReadEnvironmentFile } from './lib/course-read-role.mjs';
 import { completionCourseReadEnvironment } from './lib/completion-review-environment.mjs';
 import * as resourcePackageFixtures from '../src/lib/resource-package/__fixtures__/skill-package.ts';
+
+assert.notEqual(process.env.PRELAUNCH_CLASSROOM_ACCEPTANCE, '1',
+  'The legacy classroom soak runner has been retired. The current prelaunch command verifies functionality, not continuous-classroom capacity.');
 
 const { plainMarkdownSkillPackageFixture } = resourcePackageFixtures.default ?? resourcePackageFixtures;
 
@@ -59,7 +60,6 @@ const linkageOnly = process.env.PRELAUNCH_LINKAGE_ONLY === '1';
 const practiceOnly = process.env.PRELAUNCH_PRACTICE_ONLY === '1';
 const practiceTeacherTimingRace = process.env.PRELAUNCH_PRACTICE_TEACHER_TIMING_RACE === '1';
 assert.ok(!practiceTeacherTimingRace || practiceOnly, 'Teacher timing race verification requires practice-only mode');
-const classroomAcceptance = process.env.PRELAUNCH_CLASSROOM_ACCEPTANCE === '1';
 const completionReviewOnly = process.env.PRELAUNCH_COMPLETION_REVIEW === '1';
 const stage2NetworkOnly = process.env.PRELAUNCH_STAGE2_NETWORK === '1';
 const stage2NetworkProfile = process.env.STAGE2_NETWORK_PROFILE || 'shared';
@@ -68,11 +68,10 @@ const stage2NetworkLink = stage2LinkProfile(stage2NetworkProfile, {
 });
 const incrementalOnly = process.env.PRELAUNCH_INCREMENTAL === '1';
 const browserSuite = process.env.PRELAUNCH_BROWSER_SUITE;
-assert.ok(!stage2NetworkOnly || (!classroomAcceptance && !completionReviewOnly && !incrementalOnly && !practiceOnly && !linkageOnly && !resumeSource && !browserSuite && websocketEnabled), 'Stage-2 network acceptance needs its own isolated WebSocket instance');
+assert.ok(!stage2NetworkOnly || (!completionReviewOnly && !incrementalOnly && !practiceOnly && !linkageOnly && !resumeSource && !browserSuite && websocketEnabled), 'Stage-2 network acceptance needs its own isolated WebSocket instance');
 assert.ok(!browserSuite || ['ui', 'faults'].includes(browserSuite), 'Unknown acceptance browser suite');
-assert.ok(!classroomAcceptance || (!practiceOnly && !linkageOnly && !resumeSource && websocketEnabled), 'Whole-class acceptance requires an independent WebSocket instance');
-assert.ok(!completionReviewOnly || (!classroomAcceptance && !practiceOnly && !linkageOnly && !resumeSource && !browserSuite && websocketEnabled), 'Completion review requires an independent WebSocket instance');
-assert.ok(!incrementalOnly || (!classroomAcceptance && !completionReviewOnly && !practiceOnly && !linkageOnly
+assert.ok(!completionReviewOnly || (!practiceOnly && !linkageOnly && !resumeSource && !browserSuite && websocketEnabled), 'Completion review requires an independent WebSocket instance');
+assert.ok(!incrementalOnly || (!completionReviewOnly && !practiceOnly && !linkageOnly
   && !resumeSource && !browserSuite && websocketEnabled && process.env.PRELAUNCH_REAL_PROVIDERS === '1'),
 'Incremental acceptance requires an independent WebSocket instance, real providers and no other acceptance mode');
 const practiceModes = (process.env.PRELAUNCH_PRACTICE_MODES || 'python,c,document').split(',');
@@ -101,7 +100,7 @@ const env = {
   WEBSOCKET_PORT: '3199',
   ENABLE_TLDRAW_SYNC: 'false',
   COURSE_GENERATION_BACKGROUND_ENABLED: 'false',
-  KNOWLEDGE_EXPLANATION_WARMUP_ENABLED: String(classroomAcceptance),
+  KNOWLEDGE_EXPLANATION_WARMUP_ENABLED: 'false',
   DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED: practiceOnly ? 'false' : 'true',
   UPLOAD_DIR: path.join(temporary, 'uploads'),
   TTS_CACHE_DIR: path.join(temporary, 'tts-cache'),
@@ -122,18 +121,16 @@ const courseReadSettings = courseReadWorkerSettings(env);
 let isolatedCourseReadRole;
 let started = false;
 let redisStarted = false;
-let restoredDatabaseCreated = false;
 let server;
 let localProxy;
 let browser;
 let browserIdentity;
 let db;
 let serverOutput = '';
-const appRequestJournal = classroomAcceptance || completionReviewOnly || incrementalOnly || stage2NetworkOnly
-  ? createAppRequestJournal(path.join(output, 'isolated-app-requests.ndjson')) : null;
+const appRequestJournal = createAppRequestJournal(path.join(output, 'isolated-app-requests.ndjson'));
 const appMemoryAnchors = new WeakMap();
 const observeServer = child => {
-  if (classroomAcceptance || completionReviewOnly || incrementalOnly || stage2NetworkOnly) appMemoryAnchors.set(child, captureProcessTreeMemoryAnchor({ pid: child.pid }));
+  if (completionReviewOnly || incrementalOnly || stage2NetworkOnly) appMemoryAnchors.set(child, captureProcessTreeMemoryAnchor({ pid: child.pid }));
   const remember = chunk => { serverOutput = (serverOutput + chunk.toString()).slice(-12000); };
   if (appRequestJournal) appRequestJournal.attach(child, remember);
   else for (const stream of [child.stdout, child.stderr]) stream.on('data', remember);
@@ -144,8 +141,6 @@ const applicationProcessTreeMemory = async () => {
   return sampleProcessTreeMemory({ pid: child.pid, startTicks: anchor.startTicks });
 };
 let verifiedBuildId = null;
-let classroomAcceptanceReport = null;
-let classroomSoakReport = null;
 const results = [];
 const aiSamples = [];
 const record = (name, status, detail = '', evidence = name.startsWith('real-ai-') || name.startsWith('provider-') ? 'real-provider-api' : 'isolated-backend') => {
@@ -158,8 +153,6 @@ const report = () => writeFileSync(path.join(output, 'report.json'), JSON.string
   date: new Date().toISOString(), commit: sourceCommit,
   mode: 'isolated-production-build-and-disposable-database', buildId: verifiedBuildId,
   realClassroomAi: incrementalOnly || process.env.PRELAUNCH_CLASSROOM_AI === '1', browser: browserIdentity ?? null,
-  ...(classroomAcceptanceReport ? { classroomAcceptance: classroomAcceptanceReport } : {}),
-  ...(classroomSoakReport ? { classroomSoak: classroomSoakReport } : {}),
   environment: { platform: process.platform, node: process.version, packageManager: process.env.npm_config_user_agent,
     proxyProcess: localProxy ? { pid: localProxy.pid, driverPid: process.pid, port: localProxy.port } : null,
     viewport: { width: 1366, height: 768 }, classroomTransport: websocketEnabled ? 'websocket-with-http-recovery' : 'http-polling',
@@ -236,7 +229,7 @@ process.on('SIGTERM', () => { void cleanupInterruptedRun('SIGTERM'); });
 async function preserveFailureDatabases(reason = 'failure') {
   try {
     const evidence = await preserveAcceptanceFailureDatabases({ started, container, output,
-      restoredDatabaseCreated, reason });
+      reason });
     if (evidence.status === 'failed') {
       record('isolated-database-preservation', '失败', `${reason}: one or more diagnostic snapshots failed; see database-${reason}-preservation.json`);
     }
@@ -455,26 +448,6 @@ async function checkPracticeAi(student, instance, learner, aiRequest) {
       response: suggestions.starters, modelCalls: callsAfterSuggestions - callsBeforeSuggestions, reusedWithoutModelCall: true });
     record('real-ai-document-two-stage-suggestions-content-cache', '通过', `${suggestions.starters.length} 项建议；新请求编号复用完整结果，无新增模型调用`);
     } catch (error) { record('real-ai-document-two-stage-suggestions-content-cache', '失败', String(error.message).slice(0, 350)); }
-    try {
-    const reviewText = '我只在东侧绿地观察了三分钟，看到了三只麻雀，因此证明学校所有绿地的鸟类数量都在增加。';
-    const reviewRequest = { courseId: instance.id, studentId: learner.id, stageKey: 'make', workspaceKind: 'document',
-      action: 'proactive-document-comments', requestId: randomUUID(), documentHtml: `<p>${reviewText}</p>`,
-      paragraphs: [{ candidateId: 'observation-paragraph', blockId: 'observation-paragraph', blockIndex: 0, targetText: reviewText }] };
-    const callsBeforeReview = await documentModelCalls();
-    const review = await aiRequest(student, '/api/ai-collaboration/document', reviewRequest);
-    assert.equal(review.complete, true, '单段主动审阅必须明确完成');
-    assert.ok(Array.isArray(review.commentThreads));
-    const callsAfterReview = await documentModelCalls();
-    assert.ok(callsAfterReview > callsBeforeReview, '首次主动批注未调用真实模型');
-    const reviewAgain = await aiRequest(student, '/api/ai-collaboration/document', { ...reviewRequest, requestId: randomUUID() });
-    assert.equal(reviewAgain.complete, true);
-    assert.equal(await documentModelCalls(), callsAfterReview, '已审阅段落（含无问题结论）应复用指纹检查点');
-    aiSamples.push({ feature: 'document-proactive-review', document: reviewText,
-      response: review.commentThreads, decision: review.reviewDecision, reusedWithoutModelCall: true });
-    record('real-ai-document-proactive-review-and-paragraph-checkpoint', '通过', `${review.commentThreads.length} 条批注；新请求编号不重复审阅`);
-
-    } catch (error) { record('real-ai-document-proactive-review-and-paragraph-checkpoint', '失败', String(error.message).slice(0, 350)); }
-
     try {
     const codeRequest = { courseId: instance.id, studentId: learner.id, stageKey: 'make', language: 'python',
       requestId: randomUUID(), conversationId: 'legacy', intent: 'discuss', message: '请解释这段代码的输出，不要修改代码。',
@@ -1360,7 +1333,7 @@ try {
     env.PROVIDER_ENCRYPTION_KEY = env.PROVIDER_CONFIG_ENCRYPTION_KEY;
     env.OPENPBL_OUTBOUND_PROXY = 'http://127.0.0.1:19999';
   }
-  if (practiceOnly || classroomAcceptance) {
+  if (practiceOnly) {
     const runner = new URL(process.env.PRELAUNCH_CODE_RUNNER_URL || 'http://127.0.0.1:3002');
     assert.ok(runner.protocol === 'http:' && runner.hostname === '127.0.0.1' && !runner.username && !runner.password,
       'Practice acceptance may use only the loopback code runner');
@@ -1400,7 +1373,7 @@ try {
       tracePath: path.join(output, 'isolated-proxy-http.ndjson'),
       ...(stage2NetworkLink ? { networkProfile: stage2NetworkLink } : {}) });
   } else if (websocketEnabled) localProxy = await startPrelaunchProxy({ port, appPort, websocketPort: 3199,
-    ...(classroomAcceptance || completionReviewOnly || incrementalOnly || stage2NetworkOnly ? { tracePath: path.join(output, 'isolated-proxy-http.ndjson') } : {}),
+    ...(completionReviewOnly || incrementalOnly || stage2NetworkOnly ? { tracePath: path.join(output, 'isolated-proxy-http.ndjson') } : {}),
     ...(stage2NetworkOnly && stage2NetworkLink ? { networkProfile: stage2NetworkLink } : {}) });
   server = spawn(process.execPath, [path.join(standalone, 'server.js')],
     { cwd: root, env: { ...env, PORT: String(appPort), HOSTNAME: '127.0.0.1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1488,132 +1461,6 @@ try {
     });
     record(`browser-${browserSuite}-regressions`, result === 0 ? '通过' : '失败', 'Business APIs are explicit browser fixtures; real build assets and browser interaction', 'browser-fixtures');
     await teacher.close(); await student.close();
-  } else if (classroomAcceptance) {
-    const { runClassroomAcceptance } = await import('./lib/classroom-acceptance.mjs');
-    const soakClasses = Number(process.env.CLASSROOM_ACCEPTANCE_SOAK_CLASSES || 1);
-    assert.ok([1, 3].includes(soakClasses));
-    const lessons = [];
-    classroomSoakReport = soakClasses > 1 ? { status: 'running', classes: [] } : null;
-    for (let sequence = 1; sequence <= soakClasses; sequence++) {
-    const finalClass = sequence === soakClasses;
-    const classOutput = finalClass ? output : path.join(output, 'soak', `class-${sequence}`);
-    mkdirSync(classOutput, { recursive: true });
-    const classTeacher = sequence === 1 ? teacher : await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'zh-CN' });
-    const lesson = await runClassroomAcceptance({ root, origin, env, output: classOutput, teacher: classTeacher, browser, db, password,
-      sequence, sustainedOnly: !finalClass,
-      applicationPid: () => server?.pid ?? null,
-      applicationProcessTreeMemory,
-      afterSustainedClass: soakClasses > 1 ? () => observeQuietClassroom({ origin, token: env.INTERNAL_MONITOR_TOKEN,
-        pid: server.pid, applicationProcessTreeMemory, output: classOutput, smoke: process.env.CLASSROOM_ACCEPTANCE_SMOKE === '1' }) : undefined,
-      request: checkedRequest, record: finalClass ? record : (name, status, detail, evidence) => record(`soak-${sequence}-${name}`, status, detail, evidence),
-      checkpoint: value => {
-        if (finalClass) classroomAcceptanceReport = value;
-        else writeFileSync(path.join(classOutput, 'classroom.json'), JSON.stringify(value, null, 2), { mode: 0o600 });
-        report();
-      },
-      disconnectSockets: async () => { await localProxy.disconnectWebSockets(); },
-      restart: async () => {
-        await stopIsolatedApplication(server);
-        server = spawn(process.execPath, [path.join(standalone, 'server.js')],
-          { cwd: root, env: { ...env, PORT: String(appPort), HOSTNAME: '127.0.0.1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-        observeServer(server);
-        for (let attempt = 0; attempt < 90; attempt++) {
-          if (server.exitCode !== null || server.signalCode !== null) throw new Error('Isolated replacement exited during boot');
-          try { if ((await fetch(`${origin}/api/health/ready`, {
-            headers: { Authorization: `Bearer ${env.INTERNAL_MONITOR_TOKEN}` }, signal: AbortSignal.timeout(5000),
-          })).ok) return; } catch { /* wait for the isolated replacement */ }
-          await delay(1000);
-        }
-        throw new Error('Isolated restart did not recover');
-      },
-      backupRestore: async () => {
-        await captureAiUsageMetrics();
-        await stopIsolatedApplication(server);
-        server = undefined;
-        const snapshotFile = path.join(output, 'isolated-backup.sql');
-        await runFileCommand('docker', ['exec', container, 'pg_dump', '-U', 'postgres', '--dbname', 'postgres'],
-          { outputFile: snapshotFile, env, cwd: root });
-        // Restore into a second database in the disposable container, never
-        // replace the source database or the installed application service.
-        command('docker', ['exec', container, 'createdb', '-U', 'postgres', 'acceptance_restore']);
-        restoredDatabaseCreated = true;
-        await runFileCommand('docker', ['exec', '-i', container, 'psql', '-U', 'postgres', '-d', 'acceptance_restore', '-v', 'ON_ERROR_STOP=1'],
-          { inputFile: snapshotFile, env, cwd: root });
-        for (const [name, directory] of Object.entries({ uploads: env.UPLOAD_DIR, classrooms: env.CLASSROOM_DATA_DIR, whiteboards: env.WHITEBOARD_DATA_DIR, 'ai-audit-outbox': env.AI_AUDIT_OUTBOX_DIR })) {
-          mkdirSync(directory, { recursive: true });
-          const backup = path.join(output, 'backup-files', name);
-          cpSync(directory, backup, { recursive: true, verbatimSymlinks: true });
-          cpSync(backup, path.join(temporary, 'restored-files', name), { recursive: true, verbatimSymlinks: true });
-        }
-        const restored = new PrismaClient({ datasourceUrl: restoredClassroomEnvironment(env, temporary).DATABASE_URL });
-        try {
-          await assertIsolatedRestoreDatabase(db, restored);
-          if (isolatedCourseReadRole) {
-            const restoredEnvironment = restoredClassroomEnvironment(env, temporary);
-            const provisioned = await provisionCourseReadRole({ db: restored, primaryDatabaseURL: restoredEnvironment.DATABASE_URL,
-              ...isolatedCourseReadRole, workers: courseReadSettings.workers, perWorkerConnections: courseReadSettings.perWorkerConnections });
-            assert.equal(provisioned.readDatabaseURL, restoredEnvironment.OPENPBL_COURSE_READ_DATABASE_URL,
-              'Restored readers must target their own restored database');
-            record('isolated-restored-course-read-role', '通过', { roleName: provisioned.roleName, database: 'acceptance_restore',
-              temporaryAllowed: provisioned.proof.temporaryAllowed });
-          }
-          return restored;
-        }
-        catch (error) { await restored.$disconnect(); throw error; }
-      },
-      bootRestored: async () => {
-        assert.equal(server, undefined, 'Source application must stop before booting the restore');
-        const restoredEnvironment = restoredClassroomEnvironment(env, temporary);
-        server = spawn(process.execPath, [path.join(standalone, 'server.js')],
-          { cwd: root, env: { ...restoredEnvironment, PORT: String(appPort), HOSTNAME: '127.0.0.1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-        observeServer(server);
-        for (let attempt = 0; attempt < 90; attempt++) {
-          if (server.exitCode !== null || server.signalCode !== null) throw new Error('Restored application exited during boot');
-          try { if ((await fetch(`${origin}/api/health/live`, { signal: AbortSignal.timeout(1500) })).ok) return; }
-          catch { /* wait for the restored application */ }
-          await delay(1000);
-        }
-        throw new Error('Restored application did not become live');
-      },
-    });
-    lessons.push(lesson);
-    if (classroomSoakReport) {
-      classroomSoakReport.classes.push({ sequence, directory: classOutput, classroomId: lesson.instanceId,
-        actualDurationSeconds: lesson.actualDurationSeconds, quietWindow: lesson.quietWindow });
-      report();
-    }
-    }
-    if (classroomSoakReport) {
-      Object.assign(classroomSoakReport, evaluateClassroomSoak(lessons, { count: soakClasses,
-        minutes: Number(process.env.CLASSROOM_ACCEPTANCE_MINUTES || 90),
-        students: Number(process.env.CLASSROOM_ACCEPTANCE_STUDENTS || 30), smoke: process.env.CLASSROOM_ACCEPTANCE_SMOKE === '1' }));
-      // Keep per-class evidence rather than replacing it with an aggregate count.
-      classroomSoakReport.classEvidence = lessons.map((lesson, index) => ({ ...lesson, sequence: index + 1,
-        buildId: verifiedBuildId, evidenceFile: index + 1 === soakClasses ? 'report.json'
-          : `soak/class-${index + 1}/classroom.json` }));
-      record('three-class-same-process-soak', classroomSoakReport.status === 'failed' ? '失败' : classroomSoakReport.status === 'passed' ? '通过' : '未验证', classroomSoakReport, 'isolated-backend');
-    }
-    // Run protocol probes after all timed classroom work. The final classroom
-    // has booted the restored database, so the proof client must follow it.
-    const proofEnvironment = restoredClassroomEnvironment(env, temporary);
-    const proofClient = new PrismaClient({ datasourceUrl: proofEnvironment.DATABASE_URL });
-    try {
-      const proof = await verifyReadApiBoundaryHttp({ baseURL: origin, jwtSecret: env.JWT_SECRET, db: proofClient,
-        isolation: { nonce: container.slice('openpbl-prelaunch-'.length), containerName: container,
-          databaseURL: proofEnvironment.DATABASE_URL, appPid: server?.pid, appPort,
-          runtimeRoot: standalone, distDir, buildId: verifiedBuildId,
-          classroomDataDir: proofEnvironment.CLASSROOM_DATA_DIR }, output,
-        readAppJournal: async () => readFileSync(path.join(output, 'isolated-app-requests.ndjson'), 'utf8')
-          .split('\n').filter(Boolean).map(line => JSON.parse(line)),
-      });
-      record('read-api-native-protocol', '通过', { buildId: proof.buildId, checks: proof.checks,
-        requestCount: proof.requests.length, restoration: proof.restoration, evidence: proof.evidence,
-        contractVersion: proof.contractVersion, protocolMode: proof.protocolMode,
-        coveredRoutes: proof.coveredRoutes, httpIdentity: proof.httpIdentity });
-    } catch (error) {
-      record('read-api-native-protocol', '失败', String(error.message).slice(0, 500));
-    } finally { await proofClient.$disconnect(); }
-    await student.close();
   } else if (linkageOnly || practiceOnly) {
     assert.ok(!linkageOnly || websocketEnabled, 'Linkage-only acceptance requires real WebSocket transport');
     assert.notEqual(process.env.PRELAUNCH_REAL_PROVIDERS, '1', 'Scoped acceptance does not require paid providers');
@@ -2394,6 +2241,19 @@ try {
   if (!completionReviewOnly && !incrementalOnly && !stage2NetworkOnly) record('static-runtime-http-and-browser-cache', '通过', await verifyStaticRuntime({
     root, baseURL: origin, browser, browserIdentity, output,
   }), 'browser-real-backend');
+  if (!completionReviewOnly && !incrementalOnly && !stage2NetworkOnly && !practiceOnly && !linkageOnly && !resumeSource && !browserSuite) {
+    const proof = await verifyReadApiBoundaryHttp({ baseURL: origin, jwtSecret: env.JWT_SECRET, db,
+      isolation: { nonce: container.slice('openpbl-prelaunch-'.length), containerName: container,
+        databaseURL: env.DATABASE_URL, appPid: server?.pid, appPort,
+        runtimeRoot: standalone, distDir, buildId: verifiedBuildId, classroomDataDir: env.CLASSROOM_DATA_DIR }, output,
+      readAppJournal: async () => readFileSync(path.join(output, 'isolated-app-requests.ndjson'), 'utf8')
+        .split('\n').filter(Boolean).map(line => JSON.parse(line)),
+    });
+    record('read-api-native-protocol', '通过', { buildId: proof.buildId, checks: proof.checks,
+      requestCount: proof.requests.length, restoration: proof.restoration, evidence: proof.evidence,
+      contractVersion: proof.contractVersion, protocolMode: proof.protocolMode,
+      coveredRoutes: proof.coveredRoutes, httpIdentity: proof.httpIdentity });
+  }
 } catch (error) {
   record('fatal', '失败', String(error.message).slice(0, 500));
   const diagnostics = serverOutput.split('\n').filter((line) => /Error:|Module not found|Cannot find module/.test(line)).slice(-5);

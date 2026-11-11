@@ -97,7 +97,7 @@ node scripts/run-document-boundary-acceptance.mjs
 | `DOCUMENT_BOUNDARY_RESUME=1` | 继续同名目录，复用已完成场景 |
 | `DOCUMENT_BOUNDARY_RETRY_FAILED=1` | 对再次确认可重试的失败请求追加一次显式恢复；首次结果单独保留 |
 
-脚本仍有历史 `concurrency` 模式，会同时请求已经退役的自动批注接口。该部分应得到停用响应，不能再按自动批注成功率验收，也不能将其当作当前整班容量证明；现行容量入口见[负载测试说明](../../tests/load/README.md)。
+依赖旧自动批注的并发模式已删除，历史报告继续保留。现行混合负载补测见[负载测试说明](../../tests/load/README.md)，矩阵和浏览器结果不作为整班容量证明。
 
 中止时在本次运行目录创建 `STOP` 文件或向驱动进程发送 `SIGUSR2`，停止新派发并等待在途请求收尾。报告、模型审计和隔离数据库快照保存在 `.openpbl-runtime/document-boundary-acceptance/<版本>/`，不提交到 Git。
 

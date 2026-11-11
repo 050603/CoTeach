@@ -1,7 +1,5 @@
-import type { SlideTheme } from '@openmaic/dsl';
 import type {
   CourseVisualTheme,
-  GeneratedSlideContent,
   SceneOutline,
 } from '@openmaic/lib/types/generation';
 import type { Scene } from '@openmaic/lib/types/stage';
@@ -79,69 +77,6 @@ export function formatOpenMaicWebsiteReferenceProfile(): string {
     '- A bottom conclusion/path band is useful only when it summarizes a real takeaway or sequence. When two or more content units have a sequence, mapping, hierarchy, contrast, or causal relation, make that relation visually explicit with aligned groups, dividers, or connectors rather than leaving unrelated cards. Shapes, lines, tables, charts, and colour must communicate meaning rather than fill empty space.',
     '- Preserve every supplied fact and qualification. You may explain or visually organize the provided description and key points, but do not introduce unsupported facts, figures, sources, or claims.',
   ].join('\n');
-}
-
-/** @deprecated Offline legacy-engine benchmark only. Production first drafts
- * never append this contract to the official OpenMAIC prompt. */
-export function formatCourseVisualThemeContract(theme: CourseVisualTheme): string {
-  return [
-    '## Legacy offline visual reference contract (never render this text)',
-    `- Every slide in this course uses the exact same solid canvas background ${theme.background}. Return exactly {"background":{"type":"solid","color":"${theme.background}"}}; do not substitute white, a nearby tint, or a gradient.`,
-    `- Shared palette: surface ${theme.surface}; primary ${theme.primary}; secondary ${theme.secondary}; accent ${theme.accent}; main text ${theme.text}; muted text ${theme.mutedText}. Use these exact tokens for recurring roles. Light tints of surface/primary/secondary are allowed only for contained panels; do not invent unrelated palette colours, and reserve the orange accent for one selective emphasis rather than a second theme.`,
-    `- Shared visual motif: ${theme.motif}. Editorial character: ${theme.editorialStyle}. Repeat this visual language subtly across pages without repeating one rigid layout.`,
-    '- Keep the upstream body-slide scaffold recognizable across the deck: one upper-left title aligned to the 60/80px grid in the 32–36px title tier, then the semantic content below it inside the 50px safe margins. Do not turn ordinary body pages into unrelated cover-page compositions.',
-    '- Layout and visual form must still follow this page\'s meaning. Vary composition when appropriate, but keep background, colour roles, typography family, corner treatment, line weight, and motif recognizably one deck.',
-    '- Do not simulate a different page background with a full-canvas shape. Semantic red/green may be used sparingly only when the content itself requires warning/success meaning.',
-  ].join('\n');
-}
-
-export function slideThemeFromCourseVisualTheme(theme: CourseVisualTheme): SlideTheme {
-  return {
-    backgroundColor: theme.background,
-    themeColors: ['#1E3A8A', '#1E40AF', '#64748B', '#F1F5F9', '#ED7D31'],
-    fontColor: theme.text,
-    fontName: 'Microsoft YaHei',
-    outline: { color: '#D14424', width: 2, style: 'solid' },
-    shadow: { h: 0, v: 0, blur: 10, color: '#000000' },
-  };
-}
-
-/** @deprecated Offline legacy-engine benchmark only; production preserves the
- * official generator output exactly. */
-export function applyCourseVisualThemeToSlide(
-  content: GeneratedSlideContent,
-  theme: CourseVisualTheme,
-): GeneratedSlideContent {
-  return {
-    ...content,
-    background: { type: 'solid', color: theme.background },
-    theme: slideThemeFromCourseVisualTheme(theme),
-  };
-}
-
-/** @deprecated Offline legacy-engine benchmark only. */
-export function applyOutlineVisualThemeToScene(
-  outline: SceneOutline,
-  scene: Scene,
-): Scene {
-  if (
-    !outlineUsesCourseVisualTheme(outline)
-    || scene.content.type !== 'slide'
-  ) {
-    return scene;
-  }
-  const theme = resolveOutlineCourseVisualTheme(outline);
-  return {
-    ...scene,
-    content: {
-      ...scene.content,
-      canvas: {
-        ...scene.content.canvas,
-        background: { type: 'solid', color: theme.background },
-        theme: slideThemeFromCourseVisualTheme(theme),
-      },
-    },
-  } as Scene;
 }
 
 export type CourseVisualConsistencyAudit = {

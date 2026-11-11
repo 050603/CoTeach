@@ -75,11 +75,6 @@ export async function requireStudentUser(claims: AuthClaims, db?: PlatformDb): P
   return user;
 }
 
-/** V2 IDs are direct offering IDs; this helper only protects old callers from manufacturing an ID. */
-export function platformUserIdFromLegacyStudentId(_offeringId: string, studentId: string): string {
-  return studentId;
-}
-
 export async function findLegacyParticipation(db: PlatformDb, instanceId: string, studentId: string): Promise<{ id: string } | null> {
   return db.classroomParticipation.findFirst({ where: { instanceId, enrollment: { userId: studentId, status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } }, select: { id: true } });
 }

@@ -901,22 +901,3 @@ export interface PBLPlannerV2Input {
    *  outline content. */
   targetLanguage?: string;
 }
-
-// ---------------------------------------------------------------------------
-// Type guards
-// ---------------------------------------------------------------------------
-
-/** Narrow `unknown` to `PBLProjectV2`. Used by `pbl-renderer.tsx` to
- *  branch v1 vs v2 paths. Cheap structural check — does not validate
- *  every field; intended as a safety net, not a full validator. */
-export function isPBLProjectV2(value: unknown): value is PBLProjectV2 {
-  if (typeof value !== 'object' || value === null) return false;
-  const v = value as Partial<PBLProjectV2>;
-  return (
-    typeof v.uiPhase === 'string' &&
-    typeof v.title === 'string' &&
-    Array.isArray(v.milestones) &&
-    Array.isArray(v.roles) &&
-    Array.isArray(v.threads)
-  );
-}
