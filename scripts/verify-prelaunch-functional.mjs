@@ -2149,6 +2149,16 @@ try {
     await page.getByRole('button', { name: '全屏授课', exact: true }).click({ trial: true });
     await page.getByRole('group', { name: '教学阶段切换', exact: true }).getByRole('button', { name: '下一教学阶段', exact: true }).click({ trial: true });
   });
+  // This compatibility fixture has no generated learning resource to prefetch.
+  // Verify the authenticated optional-manifest response before permitting its
+  // exact 404 in the page check; a missing route/HTML 404 must still fail.
+  const legacyVersion = await db.classroomTemplateVersion.findUniqueOrThrow({
+    where: { id: template.versions[0].id }, select: { snapshot: true },
+  });
+  assert.ok(!legacyVersion.snapshot.design?.aiLearningClassroomId
+    && !legacyVersion.snapshot.design?.content?._openmaicClassroomId);
+  assert.deepEqual(await checkedRequest(student, 'GET',
+    `/api/openmaic/classroom-preparation?courseId=${instance.id}`, undefined, 404), { success: false });
   await pageCheck(student, 'student/live-classroom', `/student/classroom/${instance.id}`, async page => {
     assert.equal((await checkedRequest(student, 'GET', '/api/auth/me')).user.role, 'student');
     const { course } = await checkedRequest(student, 'GET', `/api/courses/${instance.id}/state`);
@@ -2161,7 +2171,7 @@ try {
     await page.getByRole('link', { name: '返回课程', exact: true }).click({ trial: true });
     await page.getByRole('button', { name: '个人信息', exact: true }).click({ trial: true });
     assert.equal(await page.getByRole('combobox', { name: '当前教学阶段', exact: true }).count(), 0);
-  });
+  }, [/^404 \/api\/openmaic\/classroom-preparation$/]);
   await checkedRequest(student, 'PATCH', `/api/platform/participations/${participationId}`, {
     version: 0, idempotencyKey: randomUUID(), document: '城市生态调查报告', code: 'print("你好，CoTeach")', stageKey: 'make',
   });

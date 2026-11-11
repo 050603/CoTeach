@@ -48,7 +48,7 @@ if (result.status !== 0) {
   if (/EPERM: operation not permitted, rename[\s\S]+query_engine-windows\.dll\.node/i.test(output)) {
     console.error(
       "\nPrisma 查询引擎正被运行中的 CoTeach/Node 进程占用。" +
-        "请先关闭现有开发服务器（可执行 pnpm dev:stop，或结束对应的 pnpm dev/next dev 进程），再重新启动。" +
+        "请先关闭现有开发服务器（结束对应的 pnpm dev/next dev 进程），再重新启动。" +
         "如果只是重复执行 pnpm dev，项目在 Client 有效时会自动复用，不会再次覆盖 DLL。",
     );
   }

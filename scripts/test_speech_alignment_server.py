@@ -22,6 +22,77 @@ assert SPEC and SPEC.loader
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
+SETUP_SPEC = importlib.util.spec_from_file_location(
+    "setup_speech_alignment",
+    Path(__file__).with_name("setup-speech-alignment.py"),
+)
+assert SETUP_SPEC and SETUP_SPEC.loader
+SETUP = importlib.util.module_from_spec(SETUP_SPEC)
+SETUP_SPEC.loader.exec_module(SETUP)
+
+
+class SpeechAlignmentSetupTests(unittest.TestCase):
+    def test_unsupported_python_never_creates_environment_or_installs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary, "runtime")
+            for version in [(3, 10), (3, 12), (3, 14)]:
+                with self.subTest(version=version), \
+                        patch.object(SETUP, "RUNTIME_ROOT", runtime), \
+                        patch.object(SETUP.sys, "version_info", version), \
+                        patch.object(SETUP.subprocess, "run") as run:
+                    with self.assertRaisesRegex(RuntimeError, "require Python 3.13"):
+                        SETUP.install_runtime()
+                    self.assertFalse(runtime.exists())
+                    run.assert_not_called()
+
+    def test_supported_python_creates_environment_before_installing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary, "runtime")
+            venv = runtime / "speech-alignment-venv"
+            with patch.object(SETUP, "RUNTIME_ROOT", runtime), \
+                    patch.object(SETUP, "VENV_ROOT", venv), \
+                    patch.object(SETUP.sys, "version_info", (3, 13)), \
+                    patch.object(SETUP.subprocess, "run") as run:
+                self.assertEqual(SETUP.install_runtime(), venv / "bin/python")
+                self.assertTrue(runtime.is_dir())
+                self.assertEqual(run.call_args_list[0].args[0][1:3], ["-m", "venv"])
+                self.assertEqual(len(run.call_args_list), 3)
+                self.assertTrue(all(call.args[0][1:4] == ["-m", "pip", "install"]
+                                    for call in run.call_args_list[1:]))
+
+    def test_incompatible_existing_environment_is_not_overwritten_or_installed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary, "runtime")
+            venv = runtime / "speech-alignment-venv"
+            python = venv / "bin/python"
+            python.parent.mkdir(parents=True)
+            python.write_text("existing interpreter")
+            with patch.object(SETUP, "RUNTIME_ROOT", runtime), \
+                    patch.object(SETUP, "VENV_ROOT", venv), \
+                    patch.object(SETUP.sys, "version_info", (3, 13)), \
+                    patch.object(SETUP.subprocess, "run", return_value=Mock(returncode=1)) as run:
+                with self.assertRaisesRegex(RuntimeError, "existing.*Python 3.13"):
+                    SETUP.install_runtime()
+                run.assert_called_once()
+                self.assertEqual(python.read_text(), "existing interpreter")
+
+    def test_matching_existing_environment_is_reused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary, "runtime")
+            venv = runtime / "speech-alignment-venv"
+            python = venv / "bin/python"
+            python.parent.mkdir(parents=True)
+            python.write_text("existing interpreter")
+            with patch.object(SETUP, "RUNTIME_ROOT", runtime), \
+                    patch.object(SETUP, "VENV_ROOT", venv), \
+                    patch.object(SETUP.sys, "version_info", (3, 13)), \
+                    patch.object(SETUP.subprocess, "run", return_value=Mock(returncode=0)) as run:
+                self.assertEqual(SETUP.install_runtime(), python)
+                self.assertEqual(len(run.call_args_list), 3)
+                self.assertTrue(all(call.args[0][1:3] != ["-m", "venv"]
+                                    for call in run.call_args_list))
+                self.assertEqual(python.read_text(), "existing interpreter")
+
 
 class SpeechAlignmentServerTests(unittest.TestCase):
     def setUp(self):

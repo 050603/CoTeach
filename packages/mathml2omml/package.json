@@ -34,7 +34,6 @@
   "devDependencies": {
     "@rollup/plugin-node-resolve": "^16.0.1",
     "entities": "^6.0.0",
-    "rollup": "^4.35.0",
-    "xml-formatter": "^3.6.4"
+    "rollup": "^4.35.0"
   }
 }

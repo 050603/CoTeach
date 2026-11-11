@@ -50,7 +50,7 @@ CoTeach 是 AI 协同教学平台，让教师、学生与 AI 共同参与备课�
 从[公开源码仓库](https://github.com/050603/CoTeach-OpenSource)克隆；也可下载该仓库的源码归档。
 
 ```bash
-git clone https://github.com/050603/CoTeach-OpenSource.git CoTeach
+git clone --depth 1 --single-branch https://github.com/050603/CoTeach-OpenSource.git CoTeach
 cd CoTeach
 pnpm install --frozen-lockfile
 cp .env.example .env.local

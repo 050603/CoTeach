@@ -24,12 +24,31 @@ systemd 用户服务模板使用 `%h/OpenPBL/openPBL`，其中 `%h` 由 systemd 
 
 ## 首次部署
 
-1. 准备 Linux、Node.js 22、pnpm 10.4.1、Python 3.10+、Docker Compose、Git、curl、rsync 和 flock；将仓库放在固定目录，使用实际服务用户安装依赖。运行 `pnpm install --frozen-lockfile`，保留 postinstall 的工作区构建、解析器同步与 Prisma 生成。
+1. 准备 Linux、Node.js 22、pnpm 10.4.1、Python 3.13（含 `venv` 和 `pip`）、Docker Compose、Git、curl、rsync 和 util-linux（提供 `flock`、`prlimit`）。完整宿主部署的语音对齐依赖锁要求 Python 3.13；本文及自动部署入口调用的 `python3` 应解析到该版本。将仓库放在固定目录，使用实际服务用户运行 `pnpm install --frozen-lockfile`，保留 postinstall 的工作区构建、解析器同步与 Prisma 生成。
 2. 按 [Secret 配置](secrets.example/README.md)准备 `deploy/secrets/` 和 `deploy/.deploy.env`，选择公开域名及 HTTPS 证书。区分宿主数据库端口与容器网络地址，先核对合并 Compose 配置，再按[基础设施](#基础设施)准备 PostgreSQL、Redis 和网关。
 3. 检查 [数据库迁移](../docs/database.md#迁移与验证)，确认目标是新库或已审查的增量升级。准备本地辅助模型和 Playwright Chromium，按下文对应章节选择服务与出站方式。
 4. 按下节配置站点地址，将 [systemd 模板](systemd/)中的仓库路径、网络出口和端口调整到目标环境，再安装到该用户的 `~/.config/systemd/user/`。模板包含适用于 IPv6 出站宿主的 NAT64 代理，原生 IPv4/双栈环境按[模型出站](#ipv6-主机的模型出站)调整。需要开机后持续运行时，核对用户 linger 和服务启用状态；不要只依赖当前 SSH 会话的环境变量。
 5. 按[更新流程](#更新流程)构建、启动并检查实际运行版本。按根 README 的管理员初始化步骤创建或提升管理员账号；完成登录、加入教学班和关键功能冒烟。
 6. 按[备份说明](backup/README.md)启用所需保护并完成隔离恢复或云端回读。应用健康、备份成功和恢复验证分别记录，不以安装成功替代恢复证据。
+
+安装服务前，以实际服务用户检查 `node --version`、`pnpm --version`、`python3 --version` 和 `python3 -m pip --version`。当前 launcher 与代理 unit 固定使用 `/usr/bin/node`，维护入口固定使用 `/usr/local/bin/pnpm`；还需分别检查 `/usr/bin/node --version` 与 `/usr/local/bin/pnpm --version`，确保它们为 Node.js 22 和 pnpm 10.4.1。仅在交互 shell 中可用的 nvm 或用户级 Corepack 命令不能证明 systemd 使用相同工具链；按目标主机安装并核对这些路径。
+
+宿主功能还需以下工具：
+
+| 功能 | 依赖与验收 |
+| --- | --- |
+| Python / C 代码运行 | bubblewrap（默认 `/usr/bin/bwrap`）、`/usr/bin/python3`、`/usr/bin/gcc`、`/usr/bin/prlimit`；沙箱绑定 `/usr`、`/bin`、`/lib`、`/lib64`，宿主须允许服务用户创建隔离 user namespace。运行器 `/health` 只证明进程存活，部署后分别运行带标准输入的 Python 与 C 项目。 |
+| 音频时长与紧凑播放 | FFmpeg 提供的 `ffprobe` 用于读取讲解音频时长；Python 3 和系统 `libmp3lame.so.0` 用于紧凑播放转码。缺少转码库时回退原 WAV，不能据此认为紧凑播放已生效。 |
+| 页面容量和渲染检查 | Playwright Chromium 及其系统库，按[课程计量与预览](#课程计量与预览)安装并验证。 |
+| 可选 PPTX 自动转 PDF | LibreOffice Impress 及所需字体；默认关闭，启用条件见[课程计量与预览](#课程计量与预览)。 |
+
+### 从源码克隆与迁移现有站点
+
+干净克隆提供源码、实际使用的静态资源、依赖锁与补丁、数据库迁移及构建/部署入口。工作区包 `dist`、浏览器解析器、worker、Next 构建与不可变 release 由安装和 `pnpm build` 重建；不要从旧机复制 `node_modules`、构建目录或 Python venv 代替安装。本地辅助模型由各自安装脚本按固定版本下载并验证；离线迁移需另准备对应模型与可用依赖来源。
+
+保留现有教学记录时，另按[完整备份恢复](backup/README.md#本机课堂恢复点)迁移同一恢复点的 PostgreSQL 数据库、uploads/classrooms/whiteboards 文件及 AI 审计待补写队列，并保留原 JWT、Provider 加密密钥及所需私有配置。正式课堂的过程、前后测和交互记录均属于业务数据，不能由 Git 克隆或研究包中的文件引用重建。Redis 的共享供应商额度与未知请求账本须保留；迁移前确认任务状态与持久卷，不能当作普通缓存清空。配置中的域名、仓库路径、数据库地址、只读角色和代理须按新环境核对，私有配置与业务文件继续留在 Git 之外。
+
+旧机的 `OPENPBL_RUNTIME_BUILD_ID` 指向旧机已有 release，不能把该 pin 原样复制到只有源码的新服务器。迁移 `site.env`、unit 或 drop-in 时先核对并移除旧 pin；在新机完成构建和验证后，若需固定版本，只能使用新机实际存在且通过完整性校验的 `BUILD_ID`。切换入口前完成数据库与文件恢复校验、实际运行版本、登录及关键课堂功能验证，保留原服务器和恢复点。
 
 ### 站点地址与现有配置
 
@@ -214,7 +233,7 @@ AI 模式复用 AI 服务设置中的默认语言模型及连接配置。第一�
 
 ## 朗读时间对齐
 
-`scripts/setup-speech-alignment.py` 建立独立的 `.openpbl-runtime/speech-alignment-venv`，安装 `deploy/speech-alignment-requirements.txt` 固定的运行版本，并下载固定提交的 `Qwen3-ForcedAligner-0.6B` 到 `.openpbl-runtime/speech-alignment-models`。服务启动后完全离线，只监听 `127.0.0.1:3004`，不经 Nginx 暴露；输入限制为本机音频绝对路径、原讲稿和模型支持的语言，音频统一解码为 16 kHz 单声道且不得超过五分钟。
+`scripts/setup-speech-alignment.py` 要求 Python 3.13，并在创建环境或安装依赖前拒绝其他版本；已有 venv 也先核对解释器版本，不自动覆盖不兼容环境。它建立独立的 `.openpbl-runtime/speech-alignment-venv`，安装 `deploy/speech-alignment-requirements.txt` 固定的运行版本，并下载固定提交的 `Qwen3-ForcedAligner-0.6B` 到 `.openpbl-runtime/speech-alignment-models`。服务启动后完全离线，只监听 `127.0.0.1:3004`，不经 Nginx 暴露；输入限制为本机音频绝对路径、原讲稿和模型支持的语言，音频统一解码为 16 kHz 单声道且不得超过五分钟。
 
 当前生产服务模板设置 `OPENPBL_ALIGNMENT_FORCE_CPU=1`、隐藏 CUDA 设备并限制 CPU 推理为八线程，使用固定模型、普通 attention 和 FP32 精度。CPU 模式在设备选择阶段不探测 CUDA。切换 GPU 前核对宿主驱动、实际模型兼容性和资源，再调整环境并执行真实对齐验收；服务健康不能替代触发时间误差验证。
 
@@ -289,7 +308,7 @@ docker compose --env-file deploy/.deploy.env \
 
 手动触发 [.github/workflows/deploy.yml](../.github/workflows/deploy.yml)，先执行共享验证，再通过 SSH 在服务器的专用 Git checkout 中部署本次 workflow 对应的完整提交 SHA。服务器构建应用，由已安装的 systemd 用户服务运行。
 
-每个 GitHub environment 配置 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`、`DEPLOY_HOST_KEY` secrets，以及绝对路径变量 `DEPLOY_PATH`。服务器需具备 Node.js、pnpm、Python 3.10+、Git、flock、curl，能够从 origin 拉取提交，并已安装指向该路径的用户服务及所需 secrets。不同环境使用独立用户或主机，不能共用同一组生产服务。
+每个 GitHub environment 配置 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`、`DEPLOY_HOST_KEY` secrets，以及绝对路径变量 `DEPLOY_PATH`。服务器需具备 Node.js 22、pnpm 10.4.1、Python 3.13（含 venv/pip）、Git、flock、curl 和[首次部署](#首次部署)列出的宿主工具，能够从 origin 拉取提交，并已安装指向该路径的用户服务及所需 secrets。不同环境使用独立用户或主机，不能共用同一组生产服务。
 
 首次安装服务时，核对 `deploy/systemd/` 模板中的路径与端口，按[站点地址](#站点地址与现有配置)显式配置本部署入口，再安装到用户 systemd 目录。CI 更新不覆盖这些环境配置。默认健康检查访问 3000 端口；非默认端口通过 GitHub environment 变量 `DEPLOY_PORT` 设置，并与服务配置一致。
 

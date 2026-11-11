@@ -1,11 +1,8 @@
 "use client";
 
 import {
-  BarChart3,
   Image as ImageIcon,
-  Leaf,
   Loader2,
-  Presentation,
   RefreshCw,
   Sparkles,
   Upload,
@@ -238,85 +235,6 @@ export function ProjectCoverImage({
       )}
     >
       <div className="absolute inset-0 bg-[linear-gradient(110deg,var(--pbl-student-soft)_0%,var(--pbl-success-soft)_32%,var(--pbl-teacher-soft)_33%,var(--pbl-ai-soft)_54%,var(--pbl-student-soft)_55%,var(--pbl-success-soft)_100%)] opacity-30" />
-    </div>
-  );
-}
-
-/** @deprecated 使用 ProjectCoverImage 替代 */
-export function CampusPhoto({ className }: { className?: string }) {
-  return (
-    <div
-      className={cn(
-        "relative overflow-hidden rounded-[8px] bg-emerald-100",
-        className,
-      )}
-    >
-      <div className="absolute inset-0 bg-[linear-gradient(110deg,#a7f3d0_0%,#dcfce7_32%,#bfdbfe_33%,#e0f2fe_54%,#86efac_55%,#bbf7d0_100%)]" />
-      <div className="absolute bottom-0 left-0 right-0 h-16 bg-gradient-to-t from-emerald-900/25 to-transparent" />
-      <div className="absolute left-10 top-7 h-24 w-44 rounded-t-[5px] bg-white/70 shadow-lg">
-        <div className="grid h-full grid-cols-5 gap-1 p-3">
-          {Array.from({ length: 15 }).map((_, index) => (
-            <span className="rounded-sm bg-sky-200/80" key={index} />
-          ))}
-        </div>
-      </div>
-      <div className="absolute bottom-0 left-0 right-0 h-20 bg-[linear-gradient(12deg,#d9f99d_0_34%,#f8fafc_35%_48%,#86efac_49%_100%)]" />
-      <div className="absolute bottom-6 right-16 flex gap-2">
-        {["#2563eb", "#16a34a", "#64748b", "#ef4444"].map((color) => (
-          <span
-            className="grid h-16 w-12 place-items-center rounded-t-[4px] text-white shadow-md"
-            key={color}
-            style={{ backgroundColor: color }}
-          >
-            <Leaf size={18} />
-          </span>
-        ))}
-      </div>
-      <div className="absolute left-6 top-0 h-full w-10 bg-[linear-gradient(90deg,transparent_0_45%,#14532d_46%_54%,transparent_55%)]">
-        <span className="absolute -left-10 top-3 h-16 w-24 rounded-full bg-emerald-700/55" />
-        <span className="absolute -left-7 top-20 h-14 w-20 rounded-full bg-emerald-600/50" />
-      </div>
-    </div>
-  );
-}
-
-export function SlidePreview({ className }: { className?: string }) {
-  return (
-    <div
-      className={cn(
-        "flex flex-col items-center justify-center gap-3 rounded-[8px] border border-dashed border-stone-300 bg-stone-50 text-center",
-        className,
-      )}
-    >
-      <CampusPhoto className="h-[60%] w-[80%] rounded-[6px] opacity-50" />
-      <div className="px-6 pb-4">
-        <p className="text-base font-bold text-stone-600">演示预览占位</p>
-        <p className="mt-1 text-sm text-stone-500">
-          上传 PPT 或视频后，将在此处显示真实预览。
-        </p>
-      </div>
-    </div>
-  );
-}
-
-export function EvidenceStrip() {
-  return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-[1fr_1fr_1fr_6rem]">
-      <CampusPhoto className="h-32" />
-      <div className="rounded-[8px] bg-[linear-gradient(135deg,#fef3c7,#fdba74)] p-4">
-        <div className="grid h-full place-items-center rounded-[6px] border-2 border-dashed border-orange-200 bg-white/40">
-          <ImageIcon className="text-orange-700" size={34} />
-        </div>
-      </div>
-      <div className="rounded-[8px] bg-[linear-gradient(135deg,#dbeafe,#e0e7ff)] p-4">
-        <div className="flex h-full items-center justify-center gap-2 rounded-[6px] bg-white/60">
-          <Presentation className="text-blue-700" size={30} />
-          <BarChart3 className="text-blue-700" size={30} />
-        </div>
-      </div>
-      <div className="grid h-32 place-items-center rounded-[8px] border border-stone-200 bg-stone-50 text-2xl font-semibold text-stone-600">
-        +3
-      </div>
     </div>
   );
 }

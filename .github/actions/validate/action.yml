@@ -3,6 +3,15 @@ description: Shared locked setup and application checks for CI and deployment ve
 runs:
   using: composite
   steps:
+    - name: Reject tracked ignored files
+      shell: bash
+      run: |
+        tracked_ignored=$(git ls-files -ci --exclude-standard)
+        if [[ -n "$tracked_ignored" ]]; then
+          printf 'Ignored files must remain outside version control:\n%s\n' "$tracked_ignored" >&2
+          exit 1
+        fi
+
     - uses: pnpm/action-setup@v4
       with:
         version: 10.4.1

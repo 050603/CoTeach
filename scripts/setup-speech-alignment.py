@@ -16,6 +16,7 @@ MODEL_ROOT = RUNTIME_ROOT / "speech-alignment-models" / "Qwen3-ForcedAligner-0.6
 MODEL_ID = "Qwen/Qwen3-ForcedAligner-0.6B"
 MODEL_REVISION = "c7cbfc2048c462b0d63a45797104fc9db3ad62b7"
 QWEN_ASR_VERSION = "0.0.6"
+REQUIRED_PYTHON_VERSION = (3, 13)
 REVISION_FILE = ".openpbl-model-revision"
 REQUIRED_MODEL_FILES = (
     "config.json",
@@ -36,10 +37,27 @@ def required_model_files_exist() -> bool:
 
 
 def install_runtime() -> Path:
+    if sys.version_info[:2] != REQUIRED_PYTHON_VERSION:
+        raise RuntimeError(
+            "The pinned speech alignment dependencies require Python 3.13; "
+            "run python3.13 scripts/setup-speech-alignment.py. "
+            "No environment was created or changed."
+        )
     RUNTIME_ROOT.mkdir(parents=True, exist_ok=True)
-    if not (VENV_ROOT / "bin" / "python").is_file():
-        subprocess.run([sys.executable, "-m", "venv", str(VENV_ROOT)], check=True)
     python = VENV_ROOT / "bin" / "python"
+    if python.is_file():
+        result = subprocess.run([
+            str(python), "-c",
+            f"import sys; sys.exit(sys.version_info[:2] != {REQUIRED_PYTHON_VERSION!r})",
+        ], check=False, capture_output=True, timeout=30)
+        if result.returncode:
+            raise RuntimeError(
+                "The existing speech alignment environment does not use Python 3.13; "
+                "preserve the working service and prepare a Python 3.13 environment "
+                "before replacing it. No dependencies were installed."
+            )
+    else:
+        subprocess.run([sys.executable, "-m", "venv", str(VENV_ROOT)], check=True)
     subprocess.run([
         str(python), "-m", "pip", "install", "--disable-pip-version-check",
         "-r", str(PROJECT_ROOT / "deploy" / "speech-alignment-requirements.txt"),

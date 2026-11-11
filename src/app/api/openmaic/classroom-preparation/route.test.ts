@@ -57,6 +57,15 @@ describe('authenticated student resource preparation', () => {
     expect(mocks.read).not.toHaveBeenCalled();
   });
 
+  it('returns the optional-manifest absence response for a classroom without a generated resource binding', async () => {
+    mocks.binding.mockResolvedValueOnce([{ classroomId: null, ownerId: 'teacher-1', status: 'TEACHING' }]);
+    const response = await GET(request('courseId=course-1'));
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ success: false });
+    expect(mocks.authorize).not.toHaveBeenCalled();
+    expect(mocks.read).not.toHaveBeenCalled();
+  });
+
   it.each(['courseId=../private', 'courseId=course-1&id=../private', 'id=lesson'])('rejects malformed scope %s', async search => {
     expect((await GET(request(search))).status).toBe(400);
     expect(mocks.access).not.toHaveBeenCalled();
