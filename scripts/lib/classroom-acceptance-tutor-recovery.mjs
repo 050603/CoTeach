@@ -130,14 +130,3 @@ export function matchTutorUiRecovery(failure, entries, chains = []) {
   });
   return matches.length === 1 ? matches[0] : undefined;
 }
-
-/** Bind the manifest to observed final evidence, never an arbitrary task order. */
-export function selectVerifiedTutorTask(tasks, followups, { studentId, courseId }) {
-  const receipts = (followups ?? []).filter(row => row.studentId === studentId);
-  if (receipts.length !== 1) return undefined;
-  const receipt = receipts[0];
-  const matches = tasks.filter(task => task.id === receipt.taskId && task.input?.requestId === receipt.requestId
-    && task.input?.studentId === studentId && task.input?.courseId === courseId
-    && task.taskType === 'KNOWLEDGE_LECTURE_TUTOR' && task.input.initial === false && task.status === 'COMPLETED');
-  return matches.length === 1 ? matches[0] : undefined;
-}

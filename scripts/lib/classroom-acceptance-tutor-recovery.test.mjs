@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { assertTutorUiRecovery, selectVerifiedTutorTask, snapshotTutorTask, tutorQuestionFingerprint } from './classroom-acceptance-tutor-recovery.mjs';
+import { assertTutorUiRecovery, snapshotTutorTask, tutorQuestionFingerprint } from './classroom-acceptance-tutor-recovery.mjs';
 import { classifyClassroomRequest, summarizeClassroomAiTraffic } from './classroom-acceptance-traffic.mjs';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
@@ -94,18 +94,4 @@ test('unrelated responses, question identities and incomplete UI/native/receipt 
   }
   const chain = evidence();
   assert.equal(summary(traffic(chain), [chain, structuredClone(chain)]).unrecoveredFailures, 1, 'Ambiguous proof must fail closed');
-});
-
-test('manifest selects the independently verified final receipt regardless of task order', () => {
-  const failed = task('first', false); const completed = task('final', true); const unrelated = task('other', true);
-  const receipt = [{ studentId: 'student', requestId: 'final', taskId: completed.id }];
-  const scope = { studentId: 'student', courseId: 'course' };
-  for (const tasks of [[failed, unrelated, completed], [completed, failed, unrelated]]) {
-    assert.equal(selectVerifiedTutorTask(tasks, receipt, scope), completed);
-  }
-  assert.equal(selectVerifiedTutorTask([failed, unrelated], receipt, scope), undefined);
-  assert.equal(selectVerifiedTutorTask([completed], receipt, { ...scope, courseId: 'other' }), undefined);
-  assert.equal(selectVerifiedTutorTask([completed], [...receipt, ...receipt], scope), undefined);
-  assert.equal(selectVerifiedTutorTask([completed], [{ ...receipt[0], requestId: 'first' }], scope), undefined);
-  assert.equal(failed.status, 'FAILED'); assert.equal(failed.error, 'TUTOR_INVALID_OUTPUT');
 });

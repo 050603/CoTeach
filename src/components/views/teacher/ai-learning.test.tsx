@@ -6,7 +6,7 @@ import { DEFAULT_STAGES } from "@/lib/session/types";
 vi.mock("@/lib/session/store", () => ({ useSession: () => ({ addActivity: vi.fn(), setUiState: vi.fn() }) }));
 vi.mock("./ai-learning-preview", () => ({ AiLearningTeacherPreview: ({ presentation = "workspace", workspacePreviewEnabled = true }: { presentation?: string; workspacePreviewEnabled?: boolean }) => presentation === "teaching" || (presentation === "workspace" && workspacePreviewEnabled) ? <button>预览学生 AI 课程</button> : null }));
 
-import { adaptiveResponseStatus, AiLearningTeacherView, computeAiLearningProgress, deriveAiLearningClassMetrics } from "./ai-learning";
+import { AiLearningTeacherView, computeAiLearningProgress, deriveAiLearningClassMetrics } from "./ai-learning";
 
 const course: Course = {
   id: "course-1", name: "测试课", subject: "科学", grade: "六年级", hours: 2, summary: "", drivingQuestion: "", status: "teaching",
@@ -195,26 +195,6 @@ describe("AiLearningTeacherView", () => {
     expect(screen.getByDisplayValue("按学习进度")).toBeTruthy();
     expect(screen.getByRole("button", { name: "当前倒序，点击改为正序" })).toBeTruthy();
     expect(screen.queryByText("课程未启用")).toBeNull();
-  });
-
-  it("describes adaptive response states for teacher monitoring", () => {
-    expect(adaptiveResponseStatus(undefined, true).label).toBe("等待前测");
-    expect(adaptiveResponseStatus(undefined, true, false).label).toBe("监测触发点");
-    expect(adaptiveResponseStatus({
-      classroomId: "classroom-1",
-      studentId: "student-1",
-      currentSceneIndex: 0,
-      totalScenes: 1,
-      completedScenes: [],
-      masteryLevel: "in-progress",
-      lastActiveAt: "2026-07-11T10:00:00.000Z",
-      adaptiveLearning: {
-        enabled: false,
-        evidence: [],
-        branchRuns: [],
-        microLessons: [],
-      },
-    }, true).label).toBe("个体已关闭");
   });
 
   it("sorts student cards by accuracy in both directions without adaptive-course status", () => {

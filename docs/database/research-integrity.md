@@ -126,15 +126,15 @@ pnpm exec prisma validate
 pnpm exec vitest run src/lib/platform/learning-events.test.ts src/lib/platform/submissions.test.ts src/lib/platform/research-export.test.ts src/lib/platform/experiment-service.test.ts
 pnpm test:db:research
 OPENPBL_VERIFY_RESEARCH_EXPORT_ONLY=1 pnpm test:db:research
-OPENPBL_VERIFY_BROWSER=1 pnpm test:db:research
+node scripts/verify-prelaunch-functional.mjs
 ```
 
 `prisma validate` 检查 schema，需合法格式的 `DATABASE_URL`，不会执行迁移。隔离数据库入口 [verify-research-database.mjs](../../scripts/verify-research-database.mjs)需要 Docker 与项目依赖，使用带随机标记、绑定回环地址的独立 PostgreSQL 16/pgvector 容器，执行完整迁移及持久化/约束验证，结束时清理自身资源；它自行构造数据库地址，不向现用库执行迁移。
 
 `OPENPBL_VERIFY_RESEARCH_EXPORT_ONLY=1` 通过[研究导出验证](../../scripts/verify-classroom-research-export.ts)在同一标记隔离库创建双教学班合成数据，实测消息导出的用户/选课/场次归属、历史空教学班与班级级会话、相同时间分页、内容开关和事件正文引用隔离，再运行[研究包数据库验证](../../tests/deploy/test_classroom_research_backup_db.py)检查真实导出、清单、待补写队列、范围和摘要。该入口不读取现用库 schema、正文或备份凭据，不执行云上传；Python 文件直接运行时默认跳过，需要经标记库入口显式开启。它验证研究包的数据正确性，不代替生产快照恢复及阿里云下载验证。
 
-浏览器模式另需 Playwright Chromium，并通过 [verify-v2-pages.mjs](../../scripts/verify-v2-pages.mjs)核对隔离库的地址和随机标记。它使用临时 Next 构建/上传目录、测试身份和独立端口（默认 3199，可设 `OPENPBL_VERIFICATION_PORT=3199`–`3299`），结束时清理；不使用 3000 上的现用服务。只检查设置与备课可增加 `OPENPBL_VERIFICATION_PAGES=authoring`。
+浏览器与 API 联动使用现行[隔离功能入口](../../scripts/verify-prelaunch-functional.mjs)，也可通过 `pnpm verify:prelaunch` 统一运行。它使用合成身份、一次性 PostgreSQL/Redis、独立构建及运行目录，默认不调用付费模型；设置、备课和师生五阶段场景由当前 prelaunch 与浏览器回归覆盖。旧 `OPENPBL_VERIFY_BROWSER=1` 会在创建容器前明确报退役，避免只运行数据库检查却误认为已完成浏览器验证。
 
-浏览器验证进程屏蔽工作区 `.env*`、旧配置和外部 API key，阻止外部网络；固定教案的设置、备课、师生五阶段页面读取/切换/刷新与业务持久化分别验证。明确的 `AI_NOT_CONFIGURED` 作为环境项报告，不是模型调用成功。隔离检查、真实供应商调用、生成质量验收和生产备份恢复是不同的验证范围，交付时分别说明实际执行结果。
+功能检查不代表容量、真实供应商质量或生产备份恢复已经通过；这些验证分别报告实际执行范围。
 
 已有部署的迁移先核对待执行项并备份。历史破坏性重建 SQL 的风险与 pgvector 前置条件见[数据库迁移说明](../database.md#迁移与验证)；完整迁移链仅用于已明确允许的新库或隔离验证环境，不能据此重置现用数据。

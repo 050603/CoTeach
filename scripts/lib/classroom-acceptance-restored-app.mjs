@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { rename, rm, writeFile } from 'node:fs/promises';
+import { rename, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
-import { expect } from '@playwright/test';
 import { courseReadWorkerSettings, retargetCourseReadDatabaseURL } from './course-read-role.mjs';
-
-const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 /** Large SQL never enters a driver Buffer or execFileSync maxBuffer. A partial
  * dump is not published as the completed backup, and failed children are reaped.
@@ -116,89 +113,4 @@ export function assertRestoredStudentHistory(course, actor, instanceId) {
   assert.match(archive.docxSha256 ?? '', /^[a-f0-9]{64}$/, 'Restored archive lacks its durable SHA-256');
   return { saved, archive, eventActors: Object.fromEntries([...new Set(events.map(event => event.actorRole))]
     .sort().map(role => [role, events.filter(event => event.actorRole === role).length])) };
-}
-
-/** Run only after byte-for-byte restore reconciliation: real login changes
- * lastLoginAt, and the restored runtime must not write to the source database.
- */
-export async function verifyRestoredClassroom({ browser, origin, password, instance, students, fixture, output,
-  teacherUsername = 'acceptance-teacher' }) {
-  const contexts = [];
-  const evidence = { startedAt: new Date().toISOString(), classroomId: instance.id, checks: [], status: 'running' };
-  try {
-    const teacher = await browser.newContext(); contexts.push(teacher);
-    const teacherPage = await teacher.newPage();
-    await teacherPage.goto(`${origin}/teacher/login?redirect=${encodeURIComponent('/teacher/classes')}`, { waitUntil: 'domcontentloaded' });
-    await teacherPage.getByLabel('账号', { exact: true }).fill(teacherUsername);
-    await teacherPage.getByLabel('密码', { exact: true }).fill(password);
-    const teacherLogin = teacherPage.waitForResponse(response => response.request().method() === 'POST'
-      && new URL(response.url()).pathname === '/api/platform/auth/teacher-login');
-    await teacherPage.locator('button[type="submit"]').click();
-    assert.equal((await teacherLogin).status(), 200);
-    await teacherPage.waitForURL('**/teacher/classes');
-    const teacherState = await teacher.request.get(`${origin}/api/courses/${instance.id}/state`);
-    assert.equal(teacherState.status(), 200);
-    const restoredCourse = (await teacherState.json()).course;
-    const histories = students.map(actor => ({ studentId: actor.user.id, ...assertRestoredStudentHistory(restoredCourse, actor, instance.id) }));
-    await teacherPage.goto(`${origin}/teacher/teach/${instance.id}/classroom`, { waitUntil: 'domcontentloaded' });
-    await expect(teacherPage.getByText(restoredCourse.name, { exact: true }).first()).toBeVisible({ timeout: 30000 });
-    evidence.checks.push({ name: 'restored-teacher-real-login-and-history-ui', passed: true,
-      histories: histories.map(({ studentId, saved, archive, eventActors }) => ({ studentId, submissionId: saved.id, archiveId: archive.id, eventActors })) });
-    await teacherPage.screenshot({ path: path.join(output, 'restored-teacher-history.png') });
-
-    const actor = students[0];
-    const student = await browser.newContext(); contexts.push(student);
-    const page = await student.newPage();
-    await page.goto(`${origin}/student/login`, { waitUntil: 'domcontentloaded' });
-    await page.getByLabel('学号', { exact: true }).fill(actor.user.username);
-    await page.getByLabel('密码', { exact: true }).fill(password);
-    const studentLogin = page.waitForResponse(response => response.request().method() === 'POST'
-      && new URL(response.url()).pathname === '/api/platform/auth/login');
-    await page.locator('button[type="submit"]').click();
-    assert.equal((await studentLogin).status(), 200);
-    await page.waitForURL(url => url.pathname.startsWith('/student') && !url.pathname.includes('/login'));
-    await page.goto(`${origin}/student/classroom/${instance.id}`, { waitUntil: 'domcontentloaded' });
-    await expect(page.getByRole('heading', { name: '课堂已结束', exact: true })).toBeVisible({ timeout: 30000 });
-    const stateResponse = await student.request.get(`${origin}/api/courses/${instance.id}/state`);
-    assert.equal(stateResponse.status(), 200);
-    const course = (await stateResponse.json()).course;
-    const { saved, archive } = assertRestoredStudentHistory(course, actor, instance.id);
-    assert.ok((course.aiInteractionEvents ?? []).every(event => event.studentId === actor.user.id), 'Student history exposed another student');
-    const downloaded = await student.request.get(`${origin}/api/uploads/${archive.docxUploadId}?download=1`);
-    assert.equal(downloaded.status(), 200);
-    assert.equal(digest(await downloaded.body()), archive.docxSha256);
-    evidence.checks.push({ name: 'restored-student-real-login-history-and-download', passed: true,
-      submissionId: saved.id, archiveVersionId: archive.id, downloadedSha256: archive.docxSha256 });
-
-    const speech = fixture.classroom.scenes.flatMap(scene => scene.actions).find(action => action.type === 'speech' && action.audioUrl);
-    assert.ok(speech, 'Original classroom contains no playable speech');
-    const audioUrl = restoredMediaUrl(origin, fixture.classroom.id, speech.audioUrl);
-    // The native audio starts in an actual user click. Observe advancing time
-    // and ended, without overriding play(), decoding or media clocks.
-    await page.evaluate(url => {
-      const audio = document.createElement('audio'); audio.id = 'restored-classroom-audio'; audio.src = url;
-      const button = document.createElement('button'); button.textContent = '播放恢复音频';
-      button.addEventListener('click', () => { void audio.play().catch(error => { button.dataset.error = error.message; }); });
-      document.body.append(audio, button);
-    }, audioUrl);
-    await page.getByRole('button', { name: '播放恢复音频', exact: true }).click();
-    await page.waitForFunction(() => {
-      const audio = document.getElementById('restored-classroom-audio');
-      return audio instanceof HTMLAudioElement && audio.currentTime > 0.2;
-    }, null, { timeout: 30000 });
-    await page.waitForFunction(() => document.getElementById('restored-classroom-audio')?.ended, null,
-      { timeout: Math.max(180000, (Number(speech.audioDurationSec) || 0) * 1500) });
-    evidence.checks.push({ name: 'restored-native-media-playback-ended', passed: true,
-      media: await page.evaluate(() => { const audio = document.getElementById('restored-classroom-audio');
-        return { currentTime: audio.currentTime, duration: audio.duration, ended: audio.ended, source: new URL(audio.currentSrc).pathname }; }) });
-    await page.screenshot({ path: path.join(output, 'restored-student-history.png') });
-    evidence.status = 'passed';
-    return evidence;
-  } catch (error) {
-    evidence.status = 'failed'; evidence.error = String(error.stack ?? error); throw error;
-  } finally {
-    evidence.finishedAt = new Date().toISOString();
-    try { await writeFile(path.join(output, 'restored-app-ui.json'), `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600 }); }
-    finally { await Promise.allSettled(contexts.map(context => context.close())); }
-  }
 }

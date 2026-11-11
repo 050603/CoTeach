@@ -11,6 +11,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { PrismaClient } from "@prisma/client";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+assert.notEqual(process.env.OPENPBL_VERIFY_BROWSER, "1",
+  "OPENPBL_VERIFY_BROWSER is retired; use node scripts/verify-prelaunch-functional.mjs for isolated browser/API checks.");
 const targetMigration = "20260908120000_research_integrity";
 const container = `openpbl-research-check-${randomUUID()}`;
 const temporary = mkdtempSync(path.join(tmpdir(), "openpbl-research-check-"));
@@ -189,11 +191,7 @@ try {
     cwd: root, env: { ...environment, OPENPBL_VERIFICATION_MARKER: container },
   });
   console.log(persistenceOutput);
-  if (process.env.OPENPBL_VERIFY_BROWSER === '1') {
-    console.log(command(process.execPath, [path.join(root, 'scripts/verify-v2-pages.mjs')], {
-      cwd: root, timeout: 900_000, stdio: 'inherit', env: { ...environment, OPENPBL_VERIFICATION_MARKER: container },
-    }));
-  }
+
   console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-v2-teaching.ts"], { cwd: root, env: { ...environment, OPENPBL_VERIFICATION_MARKER: container }, timeout: 120_000 }));
   console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-v2-collaboration.ts"], { cwd: root, env: { ...environment, OPENPBL_VERIFICATION_MARKER: container }, timeout: 120_000 }));
   }
