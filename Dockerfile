@@ -51,9 +51,12 @@ RUN pnpm install --frozen-lockfile
 # ============================================================================
 FROM deps AS migrator
 
+# The optional teacher initializer also needs its transitive imports and aliases.
+COPY tsconfig.json ./
 COPY scripts/init-teacher.ts ./scripts/init-teacher.ts
 COPY src/lib/db/client.ts ./src/lib/db/client.ts
-COPY src/lib/auth/password.ts ./src/lib/auth/password.ts
+COPY src/lib/courses/course-read-worker-config.ts ./src/lib/courses/course-read-worker-config.ts
+COPY src/lib/auth/password.ts src/lib/auth/password-policy.ts ./src/lib/auth/
 COPY deploy/container-entrypoint.sh /usr/local/bin/openpbl-entrypoint
 RUN chmod 0555 /usr/local/bin/openpbl-entrypoint
 
