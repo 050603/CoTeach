@@ -49,7 +49,9 @@ describe("student questionnaire", () => {
     expect(await screen.findByRole("radio", { name: "4 分" })).toBeVisible();
     expect(screen.getByRole("region", { name: "后测作答说明" })).toHaveTextContent("请按真实体验作答");
     expect(screen.queryByRole("button", { name: "提交问卷" })).not.toBeInTheDocument();
-    expect(fetcher).toHaveBeenCalledWith("/api/platform/activities/activity/posttest", { cache: "no-store" });
+    expect(fetcher).toHaveBeenCalledWith("/api/platform/activities/activity/posttest", expect.objectContaining({
+      cache: "no-store", signal: expect.any(AbortSignal),
+    }));
   });
 
   it("renders mixed question types and submits option ids with text answers", async () => {

@@ -647,7 +647,9 @@ describe('course detail navigation and previews', () => {
     await expect(screen.findByRole('status')).resolves.toHaveTextContent('浏览器未允许全屏');
     expect(container.querySelector('[data-course-preview-fullscreen]')).toBeNull();
     expect(screen.getByTestId('classroom-preview')).toBe(player);
-    expect(screen.getByRole('tab', { name: '课程总览' }).closest('aside')!.inert).toBeFalsy();
+    // Navigation is restored by the fullscreen effect cleanup after the
+    // rejected request has updated the layout.
+    await waitFor(() => expect(screen.getByRole('tab', { name: '课程总览' }).closest('aside')!.inert).toBeFalsy());
   });
 
   it('cleans up fullscreen when browser navigation changes the teaching stage', async () => {

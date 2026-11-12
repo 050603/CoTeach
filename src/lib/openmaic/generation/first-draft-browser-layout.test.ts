@@ -257,7 +257,7 @@ describe('native slide authoring with actual renderer typography', () => {
       expect(body.content).toContain('font-size:24px');
     }
     const audit = await auditSlideLayout(slide, 'comparison');
-    expect(audit.status).toBe('checked');
+    expect(audit.status, audit.reason).toBe('checked');
     expect(audit.findings).toEqual([]);
     expect(audit.issues).toEqual([]);
   }, 30_000);

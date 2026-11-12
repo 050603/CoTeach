@@ -22,7 +22,7 @@ vi.mock('@/lib/session/store', () => ({
   useCourse: (id: string | undefined) => state.course?.id === id ? state.course : undefined,
   useHydrated: () => state.hydrated,
   useSession: () => ({
-    studentId: state.studentId, studentName: '学生甲', user: { name: '学生甲' },
+    studentId: state.studentId, studentName: '学生甲', user: { name: '学生甲', role: 'student' },
     connectWebSocket: state.connectWebSocket, disconnectWebSocket: state.disconnectWebSocket,
     realtimeMode: 'polling',
   }),
@@ -60,10 +60,18 @@ describe('standalone student learning player hydration', () => {
     expect(screen.getByText('全屏课程播放器')).toBeTruthy();
     expect(state.runtime).toHaveBeenCalledWith(expect.objectContaining({
       course: state.course, classroomId: 'player-1', studentId: 'student-1',
-      studentName: '学生甲', backHref: '/student/classroom/course-1', variant: 'fullscreen',
+      studentName: '学生甲', backHref: '/student', variant: 'fullscreen',
     }));
     view.unmount();
     expect(state.disconnectWebSocket).toHaveBeenCalledOnce();
+  });
+
+  it('returns to the owning course space when the classroom has a platform offering', () => {
+    state.hydrated = true;
+    state.course = { id: 'course-1', platformContext: { offeringId: 'offering-1' } } as Course;
+    state.studentId = 'student-1';
+    render(<StudentAiLearningPage />);
+    expect(state.runtime).toHaveBeenCalledWith(expect.objectContaining({ backHref: '/student/courses/offering-1' }));
   });
 
   it.each(['', 'courseId='])('distinguishes missing course parameters (%s) from a loading course', query => {

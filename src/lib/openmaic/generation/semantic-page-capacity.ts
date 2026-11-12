@@ -1078,7 +1078,7 @@ export async function evaluateSemanticPageCapacity(
       try {
         diagramAllocations = await measureDiagramAllocations(outline.visualIntent.diagram, measure, {
           top: BODY.bottom - availableHeight, maxWidth: BODY.width, maxHeight: availableHeight,
-        }, { ...(options.useReferenceLectureTypography?.(outline) ? { nodeFontSize: bodyFont } : {}),
+        }, { allowRelationshipAlternatives: true, ...(options.useReferenceLectureTypography?.(outline) ? { nodeFontSize: bodyFont } : {}),
           ...(options.minimumDiagramFontSize !== undefined ? { minimumDiagramFontSize: options.minimumDiagramFontSize } : {}) });
       } catch (error) {
         if (!(error instanceof Error) || !/planned diagram has no feasible|Invalid diagram component|Text layout:/i.test(error.message)) throw error;

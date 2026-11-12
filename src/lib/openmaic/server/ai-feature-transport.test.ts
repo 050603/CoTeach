@@ -23,9 +23,9 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('AI feature managed transport', () => {
-  it('synthesizes speech through the shared outbound transport on its first request', async () => {
+  it('synthesizes Speech API audio through the shared outbound transport on its first request', async () => {
     transport.mockResolvedValue(new Response(new Uint8Array([1, 2, 3])));
-    await generateTTS({ providerId: 'openai-tts', apiKey: 'test', voice: 'alloy' }, 'Hello');
+    await generateTTS({ providerId: 'openai-tts', modelId: 'gpt-4o-mini-tts', apiKey: 'test', voice: 'alloy' }, 'Hello');
     expect(transport).toHaveBeenCalledOnce();
     expect(transport).toHaveBeenCalledWith('https://api.openai.com/v1/audio/speech', expect.objectContaining({ method: 'POST' }));
   });

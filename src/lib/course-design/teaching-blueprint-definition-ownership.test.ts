@@ -1110,17 +1110,25 @@ describe('source-faithful definition and unique unit ownership from saved first 
       .toEqual(original.sections[0]!.units[0]!.explanationNodes.map((node) => node.content));
     const outlines = teachingBlueprintToOutlines(blueprint, '使用简体中文');
     expect(JSON.stringify(outlines[0]!.teachingBrief)).toContain(fixture.orphan.unit.explanationNodes[3]!.content);
-    expect(revalidateStoredTeachingBlueprint(blueprint, input).issues).toEqual([]);
+    expect(outlines[0]!.visualIntent?.diagram).toEqual(fixture.orphan.page.visualRelationship.diagram);
+    expect(revalidateStoredTeachingBlueprint(blueprint, input).issues)
+      .toEqual([expect.stringContaining('图示节点、连接或说明无法在单页排下')]);
   });
 
-  it('inserts an omitted middle node without changing authored node order', () => {
+  it('inserts an omitted middle node without changing authored node order or hiding the diagram capacity diagnosis', async () => {
     const { input, candidate } = sample('orphan');
     const section = candidate.sections[0]!;
     section.pages[0]!.introducesNodeIds = ['n9-core', 'n9-process', 'n9-example'];
     const result = validateTeachingBlueprintDraft(candidate, input);
-    expect(result.issues).toEqual([]);
-    expect(result.blueprint!.sections[0]!.pages[0]!.introducesNodeIds)
-      .toEqual(result.blueprint!.sections[0]!.units[0]!.explanationNodes?.map((node) => node.id));
+    expect(result.issues).toEqual([expect.stringContaining('图示节点、连接或说明无法在单页排下')]);
+    const ai = vi.fn();
+    const blueprint = await generateTeachingBlueprint(input, ai, { repairFrom: { candidate, issues: result.issues } });
+    expect(ai).not.toHaveBeenCalled();
+    expect(blueprint.qualityDiagnostics).toEqual(expect.arrayContaining([...result.issues]));
+    expect(blueprint.sections[0]!.pages[0]!.introducesNodeIds)
+      .toEqual(blueprint.sections[0]!.units[0]!.explanationNodes?.map((node) => node.id));
+    expect(blueprint.sections[0]!.pages[0]!.visualRelationship?.diagram)
+      .toEqual(fixture.orphan.page.visualRelationship.diagram);
   });
 
   it.each(['two owners', 'references only', 'missing knowledge ownership', 'later prerequisite',

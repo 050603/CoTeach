@@ -2559,7 +2559,10 @@ export async function measureDiagramAllocations(
   textMeasure: import('./text-layout-compiler.js').TextMeasure,
   bounds: DiagramAllocationBounds = {},
   options: Pick<MeasuredDiagramCompilerOptions, 'nodeFontSize' | 'preserveNativeComposition' | 'minimumDiagramFontSize'>
-    & Pick<DiagramComponent, 'orientation' | 'presentation'> = {},
+    & Pick<DiagramComponent, 'orientation' | 'presentation'> & {
+      /** Only hosts persisting relationshipPresentation can consume these layouts. */
+      allowRelationshipAlternatives?: boolean;
+    } = {},
 ): Promise<DiagramAllocation[]> {
   plan = normalizeDiagramPlan(plan);
   const left = bounds.left ?? 50;
@@ -2594,7 +2597,8 @@ export async function measureDiagramAllocations(
           ...(options.presentation ? { presentation: options.presentation } : {}),
           type: 'diagram', id: 'planned-allocation', left, top, width, height }, cachedMeasure, {
           nodeFontSize: options.nodeFontSize, minimumDiagramFontSize: options.minimumDiagramFontSize, preserveNativeComposition: options.preserveNativeComposition,
-          allowFontReduction: false, allowPhases: false, onPresentation: () => {},
+          allowFontReduction: false, allowPhases: false,
+          ...(options.allowRelationshipAlternatives ? { onPresentation: () => {} } : {}),
         });
         allocations.push({ width, height });
         break;

@@ -4,7 +4,7 @@ import { getCommentKey } from '@platejs/comment';
 import { KEYS, NodeApi } from 'platejs';
 import type { PlateEditor } from 'platejs/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EditorKit } from '@/components/editor/editor-kit';
+import { DocumentBlockIdentityPlugin } from '@/components/editor/plugins/document-block-identity-kit';
 import { commentPlugin } from '@/components/editor/plugins/comment-kit';
 import { discussionPlugin } from '@/components/editor/plugins/discussion-kit';
 import type { DocumentAiCommentThread } from '@/lib/ai-collaboration/document-comment-types';
@@ -23,7 +23,9 @@ vi.mock('platejs/react', async original => {
     ...actual,
     usePlateEditor: (options: Parameters<typeof actual.usePlateEditor>[0] = {}) => {
       const editor = actual.usePlateEditor({ ...options, nodeId: {} });
-      if (options.plugins === EditorKit) captured.main = editor;
+      // The document kit configures its own suggestion renderer. Identify the
+      // real document editor by its identity plugin, not the array reference.
+      if (options.plugins?.some(plugin => plugin.key === DocumentBlockIdentityPlugin.key)) captured.main = editor;
       if (editor && !captured.editors.includes(editor)) captured.editors.push(editor);
       return editor;
     },

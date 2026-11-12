@@ -61,6 +61,7 @@ describe('verified teaching infographic layout', () => {
     expect(expanded.reduce((sum, item) => sum + item.outline.targetDurationSec!, 0)).toBe(90);
     for (const content of [result!]) {
       const audit = await auditSlideLayout(content, 'mixed-case-comparison');
+      expect(audit.status, audit.reason).toBe('checked');
       expect(audit.issues).toEqual([]);
       expect(audit.findings).toEqual([]);
     }
@@ -426,7 +427,9 @@ describe('complete original-content draft fallback', () => {
     } } } as SceneOutline;
     const sources = [{ id: 'definition', text: '每一个环节均需完整保留。' }, { id: 'diagram-annotation', text: annotation }];
     const images = Array.from({ length: 5 }, (_, index) => ({ id: `source-image-${index}`, src: `/source-${index}.png`, width: 640, height: 480, caption: `完整教材图注${index}` }));
+    const before = structuredClone({ page, sources, images });
     const result = await compileOriginalSlideDraft(page, sources, { measure, images });
+    expect({ page, sources, images }).toEqual(before);
     const elements = [result, ...(result.continuationPages ?? [])].flatMap((page) => page.elements);
     const semanticNodeIds = new Set([result, ...(result.continuationPages ?? [])].flatMap((part) =>
       part.relationshipPresentation?.regions.flatMap((region) => Object.values(region.nodeElementIds).flat()) ?? []));
@@ -434,7 +437,15 @@ describe('complete original-content draft fallback', () => {
       && semanticNodeIds.has(element.id) && page.visualIntent!.diagram!.nodes.some((node) => strip(element.text!.content) === node.label));
     expect([...new Set(nodes.map((node) => strip(node.text!.content)))])
       .toEqual(page.visualIntent!.diagram!.nodes.map((node) => node.label));
+    expect(nodes.every((node) => node.text!.content.includes('font-size:20px'))).toBe(true);
     const regions = [result, ...(result.continuationPages ?? [])].flatMap((part) => part.relationshipPresentation?.regions ?? []);
+    expect(regions.length).toBeGreaterThan(1);
+    for (let index = 1; index < regions.length; index += 1) {
+      const preceding = regions[index - 1]!.nodes, current = regions[index]!.nodes;
+      const shared = current.filter((node) => preceding.some((previous) => previous.id === node.id));
+      expect(shared.map((node) => node.id)).toEqual([preceding.at(-1)!.id]);
+      expect(current[0]!.id).toBe(preceding.at(-1)!.id);
+    }
     expect(regions.flatMap((region) => region.edges.map((edge) => `${edge.from}:${edge.to}`)))
       .toEqual(page.visualIntent!.diagram!.nodes.slice(0, -1).map((node, index) => `${node.id}:step-${index + 1}`));
     for (const region of regions) for (const edge of region.edges) {
@@ -453,8 +464,28 @@ describe('complete original-content draft fallback', () => {
       expect(elements.find((element) => element.id === `${image.id}-caption`)).toMatchObject({ content: expect.stringContaining(image.caption) });
     }
     expect(result.continuationPages?.length).toBeGreaterThan(0);
-    expect(elements.filter((element) => element.type !== 'line').every((element) => element.top + element.height <= 512.5)).toBe(true);
+    expect(elements.find((element) => element.id === 'definition')).toMatchObject({ content: expect.stringContaining(sources[0]!.text) });
+    for (const element of elements) if (element.type !== 'line') {
+      expect(element.top + element.height, `${element.id} must stay above the slide footer`).toBeLessThanOrEqual(512.5);
+    }
   });
+
+  it('moves the complete cycle past overflowing prose without splitting its return edge across pages', async () => {
+    const nodes = Array.from({ length: 3 }, (_, index) => ({ id: `cycle-${index}`, label: `环节${index + 1}` }));
+    const diagram = { topology: 'cycle' as const, nodes };
+    const page = { ...outline, visualIntent: { representation: 'native-diagram', observationGoal: '', resourceRefs: [], diagram } } as SceneOutline;
+    const text = '首尾返回属于真实循环关系。'.repeat(140);
+    const result = await compileOriginalSlideDraft(page, [{ id: 'fact', text }], { measure });
+    const pages = [result, ...(result.continuationPages ?? [])];
+    const regions = pages.flatMap((part) => part.relationshipPresentation?.regions ?? []);
+    expect(regions).toHaveLength(1);
+    expect(regions[0]!.nodes).toEqual(nodes);
+    expect(regions[0]!.edges.map(({ from, to }) => ({ from, to }))).toEqual(nodes.map((node, index) => ({
+      from: node.id, to: nodes[(index + 1) % nodes.length]!.id,
+    })));
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.slice(1).flatMap((part) => part.teachingText ?? []).join('')).toBe(text);
+  }, 30_000);
 
   it.each([
   {

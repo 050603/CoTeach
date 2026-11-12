@@ -16,7 +16,7 @@ vi.mock("@/hooks/use-realtime-sync", () => ({ useRealtimeSync: vi.fn() }));
 vi.mock("@/lib/session/store", () => ({
   useCourse: () => course,
   useHydrated: () => true,
-  useSession: () => ({ studentId: "student-1" }),
+  useSession: () => ({ studentId: "student-1", user: { role: "student" } }),
 }));
 vi.mock("@/components/views/student/document-ai-collaboration", () => ({
   DocumentAiCollaboration: () => <div>文档协作工作台</div>,

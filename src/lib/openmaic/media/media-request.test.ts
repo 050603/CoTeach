@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { tmpdir } from 'node:os';
 import { generateImage } from './image-providers';
 import { generateVideo } from './video-providers';
 import { generateWithSeedance } from './adapters/seedance-adapter';
@@ -11,6 +12,9 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 async function exhaust(operation: Promise<unknown>, expected: Record<string, unknown>) {
   const assertion = expect(operation).rejects.toMatchObject(expected);
+  // OpenAI proxy resolution loads provider settings lazily. Finish that import
+  // before draining retry timers so a cold CI worker cannot miss those timers.
+  await vi.dynamicImportSettled();
   await vi.runAllTimersAsync();
   await assertion;
 }
@@ -84,7 +88,7 @@ describe('media HTTP request retry boundary', () => {
     const fs = await import('node:fs/promises');
     const path = await import('node:path');
     const { restoreOrGenerateClassroomMedia } = await import('../server/classroom-media-checkpoint');
-    const mediaDir = await fs.mkdtemp(path.join(process.cwd(), '.cache/media-submission-recovery-'));
+    const mediaDir = await fs.mkdtemp(path.join(tmpdir(), 'openpbl-media-submission-recovery-'));
     const fetcher = vi.fn(async () => new Response('gateway lost the submission result', { status: 503 }));
     vi.stubGlobal('fetch', fetcher);
     const input = { mediaDir, fingerprint: 'same-submission',

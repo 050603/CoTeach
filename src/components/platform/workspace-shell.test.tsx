@@ -47,7 +47,8 @@ describe("platform workspace shells", () => {
       "href",
       "/teacher/settings?returnTo=%2Fteacher%2Fclasses",
     );
-    expect(screen.getByRole("menuitem", { name: "创建教师账号" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "创建教师账号" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "教师审核" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "退出登录" }));
     await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/auth/logout", expect.objectContaining({ method: "POST", headers: { "X-OpenPBL-Role": "teacher" } })));
     expect(await screen.findByRole("alert")).toHaveTextContent("退出失败，请重试");

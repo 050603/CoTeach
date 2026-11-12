@@ -291,9 +291,15 @@ describe('first-pass relationship geometry', () => {
         { from: 'reproductive', to: 'new' }, { from: 'difference', to: 'fertile', label: '若没有出现' },
         { from: 'fertile', to: 'same' }] };
     const original = structuredClone(graph);
+    // This compact composition needs the semantic relationship renderer;
+    // native-only consumers must not receive an unusable reservation.
+    await expect(measureDiagramAllocations(graph, measure,
+      { left: graph.left, top: graph.top, maxWidth: graph.width, maxHeight: graph.height },
+      { nodeFontSize: 18, preserveNativeComposition: true }))
+      .rejects.toBeInstanceOf(DiagramAllocationError);
     const allocations = await measureDiagramAllocations(graph, measure,
       { left: graph.left, top: graph.top, maxWidth: graph.width, maxHeight: graph.height },
-      { nodeFontSize: 18, preserveNativeComposition: true });
+      { nodeFontSize: 18, preserveNativeComposition: true, allowRelationshipAlternatives: true });
     expect(allocations).toContainEqual({ width: 900, height: 194 });
     let presentation: RelationshipPresentation | undefined;
     const elements = await compileMeasuredDiagramComponent(graph, measure, { nodeFontSize: 18,

@@ -708,28 +708,29 @@ export async function compileOriginalSlideDraft(outline: SceneOutline, sourceCon
     : sourceContent.filter((item) => !original || item.id !== 'diagram-annotation')
       .map((item) => ({ ...item, sourceContentIds: [item.id] }));
   const displayed = (item: SlidePresentationItem) => [item.label, item.text].filter(Boolean).join('：');
-  const graphAt = async (graphTop: number, preserveOverflow = false): Promise<{ block: Block; diagnostics: string[] } | null> => {
-    if (!original || graphTop >= BOTTOM && !preserveOverflow) return null;
-    const note = annotation ? await textElement('original-diagram-annotation', annotation, { left: LEFT, top: graphTop, width: WIDTH }, font, options.measure) : undefined;
+  const graphAt = async (graphTop: number, preserveOverflow = false, source = original, withAnnotation = true): Promise<{ block: Block; diagnostics: string[] } | null> => {
+    if (!source || graphTop >= BOTTOM && !preserveOverflow) return null;
+    const note = annotation && withAnnotation ? await textElement('original-diagram-annotation', annotation, { left: LEFT, top: graphTop, width: WIDTH }, font, options.measure) : undefined;
     const nodeTop = graphTop + (note ? note.height + GAP : 0), available = BOTTOM - nodeTop;
     if (available <= 0 && !preserveOverflow) return null;
-    const groups = resolveDiagramSequenceGroups(original);
-    const implicit = original.topology === 'branch' ? [] : groups
+    const groups = resolveDiagramSequenceGroups(source);
+    const implicit = source.topology === 'branch' ? [] : groups
       ? groups.flatMap((group) => group.nodeIds.slice(0, -1).map((from, index) => ({ from, to: group.nodeIds[index + 1]! })))
-      : original.nodes.slice(0, original.topology === 'cycle' ? undefined : -1).map((node, index) => ({ from: node.id, to: original.nodes[(index + 1) % original.nodes.length]!.id }));
-    const edges = [...(original.edges ?? [])];
+      : source.nodes.slice(0, source.topology === 'cycle' ? undefined : -1).map((node, index) => ({ from: node.id, to: source.nodes[(index + 1) % source.nodes.length]!.id }));
+    const edges = [...(source.edges ?? [])];
     for (const edge of implicit) if (!edges.some((existing) => existing.from === edge.from && existing.to === edge.to)) edges.push(edge);
-    const plan = { ...original, edges, annotation: undefined, accentColor: PALETTE.title, nodeFill: PALETTE.pale, textColor: PALETTE.text };
+    const plan = { ...source, edges, annotation: undefined, accentColor: PALETTE.title, nodeFill: PALETTE.pale, textColor: PALETTE.text };
     let elements: PPTElement[], height = preserveOverflow ? Math.max(260, available) : available;
     const diagnostics: string[] = [];
     const relationship: { value?: RelationshipPresentation } = {};
-    const relationshipOptions = { allowPhases: true, preserveNativeComposition: true,
+    const relationshipOptions = { allowPhases: true, preserveNativeComposition: true, allowFontReduction: false,
       retainDraftOnAllocationFailure: preserveOverflow, onDiagnostic: (detail: string) => diagnostics.push(detail),
       onPresentation: (value: RelationshipPresentation) => { relationship.value = value; } };
     try {
       if (preserveOverflow) throw new DiagramAllocationError('Original diagram has no measured readable allocation; complete editable source retained');
       const allocations = await measureDiagramAllocations(plan, options.measure,
-        { left: LEFT, top: nodeTop, maxWidth: WIDTH, maxHeight: available }, { preserveNativeComposition: true });
+        { left: LEFT, top: nodeTop, maxWidth: WIDTH, maxHeight: available },
+        { preserveNativeComposition: true, allowRelationshipAlternatives: true });
       const allocation = allocations.find((item) => item.width === WIDTH) ?? allocations[0]!;
       if (!allocation) throw new DiagramAllocationError('Original diagram has no measured readable allocation');
       height = allocation.height;
@@ -755,7 +756,7 @@ export async function compileOriginalSlideDraft(outline: SceneOutline, sourceCon
       for (const element of elements) {
         if (element.type === 'shape' && element.text || element.type === 'text') {
           const html = element.type === 'shape' ? element.text!.content : element.content;
-          const label = original.nodes.find((node) => element.id === `original-diagram-node-${node.id}`)?.label ?? html.replace(/<[^>]+>/gu, '');
+          const label = source.nodes.find((node) => element.id === `original-diagram-node-${node.id}`)?.label ?? html.replace(/<[^>]+>/gu, '');
           const actual = await options.measure({ html, text: label, width: element.width,
             fontSize: Number(html.match(/font-size:\s*(\d+(?:\.\d+)?)px/u)?.[1] ?? (element.type === 'shape' ? 20 : 16)),
             fontWeight: element.type === 'shape' ? 700 : 400, fontFamily: FONT,
@@ -777,7 +778,7 @@ export async function compileOriginalSlideDraft(outline: SceneOutline, sourceCon
         .flatMap((point) => point ? [point[1]] : []))
       : element.height)));
     const mapping: Record<string, string[]> = {};
-    for (const node of original.nodes) addMapping(mapping, [`diagram-node:${node.id}`],
+    for (const node of source.nodes) addMapping(mapping, [`diagram-node:${node.id}`],
       relationship.value?.regions.flatMap((region) => region.nodeElementIds[node.id] ?? []) ?? [`original-diagram-node-${node.id}`]);
     for (const region of relationship.value?.regions ?? []) for (const edge of region.edges) {
       addMapping(mapping, [`diagram-edge:${edge.id}`], region.edgeElementIds[edge.id]);
@@ -834,11 +835,42 @@ export async function compileOriginalSlideDraft(outline: SceneOutline, sourceCon
     let page = pages[0]!, graphTop = page.bottom + (page.items.length ? GAP : 0);
     let graph = pages.length === 1 ? await graphAt(graphTop) : null;
     if (!graph && page.items.length) { page = emptyPage(); pages.unshift(page); graphTop = top; graph = await graphAt(graphTop); }
-    graph ??= await graphAt(graphTop, true);
-    if (!graph) throw new Error('Original diagram has no renderable nodes');
-    append(page, graph.block); page.bottom = graphTop + graph.block.height; page.diagnostics.push(...graph.diagnostics);
-    page.text.push(...original.nodes.map((node) => node.label), ...(annotation ? [annotation] : []));
-    if (annotation) page.items.push({ id: 'diagram-annotation', text: annotation, sourceContentIds: ['diagram-annotation'] });
+    // A long open sequence can continue across pages at an existing node.
+    // Repeat that boundary node as context and retain each real edge exactly
+    // once; a page break must never invent a return arrow or hide a branch.
+    const ordered = original.topology === 'sequence' && !resolveDiagramSequenceGroups(original)
+      && (original.edges ?? []).every((edge) => original.nodes.findIndex((node) => node.id === edge.to)
+        === original.nodes.findIndex((node) => node.id === edge.from) + 1);
+    const continued: Page[] = [];
+    if (!graph && ordered) {
+      let cursor = 0;
+      while (cursor < original.nodes.length - 1) {
+        let adopted = false;
+        for (let end = original.nodes.length; end > cursor + 1; end -= 1) {
+          const nodes = original.nodes.slice(cursor, end), ids = new Set(nodes.map((node) => node.id));
+          const source = { ...original, nodes, edges: original.edges?.filter((edge) => ids.has(edge.from) && ids.has(edge.to)) };
+          const part = await graphAt(top, false, source, continued.length === 0);
+          if (!part) continue;
+          const target = emptyPage();
+          append(target, part.block); target.bottom = top + part.block.height; target.diagnostics.push(...part.diagnostics);
+          target.text.push(...nodes.map((node) => node.label));
+          if (!continued.length && annotation) {
+            target.text.push(annotation);
+            target.items.push({ id: 'diagram-annotation', text: annotation, sourceContentIds: ['diagram-annotation'] });
+          }
+          continued.push(target); cursor = end - 1; adopted = true; break;
+        }
+        if (!adopted) { continued.length = 0; break; }
+      }
+    }
+    if (continued.length) pages.splice(pages.indexOf(page), 1, ...continued);
+    else {
+      graph ??= await graphAt(graphTop, true);
+      if (!graph) throw new Error('Original diagram has no renderable nodes');
+      append(page, graph.block); page.bottom = graphTop + graph.block.height; page.diagnostics.push(...graph.diagnostics);
+      page.text.push(...original.nodes.map((node) => node.label), ...(annotation ? [annotation] : []));
+      if (annotation) page.items.push({ id: 'diagram-annotation', text: annotation, sourceContentIds: ['diagram-annotation'] });
+    }
   }
   for (const image of options.images ?? []) {
     if (!image.src || !Number.isFinite(image.width) || !Number.isFinite(image.height) || image.width <= 0 || image.height <= 0) throw new Error(`Original image ${image.id} has invalid dimensions or source`);

@@ -1122,7 +1122,8 @@ async function generateSlideContent(
       const measuredPlan = nativeDesignBaseline && !diagramOnlyCatalog ? { ...outline.visualIntent.diagram, annotation: undefined }
         : outline.visualIntent.diagram;
       diagramAllocations = await measureDiagramAllocations(measuredPlan, textMeasure, diagramBounds, nativeDesignBaseline
-        ? { nodeFontSize: outline.presentationTypography?.bodyFontSize, minimumDiagramFontSize, preserveNativeComposition: true } : { minimumDiagramFontSize });
+        ? { nodeFontSize: outline.presentationTypography?.bodyFontSize, minimumDiagramFontSize, preserveNativeComposition: true, allowRelationshipAlternatives: true }
+        : { minimumDiagramFontSize, allowRelationshipAlternatives: true });
     } catch (error) {
       if (isAbortError(error)) throw error;
       const detail = error instanceof Error ? error.message : String(error);
@@ -1161,7 +1162,7 @@ async function generateSlideContent(
         try {
           const allocations = await measureDiagramAllocations({ ...planned,
             annotation: annotationIncluded ? planned.annotation : undefined }, diagramMeasure, diagramBounds,
-          { nodeFontSize, minimumDiagramFontSize, preserveNativeComposition: true, ...profile });
+          { nodeFontSize, minimumDiagramFontSize, preserveNativeComposition: true, allowRelationshipAlternatives: true, ...profile });
           diagramHints.push(...allocations.map((allocation) => ({ ...allocation, ...profile, minimumTop: diagramTop,
             nodeFontSize, annotationIncluded })));
         } catch (error) {
@@ -1376,7 +1377,7 @@ async function generateSlideContent(
         if (!nativeMeasurementUnavailable && allocations.length && planned.annotation) {
           try {
             allocations = await measureDiagramAllocations(planned, textMeasure, diagramBounds,
-              { nodeFontSize: outline.presentationTypography?.bodyFontSize, minimumDiagramFontSize, preserveNativeComposition: true });
+              { nodeFontSize: outline.presentationTypography?.bodyFontSize, minimumDiagramFontSize, preserveNativeComposition: true, allowRelationshipAlternatives: true });
           } catch (error) {
             if (isAbortError(error)) throw error;
             allocations = [];

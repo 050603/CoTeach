@@ -1,9 +1,12 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClassroomSubmission, Course, ProjectDocumentVersion, ProjectPdfVersion } from '@/lib/session/types';
 import { StudentProjectReview, hasStudentProjectRecords } from './student-project-review';
 
 const viewer = vi.hoisted(() => vi.fn());
+// Compile the real lazy renderer outside the UI assertion deadline. Its loading
+// boundary is covered separately by rich-document-preview.lazy.test.tsx.
+beforeAll(async () => { await import('@/components/teacher/rich-document-preview-content'); });
 vi.mock('@/components/showcase/showcase-artifact-viewer', () => ({
   ShowcaseArtifactViewer: (props: { artifact: { versionId: string; title: string }; mode: string }) => {
     viewer(props);
@@ -47,10 +50,10 @@ describe('student project review', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看可用项目记录' }));
     expect(screen.getByTestId('archive-preview')).toBeVisible();
   });
-  it('lets teachers read saved drafts and browse submitted versions without controlling the classroom presentation', () => {
+  it('lets teachers read saved drafts and browse submitted versions without controlling the classroom presentation', async () => {
     render(<StudentProjectReview course={course({ submissions: [submission()], projectDocumentVersions: [documentVersion()] })} studentId="student" role="teacher" />);
     expect(screen.getByText('课堂草稿')).toBeVisible();
-    expect(screen.getByRole('heading', { name: '课堂原稿' })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: '课堂原稿' })).toBeVisible();
     expect(viewer.mock.lastCall?.[0]).toMatchObject({ mode: 'teacher', teacherFollowing: false, artifact: { versionId: 'document-v1' } });
     expect(viewer.mock.lastCall?.[0]).not.toHaveProperty('onViewStateChange');
     expect(screen.getByRole('link', { name: '下载 Word' })).toHaveAttribute('href', '/api/uploads/docx-upload?download=1');
@@ -66,13 +69,13 @@ describe('student project review', () => {
     expect(viewer).not.toHaveBeenCalled();
   });
 
-  it('renders the saved draft as a read-only document, with no editing or submission controls', () => {
+  it('renders the saved draft as a read-only document, with no editing or submission controls', async () => {
     const value = course({ submissions: [submission()] });
     const before = JSON.stringify(value);
     expect(hasStudentProjectRecords(value, 'student')).toBe(true);
     const view = render(<StudentProjectReview course={value} studentId="student" />);
     expect(screen.getByText('课堂草稿')).toBeVisible();
-    expect(screen.getByRole('heading', { name: '课堂原稿' })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: '课堂原稿' })).toBeVisible();
     expect(screen.getByText('统一观察时长，并记录数量。')).toBeVisible();
     expect(view.container.querySelector('[data-document-preview]')).toBeTruthy();
     expect(view.container.querySelector('pre')).toBeNull();
@@ -81,13 +84,13 @@ describe('student project review', () => {
     expect(JSON.stringify(value)).toBe(before);
   });
 
-  it('selects classroom records independently and distinguishes submitted work, code and an unfinished submission', () => {
+  it('selects classroom records independently and distinguishes submitted work, code and an unfinished submission', async () => {
     render(<StudentProjectReview studentId="student" course={course({ submissions: [submission(),
       submission({ id: 'submitted', stageKey: 'proposal', title: '已提交方案', status: 'submitted', content: '<p>原始方案正文</p>' }),
       submission({ id: 'code', type: 'code', title: '观察代码', content: 'print("原始代码")', status: 'failed' })] })} />);
     fireEvent.change(screen.getByRole('combobox', { name: '课堂文档记录' }), { target: { value: 'submitted' } });
     expect(screen.getByText('提交记录', { exact: true })).toBeVisible();
-    expect(screen.getByText('原始方案正文')).toBeVisible();
+    expect(await screen.findByText('原始方案正文')).toBeVisible();
     fireEvent.change(screen.getByRole('combobox', { name: '课堂文档记录' }), { target: { value: 'code' } });
     expect(screen.getByText('课堂草稿 · 提交未完成', { exact: true })).toBeVisible();
     expect(screen.getByLabelText('课堂代码')).toHaveTextContent('print("原始代码")');
@@ -137,12 +140,12 @@ describe('student project review', () => {
     expect(viewer).not.toHaveBeenCalled();
   });
 
-  it('keeps classroom draft selection separate from immutable submitted-version selection', () => {
+  it('keeps classroom draft selection separate from immutable submitted-version selection', async () => {
     render(<StudentProjectReview studentId="student" course={course({ submissions: [submission(),
       submission({ id: 'earlier-plan', title: '早期方案', stageKey: 'proposal', content: '<p>较早的课堂方案正文。</p>' })],
       projectDocumentVersions: [documentVersion()], projectPdfVersions: [fileVersion()] })} />);
     fireEvent.change(screen.getByRole('combobox', { name: '课堂文档记录' }), { target: { value: 'earlier-plan' } });
-    expect(screen.getByText('较早的课堂方案正文。')).toBeVisible();
+    expect(await screen.findByText('较早的课堂方案正文。')).toBeVisible();
     expect(screen.getByRole('combobox', { name: '已提交成果版本' })).toHaveValue('document:document-v1');
     fireEvent.change(screen.getByRole('combobox', { name: '已提交成果版本' }), { target: { value: 'file:file-v1' } });
     expect(screen.getByRole('combobox', { name: '课堂文档记录' })).toHaveValue('earlier-plan');

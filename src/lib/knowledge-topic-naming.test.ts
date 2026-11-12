@@ -4,11 +4,12 @@ import { buildKnowledgeGraphPrompt } from '@/lib/llm/prompts';
 import type { GenerateInput } from '@/lib/llm/types';
 import type { AICallFn } from '@/lib/openmaic/generation/pipeline-types';
 import { generateKnowledgeStructureOnce, type KnowledgeStructureGenerationContext } from './knowledge-structure-generation';
-import { COURSE_GENERATION_POLICY_VERSION, PREVIOUS_PPT_CASE_CONTEXT_GENERATION_POLICY_VERSION,
+import { COURSE_GENERATION_POLICY_VERSION, PREVIOUS_CONCISE_TOPIC_GENERATION_POLICY_VERSION, PREVIOUS_PPT_CASE_CONTEXT_GENERATION_POLICY_VERSION,
   usesConciseKnowledgeTopicNamingPolicy } from '@/lib/openmaic/generation/course-generation-policy';
 import { deriveKnowledgeTeachingClusters } from '@/lib/classroom/new-system-ai-duration';
 import { teachingInteractionCapabilities } from '@/lib/openmaic/generation/interaction-mode-policy';
 import { buildSpokenSectionRequest } from '@/lib/course-design/teaching-section-authoring';
+import { spokenSectionPolicyForSavedRequest } from '@/lib/course-design/saved-spoken-section-policy';
 import { teachingBlueprintInputFingerprint, type TeachingBlueprintInput } from '@/lib/course-design/teaching-blueprint';
 
 const input: GenerateInput = { name: '决策主题', subject: '人工智能', grade: '本科一年级', hours: 1,
@@ -69,8 +70,11 @@ describe('knowledge topic names at their first authoring source', () => {
       generationPolicyVersion: PREVIOUS_PPT_CASE_CONTEXT_GENERATION_POLICY_VERSION,
       knowledgePoints: [{ id: 'k1', name: '决策概念', description: '', level: 'core' }],
       sectionPlans: [{ title: '决策的概念与要素', knowledgePointIds: ['k1'], teachingBudgetSec: 264 }] };
-    const fresh: TeachingBlueprintInput = { ...source, generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION };
-    const savedRequest = buildSpokenSectionRequest(source, 0), newRequest = buildSpokenSectionRequest(fresh, 0);
+    const fresh: TeachingBlueprintInput = { ...source, generationPolicyVersion: PREVIOUS_CONCISE_TOPIC_GENERATION_POLICY_VERSION };
+    // Exercise the durable-request selector used by recovery. The default
+    // authoring policy belongs to a new course, not either saved v59/v60 job.
+    const savedRequest = buildSpokenSectionRequest(source, 0, [], spokenSectionPolicyForSavedRequest(source));
+    const newRequest = buildSpokenSectionRequest(fresh, 0, [], spokenSectionPolicyForSavedRequest(fresh));
     expect(newRequest.authoringPolicy).toBe('source-spoken-section-v31-ppt-case-context-planning');
     expect(newRequest.system).toBe(savedRequest.system);
     expect(newRequest.prompt).toBe(savedRequest.prompt);

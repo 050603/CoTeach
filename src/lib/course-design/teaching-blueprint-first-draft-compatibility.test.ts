@@ -40,7 +40,9 @@ describe('first-draft blueprint compatibility from the synthetic teaching-method
     });
     expect(validateTeachingBlueprintBudget(blueprint, outlines)).toEqual([]);
     const prompt = buildTeachingBlueprintPrompt(input);
-    expect(prompt.system).toContain('禁止 widgetType=quiz');
+    expect(prompt.system).toContain('sections[].pages 只输出完整讲授与示范的 slide');
+    expect(prompt.system).toContain('独立理解检测由既有节末 quiz 承担');
+    expect(prompt.system).toContain('保留完整知识映射与测验预算');
     expect(prompt.user).toContain('"requiredDefinitionNames":["支架式教学法","抛锚式教学法"]');
     expect(prompt.user).toContain('不输出“小测”page');
   });

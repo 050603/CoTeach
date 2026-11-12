@@ -1,7 +1,10 @@
 import type { ComponentProps } from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { StudentWorkPresentation } from "./student-work-presentation";
+
+// Keep the real read-only renderer, with compilation outside UI deadlines.
+beforeAll(async () => { await import('@/components/teacher/rich-document-preview-content'); });
 
 type Row = ComponentProps<typeof StudentWorkPresentation>["rows"][number];
 const date = "2026-10-18T00:00:00.000Z";
@@ -29,11 +32,11 @@ describe("student work presentation", () => {
     expect(screen.getByRole("button", { name: /小明/ })).toHaveTextContent("已提交 2 次");
   });
 
-  it("updates the selected document and word count when classroom data changes", () => {
+  it("updates the selected document and word count when classroom data changes", async () => {
     const { rerender } = render(<StudentWorkPresentation rows={[row]} selectedStudentId="s1" onSelectStudent={vi.fn()} />);
-    expect(within(screen.getByRole("region", { name: "小明的成果内容" })).getByText("观察 数据 & 证据")).toBeTruthy();
+    expect(await within(screen.getByRole("region", { name: "小明的成果内容" })).findByText("观察 数据 & 证据")).toBeTruthy();
     rerender(<StudentWorkPresentation rows={[{ ...row, artifact: { ...row.artifact!, content: "<p>实时保存的新方案</p>" } }]} selectedStudentId="s1" onSelectStudent={vi.fn()} />);
-    expect(within(screen.getByRole("region", { name: "小明的成果内容" })).getByText("实时保存的新方案")).toBeTruthy();
+    expect(await within(screen.getByRole("region", { name: "小明的成果内容" })).findByText("实时保存的新方案")).toBeTruthy();
     expect(screen.getByRole("button", { name: /小明/ })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: /小明/ })).toHaveTextContent("8 字");
   });
@@ -46,9 +49,9 @@ describe("student work presentation", () => {
     expect(screen.getByRole("region", { name: "小明的成果内容" })).toBeTruthy();
   });
 
-  it("can display a submitted document when there is no current draft", () => {
+  it("can display a submitted document when there is no current draft", async () => {
     render(<StudentWorkPresentation rows={[{ ...row, artifact: undefined, documentVersions: [version] }]} selectedStudentId="s1" onSelectStudent={vi.fn()} />);
-    expect(screen.getByText("旧版方案")).toBeTruthy();
+    expect(await screen.findByText("旧版方案")).toBeTruthy();
     expect(screen.getByText("已提交成果")).toBeTruthy();
     expect(screen.getByRole("button", { name: /小明/ })).toHaveTextContent("4 字");
   });

@@ -551,9 +551,19 @@ export function teachingAnimationFirstPassBudgetReference(system: string, prompt
       referenceStageSizesIncludingHostPadding: TEACHING_ANIMATION_REFERENCE_STAGE_SIZES,
       referenceContentSizesExcludingHostPadding: TEACHING_ANIMATION_REFERENCE_CONTENT_SIZES };
   }
-  const tailIndexes = ['\n\nANIMATION_ONLY_TEACHING_PAGE:', '\nLOCAL_TEACHING_ANIMATION_REPAIR:']
+  // Shared process/teacher guidance is part of the actual authoring request,
+  // including mixed PPT pages. Retain it before any later repair suffix so a
+  // compact source representation cannot reduce the uncompressed allowance.
+  const tailIndexes = ['\n\nANIMATION_ONLY_TEACHING_PAGE:', '\n\nFor an adopted process,',
+    '\n\nTEACHER_EXPLANATION_GUIDANCE_V1:', '\nLOCAL_TEACHING_ANIMATION_REPAIR:']
     .map(marker => system.indexOf(marker)).filter(index => index >= 0);
-  const contractTail = tailIndexes.length ? system.slice(Math.min(...tailIndexes)) : '';
+  const teacherGuidanceStart = system.indexOf('\n\nTEACHER_EXPLANATION_GUIDANCE_V1:');
+  const contractTail = plannedPpt
+    // PPT routing has its own cue-only final paragraph. It is not part of the
+    // full-resource v5 contract: carry only the shared process/teacher rules.
+    ? (system.match(/\n\nFor an adopted process,[^\n]*/)?.[0] ?? '')
+      + (teacherGuidanceStart >= 0 ? system.slice(teacherGuidanceStart) : '')
+    : tailIndexes.length ? system.slice(Math.min(...tailIndexes)) : '';
   const referenceSystem = TEACHING_DESIGNED_ANIMATION_AUTHORING_RULES.concat([
     TEACHING_ANIMATION_PASSIVE_CAPABILITY_PROMPT, TEACHING_ANIMATION_CONTAINER_GEOMETRY_PROMPT,
     'RESILIENT_TEACHING_ANIMATION_V5: Keep useful PPT cues as fallbacks; the host suppresses their display only while this resource actually plays. Return complete source-grounded resources with the same visual evidence and authored actions as v4.',

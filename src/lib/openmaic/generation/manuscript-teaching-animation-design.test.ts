@@ -49,6 +49,19 @@ const output = (resource: unknown) => ({ pageId: outline.id, cues: [], teachingA
 const compile = (resource: unknown, policy: 'teaching-animation-v3' | 'teaching-animation-v4' = 'teaching-animation-v4', speech = narration) =>
   compileManuscriptVisualActions({ outline, content, narration: speech, teachingAnimationPolicy: policy, output: output(resource) });
 
+function beforeSharedProcessGuidance(system: string): string {
+  const marker = '\n\nFor an adopted process,';
+  const start = system.indexOf(marker);
+  expect(start).toBeGreaterThan(0);
+  const nextParagraph = system.indexOf('\n\n', start + 2);
+  const end = nextParagraph < 0 ? system.length : nextParagraph;
+  const guidance = system.slice(start + 2, end);
+  expect(guidance).toContain('Preserve branches, loop returns and independent processes; never connect unrelated nodes.');
+  expect(guidance).toContain('Every waypoint belongs to its cue speechId.');
+  expect(guidance).toContain('Do not infer a process from adjacent content or force a cue for every paragraph.');
+  return system.slice(0, start) + system.slice(end);
+}
+
 describe('planned first-pass authoring ownership', () => {
   const authoring = PLANNED_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION;
   const checked = async (resource: TeachingAnimationResource) => ({ resourceId: resource.id, status: 'checked' as const,
@@ -170,17 +183,19 @@ describe('planned first-pass authoring ownership', () => {
     expect(diagnosed.issues.some(issue => issue.message.includes('受控祖先'))).toBe(true);
   });
 
-  it.each(['ppt', 'mixed', 'animation'] as const)(
-    'restores the complete original v5 output-budget input for a planned %s page', async teachingSurface => {
+  it.each(['ppt', 'mixed', 'animation'].flatMap(teachingSurface => [false, true].map(teacherExplanationGuidance =>
+    ({ teachingSurface: teachingSurface as 'ppt' | 'mixed' | 'animation', teacherExplanationGuidance }))))(
+    'restores the complete original v5 output-budget input for $teachingSurface (teacher guidance=$teacherExplanationGuidance)',
+    async ({ teachingSurface, teacherExplanationGuidance }) => {
       const page: SceneOutline = { ...outline, teachingBrief: { schemaVersion: 1,
         teachingPlan: { teachingSurface } } as SceneOutline['teachingBrief'] };
       const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: page.id, cues: [], teachingAnimations: [] }));
       await generateManuscriptVisualActions({ outline: page, content, narration, teachingAnimationPolicy: 'teaching-animation-v5',
-        teachingSourceContext: source, aiCall });
+        teacherExplanationGuidance, teachingSourceContext: source, aiCall });
       const [legacySystem, legacyPrompt] = aiCall.mock.calls[0];
       for (const teachingAnimationPolicy of ['teaching-animation-v5', 'teaching-animation-v6'] as const) {
         await generateManuscriptVisualActions({ outline: page, content, narration, teachingAnimationPolicy,
-          teachingAnimationAuthoringVersion: authoring, teachingSourceContext: source, aiCall });
+          teachingAnimationAuthoringVersion: authoring, teacherExplanationGuidance, teachingSourceContext: source, aiCall });
         const [system, prompt] = aiCall.mock.calls.at(-1)!;
         const reference = teachingAnimationFirstPassBudgetReference(system, prompt);
         expect(reference.system).toBe(legacySystem);
@@ -212,25 +227,30 @@ describe('planned first-pass authoring ownership', () => {
     },
   );
 
-  it.each(['mixed', 'animation'] as const)('preserves the complete %s repair contract and uncompressed resource allowance', async teachingSurface => {
-    const page: SceneOutline = { ...outline, teachingBrief: { schemaVersion: 1,
-      teachingPlan: { teachingSurface } } as SceneOutline['teachingBrief'] };
-    const repairs: Array<{ system: string; prompt: string }> = [];
-    for (const planned of [false, true]) {
-      const aiCall = vi.fn().mockResolvedValue(JSON.stringify(output(planned ? compactResource() : fullResource())));
-      const repairAiCall = vi.fn(async (system: string, prompt: string) => {
-        repairs.push({ system, prompt }); return JSON.stringify({ pageId: page.id, repairs: [] });
-      });
-      await generateManuscriptVisualActions({ outline: page, content, narration, teachingAnimationPolicy: 'teaching-animation-v5',
-        ...(planned ? { teachingAnimationAuthoringVersion: authoring } : {}), teachingSourceContext: source, aiCall, repairAiCall,
-        auditAnimation: async resource => ({ ...await checked(resource), issues: ['依据区间距不足'] }) });
-      expect(repairAiCall).toHaveBeenCalledOnce();
-    }
-    const reference = teachingAnimationFirstPassBudgetReference(repairs[1].system, repairs[1].prompt);
-    expect(reference.system).toBe(repairs[0].system);
-    expect(reference.system.match(/LOCAL_TEACHING_ANIMATION_REPAIR:/g)).toHaveLength(1);
-    expect(JSON.parse(reference.prompt)).toEqual(JSON.parse(repairs[0].prompt));
-  });
+  it.each(['mixed', 'animation'].flatMap(teachingSurface => [false, true].map(teacherExplanationGuidance =>
+    ({ teachingSurface: teachingSurface as 'mixed' | 'animation', teacherExplanationGuidance }))))(
+    'preserves the complete $teachingSurface repair contract and allowance (teacher guidance=$teacherExplanationGuidance)',
+    async ({ teachingSurface, teacherExplanationGuidance }) => {
+      const page: SceneOutline = { ...outline, teachingBrief: { schemaVersion: 1,
+        teachingPlan: { teachingSurface } } as SceneOutline['teachingBrief'] };
+      const repairs: Array<{ system: string; prompt: string }> = [];
+      for (const planned of [false, true]) {
+        const aiCall = vi.fn().mockResolvedValue(JSON.stringify(output(planned ? compactResource() : fullResource())));
+        const repairAiCall = vi.fn(async (system: string, prompt: string) => {
+          repairs.push({ system, prompt }); return JSON.stringify({ pageId: page.id, repairs: [] });
+        });
+        await generateManuscriptVisualActions({ outline: page, content, narration, teachingAnimationPolicy: 'teaching-animation-v5',
+          ...(planned ? { teachingAnimationAuthoringVersion: authoring } : {}), teacherExplanationGuidance,
+          teachingSourceContext: source, aiCall, repairAiCall,
+          auditAnimation: async resource => ({ ...await checked(resource), issues: ['依据区间距不足'] }) });
+        expect(repairAiCall).toHaveBeenCalledOnce();
+      }
+      const reference = teachingAnimationFirstPassBudgetReference(repairs[1].system, repairs[1].prompt);
+      expect(reference.system).toBe(repairs[0].system);
+      expect(reference.system.match(/LOCAL_TEACHING_ANIMATION_REPAIR:/g)).toHaveLength(1);
+      expect(JSON.parse(reference.prompt)).toEqual(JSON.parse(repairs[0].prompt));
+    },
+  );
 
   it('retains the original draft and diagnostics when an invalid compact repair cannot preserve its budget reference', async () => {
     const compact = compactResource(); compact.beats[1].stateChanges.show = ['absent-node'];
@@ -1166,7 +1186,7 @@ it.each([
   await generateManuscriptVisualActions({ outline, content, narration, teachingAnimationPolicy: policy,
     teachingSourceContext: source, aiCall });
   expect(aiCall).toHaveBeenCalledOnce();
-  expect(aiCall.mock.calls[0][0]).toBe(rules.join('\n\n'));
+  expect(beforeSharedProcessGuidance(aiCall.mock.calls[0][0])).toBe(rules.join('\n\n'));
   expect(aiCall.mock.calls[0][0]).not.toContain('TEACHING_ANIMATION_CONTAINER_GEOMETRY_V1');
   const request = JSON.parse(aiCall.mock.calls[0][1]);
   expect(request.renderingConstraints).toEqual(policy === 'teaching-animation-v1' ? undefined : {
@@ -1266,7 +1286,7 @@ describe('single-pass animation v6', () => {
     expect(result.teachingAnimationGeneration).toMatchObject({ authoringPolicy: 'teaching-animation-v6', automaticRepair: false,
       stage: 'complete', repairStatus: 'retained' });
     expect(result.issues.some((issue) => issue.message.includes('真实文字遮挡'))).toBe(true);
-    expect(aiCall.mock.calls[0][0]).toBe(TEACHING_SINGLE_PASS_ANIMATION_AUTHORING_RULES.join('\n\n'));
+    expect(beforeSharedProcessGuidance(aiCall.mock.calls[0][0])).toBe(TEACHING_SINGLE_PASS_ANIMATION_AUTHORING_RULES.join('\n\n'));
     expect(restoreTeachingAnimationResources(result.teachingAnimations, result.actions, 'teaching-animation-v6')).toEqual(result.teachingAnimations);
   });
 
@@ -1532,7 +1552,8 @@ describe('explicit immutable-manuscript cue contract v3', () => {
   };
 
   // Captured before the v3 change using this same small request fixture.
-  // Pin, surface, policy, field order and every contract byte remain stable.
+  // The later shared process directive is checked separately; keep all saved
+  // policy, source, scene and field-order bytes pinned to their original hashes.
   it.each([
     ['unplanned', 'teaching-animation-v5', undefined, '2acb69aad552fe3d40e0f8d62d418cc4a1f5e1ef768dd93a7dd61333fe4dc70e'],
     ['unplanned', 'teaching-animation-v6', undefined, 'a8cb6309fd6a231199ad3ef4e39e087f4c6f019012139c0c746ba8cba927ded1'],
@@ -1560,7 +1581,8 @@ describe('explicit immutable-manuscript cue contract v3', () => {
     ['animation', 'teaching-animation-v6', 'planned-ppt-routing-v1', 'b336db2fb78f0ecd6d85163e33cfa540f4d5d160f420097417ae2db06ac28683'],
   ] as const)('preserves legacy request bytes for %s / %s / %s', async (surface, policy, pin, digest) => {
     const request = await requestFor(pin, policy, surface);
-    expect(createHash('sha256').update(JSON.stringify([request])).digest('hex')).toBe(digest);
+    const baseline = surface === 'animation' ? request : { ...request, system: beforeSharedProcessGuidance(request.system) };
+    expect(createHash('sha256').update(JSON.stringify([baseline])).digest('hex')).toBe(digest);
   });
 
   it('requires an explicit v3 pin and retains both the quality gate and accepted new-request selector', () => {

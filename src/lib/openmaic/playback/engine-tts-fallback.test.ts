@@ -60,15 +60,21 @@ describe('PlaybackEngine failed narration recovery', () => {
       clearEffects: vi.fn(),
       restoreWhiteboard: vi.fn().mockResolvedValue(undefined),
     } as unknown as ActionEngine;
-    const scene = {
+    const scene: Scene = {
       id: 'lesson',
+      stageId: 'narration-stage', title: '语音恢复', order: 0,
       type: 'slide',
       ttsPolicy: 'target-duration',
+      content: { type: 'slide', canvas: {
+        id: 'narration-slide', viewportSize: 1000, viewportRatio: 0.5625,
+        theme: { backgroundColor: '#fff', themeColors: ['#16766d'], fontColor: '#222', fontName: 'sans-serif' },
+        elements: [],
+      } },
       actions: [
         { id: 'first', type: 'speech', text: '第一句', audioUrl: '/first.wav' },
         { id: 'second', type: 'speech', text: '第二句', audioUrl: '/second.wav' },
       ],
-    } as Scene;
+    };
     const onSpeechStart = vi.fn();
     const onError = vi.fn();
     const onComplete = vi.fn();

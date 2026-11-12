@@ -355,7 +355,7 @@ function normalizeDiagramPlan(value: unknown): { diagram?: DiagramPlan; issue?: 
     }
     const capacity = !(error instanceof DiagramValidationError) && (nodes.length > 12
       || /cannot fit|do not fit|without clipping|orphan character|overlap|exceeds|too long|enlarge the diagram container|outside the safe slide area|no feasible measured allocation/iu.test(message));
-    return { issue: capacity
+    return { ...(capacity ? { diagram } : {}), issue: capacity
       ? `图示节点、连接或说明无法在单页排下：${message}`
       : `图示拓扑或连接结构无效：${message}` };
   }
