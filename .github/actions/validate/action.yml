@@ -121,6 +121,7 @@ runs:
       shell: bash
       run: |
         node --test scripts/docker-migrator.test.mjs
+        node --test scripts/update-from-github.test.mjs
         node --test scripts/run-production-task.test.mjs scripts/lib/document-browser-release.test.mjs scripts/lib/production-runtime-release.test.mjs scripts/lib/course-read-worker-artifact.test.mjs scripts/lib/course-generation-worker-dependencies.test.mjs scripts/lib/course-generation-worker-runtime.test.mjs scripts/monaco-static-runtime.test.mjs scripts/lib/nginx-static-cache.test.mjs scripts/lib/nginx-template-render.test.mjs
         python3 tests/deploy/test_systemd_deploy.py
         python3 tests/deploy/test_local_backup.py

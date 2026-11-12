@@ -2,7 +2,7 @@
 
 仓库提供的宿主部署方案由 systemd 用户服务托管 Next.js 应用、代码运行器、本地问卷分词、语音强制对齐和出站代理；Docker Compose 管理 PostgreSQL、Redis、Nginx、可选迁移容器、监控与手动备份。系统能力和本地开发见 [README](../README.md)，日常恢复见[备份说明](backup/README.md)。本文以仓库模板为准，已安装服务可能有环境覆盖，操作前核对 `systemctl --user cat <服务名>` 和实际 Compose 组合。
 
-常用入口：[服务与端口](#服务与端口) · [首次部署](#首次部署) · [更新流程](#更新流程) · [固定运行版本](#固定运行版本) · [后台任务与健康检查](#后台任务与健康检查) · [基础设施](#基础设施) · [GitHub Actions](#github-actions)。
+常用入口：[服务与端口](#服务与端口) · [首次部署](#首次部署) · [两套独立系统同步代码](#两套独立系统同步代码) · [更新流程](#更新流程) · [固定运行版本](#固定运行版本) · [后台任务与健康检查](#后台任务与健康检查) · [基础设施](#基础设施) · [GitHub Actions](#github-actions)。
 
 ## 服务与端口
 
@@ -67,6 +67,60 @@ OPENPBL_PUBLIC_BASE_URL=https://coteach.example.com
 
 更新已安装服务前，先核对实际站点地址、`systemctl --user cat openpbl.service` 及现有 drop-in；保留数据库、只读线程、代理、日志和 `OPENPBL_RUNTIME_BUILD_ID` 等环境设置。单纯替换模板不会迁移旧模板内的站点地址，须先保存到 `site.env` 或既有配置中，再按更新流程重新加载服务。该文件随本机完整备份保存，恢复说明见[备份与恢复](backup/README.md)。
 
+## 两套独立系统同步代码
+
+校园和公网共用私有仓库 `https://github.com/050603/CoTeach` 的 `master`。日常功能在 `codex/<功能名>` 分支完成相关检查，经 GitHub 合并到 `master` 后，两端按需更新。不要用长期的 `campus`、`public` 源码分支保存域名差异，否则核心功能会逐渐分叉。仓库已有 push/PR 的 CI；代码提交与服务器发布分别执行，push 不自动重启课堂。
+
+| 内容 | 同步规则 |
+| --- | --- |
+| 应用、组件、数据库迁移、依赖锁、静态素材与部署工具 | 通过 GitHub 同步 |
+| 域名、站点入口、部署标识、供应商与网络配置 | 各机维护 `~/.config/openpbl/site.env`、忽略的 `.env.production.local`、`deploy/.deploy.env` 和已安装的 unit/drop-in |
+| 数据库、Redis、教材、课堂、上传文件、账号、备份及密钥 | 各机独立保存，不通过 Git 同步 |
+
+例如校园使用 `OPENPBL_PUBLIC_BASE_URL=https://campus.coteach.cn`、`OPENPBL_DEPLOYMENT_ID=campus`；公网使用自己的规范入口（如 `https://www.coteach.cn`）、`OPENPBL_DEPLOYMENT_ID=public`。JWT、Provider 加密密钥、数据库和存储继续独立，不能将校园配置直接复制到公网。公网首页的校园版入口、公告等也应作为共享组件提交，通过实例参数决定是否展示，不能长期留作公网源码补丁。`NEXT_PUBLIC_*` 是构建时配置，修改后须重新构建；仅写入 systemd 的运行环境不会改变已生成的前端页面。
+
+### 校园开发端
+
+只配置当前仓库，不修改全局 Git 设置。`coteach` 是本机指向 GitHub 的 remote 名；其他机器用自己的 GitHub remote 名：
+
+```bash
+node scripts/update-from-github.mjs --configure --remote coteach
+```
+
+此命令设置默认推送源、目标分支、`push.default=simple` 和 `pull.ff=only`，并校验来源确为 `050603/CoTeach`。保留既有其他 remote。提交前审查具体源码与暂存区，按[提交范围检查](../docs/agent-workflow.md#提交检查)排除配置、数据和其他任务改动；功能分支合并后再发布。开发工作区有未提交修改时仍可检查远端版本，更新入口会报告阻塞并保留修改。
+
+### 公网端一次性配置
+
+公网服务器使用独立的只读 GitHub Deploy Key；不要复制校园开发端的 GitHub 写入凭据。已有可拉取 `050603/CoTeach` 的只读 key 可以继续使用。
+
+先在公网项目目录审查 `git status --short`。若首页入口、公告等还有未提交改动，先将它们整理成共享源码变更并合入 GitHub；不要执行 `reset --hard`、`clean` 或用同名文件直接覆盖。待这些改动已同步、工作区干净且本地提交未分叉后，首次取得本更新工具：
+
+```bash
+cd /home/lkj/coteach
+git remote -v
+git pull --ff-only origin master
+node scripts/update-from-github.mjs --configure --remote origin
+node scripts/update-from-github.mjs --check
+```
+
+这里的 `origin` 必须指向 GitHub CoTeach；公网的源名称若不同，替换为实际名称。工具会拒绝 Gitee、其他仓库、本地未发布提交、功能分支、未提交修改和目标提交误收录的忽略文件，不自动 stash、rebase 或清理。检查仅更新 Git 远端引用，不改变源码、实例配置或运行服务。私有配置和数据已被 `.gitignore` 排除，检查不要求删除这些文件；真正 checkout 时也用 `--no-overwrite-ignore` 防止覆盖本机文件。
+
+### 日常更新
+
+先检查，再在适合重启的时间执行更新；有数据库迁移时先完成本站备份并审查兼容性：
+
+```bash
+pnpm sync:check
+pnpm sync:update
+# 非 3000 端口：pnpm sync:update --port 3100
+```
+
+更新解析 GitHub 分支的完整 SHA，调用 `deploy/deploy-systemd.sh`。脚本保留本机配置，以干净 checkout 切换到该 SHA，安装锁定依赖并构建不可变 release。完整性检查成功后，分别写入 Web 和 worker 的 `90-openpbl-release.conf`，验证有效配置，再切换两服务。原有其他 drop-in、`site.env`、Nginx、证书、数据库和文件不被覆盖；旧的 `40-runtime-build.conf` 可以保留，专用新 pin 具有后续排序。若 `EnvironmentFile` 等仍强制其他 pin，脚本在重启前拒绝并恢复本次 pin 写入。
+
+必需服务为 Web 和课程生成 worker；只重启部署前已运行且属于本项目的辅助服务，避免将校园 NAT64 和本地模型要求强加给公网主机。相应活跃服务才参与辅助健康检查。首次安装辅助服务或依赖发生变化时，仍按[首次部署](#首次部署)安装，更新工具不替代环境安装。
+
+成功须同时满足健康接口、PDF.js 资源以及两服务 MainPID 的实际工作目录与本次 `BUILD_ID` 一致。之后还应从本站域名验收登录及受影响功能。构建失败不会重启当前服务，但源码 checkout 已指向目标 SHA；排查完成前不要另行重启依赖源码的辅助服务。迁移使用本站数据库执行 `migrate deploy`，不清库；切旧代码不能撤销已执行的数据库迁移，失败不会自动宣称回滚成功。
+
 ## 更新流程
 
 1. 备份 PostgreSQL、上传文件、课堂数据和 `deploy/.deploy.env`。保留原 `PROVIDER_ENCRYPTION_KEY` 与 `JWT_SECRET`。
@@ -85,6 +139,8 @@ curl --fail http://127.0.0.1:3000/api/health/live
 ```
 
 逐步执行，前一步失败时停止后续切换。构建或准备失败保留当前运行版本；健康检查失败不能宣称页面已更新。纯文档和不进入运行产物的工具修改无需重启。
+
+上述手动命令适用于没有显式固定运行版本的实例。已有 `OPENPBL_RUNTIME_BUILD_ID` 时，应使用上节的 `sync:update` 同步切换 Web/worker pin，或按[固定运行版本](#固定运行版本)显式更新；仅重新构建和重启仍可能继续运行旧版本。
 
 学生草稿在发送前保留按账号与课堂隔离的本机待确认请求，刷新后先验证身份，再以原请求编号和原内容取得回执。退出或切课不会删除未确认请求，返回原账号与课堂后继续恢复；不要通过清空整站浏览器存储处理保存异常。真实版本冲突保留本机与服务器两份内容，页面提供对比、选择和下载入口。浏览器存储不可用时明确显示未保存状态，须保留页面并导出当前内容，不能将另一项操作的成功视作全部草稿已确认。
 
@@ -308,7 +364,7 @@ docker compose --env-file deploy/.deploy.env \
 
 手动触发 [.github/workflows/deploy.yml](../.github/workflows/deploy.yml)，先执行共享验证，再通过 SSH 在服务器的专用 Git checkout 中部署本次 workflow 对应的完整提交 SHA。服务器构建应用，由已安装的 systemd 用户服务运行。
 
-每个 GitHub environment 配置 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`、`DEPLOY_HOST_KEY` secrets，以及绝对路径变量 `DEPLOY_PATH`。服务器需具备 Node.js 22、pnpm 10.4.1、Python 3.13（含 venv/pip）、Git、flock、curl 和[首次部署](#首次部署)列出的宿主工具，能够从 origin 拉取提交，并已安装指向该路径的用户服务及所需 secrets。不同环境使用独立用户或主机，不能共用同一组生产服务。
+每个 GitHub environment 配置 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`、`DEPLOY_HOST_KEY` secrets，以及绝对路径变量 `DEPLOY_PATH`。服务器需具备 Node.js 22、pnpm 10.4.1、Python 3.13（含 venv/pip）、Git、flock、curl 和[首次部署](#首次部署)列出的宿主工具，能够从配置的 GitHub remote 拉取提交，并已安装指向该路径的用户服务及所需 secrets。来源优先级为 `OPENPBL_DEPLOY_REMOTE`、本仓库 Git 配置 `openpbl.updateRemote`、默认 `origin`；两套系统按上节分别配置。不配置 GitHub 到服务器的 SSH 发布凭据时，保留服务器端手动更新即可；GitHub 托管 runner 不能直接连接校园私网地址。不同环境使用独立用户或主机，不能共用同一组生产服务。
 
 首次安装服务时，核对 `deploy/systemd/` 模板中的路径与端口，按[站点地址](#站点地址与现有配置)显式配置本部署入口，再安装到用户 systemd 目录。CI 更新不覆盖这些环境配置。默认健康检查访问 3000 端口；非默认端口通过 GitHub environment 变量 `DEPLOY_PORT` 设置，并与服务配置一致。
 
