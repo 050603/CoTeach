@@ -24,7 +24,6 @@ import { CoTeachLogo } from "@/components/brand/coteach-logo";
 import { clientUUID } from "@/lib/uuid";
 import { copyTextToClipboard } from "@/lib/browser/copy-text";
 import { courseReferenceCode, formatCourseTimestamp } from "@/lib/platform/course-identity";
-const STUDENT_ACCESS_ADDRESS = "coteach.cn";
 type Instance = {
     id: string;
     status: string;
@@ -907,7 +906,7 @@ export default function TeacherClassEditorPage() {
             <div className="pbl-invitation-step-content">
               <h2>打开电脑浏览器</h2>
               <p>在地址栏输入</p>
-              <output aria-label="学生端访问地址">{STUDENT_ACCESS_ADDRESS}</output>
+              <output aria-label="学生端访问地址">{typeof window === "undefined" ? "" : window.location.host}</output>
               <small>输入完成后，按 Enter 键打开学生端</small>
             </div>
           </article>

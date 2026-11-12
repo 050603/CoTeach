@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
-import { getAuthCookieOptions, signTeacherToken, TEACHER_COOKIE_NAME } from "@/lib/auth/session";
+import { getAuthCookieOptions, signTeacherToken } from "@/lib/auth/session";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { isValidNewPasswordLength, PASSWORD_LENGTH_HINT } from "@/lib/auth/password-policy";
 import { prisma } from "@/lib/db/client";
@@ -43,6 +43,6 @@ export async function PATCH(request: Request) {
   });
   const signed = await signTeacherToken({ role: auth.claims.role, teacherId: updated.id, username: updated.username, displayName: updated.displayName, sessionVersion: updated.sessionVersion });
   const cookie = getAuthCookieOptions(signed.maxAge);
-  const cookieValue = `${TEACHER_COOKIE_NAME}=${encodeURIComponent(signed.token)}; Path=${cookie.path}; Max-Age=${cookie.maxAge}; HttpOnly; SameSite=${cookie.sameSite}${cookie.secure ? "; Secure" : ""}`;
+  const cookieValue = `${signed.cookieName}=${encodeURIComponent(signed.token)}; Path=${cookie.path}; Max-Age=${cookie.maxAge}; HttpOnly; SameSite=${cookie.sameSite}${cookie.secure ? "; Secure" : ""}`;
   return Response.json({ user: { username: updated.username, displayName: updated.displayName, role: auth.claims.role } }, { headers: { "Set-Cookie": cookieValue, "Cache-Control": "no-store" } });
 }

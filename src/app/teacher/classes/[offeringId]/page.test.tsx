@@ -469,13 +469,26 @@ describe("课程章节管理", () => {
     fireEvent.click(invitation);
     expect(screen.getByRole("dialog")).toHaveClass("pbl-invitation-dialog");
     expect(screen.getByRole("img", { name: "CoTeach" })).toBeInTheDocument();
-    expect(screen.getByLabelText("学生端访问地址")).toHaveTextContent("coteach.cn");
+    expect(screen.getByLabelText("学生端访问地址")).toHaveTextContent(window.location.host);
     expect(document.querySelectorAll(".pbl-invitation-connector")).toHaveLength(2);
     expect(screen.getByLabelText("加入课程步骤")).toHaveTextContent(/打开电脑浏览器.*注册 \/ 登录.*输入课程邀请码/);
     expect(screen.getByLabelText("学生邀请码")).toHaveTextContent("A7B 9C2");
     fireEvent.click(screen.getByRole("button", { name: "复制邀请码" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("A7B9C2"));
     expect(await screen.findByText("邀请码已复制")).toBeInTheDocument();
+  });
+  it.each(["campus.coteach.cn", "coteach.cn", "localhost:3100"])("shows the current deployment %s in the invitation dialog", async host => {
+    const actualWindow = window;
+    vi.stubGlobal("window", new Proxy(actualWindow, {
+      get(target, key) {
+        return key === "location" ? { ...actualWindow.location, host } : Reflect.get(target, key, target);
+      },
+    }));
+    fetcher.mockImplementation(async (url: string) => new Response(JSON.stringify(url === "/api/platform/templates"
+      ? { templates: [] } : { offerings: [{ ...offering, invitation: { code: "A7B9C2" } }] })));
+    render(<Page />);
+    fireEvent.click(await screen.findByRole("button", { name: /学生邀请码/ }));
+    expect(screen.getByLabelText("学生端访问地址")).toHaveTextContent(host);
   });
   it("copies the invitation code through the plain-HTTP fallback", async () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });

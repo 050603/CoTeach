@@ -81,19 +81,29 @@ test('websocket target keeps the selected origin and chooses its matching transp
   assert.equal(projectionWebsocketUrl('https://coteach.cn', 'teacher'), 'wss://coteach.cn/ws?role=teacher');
 });
 
-test('historical full mode preserves its origin, output, classroom directory and secret sources', async () => {
+test('full mode binds explicit origin to the deployment while preserving local resource sources', async () => {
   const paths = [];
-  const config = await projectionContentionConfiguration({ env: { CAPACITY_BASE_URL: 'http://127.0.0.1:3198' }, root,
+  const config = await projectionContentionConfiguration({ env: {
+    CAPACITY_BASE_URL: 'https://campus.coteach.cn', PUBLIC_BASE_URL: 'https://campus.coteach.cn' }, root,
     runId: 'capacity-example', read: async filename => {
       paths.push(filename);
       return filename.endsWith('database_url.txt') ? ' postgres://original@127.0.0.1/original\n' : ' original-secret\n';
     } });
   assert.equal(config.mode, 'full');
-  assert.equal(config.origin, 'https://coteach.cn');
+  assert.equal(config.origin, 'https://campus.coteach.cn');
   assert.equal(config.databaseUrl, 'postgres://original@127.0.0.1/original');
   assert.equal(config.jwtSecret, 'original-secret');
   assert.equal(config.output, path.join(root, 'test-results/capacity/capacity-example'));
   assert.equal(config.classroomDataDir, path.join(root, '.openpbl-data/classrooms'));
   assert.deepEqual(paths, ['database_url.txt', 'jwt_secret.txt'].map(name => path.join(root, 'deploy/secrets', name)));
   await verifyProjectionDatabase({ $queryRaw: () => assert.fail('Full runs have no new marker requirement') }, config);
+});
+
+test('full mode refuses missing or mismatched origins before reading local secrets', async () => {
+  for (const env of [{}, { CAPACITY_BASE_URL: 'https://coteach.cn' },
+    { CAPACITY_BASE_URL: 'https://coteach.cn', PUBLIC_BASE_URL: 'https://campus.coteach.cn' },
+    { CAPACITY_BASE_URL: 'https://campus.coteach.cn/api', PUBLIC_BASE_URL: 'https://campus.coteach.cn' }]) {
+    await assert.rejects(projectionContentionConfiguration({ env, root, runId: 'capacity-example',
+      read: () => assert.fail('Refused probe must not read credentials') }), /BASE_URL|origin/);
+  }
 });

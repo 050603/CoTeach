@@ -5,13 +5,10 @@
 
 import { SignJWT, jwtVerify, type JWTPayload } from "jose";
 import { getHs256VerificationKey } from "./hmac-verification-key";
-
-const TEACHER_COOKIE = "openpbl_teacher";
-const STUDENT_COOKIE = "openpbl_student";
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from "./deployment";
 const TEACHER_TTL_SECONDS = 7 * 24 * 60 * 60;
 const STUDENT_TTL_SECONDS = 24 * 60 * 60;
 const ISSUER = "openpbl";
-const AUDIENCE = "openpbl-app";
 const ALGORITHM = "HS256";
 const SESSION_VERSION_CLAIM = "sv";
 
@@ -70,10 +67,10 @@ export async function signTeacherToken(payload: {
     .setSubject(payload.teacherId)
     .setIssuedAt()
     .setIssuer(ISSUER)
-    .setAudience(AUDIENCE)
+    .setAudience(authTokenAudience())
     .setExpirationTime(`${TEACHER_TTL_SECONDS}s`)
     .sign(getSecret());
-  return { token, cookieName: TEACHER_COOKIE, maxAge: TEACHER_TTL_SECONDS };
+  return { token, cookieName: authCookieName("teacher"), maxAge: TEACHER_TTL_SECONDS };
 }
 
 export async function signStudentToken(payload: {
@@ -97,10 +94,10 @@ export async function signStudentToken(payload: {
     .setSubject(userId)
     .setIssuedAt()
     .setIssuer(ISSUER)
-    .setAudience(AUDIENCE)
+    .setAudience(authTokenAudience())
     .setExpirationTime(`${STUDENT_TTL_SECONDS}s`)
     .sign(getSecret());
-  return { token, cookieName: STUDENT_COOKIE, maxAge: STUDENT_TTL_SECONDS };
+  return { token, cookieName: authCookieName("student"), maxAge: STUDENT_TTL_SECONDS };
 }
 
 export async function verifyToken(token: string): Promise<AuthClaims | null> {
@@ -108,7 +105,7 @@ export async function verifyToken(token: string): Promise<AuthClaims | null> {
     const { payload } = await jwtVerify(token, await getHs256VerificationKey(getSecret()), {
       algorithms: [ALGORITHM],
       issuer: ISSUER,
-      audience: AUDIENCE,
+      audience: authTokenAudience(),
       clockTolerance: 5,
     });
     if (payload.role !== "teacher" && payload.role !== "admin" && payload.role !== "student") return null;
@@ -134,13 +131,10 @@ export async function verifyToken(token: string): Promise<AuthClaims | null> {
   }
 }
 
-export const TEACHER_COOKIE_NAME = TEACHER_COOKIE;
-export const STUDENT_COOKIE_NAME = STUDENT_COOKIE;
-
 export function clearAuthCookies(role?: AuthRole): Array<{ name: string; value: string; maxAge: number; path: string; httpOnly: boolean; sameSite: "lax" | "strict" | "none"; secure: boolean }> {
   const cookieNames = role
-    ? [role !== "student" ? TEACHER_COOKIE : STUDENT_COOKIE]
-    : [TEACHER_COOKIE, STUDENT_COOKIE];
+    ? [authCookieName(role)]
+    : [authCookieName("teacher"), authCookieName("student")];
   return cookieNames.map((name) => ({
     name,
     value: "",
@@ -170,15 +164,6 @@ export function getAuthCookieOptions(maxAge: number): CookieOptions {
   };
 }
 
-// Secure cookie 仅在 HTTPS 部署下启用:浏览器不会在明文 HTTP 连接上保存
-// 带 Secure 标志的 cookie,内网 IP 直访(如 http://172.16.x.x)会导致登录
-// 成功但会话丢失。判断依据 PUBLIC_BASE_URL 协议而非 NODE_ENV。
-function isSecureCookieDeployment(): boolean {
-  if (process.env.NODE_ENV !== "production") return false;
-  const base = process.env.PUBLIC_BASE_URL?.trim();
-  return !base || base.startsWith("https://");
-}
-
 /**
  * Read auth claims from a Request's cookies. Returns null if not configured
  * (demo mode) or token missing/invalid.
@@ -196,7 +181,7 @@ export async function readAuthFromRequest(
     : ["teacher", "student"];
 
   for (const role of roles) {
-    const cookieName = role !== "student" ? TEACHER_COOKIE : STUDENT_COOKIE;
+    const cookieName = authCookieName(role);
     const token = readCookie(cookieHeader, cookieName);
     if (!token) continue;
     const claims = await verifyToken(token);

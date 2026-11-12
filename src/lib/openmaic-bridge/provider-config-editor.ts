@@ -1,6 +1,7 @@
 // 为 OpenMAIC 原生只读 Provider 配置补充持久化写入能力。
 // 数据库不可用时，教师设置页会回退读写 server-providers.yml。
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import yaml from 'js-yaml';
 import {
@@ -27,6 +28,8 @@ export type ProviderSection = 'providers' | 'tts' | 'asr' | 'pdf' | 'image' | 'v
 export interface ProviderEntry {
   apiKey: string;
   baseUrl?: string;
+  /** Server-managed, provider-scoped outbound proxy; never returned by the public editor API. */
+  proxy?: string;
   models?: string[];
   enabled?: boolean;
   priority?: number;
@@ -57,11 +60,16 @@ interface ServerProvidersYaml {
   embedding?: Record<string, Partial<ProviderEntry>>;
 }
 
-async function readYaml(): Promise<ServerProvidersYaml> {
+async function readYaml(strict = false): Promise<ServerProvidersYaml> {
   try {
     const raw = await readFile(CONFIG_PATH, 'utf8');
-    return (yaml.load(raw) as ServerProvidersYaml) ?? {};
-  } catch {
+    const parsed = yaml.load(raw) ?? {};
+    if (strict && (typeof parsed !== 'object' || Array.isArray(parsed))) {
+      throw new Error('Provider configuration must be an object.');
+    }
+    return parsed as ServerProvidersYaml;
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return {};
   }
 }
@@ -69,7 +77,14 @@ async function readYaml(): Promise<ServerProvidersYaml> {
 async function writeYaml(data: ServerProvidersYaml): Promise<void> {
   await mkdir(path.dirname(CONFIG_PATH), { recursive: true });
   const raw = yaml.dump(data, { lineWidth: 120, noRefs: true });
-  await writeFile(CONFIG_PATH, raw, 'utf8');
+  const temporaryPath = `${CONFIG_PATH}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporaryPath, raw, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await rename(temporaryPath, CONFIG_PATH);
+  } catch (error) {
+    await unlink(temporaryPath).catch(() => undefined);
+    throw error;
+  }
   // 清除 OpenMAIC Provider 配置缓存，让下一次读取使用刚写入的值。
   invalidateProviderConfigCache();
 }
@@ -134,6 +149,50 @@ function invalidateProviderConfigCache(): void {
   clearServerProviderConfigCache();
 }
 
+/** Replace the supplied global entries together, preserving every unlisted entry. */
+export async function importProviderEntries(
+  entries: Array<{ section: ProviderSection; providerId: string; entry: ProviderEntry }>,
+): Promise<void> {
+  if (entries.length === 0) return;
+  const sortedEntries = [...entries].sort((left, right) => {
+    const leftKey = `${left.section}:${left.providerId}`;
+    const rightKey = `${right.section}:${right.providerId}`;
+    return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+  });
+  if (isProviderDatabaseConfigured()) {
+    await providerPrisma.$transaction(async (tx) => {
+      for (const { section, providerId } of sortedEntries) {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`provider:${section}:${providerId}`}))::text`;
+      }
+      for (const { section, providerId, entry } of sortedEntries) {
+        const existing = await tx.providerCredential.findFirst({
+          where: { ownerId: null, name: section, provider: providerId },
+        });
+        const data = {
+          secret: encodeProviderSecret(entry.apiKey, `${section}:${providerId}`),
+          config: providerConfigJson(entry, undefined),
+          status: 'ACTIVE',
+        };
+        if (existing) await tx.providerCredential.update({ where: { id: existing.id }, data });
+        else await tx.providerCredential.create({ data: { ownerId: null, name: section, provider: providerId, ...data } });
+      }
+    });
+    await refreshServerProviderConfigAfterWrite();
+    return;
+  }
+  await withProviderConfigWrite(async () => {
+    const data = await readYaml(true);
+    for (const { section, providerId, entry } of sortedEntries) {
+      if (data[section] != null && (typeof data[section] !== 'object' || Array.isArray(data[section]))) {
+        throw new Error('Provider configuration section must be an object.');
+      }
+      data[section] ??= {};
+      data[section]![providerId] = entry;
+    }
+    await writeYaml(data);
+  });
+}
+
 export async function saveProviderEntry(
   section: ProviderSection,
   providerId: string,
@@ -175,6 +234,7 @@ export async function saveProviderEntry(
     const apiKey = entry.apiKey || existing.apiKey || '';
     data[sectionKey]![providerId] = {
       apiKey,
+      ...(entry.proxy ? { proxy: entry.proxy } : existing.proxy ? { proxy: existing.proxy } : {}),
       ...(entry.baseUrl ? { baseUrl: entry.baseUrl } : existing.baseUrl ? { baseUrl: existing.baseUrl } : {}),
       ...(entry.models && entry.models.length > 0
         ? { models: entry.models }
@@ -264,6 +324,7 @@ export async function getProviderEntry(
   return normalizeManagedProviderCatalog(section, providerId, {
     apiKey: entry.apiKey || '',
     baseUrl: entry.baseUrl,
+    proxy: entry.proxy,
     models: entry.models,
     enabled: entry.enabled,
     priority: typeof entry.priority === 'number' ? entry.priority : undefined,
@@ -299,6 +360,7 @@ export async function listProviders(
     result[id] = normalizeManagedProviderCatalog(section, id, {
       apiKey: entry.apiKey || '',
       baseUrl: entry.baseUrl,
+      proxy: entry.proxy,
       models: entry.models,
       enabled: entry.enabled,
       priority: typeof entry.priority === 'number' ? entry.priority : undefined,
@@ -324,6 +386,7 @@ function providerConfigJson(
   return {
     ...previous,
     ...(entry.baseUrl ? { baseUrl: entry.baseUrl } : {}),
+    ...(entry.proxy ? { proxy: entry.proxy } : {}),
     ...(entry.models ? { models: entry.models } : {}),
     ...(entry.enabled !== undefined ? { enabled: entry.enabled } : {}),
     ...(entry.priority !== undefined ? { priority: entry.priority } : {}),
@@ -391,6 +454,7 @@ async function readProviderEntryRaw(
   return {
     apiKey: entry.apiKey || '',
     baseUrl: entry.baseUrl,
+    proxy: entry.proxy,
     models: entry.models,
     enabled: entry.enabled,
     priority: typeof entry.priority === 'number' ? entry.priority : undefined,

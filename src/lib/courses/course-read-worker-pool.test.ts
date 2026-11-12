@@ -82,10 +82,10 @@ describe("bounded read thread execution", () => {
     expect(context.pool.health()).toMatchObject({ ok: true, enabled: false }); await context.pool.stop();
   });
   it("passes only the reader identity and explicitly required authentication settings", () => {
-    const env = courseReadThreadEnvironment(config, { JWT_SECRET: "secret", PUBLIC_BASE_URL: "https://school.test",
+    const env = courseReadThreadEnvironment(config, { JWT_SECRET: "secret", PUBLIC_BASE_URL: "https://school.test", OPENPBL_DEPLOYMENT_ID: "campus",
       PROVIDER_CONFIG_DATABASE_URL: "writer-secret", MODEL_API_KEY: "model-secret", REDIS_URL: "redis-secret", DATABASE_URL: "writer" });
     expect(env.DATABASE_URL).toBe(config.workerDatabaseUrl);
-    expect(env).toMatchObject({ OPENPBL_COURSE_READ_WORKERS: "0", OPENPBL_INTERNAL_COURSE_READ_THREAD: "1", JWT_SECRET: "secret" });
+    expect(env).toMatchObject({ OPENPBL_COURSE_READ_WORKERS: "0", OPENPBL_INTERNAL_COURSE_READ_THREAD: "1", JWT_SECRET: "secret", OPENPBL_DEPLOYMENT_ID: "campus" });
     expect(JSON.stringify(env)).not.toMatch(/writer-secret|model-secret|redis-secret/);
   });
   it("shares initialization and balances 30 reads while bounding each thread at sixteen", async () => {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isAuthConfigured, signTeacherToken, TEACHER_COOKIE_NAME, getAuthCookieOptions } from "@/lib/auth/session";
+import { isAuthConfigured, signTeacherToken, getAuthCookieOptions } from "@/lib/auth/session";
 import { isDatabaseConfigured, prisma } from "@/lib/db/client";
 import { verifyPassword, hashPassword, passwordNeedsRehash } from "@/lib/auth/password";
 import { requireSameOrigin } from "@/lib/auth/request-guards";
@@ -31,6 +31,6 @@ export async function POST(request: Request) {
   await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date(), ...(upgradedHash ? { passwordHash: upgradedHash } : {}) } });
   const signed = await signTeacherToken({ role: user.role.toLowerCase() as "teacher" | "admin", teacherId: user.id, username: user.username, displayName: user.displayName, sessionVersion: user.sessionVersion });
   const cookie = getAuthCookieOptions(signed.maxAge);
-  const cookieValue = `${TEACHER_COOKIE_NAME}=${encodeURIComponent(signed.token)}; Path=${cookie.path}; Max-Age=${cookie.maxAge}; HttpOnly; SameSite=${cookie.sameSite}${cookie.secure ? "; Secure" : ""}`;
+  const cookieValue = `${signed.cookieName}=${encodeURIComponent(signed.token)}; Path=${cookie.path}; Max-Age=${cookie.maxAge}; HttpOnly; SameSite=${cookie.sameSite}${cookie.secure ? "; Secure" : ""}`;
   return Response.json({ user: { id: user.id, username: user.username, displayName: user.displayName, role: user.role.toLowerCase() } }, { headers: { "Set-Cookie": cookieValue, "Cache-Control": "no-store" } });
 }

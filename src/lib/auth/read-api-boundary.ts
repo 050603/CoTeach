@@ -1,6 +1,7 @@
 import { isTeacherRole } from "@/lib/auth/roles";
 import { RequestCookies } from "next/dist/compiled/@edge-runtime/cookies";
 import { verifyProxyCookie } from "./proxy-claims";
+import { authCookieName } from "./deployment";
 
 // Keep equivalent to the static negative matcher; Next must see that matcher
 // as a literal in proxy.ts. Encoded/adjacent aliases which still run Proxy must
@@ -32,8 +33,8 @@ export function withReadApiBoundary<Args extends [Request, ...unknown[]]>(
       // Use the installed Next.js parser, shared with NextRequest/Proxy.
       // Duplicate/malformed-cookie regression tests protect this upgrade edge.
       const cookies = new RequestCookies(request.headers);
-      const teacher = await verifyProxyCookie(cookies.get("openpbl_teacher")?.value, secret);
-      const student = await verifyProxyCookie(cookies.get("openpbl_student")?.value, secret);
+      const teacher = await verifyProxyCookie(cookies.get(authCookieName("teacher"))?.value, secret);
+      const student = await verifyProxyCookie(cookies.get(authCookieName("student"))?.value, secret);
       response = isTeacherRole(teacher?.role) || student?.role === "student"
         ? await handler(...args)
         : Response.json({ code: "UNAUTHORIZED", message: "Authentication required." }, { status: 401 });

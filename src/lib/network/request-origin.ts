@@ -20,10 +20,8 @@ export function originFromHost(host: string, protocol: string): string | null {
 }
 
 /**
- * Validate browser Origin against both the configured canonical address and
- * the address that actually reached the reverse proxy. The Host comparison
- * keeps migrations and alternate ports working without accepting a genuinely
- * cross-origin request when PUBLIC_BASE_URL is temporarily stale.
+ * Production's configured canonical origin is the deployment boundary.
+ * Development and unconfigured deployments retain same-host compatibility.
  */
 export function isAllowedBrowserOrigin(headers: OriginHeaders): boolean {
   const origin = headers.origin?.trim();
@@ -40,7 +38,9 @@ export function isAllowedBrowserOrigin(headers: OriginHeaders): boolean {
   const configured = process.env.PUBLIC_BASE_URL?.trim();
   if (configured) {
     try {
-      allowed.add(new URL(configured).origin);
+      const canonical = new URL(configured).origin;
+      if (process.env.NODE_ENV === "production") return actual === canonical;
+      allowed.add(canonical);
     } catch {
       return false;
     }

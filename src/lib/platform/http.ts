@@ -1,7 +1,6 @@
 import {
   getAuthCookieOptions,
   signStudentToken,
-  STUDENT_COOKIE_NAME,
 } from "@/lib/auth/session";
 
 export function studentCookieHeader(input: {
@@ -13,9 +12,9 @@ export function studentCookieHeader(input: {
     userId: input.userId,
     studentName: input.studentName,
     sessionVersion: input.sessionVersion,
-  }).then(({ token, maxAge }) => {
+  }).then(({ token, maxAge, cookieName }) => {
     const cookie = getAuthCookieOptions(maxAge);
-    return `${STUDENT_COOKIE_NAME}=${encodeURIComponent(token)}; Path=${cookie.path}; Max-Age=${cookie.maxAge}; HttpOnly; SameSite=${cookie.sameSite}${cookie.secure ? "; Secure" : ""}`;
+    return `${cookieName}=${encodeURIComponent(token)}; Path=${cookie.path}; Max-Age=${cookie.maxAge}; HttpOnly; SameSite=${cookie.sameSite}${cookie.secure ? "; Secure" : ""}`;
   });
 }
 

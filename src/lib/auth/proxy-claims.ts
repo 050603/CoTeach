@@ -1,5 +1,6 @@
 import { jwtVerify, type JWTPayload } from "jose";
 import { getHs256VerificationKey } from "./hmac-verification-key";
+import { authTokenAudience } from "./deployment";
 
 type ProxyAuthClaims = JWTPayload & {
   role: "teacher" | "student" | "admin";
@@ -42,7 +43,7 @@ export async function verifyProxyCookie(
     const { payload } = await jwtVerify(token, await getHs256VerificationKey(secret), {
       algorithms: ["HS256"],
       issuer: "openpbl",
-      audience: "openpbl-app",
+      audience: authTokenAudience(),
     });
     return hasValidProxyAuthClaims(payload) ? payload : null;
   } catch {

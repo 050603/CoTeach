@@ -13,7 +13,6 @@ vi.mock("@/lib/auth/request-guards", () => ({ requireSameOrigin: () => null, aut
 vi.mock("@/lib/db/client", () => ({ prisma: { user: { findFirst: mocks.findFirst, update: mocks.update } } }));
 vi.mock("@/lib/auth/password", () => ({ verifyPassword: mocks.verifyPassword, hashPassword: mocks.hashPassword }));
 vi.mock("@/lib/auth/session", () => ({
-  TEACHER_COOKIE_NAME: "openpbl_teacher",
   getAuthCookieOptions: (maxAge: number) => ({ path: "/", maxAge, sameSite: "lax", secure: false }),
   signTeacherToken: mocks.signTeacherToken,
 }));
@@ -33,7 +32,7 @@ beforeEach(() => {
   mocks.update.mockResolvedValue(user);
   mocks.verifyPassword.mockResolvedValue(true);
   mocks.hashPassword.mockResolvedValue("new-hash");
-  mocks.signTeacherToken.mockResolvedValue({ token: "new-token", maxAge: 3600 });
+  mocks.signTeacherToken.mockResolvedValue({ token: "new-token", cookieName: "openpbl_teacher", maxAge: 3600 });
 });
 
 describe("teacher profile", () => {

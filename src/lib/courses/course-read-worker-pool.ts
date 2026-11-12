@@ -30,7 +30,7 @@ export function courseReadThreadEnvironment(config: CourseReadWorkerConfig, env:
   const result: NodeJS.ProcessEnv = { NODE_ENV: "production", TZ: env.TZ || "UTC", NODE_PATH: "",
     DATABASE_URL: config.workerDatabaseUrl, PROVIDER_CONFIG_DATABASE_URL: "", REDIS_URL: "",
     OPENPBL_COURSE_READ_WORKERS: "0", OPENPBL_INTERNAL_COURSE_READ_THREAD: "1" };
-  for (const name of ["JWT_SECRET", "PUBLIC_BASE_URL", "AUTH_COOKIE_SECURE", "AUTH_COOKIE_SAME_SITE"]) {
+  for (const name of ["JWT_SECRET", "PUBLIC_BASE_URL", "OPENPBL_DEPLOYMENT_ID", "AUTH_COOKIE_SECURE", "AUTH_COOKIE_SAME_SITE"]) {
     if (env[name] !== undefined) result[name] = env[name];
   }
   return result;

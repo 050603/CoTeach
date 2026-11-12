@@ -20,10 +20,9 @@ vi.mock("ws", async () => {
   return { WebSocketServer: MockServer, WebSocket: { OPEN: 1 } };
 });
 vi.mock("@/lib/auth/session", () => ({
-  STUDENT_COOKIE_NAME: "student_session",
-  TEACHER_COOKIE_NAME: "teacher_session",
   verifyToken: vi.fn(async (token: string) => ({ sub: token, role: "student", sv: 1 })),
 }));
+vi.mock("@/lib/auth/deployment", () => ({ authCookieName: (role: string) => `${role}_session` }));
 vi.mock("@/lib/auth/session-version", () => ({ hasCurrentSessionVersion: vi.fn(async () => true) }));
 vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: vi.fn(async () => true) }));
 vi.mock("@/lib/network/request-origin", () => ({ isAllowedBrowserOrigin: vi.fn(() => true) }));

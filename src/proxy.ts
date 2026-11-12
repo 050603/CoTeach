@@ -14,6 +14,7 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 import { verifyProxyCookie as verifyCookie } from "@/lib/auth/proxy-claims";
+import { authCookieName } from "@/lib/auth/deployment";
 import { contentSecurityPolicy, requestCspOrigin } from "@/lib/security/content-security-policy";
 import { ACTION_PROXY_STARTED_HEADER, ACTION_PROXY_ENDED_HEADER, isHttpEntryTimingRequest } from "@/lib/observability/action-entry-timing";
 
@@ -38,8 +39,6 @@ export const config = {
   ],
 };
 
-const TEACHER_COOKIE = "openpbl_teacher";
-const STUDENT_COOKIE = "openpbl_student";
 const LOGIN_PATH = "/teacher/login";
 
 function getSecret(): Uint8Array | null {
@@ -82,7 +81,7 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
   // still valid. A known-expired session must keep showing the login page to
   // avoid redirect loops when the server-side session version has changed.
   if (pathname === LOGIN_PATH && !req.nextUrl.searchParams.has("reason")) {
-    const token = readCookie(req, TEACHER_COOKIE);
+    const token = readCookie(req, authCookieName("teacher"));
     const claims = await verifyCookie(token ?? "", secret);
     if ((claims?.role === "teacher" || claims?.role === "admin")) {
       const url = req.nextUrl.clone();
@@ -99,7 +98,7 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
     pathname !== LOGIN_PATH &&
     pathname !== "/teacher/register"
   ) {
-    const token = readCookie(req, TEACHER_COOKIE);
+    const token = readCookie(req, authCookieName("teacher"));
     const claims = await verifyCookie(token ?? "", secret);
     if (!claims || (claims.role !== "teacher" && claims.role !== "admin")) {
       const url = req.nextUrl.clone();
@@ -119,7 +118,7 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
     ) {
       return next();
     }
-    const token = readCookie(req, STUDENT_COOKIE);
+    const token = readCookie(req, authCookieName("student"));
     const claims = await verifyCookie(token ?? "", secret);
     if (!claims || claims.role !== "student") {
       const url = req.nextUrl.clone();
@@ -131,8 +130,8 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
 
   // ---------- API guards ----------
   if (pathname.startsWith("/api/")) {
-    const teacherToken = readCookie(req, TEACHER_COOKIE);
-    const studentToken = readCookie(req, STUDENT_COOKIE);
+    const teacherToken = readCookie(req, authCookieName("teacher"));
+    const studentToken = readCookie(req, authCookieName("student"));
     const teacherClaims = await verifyCookie(teacherToken ?? "", secret);
     const studentClaims = await verifyCookie(studentToken ?? "", secret);
 

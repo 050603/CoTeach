@@ -35,6 +35,37 @@ describe("realtime WebSocket authorization", () => {
   afterEach(async () => {
     await closeWebSocketServer();
     delete process.env.JWT_SECRET;
+    vi.unstubAllEnvs();
+  });
+
+  it("accepts only the named deployment's cookie, token audience and canonical browser origin", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("PUBLIC_BASE_URL", "https://campus.coteach.cn");
+    vi.stubEnv("OPENPBL_DEPLOYMENT_ID", "cloud");
+    const foreign = await signStudentToken({ userId: "student-1", studentName: "Student", sessionVersion: 1 });
+    vi.stubEnv("OPENPBL_DEPLOYMENT_ID", "campus");
+    const campus = await signStudentToken({ userId: "student-1", studentName: "Student", sessionVersion: 1 });
+    const server = await startWebSocketServer(0);
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing WebSocket port");
+    const url = `ws://127.0.0.1:${address.port}/ws?role=student`;
+    for (const [origin, cookie] of [
+      ["https://coteach.cn", `${campus.cookieName}=${campus.token}`],
+      ["https://campus.coteach.cn", `${campus.cookieName}=${foreign.token}`],
+      ["https://campus.coteach.cn", `openpbl_student=${campus.token}`],
+    ]) {
+      const socket = new WebSocket(url, { headers: { Origin: origin, Cookie: cookie } });
+      await new Promise<void>((resolve, reject) => {
+        socket.once("open", () => { socket.close(); reject(new Error("Foreign deployment was accepted")); });
+        socket.once("error", () => resolve());
+      });
+    }
+    const socket = new WebSocket(url, { headers: { Origin: "https://campus.coteach.cn", Cookie: `${campus.cookieName}=${campus.token}` } });
+    await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
+    const subscribed = waitForMessage(socket, "subscribed");
+    socket.send(JSON.stringify({ type: "subscribe", courseId: "course-allowed" }));
+    await subscribed;
+    socket.close();
   });
 
   it("awaits the listening event, shares concurrent startup and clears readiness on close", async () => {

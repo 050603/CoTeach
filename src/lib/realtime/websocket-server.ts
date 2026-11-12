@@ -3,12 +3,11 @@ import { WebSocketServer, WebSocket } from "ws";
 import type { IncomingMessage } from "node:http";
 import { isIP } from "node:net";
 import {
-  STUDENT_COOKIE_NAME,
-  TEACHER_COOKIE_NAME,
   verifyToken,
   type AuthClaims,
   type AuthRole,
 } from "@/lib/auth/session";
+import { authCookieName } from "@/lib/auth/deployment";
 import {
   subscribeCourseEvents,
   unsubscribeCourseEvents,
@@ -70,7 +69,7 @@ function requestedRole(req: IncomingMessage): AuthRole | null {
 async function authenticate(req: IncomingMessage): Promise<AuthClaims | null> {
   const role = requestedRole(req);
   if (!role) return null;
-  const cookieName = isTeacherRole(role) ? TEACHER_COOKIE_NAME : STUDENT_COOKIE_NAME;
+  const cookieName = authCookieName(role);
   const token = readCookie(req.headers.cookie, cookieName);
   if (!token) return null;
   const claims = await verifyToken(token);

@@ -4,7 +4,7 @@ vi.mock("@/lib/openmaic-bridge/provider-config-editor", () => ({ saveProviderEnt
 vi.mock("@/lib/auth/request-guards", () => ({ authenticateRequest: async () => ({ claims: { sub: "teacher", role: "teacher" } }), requireSameOrigin: () => null }));
 vi.mock("@/lib/openmaic/server/ssrf-guard", () => ({ validateUrlForSSRF: async () => null }));
 import { GET, POST } from "./route";
-const stored = { apiKey: "synthetic-private-key", baseUrl: "https://api.example.com/v1", models: ["example"], enabled: true };
+const stored = { apiKey: "synthetic-private-key", baseUrl: "https://api.example.com/v1", proxy: "http://test:only@127.0.0.1:17890", models: ["example"], enabled: true };
 beforeEach(() => { vi.clearAllMocks(); mocks.get.mockResolvedValue(stored); mocks.list.mockResolvedValue({ deepseek: stored }); });
 const request = (apiKey: string) => new Request("http://localhost/api/openmaic/provider-config", { method: "POST", body: JSON.stringify({ section: "providers", providerId: "deepseek", apiKey }) });
 describe("provider configuration save receipts", () => {
@@ -14,6 +14,7 @@ describe("provider configuration save receipts", () => {
     expect(result).toMatchObject({ ok: true, providerId: "deepseek", provider: { hasApiKey: true, baseUrl: stored.baseUrl } });
     expect(JSON.stringify(result)).not.toContain(stored.apiKey);
     expect(result.provider).not.toHaveProperty("apiKey");
+    expect(result.provider).not.toHaveProperty("proxy");
   });
   it("recognizes a retained existing key when the input is blank", async () => {
     const result = await (await POST(request(""))).json();
@@ -29,6 +30,7 @@ describe("provider configuration save receipts", () => {
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     const result = await response.json(); expect(result.providers.deepseek.hasApiKey).toBe(true);
     expect(result.providers.deepseek).not.toHaveProperty("apiKey");
+    expect(result.providers.deepseek).not.toHaveProperty("proxy");
   });
   it("accepts and returns scene-based TTS model selections", async () => {
     const scenarioConfigs = {

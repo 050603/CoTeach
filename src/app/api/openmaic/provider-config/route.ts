@@ -1,5 +1,6 @@
 import { after } from "next/server";
 import { z } from "zod";
+import { SectionSchema, ProviderIdSchema, SaveSchema } from "@/lib/teacher/ai-config-transfer";
 import {
   deleteProviderEntry,
   getProviderEntry,
@@ -16,57 +17,6 @@ import { runTextbookIngestJob } from "@/lib/textbook/worker";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const SectionSchema = z.enum([
-  "providers",
-  "tts",
-  "asr",
-  "pdf",
-  "image",
-  "video",
-  "web-search",
-  "embedding",
-]);
-const ProviderIdSchema = z.string().trim().min(1).max(80).regex(/^[a-z0-9][a-z0-9_-]*$/i);
-const TtsScenarioConfigSchema = z.object({
-  modelId: z.string().trim().min(1).max(200),
-  voiceId: z.string().trim().min(1).max(200),
-}).strict();
-const ThinkingScenarioPresetSchema = z.enum([
-  "baseline",
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-]);
-const ThinkingScenarioConfigsSchema = z.object({
-  "course-planning": ThinkingScenarioPresetSchema.optional(),
-  "content-generation": ThinkingScenarioPresetSchema.optional(),
-  "learning-assessment": ThinkingScenarioPresetSchema.optional(),
-  "classroom-interaction": ThinkingScenarioPresetSchema.optional(),
-  "ai-copilot": ThinkingScenarioPresetSchema.optional(),
-  "search-understanding": ThinkingScenarioPresetSchema.optional(),
-}).strict();
-const SaveSchema = z.object({
-  section: SectionSchema,
-  providerId: ProviderIdSchema,
-  apiKey: z.string().max(8_192).optional(),
-  baseUrl: z.string().url().max(2_048).optional(),
-  models: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
-  enabled: z.boolean().optional(),
-  defaultModel: z.string().trim().max(200).optional(),
-  dimensions: z.literal(1024).optional(),
-  thinkingScenarioConfigs: ThinkingScenarioConfigsSchema.optional(),
-  priority: z.number().int().min(0).max(10_000).optional(),
-  defaultVoice: z.string().trim().max(200).optional(),
-  scenarioConfigs: z.object({
-    "course-generation": TtsScenarioConfigSchema.optional(),
-    "realtime-interaction": TtsScenarioConfigSchema.optional(),
-  }).strict().optional(),
-  timingCalibrations: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
-}).strict();
 const DeleteSchema = z.object({
   section: SectionSchema,
   providerId: ProviderIdSchema,

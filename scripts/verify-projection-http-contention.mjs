@@ -18,12 +18,20 @@ import { configureCapacityNetwork } from './capacity-network.mjs';
 import { pairCapacityRequestTiming } from './capacity-request-timing.mjs';
 import { projectionContentionConfiguration, projectionWebsocketUrl, verifyProjectionDatabase } from './projection-contention-config.mjs';
 import templateModule from '../src/lib/platform/pbl-template.ts';
+import authDeployment from '../src/lib/auth/deployment.ts';
 const { createPblTemplateCourse, encodePblTemplate } = templateModule;
+const { authCookieName, authTokenAudience } = authDeployment;
 
 const runId = `capacity-${randomUUID()}`;
 const config = await projectionContentionConfiguration({ runId });
 const { origin, output, classroomDataDir } = config;
 if (config.mode === 'incremental') process.env.CAPACITY_CONNECT_HOST = config.connectHost;
+else {
+  // The shell running this tool is not the production server process. Match
+  // the target's HTTPS cookie policy before issuing deployment-scoped tokens.
+  process.env.NODE_ENV = 'production';
+  process.env.PUBLIC_BASE_URL = origin;
+}
 const network = configureCapacityNetwork(origin);
 const rounds = Number(process.env.PROJECTION_CONTENTION_ROUNDS || 50);
 const heartbeats = process.env.PROJECTION_CONTENTION_HEARTBEATS !== '0';
@@ -53,7 +61,7 @@ async function request(actor, method, endpoint, body, category) {
   try {
     const response = await fetch(`${origin}${endpoint}`, { method, headers: { Origin: origin,
       Cookie: actor.cookie, 'X-OpenPBL-Role': actor.role, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    ...(body ? { body: JSON.stringify(body) } : {}), ...(config.mode === 'incremental' ? { redirect: 'error' } : {}),
+    ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'error',
     signal: AbortSignal.timeout(30_000), dispatcher: network.dispatcherForActor(actor) });
     const payload = await response.json().catch(() => null);
     const paired = pairCapacityRequestTiming({ category, requestId: body?.requestId,
@@ -85,9 +93,9 @@ async function seed() {
     const user = await db.user.create({ data: { username, usernameKey: username, displayName: `投屏混合验收${i}`,
       role: role.toUpperCase(), passwordHash: `unusable-fixture-${randomBytes(24).toString('hex')}` } });
     const token = await new SignJWT({ role, sv: user.sessionVersion, username, displayName: user.displayName, studentName: user.displayName, userId: user.id })
-      .setSubject(user.id).setProtectedHeader({ alg: 'HS256' }).setIssuer('openpbl').setAudience('openpbl-app')
+      .setSubject(user.id).setProtectedHeader({ alg: 'HS256' }).setIssuer('openpbl').setAudience(authTokenAudience())
       .setIssuedAt().setExpirationTime('30m').sign(secret);
-    users.push({ id: user.id, role, index: i, cookie: `openpbl_${role}=${token}`, version: 0, submissionId: randomUUID() });
+    users.push({ id: user.id, role, index: i, cookie: `${authCookieName(role)}=${token}`, version: 0, submissionId: randomUUID() });
   }
   const design = createPblTemplateCourse(randomUUID(), { name: `投屏混合验收 ${runId}`, subject: '科学', grade: '七年级', drivingQuestion: '如何用真实测量验证节能方案？' });
   classroomId = `${runId}-projection-load`;

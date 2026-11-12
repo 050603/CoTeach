@@ -81,6 +81,7 @@ describe("TeacherSettingsPage navigation", () => {
     expect(screen.getByRole("heading", { name: "语音与智能体" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "素材与信息处理" })).toBeInTheDocument();
     expect(screen.queryByText("选择接入服务")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "导出配置" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /AI 大模型/ }));
 
@@ -105,6 +106,8 @@ describe("TeacherSettingsPage navigation", () => {
     const generation = await screen.findByRole("button", { name: "课程生成" });
     fireEvent.click(screen.getByRole("button", { name: /^AI 服务/ }));
     expect(await screen.findByRole("heading", { name: "配置概览" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "导出配置" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "导入配置" })).toBeInTheDocument();
     expect(screen.queryByText("独立课程生成调度面板")).not.toBeInTheDocument();
 
     fireEvent.click(generation);

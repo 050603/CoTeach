@@ -66,6 +66,9 @@ server {
     listen 80;
     server_name ${PUBLIC_HOST};
 
+    # A stale DNS record must never expose this deployment under another host.
+    if ($host != "${PUBLIC_HOST}") { return 421; }
+
     location /.well-known/acme-challenge/ {
         root /var/www/acme;
         try_files $uri =404;
@@ -78,7 +81,7 @@ server {
     }
 
     location / {
-        return 308 https://$host$request_uri;
+        return 308 https://${PUBLIC_HOST}$request_uri;
     }
 }
 
@@ -116,6 +119,9 @@ server {
     http2 on;
     server_name ${PUBLIC_HOST};
 
+    if ($host != "${PUBLIC_HOST}") { return 421; }
+    if ($ssl_server_name != "${PUBLIC_HOST}") { return 421; }
+
     ssl_certificate /etc/letsencrypt/live/${PUBLIC_HOST}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${PUBLIC_HOST}/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
@@ -143,6 +149,7 @@ server {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Host $host;
     proxy_set_header X-Request-Id $request_id;
     proxy_connect_timeout 10s;
     # One classroom can share a campus NAT address. Keep a bounded ceiling,
@@ -167,6 +174,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 3600s;
@@ -221,6 +229,13 @@ server {
         limit_req zone=media_reads burst=600 nodelay;
         proxy_pass http://openpbl_app;
         proxy_set_header X-OpenPBL-Accel-Redirect 1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header Connection "";
         proxy_buffering off;
         proxy_read_timeout 600s;
         proxy_send_timeout 600s;

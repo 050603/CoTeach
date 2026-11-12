@@ -37,6 +37,8 @@ import {
 } from "lucide-react";
 import { TeacherPlatformPage, TeacherPlatformHeader } from "@/components/platform/teacher-shell";
 import { TeacherProfilePanel } from "./teacher-profile-panel";
+import { AiConfigTransferPanel } from "./ai-config-transfer-panel";
+import { AI_CONFIG_SECTIONS } from "@/lib/teacher/ai-config-transfer";
 import { SurveyKeywordSettings } from "@/components/platform/survey-keyword-settings";
 import {
   Pill,
@@ -1795,6 +1797,16 @@ export default function TeacherSettingsPage() {
     setAiServiceView("detail");
   }
 
+  async function refreshImportedConfigs() {
+    await Promise.all(AI_CONFIG_SECTIONS.map((section) => fetchConfigs(section, false)));
+    setExpandedId(null);
+    setSelectedLlmId(null);
+    setSaveResult(null);
+    setTestResult(null);
+    setAiServiceView("overview");
+    await useSettingsStore.getState().fetchServerProviders();
+  }
+
   return (
     <TeacherPlatformPage><Suspense fallback={<TeacherPlatformHeader active="settings" backHref="/" backLabel="返回平台首页" />}><TeacherSettingsHeader /><SettingsRecoveryLocation onOpen={openRecoveryService} onOpenGeneration={openGenerationSettings} canManageGeneration={isAdmin} /></Suspense><div className="pbl-workspace-content pbl-settings-layout">
       <header className="pbl-settings-masthead flex min-w-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--pbl-border)] pb-4">
@@ -1853,6 +1865,7 @@ export default function TeacherSettingsPage() {
           {activeSection === "ai" ? <ThemeProvider fixedTheme="light">
         <I18nProvider>
           <ServerProvidersInit />
+          {isAdmin ? <AiConfigTransferPanel onImported={refreshImportedConfigs}/> : null}
           {aiServiceView === "overview" ? <><AiServiceOverview savedConfigs={savedConfigs} loading={configLoading} error={saveResult && !saveResult.ok ? saveResult.message : undefined} onOpen={openAiService}/>{isAdmin ? <Link href="/teacher/settings?section=generation" className="mt-5 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-[var(--pbl-teacher)]">课程生成并发与固定限制<ChevronRight size={16}/></Link> : null}</> : <>
           <div className="pbl-settings-workbench min-w-0 rounded-[14px] border border-stone-200 bg-white">
             <section className="min-w-0">

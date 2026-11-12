@@ -67,6 +67,16 @@ OPENPBL_PUBLIC_BASE_URL=https://coteach.example.com
 
 更新已安装服务前，先核对实际站点地址、`systemctl --user cat openpbl.service` 及现有 drop-in；保留数据库、只读线程、代理、日志和 `OPENPBL_RUNTIME_BUILD_ID` 等环境设置。单纯替换模板不会迁移旧模板内的站点地址，须先保存到 `site.env` 或既有配置中，再按更新流程重新加载服务。该文件随本机完整备份保存，恢复说明见[备份与恢复](backup/README.md)。
 
+### 独立站点与域名切换
+
+同一顶级域名下的校园站点与公网独立系统必须分别配置 `PUBLIC_HOST`、站点地址和 `OPENPBL_DEPLOYMENT_ID`（例如 `campus` 与 `public`）。部署标识会隔离 JWT audience 和登录、密码重置 Cookie；HTTPS 生产部署使用 `__Host-` Cookie，保持 `Secure`、`Path=/` 且不设置父域 `Domain`。Web、课程生成 worker 与只读线程使用相同标识。各系统继续使用独立数据库、Redis、文件目录及密钥，不复制校园业务数据或配置作为公网空站点。未设置部署标识的既有部署保留原认证合同。
+
+切换前先配置新域名 DNS 和有效证书，检查存量资源中的绝对地址，保留恢复点，再同步网关及 Web/worker 的站点环境和运行版本。网关只接受配置的 Host；HTTPS 同时核对 SNI，错误域名返回 `421`，HTTP 重定向固定到本站域名。应用的生产浏览器来源也仅允许配置的站点地址，不能用旧域名跳转、跨域放行或共享 Cookie 连接两套独立系统。网关健康检查须携带配置的 Host，同机其他独立站点按各自虚拟主机维护。
+
+浏览器存储按 origin 隔离，改域名后需要重新登录；旧域名下尚未上传的本地草稿不会自动迁移，也不要批量删除。将旧域名交给新系统前，应先确认旧客户端的待提交记录已经处理；新系统使用独立账号与课程标识，避免将历史浏览器记录当作新系统待提交数据。内网站点通常需要 DNS-01 申请证书；手动 DNS 验证的证书不会自动续期，续期须再次验证或配置 DNS 提供商的自动化插件。
+
+生产投屏探针 `scripts/verify-projection-http-contention.mjs` 的 full 模式需显式传入与 `OPENPBL_PUBLIC_BASE_URL`（或 `PUBLIC_BASE_URL`）一致的 `CAPACITY_BASE_URL`，并加载本站部署标识；目标不一致时在读取本机密钥前退出，所有探针请求禁止跨站重定向。历史只读核对与精确清理工具中的旧域名属于历史工件合同，不随站点切换批量替换。
+
 ## 两套独立系统同步代码
 
 校园和公网共用私有仓库 `https://github.com/050603/CoTeach` 的 `master`。日常功能在 `codex/<功能名>` 分支完成相关检查，经 GitHub 合并到 `master` 后，两端按需更新。不要用长期的 `campus`、`public` 源码分支保存域名差异，否则核心功能会逐渐分叉。仓库已有 push/PR 的 CI；代码提交与服务器发布分别执行，push 不自动重启课堂。

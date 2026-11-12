@@ -1,6 +1,7 @@
 server {
     listen 80;
     server_name ${PUBLIC_HOST};
+    if ($host != "${PUBLIC_HOST}") { return 421; }
     server_tokens off;
 
     location /.well-known/acme-challenge/ {

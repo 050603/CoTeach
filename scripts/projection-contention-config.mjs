@@ -15,14 +15,21 @@ const inside = (directory, parent) => {
 
 /** Incremental runs share the disposable harness's database, JWT and classroom
  * directory. Validate every input before reading credentials or opening a socket.
- * The historical full run continues to use its original deployment defaults.
+ * Full runs require an explicit origin matching this deployment before loading
+ * its credentials. A former hostname may now belong to a different server.
  */
 export async function projectionContentionConfiguration({ env = process.env, root = process.cwd(), runId,
   read = readFile } = {}) {
   const mode = env.PROJECTION_CONTENTION_MODE || 'full';
   assert.ok(['full', 'incremental'].includes(mode), 'PROJECTION_CONTENTION_MODE must be full or incremental');
   if (mode === 'full') {
-    return { mode, origin: 'https://coteach.cn',
+    const target = new URL(required(env, 'CAPACITY_BASE_URL'));
+    const canonical = new URL(env.OPENPBL_PUBLIC_BASE_URL?.trim() || required(env, 'PUBLIC_BASE_URL'));
+    assert.ok(['http:', 'https:'].includes(target.protocol) && !target.username && !target.password
+      && target.pathname === '/' && !target.search && !target.hash,
+    'CAPACITY_BASE_URL must be an HTTP origin without credentials, path, query or fragment');
+    assert.equal(target.origin, canonical.origin, 'Full probe origin must match this deployment PUBLIC_BASE_URL');
+    return { mode, origin: target.origin,
       databaseUrl: (await read(path.join(root, 'deploy/secrets/database_url.txt'), 'utf8')).trim(),
       jwtSecret: (await read(path.join(root, 'deploy/secrets/jwt_secret.txt'), 'utf8')).trim(),
       output: path.resolve(root, 'test-results/capacity', runId),
