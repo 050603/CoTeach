@@ -32,6 +32,22 @@
 .heroTitle { position: relative; margin: 2px 0 0; font-size: clamp(30px, 3.8vw, 52px); line-height: 1.35; font-weight: 700; letter-spacing: -.045em; text-wrap: balance; }
 .heroTitle > span:last-child { color: #078d8e; }
 .heroIntro { margin: 18px 0 27px; max-width: 560px; color: var(--home-muted); font-size: 15px; line-height: 1.9; text-wrap: balance; }
+.heroActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; }
+.campusLink { display: inline-flex; min-height: 54px; align-items: center; justify-content: center; gap: 10px; padding: 5px 16px; border: 1px solid #a5cdd0; border-radius: 14px; background: #f0fbfa; color: #15565b; font-size: 14px; font-weight: 600; text-align: left; transition: background-color .2s, border-color .2s; }
+.campusLink:hover { border-color: #16888e; background: #e2f5f3; }
+.campusLink small { display: block; color: #436e72; font-size: 11px; font-weight: 400; }
+.campusAnnouncementArt { position: absolute; inset: 0; width: min(100%, 390px); }
+.campusAnnouncementArt::before { content: ""; position: absolute; width: 315px; height: 136px; bottom: -31px; left: -18px; border: 1px solid #608dc541; border-radius: 50%; box-shadow: 0 0 0 17px #6b99ce14, 0 0 0 35px #6b99ce0c; transform: rotate(-16deg); }
+.campusAnnouncementArt svg { position: absolute; }
+.campusAnnouncementSchool { width: 122px; height: 122px; bottom: 13px; left: 25%; transform: rotate(-8deg); color: #3c79b56e; fill: #87b7de29; }
+.campusAnnouncementBook { width: 48px; height: 48px; bottom: 36px; left: 8%; transform: rotate(-17deg); color: #4e8ebd69; }
+.campusAnnouncementNetwork { width: 56px; height: 56px; top: 36px; left: 64%; transform: rotate(13deg); color: #39988770; }
+@media (max-width: 420px) {
+  .campusAnnouncementArt { bottom: 40px; }
+  .campusAnnouncementSchool { width: 96px; height: 96px; bottom: 6px; left: 34%; }
+  .campusAnnouncementBook { bottom: 17px; left: 13%; }
+  .campusAnnouncementNetwork { width: 44px; height: 44px; top: 28px; left: 74%; }
+}
 .explore { position: absolute; bottom: 20px; display: inline-flex; min-height: 44px; align-items: center; gap: 12px; font-size: 11px; letter-spacing: .08em; color: #607f91; transition: color .25s; }
 .explore:hover { color: #087f89; }
 @media (prefers-reduced-motion: no-preference) {
