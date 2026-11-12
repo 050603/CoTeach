@@ -19,7 +19,7 @@ CoTeach 自有代码及文档采用 [Apache License 2.0](LICENSE)，Copyright 20
 1. 按 [本地开发](README.md#本地开发)在独立数据库启动；不用正式课堂数据调试。
 2. 为一个明确问题建立分支，保留现有无关改动。修改前阅读相关目录的 `AGENTS.md` 和契约。
 3. 以行为和回归风险选择验证，运行[相应检查](docs/agent-workflow.md#选择验证范围)。根 Vitest 只覆盖 `src`，改动工作区包时显式运行包内检查。
-4. 同步受影响文档，完成[提交范围检查](docs/agent-workflow.md#版本管理与提交)和[公开前内容检查](docs/open-source.md#内容与秘密扫描)。
+4. 同步受影响测试与文档，按[替换与废弃清理](docs/agent-workflow.md#替换与废弃清理)移除已确认无用的旧链路及配套内容，完成[本地过程文件清理](docs/agent-workflow.md#本地过程文件清理)、[提交范围检查](docs/agent-workflow.md#提交检查)和[公开前内容检查](docs/open-source.md#内容与秘密扫描)。这同样适用于编程智能体的每次交付与提交。
 5. PR 说明具体问题、改动后的行为、实际执行的验证和剩余限制。未执行的真实模型、数据库或浏览器验收应明确写为未执行。
 
 测试优先使用合成输入。真实课堂导出、学号/姓名、作品、测评答卷、AI 对话、上传文件、模型完整响应、Cookie、浏览器登录状态、数据库备份和 `.env.local` 均不得进入提交、issue、截图或 Actions 产物。假名标识不等于匿名，参见[研究导出边界](docs/database/research-export.md)。
