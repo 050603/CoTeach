@@ -11,7 +11,7 @@ for (const viewport of [
     await page.emulateMedia({ reducedMotion: "reduce" });
     const mediaRequests: string[] = [];
     page.on("request", request => {
-      if (request.url().endsWith("/media/coteach/overview-v7.2.mp4")) mediaRequests.push(request.url());
+      if (request.url().endsWith("/media/coteach/overview-v8.mp4")) mediaRequests.push(request.url());
     });
     await page.goto("/");
     const section = page.getByRole("region", { name: "从一个想法，到一堂好课", exact: true });
@@ -51,8 +51,8 @@ for (const viewport of [
     const media = await video.evaluate((element: HTMLVideoElement) => ({
       duration: element.duration, width: element.videoWidth, controls: element.controls, error: element.error?.code,
     }));
-    expect(media.duration).toBeGreaterThanOrEqual(179);
-    expect(media.duration).toBeLessThan(180);
+    expect(media.duration).toBeGreaterThanOrEqual(208);
+    expect(media.duration).toBeLessThan(209);
     expect(media.width).toBe(1920);
     expect(media.controls).toBe(true);
     expect(media.error).toBeUndefined();
@@ -65,11 +65,11 @@ for (const viewport of [
 }
 
 test("homepage film keeps a direct link available when media loading fails", async ({ page }) => {
-  await page.route("**/media/coteach/overview-v7.2.mp4", route => route.abort());
+  await page.route("**/media/coteach/overview-v8.mp4", route => route.abort());
   await page.goto("/#product-film");
   await page.getByRole("button", { name: "播放 CoTeach 介绍短片", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("视频暂时无法播放");
-  await expect(page.getByRole("link", { name: "打开视频文件", exact: true })).toHaveAttribute("href", "/media/coteach/overview-v7.2.mp4");
+  await expect(page.getByRole("link", { name: "打开视频文件", exact: true })).toHaveAttribute("href", "/media/coteach/overview-v8.mp4");
 });
 
 for (const viewport of [{ width: 1920, height: 1080 }, { width: 390, height: 844 }]) {
