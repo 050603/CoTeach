@@ -16,7 +16,6 @@ read_secret DATABASE_URL /run/secrets/database_url
 read_secret JWT_SECRET /run/secrets/jwt_secret
 read_secret PROVIDER_ENCRYPTION_KEY /run/secrets/provider_encryption_key
 read_secret INTERNAL_MONITOR_TOKEN /run/secrets/monitor_token
-read_secret LOAD_TEST_ADMIN_TOKEN /run/secrets/load_test_admin_token
 
 if id nextjs >/dev/null 2>&1; then
   exec su-exec nextjs "$@"

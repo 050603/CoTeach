@@ -199,9 +199,9 @@ EnvironmentFile=%h/.config/openpbl/course-read.env
 
 脱离 SSH 运行需确保用户已启用 linger（`loginctl show-user "$USER" -p Linger`），`openpbl.service` 已启用开机启动，依赖端口由 systemd 服务托管；本地 Ollama 也应由系统服务托管。AI 设置不应引用电脑上的端口或 SSH 临时转发。验收除健康检查外还应包含文本流式回答、语音合成/识别、媒体下载和教材向量调用；认证失败应修正相应服务商的 API Key 与 Base URL，不能靠增加重试修复。
 
-## 正式与测试系统共用 AI 设置
+## 主系统 AI 设置
 
-正式系统以自身 `DATABASE_URL` 中的全局 `ProviderCredential` 为 AI 设置唯一来源。测试系统保留独立业务数据库，并将 `PROVIDER_CONFIG_DATABASE_URL` 指向正式数据库、`PROVIDER_CONFIG_ENCRYPTION_KEY` 设为正式系统的同一密钥；这样语言、语音、图像、视频等 Provider 的密钥、默认模型、音色和启用状态都由正式系统教师端的「个人中心 → AI 服务」统一管理。运行时每 5 秒刷新共享设置，测试系统不应维护第二份 Provider 凭据。
+主系统以自身 `DATABASE_URL` 中的全局 `ProviderCredential` 为 AI 设置来源。语言、语音、图像、视频等 Provider 的密钥、默认模型、音色和启用状态由教师端的「个人中心 → AI 服务」统一管理。迁移现有站点时恢复这份数据库，并保留原 `PROVIDER_ENCRYPTION_KEY`，确保已保存凭据可以解密；首次安装按 [Secret 配置](secrets.example/README.md)生成密钥，再配置所需 Provider。
 
 ## 课程计量与预览
 

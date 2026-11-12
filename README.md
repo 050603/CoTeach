@@ -4,6 +4,8 @@
 
 CoTeach 是 AI 协同教学平台，让教师、学生与 AI 共同参与备课、知识学习、项目实践和成果交流。系统把教材证据、可复用课程、教学班、课堂场次、学生作品和学习记录连接起来。
 
+`codex/core-system` 是主系统部署分支，保留主页、教师与学生入口、完整教学流程，以及必要的回归测试、构建部署和恢复工具。独立测试站、实验 UI 和扩展站点由各自工作区维护；测试源码用于验证主系统，不作为站点部署。
+
 **许可证：**CoTeach 自有代码及文档采用 [Apache License 2.0](LICENSE)。Copyright 2026 李科骏；作者单位：北京师范大学。署名见 [NOTICE](NOTICE)，第三方代码、字体与素材继续适用各自的[许可与来源](THIRD_PARTY_NOTICES.md)。
 
 [贡献指南](CONTRIBUTING.md) · [安全与隐私报告](SECURITY.md) · [发布准备](docs/open-source.md)
@@ -47,10 +49,10 @@ CoTeach 是 AI 协同教学平台，让教师、学生与 AI 共同参与备课�
 
 ### 安装与配置
 
-从[公开源码仓库](https://github.com/050603/CoTeach-OpenSource)克隆；也可下载该仓库的源码归档。
+从[维护仓库](https://github.com/050603/CoTeach)克隆主系统部署分支：
 
 ```bash
-git clone --depth 1 --single-branch https://github.com/050603/CoTeach-OpenSource.git CoTeach
+git clone --depth 1 --single-branch --branch codex/core-system https://github.com/050603/CoTeach.git CoTeach
 cd CoTeach
 pnpm install --frozen-lockfile
 cp .env.example .env.local
@@ -58,7 +60,7 @@ cp .env.example .env.local
 
 安装时保留 `postinstall`：它构建工作区包、同步浏览器导入器并生成 Prisma Client。Windows PowerShell 可用 `Copy-Item .env.example .env.local` 复制配置。
 
-源码不附带真实教材、课程、学生记录或服务凭据；使用合成测试数据和自己有权使用的资料。本地 Compose 端口仅绑定回环地址，部署到网络环境按[生产部署](deploy/README.md)配置。维护用旧仓库保留私有；公开发行采用不带旧 Git 历史的独立源码快照。
+源码不附带真实教材、课程、学生记录或服务凭据；开发时使用合成测试数据和自己有权使用的资料。克隆后仍需安装依赖、准备宿主工具并配置服务；迁移现有站点时，按[完整备份恢复](deploy/backup/README.md#本机课堂恢复点)另行迁移数据库、业务文件、Redis 账本与原有密钥。本地 Compose 端口仅绑定回环地址，部署到网络环境按[生产部署](deploy/README.md)配置。对外公开源码快照由独立的 [CoTeach-OpenSource](https://github.com/050603/CoTeach-OpenSource) 仓库维护。
 
 在 `.env.local` 中填写以下配置，完整变量说明见[环境模板](.env.example)：
 

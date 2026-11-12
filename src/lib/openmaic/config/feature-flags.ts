@@ -35,11 +35,3 @@ export function resolveVocationalActive(
 ): boolean {
   return Boolean(requirements?.taskEngineMode) && isVocationalTaskEngineEnabled();
 }
-
-/**
- * Optional client-only affordance for exposing the experimental vocational
- * test toggle. This is not a security or routing gate.
- */
-export function shouldShowVocationalTestUi(): boolean {
-  return readBoolean(process.env.NEXT_PUBLIC_SHOW_VOCATIONAL_TEST_UI);
-}

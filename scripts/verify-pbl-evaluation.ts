@@ -392,7 +392,7 @@ globalThis.fetch = (input, options) => { const url = new URL(typeof input === 's
       const server = spawn(process.execPath, [releaseServer], { cwd: process.cwd(), detached: true, stdio: ["ignore", "pipe", "pipe"], env: {
         ...isolatedEnvironment, NODE_ENV: "production", PORT: "3017", HOSTNAME: "127.0.0.1", NEXT_DIST_DIR: ".next-build", DATABASE_URL: target.href, PROVIDER_CONFIG_DATABASE_URL: target.href, JWT_SECRET: process.env.JWT_SECRET,
         REDIS_URL: `redis://127.0.0.1:${redisPort}`, UPLOAD_DIR: path.join(temporary, "uploads"), CLASSROOM_DATA_DIR: path.join(temporary, "classrooms"), AI_AUDIT_OUTBOX_DIR: path.join(temporary, "audit-outbox"),
-        PUBLIC_BASE_URL: origin, TRUST_PROXY_HEADERS: "true", ENABLE_WEBSOCKET: "false", ENABLE_TLDRAW_SYNC: "false", ENABLE_LOAD_TEST_API: "false", OPENPBL_COURSE_READ_WORKERS: "0", OPENPBL_COURSE_READ_DATABASE_URL: "",
+        PUBLIC_BASE_URL: origin, TRUST_PROXY_HEADERS: "true", ENABLE_WEBSOCKET: "false", ENABLE_TLDRAW_SYNC: "false", OPENPBL_COURSE_READ_WORKERS: "0", OPENPBL_COURSE_READ_DATABASE_URL: "",
         PROVIDER_ENCRYPTION_KEY: randomBytes(32).toString("base64"), INTERNAL_MONITOR_TOKEN: randomBytes(32).toString("hex"),
         // The TS verification loader needs the import condition; the traced CJS
         // production release must use its normal require exports instead.

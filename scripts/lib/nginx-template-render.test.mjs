@@ -93,7 +93,7 @@ server { listen 8080; server_name \${PUBLIC_HOST}; limit_conn websocket \${OPENP
   await docker(['create', '--name', name, '--network', 'none',
     '--volume', `${directory}:/etc/nginx/openpbl-templates:ro`,
     '--env', 'PUBLIC_HOST=gateway.invalid', '--env', 'OPENPBL_UPSTREAM_HOST=127.0.0.1',
-    '--env', 'NGINX_INTERNAL_LISTEN=8082', '--env', 'LOAD_TEST_CLIENT_IP=127.0.0.1',
+    '--env', 'NGINX_INTERNAL_LISTEN=8082',
     '--entrypoint', '/bin/sh', image, '-c', 'exec sleep 600'], { timeout: DOCKER_START_TIMEOUT_MS, signal: t.signal });
   await docker(['start', name], { timeout: DOCKER_START_TIMEOUT_MS, signal: t.signal });
   await fixtureDocker(['exec', name, 'sh', '-c', 'printf \'%s\\n\' \'server { listen 8090; server_name independent.invalid; }\' > /etc/nginx/conf.d/independent.conf']);

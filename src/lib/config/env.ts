@@ -19,21 +19,7 @@ const ProductionEnvironmentSchema = z.object({
     message: "PROVIDER_ENCRYPTION_KEY must be a base64-encoded 32-byte key",
   }),
   INTERNAL_MONITOR_TOKEN: z.string().min(32),
-  ENABLE_LOAD_TEST_API: z.enum(["true", "false"]).default("false"),
-  LOAD_TEST_ADMIN_TOKEN: z.string().optional(),
   TRUST_PROXY_HEADERS: z.literal("true"),
-}).superRefine((environment, context) => {
-  if (
-    environment.ENABLE_LOAD_TEST_API === "true" &&
-    (!environment.LOAD_TEST_ADMIN_TOKEN ||
-      environment.LOAD_TEST_ADMIN_TOKEN.length < 32)
-  ) {
-    context.addIssue({
-      code: "custom",
-      path: ["LOAD_TEST_ADMIN_TOKEN"],
-      message: "LOAD_TEST_ADMIN_TOKEN must contain at least 32 characters when load testing is enabled",
-    });
-  }
 });
 
 let validated = false;

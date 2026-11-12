@@ -152,11 +152,6 @@ server {
 
     location = /api/metrics { return 404; }
     location = /api/health/ready { return 404; }
-    location ^~ /api/load-test/ {
-        allow ${LOAD_TEST_CLIENT_IP};
-        deny all;
-        proxy_pass http://openpbl_app;
-    }
 
     location = /api/health/live {
         access_log off;

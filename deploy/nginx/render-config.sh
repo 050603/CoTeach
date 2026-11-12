@@ -8,7 +8,6 @@ case "$template" in
   openpbl.conf.template)
     : "${OPENPBL_UPSTREAM_HOST:?Set OPENPBL_UPSTREAM_HOST}"
     : "${NGINX_INTERNAL_LISTEN:?Set NGINX_INTERNAL_LISTEN}"
-    : "${LOAD_TEST_CLIENT_IP:?Set LOAD_TEST_CLIENT_IP}"
     ;;
   openpbl-http.conf.template|bootstrap.conf.template) ;;
   *) echo 'Unknown OPENPBL_NGINX_TEMPLATE' >&2; exit 1 ;;

@@ -159,8 +159,7 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
       pathname.startsWith("/api/openmaic/interactive-runtime/");
     const internallyProtectedApi =
       pathname === "/api/health/ready" ||
-      pathname === "/api/metrics" ||
-      pathname.startsWith("/api/load-test/");
+      pathname === "/api/metrics";
     if (!publicApi && !internallyProtectedApi && !isTeacher && !isStudent) {
       return NextResponse.json(
         { code: "UNAUTHORIZED", message: "Authentication required." },

@@ -25,7 +25,7 @@ export async function startPrelaunchNginxProxy({ root, directory, output, port, 
   await mkdir(directory, { recursive: true });
   const template = await readFile(path.join(root, 'deploy/nginx/openpbl.conf.template'), 'utf8');
   const substitutions = { OPENPBL_UPSTREAM_HOST: '127.0.0.1', PUBLIC_HOST: 'localhost', NGINX_INTERNAL_LISTEN: `127.0.0.1:${monitorPort}`,
-    LOAD_TEST_CLIENT_IP: '127.0.0.1', OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP: '1000' };
+    OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP: '1000' };
   let rendered = template.replace(/\$\{([A-Z_]+)\}/g, (_match, key) => { assert.ok(key in substitutions, `Missing isolated Nginx setting ${key}`); return substitutions[key]; });
   rendered = rendered.replaceAll('server 127.0.0.1:3000;', `server 127.0.0.1:${diagnosticHop ? diagnosticPort : appPort};`)
     .replaceAll('server 127.0.0.1:3001;', `server 127.0.0.1:${diagnosticHop ? diagnosticPort : websocketPort};`)

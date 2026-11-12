@@ -90,7 +90,6 @@ const env = {
   PROVIDER_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
   INTERNAL_MONITOR_TOKEN: randomBytes(32).toString('base64url'),
   TRUST_PROXY_HEADERS: 'true',
-  ENABLE_LOAD_TEST_API: 'false',
   JWT_SECRET: randomBytes(48).toString('base64url'),
   NEXT_DIST_DIR: distDir,
   KEEP_ALIVE_TIMEOUT: process.env.KEEP_ALIVE_TIMEOUT || String(HTTP_UPSTREAM_POLICY.serverKeepAliveMs),

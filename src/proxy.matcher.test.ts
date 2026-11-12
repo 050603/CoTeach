@@ -119,7 +119,8 @@ describe("public runtime asset admission", () => {
   });
   it("still checks cookies and rejects unauthenticated nearby private API paths", async () => {
     process.env.JWT_SECRET = "test-secret-that-is-longer-than-thirty-two-characters";
-    for (const pathname of ["/api/courses/course/state", "/api/openmaic/classroom", "/api/openmaic/interactive-runtime-private/file.js"]) {
+    for (const pathname of ["/api/courses/course/state", "/api/openmaic/classroom", "/api/openmaic/interactive-runtime-private/file.js",
+      "/api/load-test/runs", "/api/load-test/runs/retired-run"]) {
       const request = new NextRequest(`http://localhost:3000${pathname}`);
       const cookies = vi.spyOn(request.cookies, "get");
       try {

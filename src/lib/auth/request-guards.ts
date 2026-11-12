@@ -42,8 +42,7 @@ export async function authenticateRequest(
 export function requireSameOrigin(request: Request): Response | null {
   const origin = request.headers.get("origin");
   if (!origin) {
-    // Non-browser clients must explicitly opt in with a same-origin Referer or
-    // use the load-test token accepted by the dedicated test-data API.
+    // Non-browser clients must provide a same-origin Referer when Origin is absent.
     const referer = request.headers.get("referer");
     if (!referer) return forbidden(request, "Missing Origin header.");
     try {

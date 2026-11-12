@@ -2,9 +2,9 @@ name: Public source content
 
 on:
   pull_request:
-    branches: [master, main]
+    branches: [master, main, codex/core-system]
   push:
-    branches: [master, main]
+    branches: [master, main, codex/core-system]
   workflow_dispatch:
 
 permissions:

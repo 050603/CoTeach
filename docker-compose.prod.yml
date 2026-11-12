@@ -92,7 +92,6 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       PUBLIC_HOST: ${PUBLIC_HOST:?Set PUBLIC_HOST}
-      LOAD_TEST_CLIENT_IP: ${LOAD_TEST_CLIENT_IP:-127.0.0.1}
       OPENPBL_UPSTREAM_HOST: ${OPENPBL_UPSTREAM_HOST:-host.docker.internal}
       NGINX_INTERNAL_LISTEN: ${NGINX_INTERNAL_LISTEN:-8080}
       OPENPBL_NGINX_TEMPLATE: ${OPENPBL_NGINX_TEMPLATE:-openpbl.conf.template}
@@ -329,8 +328,6 @@ secrets:
     file: ./deploy/secrets/monitor_token.txt
   grafana_admin_password:
     file: ./deploy/secrets/grafana_admin_password.txt
-  load_test_admin_token:
-    file: ./deploy/secrets/load_test_admin_token.txt
   s3_access_key:
     file: ./deploy/secrets/s3_access_key.txt
   s3_secret_key:

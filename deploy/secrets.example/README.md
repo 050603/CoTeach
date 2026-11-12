@@ -21,7 +21,6 @@
 - `grafana_admin_password.txt`：独立 Grafana 管理员密码；启用监控时使用。
 - `s3_access_key.txt`、`s3_secret_key.txt`：课堂研究包和手动精简备份存储的受限访问凭据；两个入口使用不同仓库前缀。
 - `restic_password.txt`：独立高熵 Restic 密码，服务器之外保留副本；遗失后不能解密存储中的备份。
-- `load_test_admin_token.txt`：Compose 中保留的兼容 Secret；当前[容量工具](../../tests/load/README.md)使用真实登录和限定测试身份，不使用退役的压测写入 API。
 
 Compose 在 `deploy/.deploy.env` 读取域名、镜像与存储配置，其中 `OPENPBL_MIGRATOR_IMAGE` 为匹配发布版本的迁移镜像，`PUBLIC_HOST` 为域名，手动备份需要 `BACKUP_S3_ENDPOINT`、`BACKUP_S3_BUCKET`、可选 `BACKUP_S3_REGION` 与明确的 `MANUAL_BACKUP_OFFERING_ID`。必需变量插值在 Compose 解析时检查；即使仅启动部分服务，也需核对合并后的配置。
 
