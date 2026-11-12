@@ -96,6 +96,7 @@ export function runGithubSync({ root = defaultRoot, args = [], log = console.log
 
   // Fetch an exact branch, then pass the resolved SHA to the deployment script.
   // The running application, checkout, environment and data stay untouched by check.
+  log(`[GitHub] 正在获取 ${repository} 的 ${branch} 分支（${remote}）`);
   const ref = `refs/remotes/${remote}/${branch}`;
   execute('git', ['fetch', '--no-tags', remote, `refs/heads/${branch}:${ref}`], { stdio: ['ignore', 'pipe', 'pipe'] });
   const revision = git('rev-parse', `${ref}^{commit}`);
@@ -117,11 +118,10 @@ export function runGithubSync({ root = defaultRoot, args = [], log = console.log
   if (targetIgnored) blockers.push(`目标提交含本机应忽略的文件，可能覆盖实例配置或数据：${targetIgnored.split('\0').filter(Boolean).slice(0, 5).join('、')}`);
   if (!fastForward) blockers.push('本地提交领先于更新分支或已经分叉；请先通过 GitHub 合并功能提交');
   if (currentBranch && currentBranch !== branch) blockers.push(`当前位于功能分支 ${currentBranch}；部署请使用 ${branch} 或专用 detached checkout`);
-  log(`GitHub ${repository} · ${remote}/${branch}`);
-  log(`本地 ${current}\n目标 ${revision}`);
-  if (blockers.length) log(blockers.join('\n'));
+  log(`  本地源码  ${current.slice(0, 8)}\n  GitHub    ${revision.slice(0, 8)}`);
+  for (const blocker of blockers) log(`  - ${blocker}`);
   if (options.mode === 'check') {
-    log(blockers.length ? '检查完成，当前条件不允许更新。' : '检查通过；运行 --apply 才会拉取、构建并切换服务。');
+    log(blockers.length ? '检查完成，当前条件不允许更新。' : '检查通过。执行 pnpm sync:update 即可部署。');
     return { revision, current, remote, branch, blockers };
   }
   if (blockers.length) throw new Error('更新已停止，当前源码和运行服务保持不变');

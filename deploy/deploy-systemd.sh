@@ -13,6 +13,19 @@ app_port=${3:-${OPENPBL_PORT:-3000}}
 cd "$project_path"
 [[ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ]]
 
+SECONDS=0
+stage=''
+show_stage() {
+  stage=$2
+  printf '\n[%s/6] %s\n' "$1" "$stage"
+}
+report_failure() {
+  printf '\n更新失败 · %s（退出码 %s）\n' "$stage" "$1" >&2
+  exit "$1"
+}
+trap 'report_failure "$?"' ERR
+
+show_stage 1 '检查本机部署环境'
 # Serialize manual and CI updates on the host as well as in GitHub Actions.
 exec 9>"$(git rev-parse --git-path openpbl-deploy.lock)"
 flock -n 9 || { echo 'Another deployment is running' >&2; exit 1; }
@@ -39,14 +52,18 @@ deploy_remote=${deploy_remote:-origin}
   echo 'Expected a configured Git remote name' >&2; exit 2;
 }
 
+show_stage 2 '同步目标版本'
 previous_revision=$(git rev-parse HEAD)
 git fetch --no-tags "$deploy_remote" "$revision"
 git checkout --no-overwrite-ignore --detach "$revision"
-printf 'Deploying %s (previous commit %s)\n' "$revision" "$previous_revision"
+printf '  目标提交  %.8s\n' "$revision"
 
+show_stage 3 '安装锁定的依赖'
 if has_auxiliary openpbl-survey-nlp.service; then python3 scripts/setup-survey-nlp.py; fi
 if has_auxiliary openpbl-speech-alignment.service; then python3 scripts/setup-speech-alignment.py; fi
 pnpm install --frozen-lockfile
+show_stage 4 '构建生产版本'
+printf '  构建期间，当前运行版本继续提供服务。\n'
 pnpm build
 # A successful build must have prepared this exact immutable runtime, including
 # its browser dependencies, before any running service is interrupted.
@@ -54,6 +71,7 @@ build_id=$(<.next-build/BUILD_ID)
 node scripts/lib/production-runtime-release.mjs "$project_path" "$build_id" >/dev/null
 # The application service applies committed migrations before it starts.
 # Failed builds never restart the currently serving immutable release.
+show_stage 5 '切换并重启服务'
 pin_root="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 pin_backup=$(mktemp -d)
 pin_rollback_needed=0
@@ -251,16 +269,21 @@ check_javascript_asset() {
   esac
 }
 
+show_stage 6 '检查服务和浏览器资源'
 for attempt in {1..60}; do
   if check_running_release && check_auxiliary_health >/dev/null 2>&1 &&
     curl --fail --silent --show-error --max-time 3 "http://127.0.0.1:$app_port/api/health/live" >/dev/null 2>&1 &&
     check_javascript_asset "http://127.0.0.1:$app_port/vendor/pdfjs/pdf.legacy.min.mjs" >/dev/null 2>&1 &&
     check_javascript_asset "http://127.0.0.1:$app_port/vendor/pdfjs/pdf.worker.legacy.min.mjs" >/dev/null 2>&1; then
+    printf '\n更新成功 · 服务健康检查通过\n'
+    printf '  部署提交  %.8s\n  构建编号  %s\n  部署耗时  %s 分 %02d 秒\n' \
+      "$revision" "$build_id" "$((SECONDS / 60))" "$((SECONDS % 60))"
     printf 'Healthy deployment: %s\n' "$revision"
     exit 0
   fi
   sleep 3
 done
+printf '\n更新失败 · 服务或浏览器资源未通过健康检查，请查看 systemd 用户服务日志。\n' >&2
 printf 'Deployment health check failed; inspect user services. Previous commit: %s\n' "$previous_revision" >&2
 # Schema migrations can make automatic rollback unsafe; leave diagnosis explicit.
 exit 1

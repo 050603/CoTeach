@@ -121,6 +121,10 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'git checkout --no-overwrite-ignore --detach {SHA}', calls)
         self.assertIn('Healthy deployment:', result.stdout)
+        self.assertLess(result.stdout.index('[4/6] 构建生产版本'), result.stdout.index('[5/6] 切换并重启服务'))
+        self.assertLess(result.stdout.index('[6/6] 检查服务和浏览器资源'), result.stdout.index('更新成功'))
+        self.assertIn(f'部署提交  {SHA[:8]}', result.stdout)
+        self.assertIn(f'构建编号  {BUILD_ID}', result.stdout)
         self.assertLess(calls.index('pnpm build'), calls.index('systemctl --user restart'))
         prepared = f'node scripts/lib/production-runtime-release.mjs {self.root} {BUILD_ID}'
         self.assertLess(calls.index('pnpm build'), calls.index(prepared))
@@ -182,6 +186,8 @@ esac
 
     def test_failed_build_does_not_restart_live_services(self):
         result, calls = self.run_deploy(TEST_BUILD_EXIT='1')
+        self.assertIn('更新失败 · 构建生产版本（退出码 1）', result.stderr)
+        self.assertNotIn('更新成功', result.stdout)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('systemctl --user restart', calls)
         self.assertFalse(self.pin_path().exists())
