@@ -3,7 +3,7 @@
 import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowRight, Lock, User } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, Lock, User } from "lucide-react";
 import { TeacherAuthShell } from "@/components/platform/teacher-auth-shell";
 import { normalizeTeacherRedirect } from "./login-navigation";
 
@@ -12,6 +12,7 @@ function TeacherLoginPageContent() {
   const redirect = normalizeTeacherRedirect(search.get("redirect"));
   const sessionExpired = search.get("reason") === "session-expired";
   const [submitting, setSubmitting] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [applicationBlocked, setApplicationBlocked] = useState(false);
 
@@ -101,8 +102,17 @@ function TeacherLoginPageContent() {
                 name="password"
                 placeholder="密码"
                 required
-                type="password"
+                type={showPassword ? "text" : "password"}
               />
+              <button
+                className="pbl-auth-password-toggle"
+                type="button"
+                aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((visible) => !visible)}
+              >
+                {showPassword ? <EyeOff aria-hidden="true" size={18} /> : <Eye aria-hidden="true" size={18} />}
+              </button>
             </div>
           </label>
 

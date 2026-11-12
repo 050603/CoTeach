@@ -637,8 +637,9 @@
 .pbl-platform-theme .pbl-auth-scene-student .pbl-auth-field { font-size: 13px; gap: 9px; }
 .pbl-platform-theme .pbl-auth-scene-student .pbl-auth-input { background: #ffffffd9; font-size: 14px; }
 .pbl-platform-theme .pbl-auth-scene-student .pbl-auth-input:focus { box-shadow: inset 0 0 0 1px var(--pbl-auth-accent); }
-.pbl-platform-theme .pbl-auth-scene-student .pbl-auth-input-wrap:has(.pbl-student-password-toggle) input { padding-right: 48px; }
-.pbl-platform-theme .pbl-student-password-toggle { position: absolute; right: 4px; top: 4px; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; color: var(--pbl-text-muted); transition: background .2s, color .2s; }
+.pbl-platform-theme .pbl-auth-input-wrap:has(:is(.pbl-student-password-toggle,.pbl-auth-password-toggle)) input { padding-right: 48px; }
+.pbl-platform-theme :is(.pbl-student-password-toggle,.pbl-auth-password-toggle) { position: absolute; right: 4px; top: 4px; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; color: var(--pbl-text-muted); transition: background .2s, color .2s; }
+.pbl-platform-theme .pbl-auth-password-toggle:hover { background: rgba(var(--pbl-auth-accent-rgb),.08); color: var(--pbl-auth-accent); }
 .pbl-platform-theme .pbl-student-password-toggle:hover { background: #eaf2ee; color: var(--pbl-student); }
 .pbl-platform-theme .pbl-auth-scene-student .pbl-auth-content :is(button,a):focus-visible { outline: 2px solid var(--pbl-student); outline-offset: -2px; }
 .pbl-platform-theme .pbl-auth-scene-student .pbl-auth-primary { font-size: 14px; box-shadow: 0 6px 18px #16766d14; }

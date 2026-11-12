@@ -1160,7 +1160,7 @@ function AiServiceDetailHeader({
   const group = AI_SERVICE_GROUPS.find((item) => item.key === detail.group)!;
   const Icon = tab.icon;
 
-  return <header className="pbl-settings-content-header min-w-0 border-b border-[var(--pbl-border)] pb-5" aria-labelledby="teacher-settings-section-heading">
+  return <header className="pbl-settings-content-header mb-5 min-w-0 border-b border-[var(--pbl-border)] pb-5" aria-labelledby="teacher-settings-section-heading">
     <div className="flex min-w-0 flex-wrap items-center gap-3 sm:gap-4">
       <button type="button" aria-label="返回服务总览" onClick={onBack} className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[8px] px-2 text-sm font-semibold text-[var(--pbl-teacher)] hover:bg-[var(--pbl-teacher-soft)]"><ArrowLeft size={16}/><span className="hidden sm:inline">服务概览</span></button>
       <span aria-hidden="true" className="hidden h-11 w-px shrink-0 bg-[var(--pbl-border)] sm:block" />
@@ -2163,7 +2163,7 @@ function ProviderList({
                   aria-pressed={selected}
                   onClick={() => onSelect(provider)}
                   className={cn(
-                    "group relative flex min-h-[62px] w-[218px] min-w-[218px] items-center gap-3 overflow-hidden rounded-[8px] border px-2.5 py-2.5 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--pbl-teacher)] xl:w-full xl:min-w-0",
+                    "group relative flex min-h-[62px] w-[218px] min-w-[218px] shrink-0 items-center gap-3 overflow-hidden rounded-[8px] border px-2.5 py-2.5 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--pbl-teacher)] xl:w-full xl:min-w-0",
                     selected
                       ? "border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)]"
                       : "border-transparent bg-white/70 hover:border-stone-200 hover:bg-white",
@@ -2928,11 +2928,11 @@ function ProviderLogo({ icon, name }: { icon?: string; name: string }) {
         <Image
           src={src}
           alt={name}
-          width={name === "DeepSeek" ? 36 : 28}
-          height={name === "DeepSeek" ? 36 : 28}
+          width={28}
+          height={28}
           unoptimized
           onError={() => setFailedSrc(src)}
-          className={cn("object-contain", name === "DeepSeek" ? "h-9 w-9" : "h-7 w-7")}
+          className="h-7 w-7 object-contain"
         />
       </span>
     );
