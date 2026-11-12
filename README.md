@@ -4,7 +4,7 @@
 
 CoTeach 是 AI 协同教学平台，让教师、学生与 AI 共同参与备课、知识学习、项目实践和成果交流。系统把教材证据、可复用课程、教学班、课堂场次、学生作品和学习记录连接起来。
 
-`codex/core-system` 是主系统部署分支，保留主页、教师与学生入口、完整教学流程，以及必要的回归测试、构建部署和恢复工具。独立测试站、实验 UI 和扩展站点由各自工作区维护；测试源码用于验证主系统，不作为站点部署。
+`master` 是默认主分支，用于主系统部署，保留主页、教师与学生入口、完整教学流程，以及必要的回归测试、构建部署和恢复工具。独立测试站、实验 UI 和扩展站点在测试分支及各自工作区维护，不进入主分支；测试源码用于验证主系统，不作为站点部署。
 
 **许可证：**CoTeach 自有代码及文档采用 [Apache License 2.0](LICENSE)。Copyright 2026 李科骏；作者单位：北京师范大学。署名见 [NOTICE](NOTICE)，第三方代码、字体与素材继续适用各自的[许可与来源](THIRD_PARTY_NOTICES.md)。
 
@@ -52,7 +52,7 @@ CoTeach 是 AI 协同教学平台，让教师、学生与 AI 共同参与备课�
 从[维护仓库](https://github.com/050603/CoTeach)克隆主系统部署分支：
 
 ```bash
-git clone --depth 1 --single-branch --branch codex/core-system https://github.com/050603/CoTeach.git CoTeach
+git clone --depth 1 --single-branch --branch master https://github.com/050603/CoTeach.git CoTeach
 cd CoTeach
 pnpm install --frozen-lockfile
 cp .env.example .env.local
