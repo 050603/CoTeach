@@ -6,6 +6,7 @@ import {
 import { CoTeachLogo } from "@/components/brand/coteach-logo";
 import { BrandScene } from "@/components/brand/brand-scene";
 import { BrandOriginStory } from "@/components/home/brand-origin-story";
+import { CampusEntry } from "@/components/home/campus-entry";
 import { CosmicReveal } from "@/components/home/cosmic-reveal";
 import { ProductFilm } from "@/components/home/product-film";
 import styles from "@/components/home/home.module.css";
@@ -31,6 +32,8 @@ function LearningLink({ compact = false }: { compact?: boolean }) {
 }
 
 export default function Home() {
+  const campusUrl = URL.parse(process.env.NEXT_PUBLIC_CAMPUS_ENTRY_URL?.trim() ?? "");
+
   return (
     <div className={styles.page}>
       <a href="#main-content" className={styles.skip}>跳转到主要内容</a>
@@ -52,7 +55,10 @@ export default function Home() {
             <span>共同教 · 共同学</span><span className={styles.titleDot}> · </span><span>共同创造</span>
           </h1>
           <p className={styles.heroIntro}>让教师的引导、学生的探索与 AI 的智慧，在课堂相遇。</p>
-          <LearningLink />
+          <div className={styles.heroActions}>
+            <LearningLink />
+            {campusUrl?.protocol === "https:" && <CampusEntry href={campusUrl.href} />}
+          </div>
           <a href="#product-film" className={styles.explore}>探索共同教学的可能<ArrowDown size={14} aria-hidden="true" /></a>
         </section>
         <ProductFilm />
