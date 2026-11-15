@@ -51,7 +51,11 @@ function usePracticeRead<T>(course: Course, studentId: string | undefined, activ
     };
     let lane = createProjectPracticeReadLane(read, intervalMs);
     const refresh = () => { if (!document.hidden && !denied) lane.request(true); };
-    refreshRef.current = refresh;
+    refreshRef.current = () => {
+      if (document.hidden) return;
+      denied = false;
+      lane.request(true);
+    };
     const onVisibility = () => {
       lane.dispose();
       lane = createProjectPracticeReadLane(read, intervalMs);

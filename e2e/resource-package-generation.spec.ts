@@ -145,6 +145,115 @@ async function assertNoHorizontalOverflow(page: Page) {
   expect(size.content).toBeLessThanOrEqual(size.viewport + 1);
 }
 
+for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 576 }, { width: 390, height: 844 }]) {
+  for (const disconnected of [false, true]) {
+    test(`saved generation workspace ${disconnected ? 'connection recovery' : 'failed task'} ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+      await page.setViewportSize(viewport);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const fixture = await mockGeneration(page);
+      let reads = 0;
+      let unavailable = disconnected;
+      const mutations: string[] = [];
+      await page.route(`**/api/courses/${courseId}/design-generation`, async route => {
+        if (route.request().method() !== 'GET') {
+          mutations.push(route.request().method());
+          return route.fulfill({ status: 405, json: { error: 'No generation write is authorized by this fixture' } });
+        }
+        return route.fulfill({ json: { backgroundEnabled: true, job: {
+          id: 'saved-design', status: 'completed', step: 'lessonOutline', progress: 100,
+          message: '课程设计已保存', reviewStatus: 'approved',
+          trace: [{ step: 'lessonOutline', status: 'completed', message: '课程定位已保存', artifacts: [
+            { id: 'saved-facts', kind: 'facts', eyebrow: '课程定位', title: '已确认教学要求',
+              summary: '保留已确认的目标与课时', accent: 'blue', items: [
+                { label: '教学目标', value: '根据证据比较教学方法' },
+                ...Array.from({ length: 18 }, (_, index) => ({ label: `教学要求 ${index + 1}`, value: `保留第 ${index + 1} 项已确认的教学要求与证据。` })),
+              ] },
+          ] }],
+        } } });
+      });
+      await page.route(`**/api/courses/${courseId}/generation`, async route => {
+        if (route.request().method() !== 'GET') {
+          mutations.push(route.request().method());
+          return route.fulfill({ status: 405, json: { error: 'No generation write is authorized by this fixture' } });
+        }
+        reads++;
+        if (unavailable && reads > 1) return route.fulfill({ status: 503, json: { error: '进度读取暂时不可用' } });
+        return route.fulfill({ json: { backgroundEnabled: true, job: {
+          id: 'saved-pages', status: disconnected ? 'running' : 'failed', step: 'generating_scenes',
+          progress: 75, scenesGenerated: 3, totalScenes: 4, activePages: [], events: [],
+          message: '已保存 3 页，正在处理剩余页面', error: disconnected ? null : '剩余页面需要恢复',
+          estimatedRemainingSeconds: 60, requestPreview: { sceneOutlines: [] },
+          recovery: { available: true, action: 'recover', reason: '保留已完成页面，从失败位置继续' },
+          preview: { classroomId: 'saved-preview', scenesCount: 3 },
+        } } });
+      });
+      await page.route('**/api/openmaic/classroom**', async route => {
+        expect(route.request().method()).toBe('GET');
+        return route.fulfill({ json: { success: true, classroom: {
+          stage: { id: 'saved-preview', name: '已保存课件', createdAt: 1, updatedAt: 1 },
+          scenes: [1, 2, 3].map(index => ({ id: `saved-page-${index}`, outlineId: `saved-outline-${index}`,
+            stageId: 'saved-preview', type: 'slide', title: `已保存第 ${index} 页`, order: index - 1,
+            audience: 'student', stageKey: 'ai-learning', actions: [],
+            content: { type: 'slide', canvas: { id: `canvas-${index}`, viewportSize: 1000, viewportRatio: 0.5625,
+              theme: { backgroundColor: '#ffffff', fontName: 'Noto Sans SC', fontColor: '#29394f', themeColors: ['#003da5'] },
+              background: { type: 'solid', color: '#ffffff' },
+              elements: [{ id: `text-${index}`, type: 'text', left: 48, top: 80, width: 880, height: 240, rotate: 0,
+                content: `<p style="font-size:32px">已保存内容 ${index}：比较方案前先核对证据。</p>`,
+                defaultFontName: 'Noto Sans SC', defaultColor: '#29394f' }] } },
+          })),
+        } } });
+      });
+      await page.route('**/api/knowledge-lecture/settings', route => route.fulfill({ json: { settings: { ttsProviderId: 'browser' } } }));
+      await page.route(/\/api\/[^?]*providers/, route => route.fulfill({ json: { providers: {}, tts: {}, asr: {}, pdf: {}, image: {}, video: {}, webSearch: {} } }));
+      await page.route(`**/api/courses/${courseId}/lecture-chat**`, route => {
+        expect(route.request().method()).toBe('GET');
+        const query = new URL(route.request().url()).searchParams;
+        expect(query.get('teacherPreview')).toBe('true');
+        return route.fulfill({ json: { thread: { id: 'saved-preview-chat',
+          page: { classroomId: 'saved-preview', sceneId: query.get('sceneId') },
+          pageTitle: '已保存课件', messages: [] }, requests: [], writable: true } });
+      });
+      await page.reload();
+      const preview = page.getByRole('button', { name: '预览已生成 3 页', exact: true });
+      await expect(preview).toBeEnabled();
+      await preview.scrollIntoViewIfNeeded();
+      await expect(preview).toBeInViewport();
+      if (disconnected) {
+        await expect(page.getByText(/进度连接暂时中断/)).toBeVisible({ timeout: 15_000 });
+        expect(await page.getByRole('button', { name: '恢复生成', exact: true }).count()).toBe(0);
+        unavailable = false;
+        await page.getByRole('button', { name: '重新同步', exact: true }).click();
+        await expect(page.getByText(/进度连接暂时中断/)).toHaveCount(0);
+      } else {
+        await expect(page.getByRole('heading', { name: '课程生成未完成', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: '恢复生成', exact: true })).toBeEnabled();
+      }
+      const navigation = page.getByRole('navigation', { name: '已保存生成内容', exact: true });
+      await navigation.getByRole('button', { name: /已确认教学要求/ }).click();
+      await expect(page.getByRole('heading', { name: '已确认教学要求', exact: true })).toBeVisible();
+      const content = page.getByTestId('quick-generation-card-scroll');
+      await content.getByText('保留第 18 项已确认的教学要求与证据。', { exact: true }).scrollIntoViewIfNeeded();
+      await expect(content.getByText('保留第 18 项已确认的教学要求与证据。', { exact: true })).toBeInViewport();
+      expect(await content.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+      await expect(preview).toBeEnabled();
+      await preview.click();
+      const player = page.locator('[data-stage-host-mode="teacher-preview"]');
+      await expect(player).toBeVisible();
+      await expect(player.getByText('已保存内容 1：比较方案前先核对证据。', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: '返回生成进度', exact: true }).click();
+      await expect(player).toHaveCount(0);
+      await assertNoHorizontalOverflow(page);
+      const canvas = page.getByTestId('quick-generation-command-bar').locator('..').locator('..');
+      expect(await canvas.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+      await page.screenshot({ path: info.outputPath('saved-generation-workspace.png'), animations: 'disabled' });
+      expect(mutations).toEqual([]);
+      expect(fixture.writes).toEqual([]);
+      expect(fixture.unexpected).toEqual([]);
+      expect(fixture.pageErrors.filter(message => !disconnected || !message.includes('503 (Service Unavailable)'))).toEqual([]);
+    });
+  }
+}
+
 async function expectTeacherActionColors(control: Locator, hovered: boolean) {
   await expect.poll(async () => control.evaluate((element, hover) => {
     const probe = document.createElement('span');

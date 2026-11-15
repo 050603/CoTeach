@@ -9,7 +9,7 @@ let course: Course;
 let saveState = "saved";
 vi.mock("next/navigation", () => ({ useParams: () => ({ id: "run-1" }), useRouter: () => ({ push: mocks.push }) }));
 vi.mock("@/lib/session/store", () => ({ useHydrated: () => true, useCourse: () => course, useSession: () => ({ user: { name: "张老师" }, startTeaching: mocks.start, updateCourse: mocks.update, flushSaves: mocks.flush, retrySave: mocks.retry, saveState, lastSavedAt: undefined }) }));
-vi.mock("@/components/teacher/preparation-shell", () => ({ PreparationShell: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("@/components/teacher/preparation-shell", () => ({ preparationThemeClassName: "preparation-theme", PreparationShell: ({ children, backHref, backLabel }: { children: React.ReactNode; backHref: string; backLabel: string }) => <><a href={backHref}>{backLabel}</a>{children}</> }));
 vi.mock("@/hooks/use-course-presence", () => ({ useCoursePresence: () => ({ onlineStudentIds: new Set() }) }));
 vi.mock("@/lib/classroom/new-system-course", () => ({ getNewSystemCourseReadiness: mocks.readiness }));
 vi.mock("@/components/teacher/make-artifact-mode-setting", () => ({ MakeArtifactModeSetting: () => null }));
@@ -22,6 +22,7 @@ function deferred() {
 }
 beforeEach(() => {
   vi.resetAllMocks(); saveState = "saved"; mocks.flush.mockResolvedValue(true); mocks.readiness.mockReturnValue([]); mocks.start.mockReturnValue("123456");
+  window.history.replaceState({}, "", "/teacher/teach/run-1/setup");
   course = { id: "run-1", name: "河流调查", status: "ready", inviteCode: "123456", subject: "科学", grade: "七年级", hours: 2, summary: "河流调查", drivingQuestion: "如何保护河流？", currentStageIndex: 0, createdAt: "2026-09-09", updatedAt: "2026-09-09", content: { pblOutline: "", knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: "" } }, students: [], stages: [{ key: "launch", label: "项目启动", view: "project-launch", description: "发现问题" }], classConfig: config, platformContext: { offeringId: "offering", activityId: "activity", templateId: "template", templateVersionId: "published-version" } };
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -87,6 +88,100 @@ describe("original classroom setup integration", () => {
     await waitFor(() => expect(mocks.flush).toHaveBeenCalledOnce());
     expect(mocks.update).toHaveBeenCalledWith("run-1", { classConfig: { ...config, totalStudents: 36 } });
     expect(mocks.start).not.toHaveBeenCalled(); expect(mocks.push).not.toHaveBeenCalled();
+  });
+  it("shows local unsaved headcount and preserves it through unrelated session updates", () => {
+    const { rerender } = render(<TeachSetupWorkspace {...props} />);
+    fireEvent.change(screen.getByLabelText("班级总人数"), { target: { value: "36" } });
+    expect(screen.getByText("未保存")).toBeVisible();
+    expect(screen.queryByText("已保存")).toBeNull();
+    course = { ...course, classConfig: { ...config }, updatedAt: "2026-09-10" };
+    rerender(<TeachSetupWorkspace {...props} />);
+    expect(screen.getByLabelText("班级总人数")).toHaveValue(36);
+    expect(screen.getByText("未保存")).toBeVisible();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it("keeps a failed configuration visibly unsaved until its retry is acknowledged", async () => {
+    const save = deferred();
+    mocks.flush.mockReturnValueOnce(save.promise);
+    render(<TeachSetupWorkspace {...props} />);
+    fireEvent.change(screen.getByLabelText("班级总人数"), { target: { value: "36" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    expect(screen.getByText("保存中")).toBeVisible();
+    expect(screen.getByLabelText("班级总人数")).toBeDisabled();
+    await act(async () => save.resolve(false));
+    expect(screen.getByText("保存失败")).toBeVisible();
+    expect(screen.getByLabelText("班级总人数")).toHaveValue(36);
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.getByText(/^已保存/)).toBeVisible());
+    expect(mocks.retry).toHaveBeenCalledOnce();
+  });
+  it("lets a teacher cancel leaving or discard only the local headcount draft", async () => {
+    render(<TeachSetupWorkspace {...props} />);
+    fireEvent.change(screen.getByLabelText("班级总人数"), { target: { value: "36" } });
+    fireEvent.click(screen.getByRole("link", { name: "返回教学班" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(mocks.push).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByLabelText("班级总人数")).toHaveValue(36);
+    fireEvent.click(screen.getByRole("link", { name: "返回教学班" }));
+    fireEvent.click(screen.getByRole("button", { name: "放弃修改" }));
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/teacher/classes/offering"));
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+  it("saves the current draft after a failed request even when the count was changed back", async () => {
+    mocks.flush.mockResolvedValueOnce(false);
+    render(<TeachSetupWorkspace {...props} />);
+    fireEvent.change(screen.getByLabelText("班级总人数"), { target: { value: "36" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await screen.findByText("配置保存失败，请重试");
+    fireEvent.change(screen.getByLabelText("班级总人数"), { target: { value: "28" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(screen.getByText("已保存")).toBeVisible());
+    expect(mocks.retry).toHaveBeenCalledOnce();
+    expect(mocks.update).toHaveBeenLastCalledWith("run-1", { classConfig: config });
+  });
+  it("waits for the local draft save before following a blocked navigation", async () => {
+    const save = deferred(); mocks.flush.mockReturnValueOnce(save.promise);
+    render(<TeachSetupWorkspace {...props} />);
+    fireEvent.change(screen.getByLabelText("班级总人数"), { target: { value: "36" } });
+    fireEvent.click(screen.getByRole("link", { name: "返回教学班" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并继续" }));
+    expect(mocks.push).not.toHaveBeenCalled();
+    await act(async () => save.resolve(true));
+    expect(mocks.update).toHaveBeenCalledWith("run-1", { classConfig: { ...config, totalStudents: 36 } });
+    expect(mocks.push).toHaveBeenCalledWith("/teacher/classes/offering");
+  });
+  it("retains the leave dialog and draft when saving before leaving fails", async () => {
+    mocks.flush.mockResolvedValueOnce(false);
+    render(<TeachSetupWorkspace {...props} />);
+    fireEvent.change(screen.getByLabelText("班级总人数"), { target: { value: "36" } });
+    fireEvent.click(screen.getByRole("link", { name: "返回教学班" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并继续" }));
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("配置保存失败，请重试"));
+    expect(mocks.push).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("班级总人数")).toHaveValue(36);
+    fireEvent.click(screen.getByRole("button", { name: "放弃修改" }));
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/teacher/classes/offering"));
+    expect(mocks.retry).toHaveBeenCalledOnce();
+    expect(mocks.update).toHaveBeenLastCalledWith("run-1", { classConfig: config });
+  });
+  it("saves edited headcount before starting, and also before entering an ongoing classroom", async () => {
+    const { unmount } = render(<TeachSetupWorkspace {...props} />);
+    fireEvent.change(screen.getByLabelText("班级总人数"), { target: { value: "36" } });
+    fireEvent.click(screen.getByRole("button", { name: "开始课堂" }));
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledOnce());
+    expect(mocks.update).toHaveBeenCalledWith("run-1", { classConfig: { ...config, totalStudents: 36 } });
+    expect(mocks.start).toHaveBeenCalledWith("run-1", { ...config, totalStudents: 36 });
+    unmount(); mocks.push.mockClear(); mocks.start.mockClear(); mocks.update.mockClear();
+    course.status = "teaching";
+    render(<TeachSetupWorkspace {...props} />);
+    fireEvent.change(screen.getByLabelText("班级总人数"), { target: { value: "40" } });
+    fireEvent.click(screen.getByRole("button", { name: "进入教室" }));
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/teacher/teach/run-1/classroom"));
+    expect(mocks.update).toHaveBeenCalledWith("run-1", { classConfig: { ...config, totalStudents: 40 } });
+    expect(mocks.start).not.toHaveBeenCalled();
   });
   it("waits for pending configuration then the start action before navigating", async () => {
     const configuration = deferred(); const started = deferred();

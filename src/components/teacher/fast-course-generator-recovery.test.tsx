@@ -15,6 +15,13 @@ vi.mock("@/components/teacher/quick-generation-stage", async (importOriginal) =>
 });
 import { FastCourseGenerator } from "./fast-course-generator";
 
+async function settleInitialStatus(milliseconds: number) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(milliseconds); });
+  // Reading the completed design mounts the content-status hook on the next
+  // React commit. Flush its initial read before asserting recovery controls.
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+}
+
 describe("explicit failed-stage regeneration", () => {
   beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -33,14 +40,14 @@ describe("explicit failed-stage regeneration", () => {
     }));
     const props = { course: { id: "course-1", content: { knowledgePoints: [], preparationSource: mode } } as unknown as Course, onOpenDetailed: vi.fn(), simplified: true };
     let mounted = render(<FastCourseGenerator {...props} />);
-    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    await settleInitialStatus(100);
     const link = screen.getByRole("link", { name: "检查 AI 服务配置" });
     expect(link).toHaveAttribute("href", "/teacher/settings?returnTo=%2Fteacher%2Fprepare%2Fcourse-1%2Fverify&section=ai&tab=llm");
     expect(screen.getByRole("button", { name: phase === "design" ? "恢复生成" : "从已完成页面继续" })).toBeDisabled();
     fireEvent.click(link); expect(mutations).toEqual([]);
     mounted.unmount(); action = "confirm-source";
     mounted = render(<FastCourseGenerator {...props} />);
-    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    await settleInitialStatus(100);
     fireEvent.click(screen.getByRole("button", { name: "核对并确认来源" }));
     if (mode === "resource-package") {
       expect(screen.getByRole("region", { name: "来源资料核对" })).toBeVisible();
@@ -53,7 +60,7 @@ describe("explicit failed-stage regeneration", () => {
     expect(mutations).toEqual([]);
     mounted.unmount(); action = "inspect";
     mounted = render(<FastCourseGenerator {...props} />);
-    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    await settleInitialStatus(100);
     fireEvent.click(screen.getByRole("button", { name: "查看已保存内容与诊断" }));
     expect(navigation.push).toHaveBeenCalledWith("/teacher/prepare/course-1/preview?view=overview");
     expect(mutations).toEqual([]);
@@ -79,7 +86,7 @@ describe("explicit failed-stage regeneration", () => {
     }));
     render(<FastCourseGenerator course={{ id: "course-1", content: { knowledgePoints: [] } } as unknown as Course}
       onOpenDetailed={vi.fn()} simplified />);
-    await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+    await settleInitialStatus(8_000);
     expect(requests.filter((request) => request.action)).toHaveLength(0);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "恢复生成" })); });
     expect(requests.filter((request) => request.action === "recover")).toHaveLength(1);
@@ -111,7 +118,7 @@ describe("explicit failed-stage regeneration", () => {
     }));
     render(<FastCourseGenerator course={{ id: "course-1", content: { knowledgePoints: [] } } as unknown as Course}
       onOpenDetailed={vi.fn()} simplified />);
-    await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+    await settleInitialStatus(8_000);
     expect(requests.filter((request) => request.action === "recover")).toHaveLength(0);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "从已完成页面继续" })); });
     expect(requests.filter((request) => request.action === "recover")).toHaveLength(1);

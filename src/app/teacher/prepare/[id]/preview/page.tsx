@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -151,8 +152,7 @@ export default function PreviewCoursePage() {
   }, []);
   const [studentSidebarCollapsed, setStudentSidebarCollapsed] = useState(true);
   const [resourceIssues, setResourceIssues] = useState<ResourceRepairIssue[]>([]);
-  const [resourceAuditLoaded, setResourceAuditLoaded] = useState(false);
-  const [resourceAuditError, setResourceAuditError] = useState("");
+  const [repairSubmissions, setRepairSubmissions] = useState(0);
   const [resourceRepairStatus, setResourceRepairStatus] = useState<ResourceRepairStatus>({ status: "idle" });
   const [speechSyncStatus, setSpeechSyncStatus] = useState<ResourceRepairStatus>({ status: "idle" });
   const [resourceRepairVersion, setResourceRepairVersion] = useState(0);
@@ -202,137 +202,48 @@ export default function PreviewCoursePage() {
     return () => controller.abort();
   }, [params?.id, course?.version]);
 
-  useEffect(() => {
-    if (!params?.id) return;
-    const controller = new AbortController();
-    void fetch(`/api/courses/${params.id}/resource-repair`, {
-      cache: "no-store",
-      signal: controller.signal,
-    }).then(async (response) => {
+  const resourceSync = useVisibilityPolling({
+    scopeKey: `${params?.id}:${course?.version ?? ""}:${resourceRepairVersion}:resource-repair`, enabled: Boolean(params?.id), paused: repairSubmissions > 0,
+    intervalMs: resourceRepairStatus.status === "running" || speechSyncStatus.status === "running"
+      || ['queued', 'running', 'cancelling'].includes(animationRepair.status) ? 2_500 : false,
+    request: async (signal) => {
+      const response = await fetch(`/api/courses/${params.id}/resource-repair`, { cache: "no-store", signal });
       if (!response.ok) throw new Error("课程资源状态暂时无法读取");
-      const payload = await response.json() as {
-        issues?: ResourceRepairIssue[];
-        repair?: ResourceRepairStatus;
-        syncRepair?: ResourceRepairStatus;
-        animationRepair?: AnimationRepairStatus;
-      };
-      setResourceIssues(payload.issues ?? []);
-      if (payload.animationRepair) setAnimationRepair(payload.animationRepair);
-      setResourceRepairStatus((current) =>
-        current.status === "running" ? current : payload.repair ?? { status: "idle" },
-      );
-      setSpeechSyncStatus((current) =>
-        current.status === "running" ? current : payload.syncRepair ?? { status: "idle" },
-      );
-      setResourceAuditError("");
-    }).catch((error) => {
-      if (!controller.signal.aborted) {
-        setResourceAuditError(error instanceof Error ? error.message : "课程资源状态暂时无法读取");
+      return response.json() as Promise<{
+        issues?: ResourceRepairIssue[]; repair?: ResourceRepairStatus;
+        syncRepair?: ResourceRepairStatus; animationRepair?: AnimationRepairStatus;
+      }>;
+    },
+    onData: (payload) => {
+      const issues = payload.issues ?? [];
+      const repair = payload.repair ?? { status: "idle" as const };
+      const speech = payload.syncRepair ?? { status: "idle" as const };
+      const animation = payload.animationRepair ?? { status: "idle" as const };
+      setResourceIssues(issues);
+      setResourceRepairStatus(repair);
+      setSpeechSyncStatus(speech);
+      setAnimationRepair(animation);
+      if (resourceRepairStatus.status === "running" && ['completed', 'failed'].includes(repair.status)) {
+        if (repair.status === "failed") toast.error("资源重试失败", { description: repair.error || "请稍后重试" });
+        else if (!issues.length) toast.success("缺失资源已经补齐");
+        else toast.warning("部分资源仍未生成", { description: `还剩 ${issues.length} 项，可稍后再次重试。` });
+        setResourceRepairVersion(value => value + 1);
       }
-    }).finally(() => {
-      if (!controller.signal.aborted) setResourceAuditLoaded(true);
-    });
-    return () => controller.abort();
-  }, [params?.id, resourceRepairVersion]);
-
-  useEffect(() => {
-    if (!params?.id || resourceRepairStatus.status !== "running") return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const poll = async () => {
-      try {
-        const response = await fetch(`/api/courses/${params.id}/resource-repair`, {
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        if (!response.ok) throw new Error("无法读取资源修复进度");
-        const payload = await response.json() as { issues?: ResourceRepairIssue[]; repair?: ResourceRepairStatus };
-        if (controller.signal.aborted) return;
-        const issues = payload.issues ?? [];
-        const repair = payload.repair ?? { status: "completed" };
-        setResourceIssues(issues);
-        setResourceRepairStatus(repair);
-        if (repair.status === "running") {
-          timer = setTimeout(poll, 2_500);
-        } else if (repair.status === "failed") {
-          toast.error("资源重试失败", { description: repair.error || "请稍后重试" });
-        } else {
-          setResourceRepairVersion((value) => value + 1);
-          if (issues.length === 0) toast.success("缺失资源已经补齐");
-          else toast.warning("部分资源仍未生成", { description: `还剩 ${issues.length} 项，可稍后再次重试。` });
-        }
-      } catch {
-        if (!controller.signal.aborted) timer = setTimeout(poll, 2_500);
+      if (speechSyncStatus.status === "running" && ['completed', 'failed'].includes(speech.status)) {
+        if (speech.status === "failed") toast.error("朗读与动作同步修复失败", { description: speech.error || "请检查本机对齐服务后重试" });
+        else if ((speech.failed ?? 0) > 0) toast.warning("部分讲稿仍待同步", { description: `${speech.failed} 段对齐失败，可稍后再次修复。` });
+        else toast.success("朗读、字幕与指示动作已经同步");
+        setResourceRepairVersion(value => value + 1);
       }
-    };
-
-    timer = setTimeout(poll, 1_000);
-    return () => {
-      controller.abort();
-      if (timer) clearTimeout(timer);
-    };
-  }, [params?.id, resourceRepairStatus.status]);
-
-  useEffect(() => {
-    if (!params?.id || !['queued', 'running', 'cancelling'].includes(animationRepair.status)) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = async () => {
-      try {
-        const response = await fetch(`/api/courses/${params.id}/resource-repair`, { cache: 'no-store', signal: controller.signal });
-        if (!response.ok) throw new Error('无法读取动画修复进度');
-        const payload = await response.json() as { issues?: ResourceRepairIssue[]; animationRepair?: AnimationRepairStatus };
-        if (controller.signal.aborted) return;
-        setResourceIssues(payload.issues ?? []);
-        const next = payload.animationRepair ?? { status: 'idle' };
-        setAnimationRepair(next);
-        if (['queued', 'running', 'cancelling'].includes(next.status)) timer = setTimeout(poll, 2_500);
-        else { void session.refresh('teacher'); setResourceRepairVersion(value => value + 1); }
-      } catch { if (!controller.signal.aborted) timer = setTimeout(poll, 2_500); }
-    };
-    timer = setTimeout(poll, 1_000);
-    return () => { controller.abort(); if (timer) clearTimeout(timer); };
-  }, [params.id, animationRepair.status, session]);
-
-  useEffect(() => {
-    if (!params?.id || speechSyncStatus.status !== "running") return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = async () => {
-      try {
-        const response = await fetch(`/api/courses/${params.id}/resource-repair`, {
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        if (!response.ok) throw new Error("无法读取同步修复进度");
-        const payload = await response.json() as {
-          issues?: ResourceRepairIssue[];
-          syncRepair?: ResourceRepairStatus;
-        };
-        if (controller.signal.aborted) return;
-        setResourceIssues(payload.issues ?? []);
-        const status = payload.syncRepair ?? { status: "completed" as const };
-        setSpeechSyncStatus(status);
-        if (status.status === "running") timer = setTimeout(poll, 2_500);
-        else if (status.status === "failed") {
-          toast.error("朗读与动作同步修复失败", { description: status.error || "请检查本机对齐服务后重试" });
-        } else {
-          setResourceRepairVersion((value) => value + 1);
-          if ((status.failed ?? 0) > 0) {
-            toast.warning("部分讲稿仍待同步", { description: `${status.failed} 段对齐失败，可稍后再次修复。` });
-          } else toast.success("朗读、字幕与指示动作已经同步");
-        }
-      } catch {
-        if (!controller.signal.aborted) timer = setTimeout(poll, 2_500);
+      if (['queued', 'running', 'cancelling'].includes(animationRepair.status)
+        && !['queued', 'running', 'cancelling'].includes(animation.status)) {
+        void session.refresh('teacher');
+        setResourceRepairVersion(value => value + 1);
       }
-    };
-    timer = setTimeout(poll, 1_000);
-    return () => {
-      controller.abort();
-      if (timer) clearTimeout(timer);
-    };
-  }, [params?.id, speechSyncStatus.status]);
+    },
+  });
+  const resourceAuditLoaded = resourceSync.lastSyncedAt !== null || Boolean(resourceSync.error);
+  const resourceAuditError = resourceSync.error ?? "";
 
   if (!hydrated) {
     return (
@@ -487,7 +398,8 @@ export default function PreviewCoursePage() {
   async function retryMissingResources(retryUnknownMedia = false) {
     if (resourceRepairInFlight.current) return;
     resourceRepairInFlight.current = true;
-    setResourceAuditError("");
+    resourceSync.invalidate();
+    setRepairSubmissions(value => value + 1);
     setResourceRepairStatus(current => ({ ...current, status: "running", error: undefined }));
     const storageKey = `openpbl:resource-repair:unknown-request:${courseId}`;
     try {
@@ -518,12 +430,18 @@ export default function PreviewCoursePage() {
     } catch (error) {
       const message = error instanceof Error ? error.message : "请稍后重试";
       const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
-      setResourceRepairStatus(current => ({ ...current, status: "failed", error: message, ...(code ? { errorCode: code } : {}) }));
-      toast.error("资源重试失败", { description: message });
-    } finally { resourceRepairInFlight.current = false; }
+      if (error instanceof TypeError || error instanceof SyntaxError) {
+        toast.warning("请求结果暂未确认", { description: "正在同步后台状态；已保存内容与本次请求身份保留。" });
+      } else {
+        setResourceRepairStatus(current => ({ ...current, status: "failed", error: message, ...(code ? { errorCode: code } : {}) }));
+        toast.error("资源重试失败", { description: message });
+      }
+    } finally { resourceRepairInFlight.current = false; setRepairSubmissions(value => value - 1); }
   }
 
   async function repairTeachingAnimation(outlineId: string) {
+    resourceSync.invalidate();
+    setRepairSubmissions(value => value + 1);
     setAnimationRepair(current => ({ ...current, status: 'queued', outlineId }));
     try {
       const response = await fetch(`/api/courses/${courseId}/resource-repair`, { method: 'POST',
@@ -534,9 +452,10 @@ export default function PreviewCoursePage() {
       setAnimationRepair(payload.animationRepair ?? { status: 'queued' });
       toast.info('已排队修复此页动画', { description: '原页面、讲稿与媒体会保留；完成后请预览并确认候选。' });
     } catch (error) {
-      setAnimationRepair(current => ({ ...current, status: 'failed', error: error instanceof Error ? error.message : '动画修复失败' }));
+      if (error instanceof TypeError || error instanceof SyntaxError) toast.warning('请求结果暂未确认', { description: '正在同步动画修复状态，原课堂保持可用。' });
+      else setAnimationRepair(current => ({ ...current, status: 'failed', error: error instanceof Error ? error.message : '动画修复失败' }));
       setResourceRepairVersion(value => value + 1);
-    }
+    } finally { setRepairSubmissions(value => value - 1); }
   }
 
   async function recheckAudioTiming() {
@@ -570,6 +489,8 @@ export default function PreviewCoursePage() {
   }
 
   async function repairSpeechSynchronization() {
+    resourceSync.invalidate();
+    setRepairSubmissions(value => value + 1);
     setSpeechSyncStatus({ status: "running", completed: 0, total: 0, failed: 0 });
     try {
       const response = await fetch(`/api/courses/${courseId}/resource-repair`, {
@@ -589,11 +510,12 @@ export default function PreviewCoursePage() {
         description: "系统会复用现有语音，只补齐字幕和动作时间线。",
       });
     } catch (error) {
-      setSpeechSyncStatus({ status: "idle" });
-      toast.error("同步修复未能开始", {
-        description: error instanceof Error ? error.message : "请稍后重试",
-      });
-    }
+      if (error instanceof TypeError || error instanceof SyntaxError) toast.warning("请求结果暂未确认", { description: "正在同步后台修复状态，现有语音会保留。" });
+      else {
+        setSpeechSyncStatus({ status: "idle" });
+        toast.error("同步修复未能开始", { description: error instanceof Error ? error.message : "请稍后重试" });
+      }
+    } finally { setRepairSubmissions(value => value - 1); }
   }
 
   async function downloadResources() {

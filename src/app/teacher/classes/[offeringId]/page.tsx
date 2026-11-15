@@ -274,8 +274,9 @@ export default function TeacherClassEditorPage() {
         setChapterId(chapter.id);
         setEditActivity(item ?? null);
         setError(null);
-        const preferredTemplate = !item ? templates.find((template) => template.versions.some((version) => version.id === preferredTemplateVersionId)) : undefined;
-        const preferredVersion = readyVersion(preferredTemplate);
+        const preferredTemplate = !item ? templates.find((template) => template.status?.toLowerCase() === "active"
+            && template.versions.some((version) => version.id === preferredTemplateVersionId && version.status.toLowerCase() === "published")) : undefined;
+        const preferredVersion = preferredTemplate?.versions.find((version) => version.id === preferredTemplateVersionId);
         const configuredQuestions = (item?.type === "PostTest" ? [] : item?.config?.questions)?.map((question) => ({ ...question, type: question.type ?? "short-text", chartType: question.chartType ?? (question.type === "multiple-choice" ? "bar" : "donut"), options: question.options ?? [] })) ?? [];
         const parsedPostTest = item?.type === "PostTest" ? PostTestConfigSchema.safeParse(item.config) : null;
         const posttest = parsedPostTest?.success ? parsedPostTest.data : createEmptyPostTest();
@@ -283,6 +284,12 @@ export default function TeacherClassEditorPage() {
         setActivity({ title: item?.title ?? preferredTemplate?.title ?? "", type: item?.type ?? "Classroom", templateVersionId: item?.templateVersionId ?? preferredVersion?.id ?? "", content: item?.config?.content ?? item?.description ?? "", url: item?.config?.url ?? "", resourceKind, file: null, fileId: item?.config?.fileId ?? "", fileName: item?.config?.fileName ?? "", fileSize: item?.config?.fileSize ?? "", questions: configuredQuestions.map((question) => question.title).join("\n"), surveyQuestions: configuredQuestions.length ? configuredQuestions : [createEmptySurveyQuestion()], posttest });
         setDialog("activity");
     }, [preferredTemplateVersionId, templates]);
+    function clearArrangement() {
+        setPreferredTemplateVersionId("");
+        const url = new URL(window.location.href);
+        url.searchParams.delete("templateVersionId");
+        window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    }
     useEffect(() => {
         if (!offering) return;
         const url = new URL(window.location.href);
@@ -306,6 +313,9 @@ export default function TeacherClassEditorPage() {
     }
     function save(event: FormEvent) {
         event.preventDefault();
+        const arranging = dialog === "activity" && !editActivity && activity.type === "Classroom"
+            && activity.templateVersionId === preferredTemplateVersionId && Boolean(preferredTemplateVersionId);
+        const arrangementChapter = offering?.chapters.find((chapter) => chapter.id === chapterId)?.title;
         void run(async () => {
             if (dialog === "chapter")
                 await mutate(editChapter ? `/api/platform/chapters/${editChapter.id}` : `/api/platform/offerings/${offeringId}/chapters`, { title: chapterTitle.trim(), ...(editChapter ? { version: editChapter.version } : {}) }, editChapter ? "PATCH" : "POST");
@@ -355,9 +365,10 @@ export default function TeacherClassEditorPage() {
                     ? { ...editActivity.config, content: activity.content }
                     : { ...(activity.type === "Classroom" ? editActivity?.config ?? {} : {}), schemaVersion: activity.type === "Form" ? 2 : 1, content: activity.content, ...(activity.type === "Resource" ? { resourceKind: activity.resourceKind, ...(resource.url ? { url: resource.url } : {}), ...(activity.resourceKind === "file" && resource.fileId ? { fileId: resource.fileId, fileName: resource.fileName, fileSize: resource.fileSize } : {}) } : activity.url ? { url: activity.url } : {}), ...(activity.type === "Form" ? { questions: activity.surveyQuestions } : activity.type === "Quiz" ? { questions: activity.questions.split("\n").map((title) => title.trim()).filter(Boolean).map((title, index) => ({ id: editActivity?.config?.questions?.[index]?.id ?? `q${index + 1}`, title, required: true })) } : {}) };
                 await mutate(editActivity ? `/api/platform/activities/${editActivity.id}/manage` : `/api/platform/offerings/${offeringId}/chapters/${chapterId}/activities`, { title: activity.title.trim(), description: activity.content, config, ...(editActivity ? { version: editActivity.version } : { type: activity.type }), ...(activity.type === "Classroom" ? { templateVersionId: activity.templateVersionId || undefined } : {}) }, editActivity ? "PATCH" : "POST");
+                if (arranging) clearArrangement();
             }
             setDialog(null);
-        });
+        }, arranging ? `《${activity.title.trim()}》已安排到“${arrangementChapter}”` : "已保存");
     }
     async function copyInvitation() {
         if (!offering?.invitation?.code)
@@ -389,6 +400,11 @@ export default function TeacherClassEditorPage() {
     const dialogDescription = dialog === "info" ? "集中维护学生在课程主页看到的信息，以及本期课程的起止时间。" : dialog === "chapter" ? "用清晰的学习阶段命名章节，帮助学生理解课程推进路径。" : typeDescriptions[activity.type];
     const dialogSubmitLabel = dialog === "info" ? "保存课程设置" : dialog === "chapter" ? editChapter ? "保存章节名称" : "添加章节" : editActivity ? "保存内容修改" : "添加到章节";
     const availableTemplates = templates.filter((template) => template.status?.toLowerCase() === "active" && readyVersion(template));
+    const preferredTemplate = availableTemplates.find((template) => template.versions.some((version) => version.id === preferredTemplateVersionId && version.status.toLowerCase() === "published"));
+    const preferredVersion = preferredTemplate?.versions.find((version) => version.id === preferredTemplateVersionId);
+    const availableTemplateVersions = availableTemplates.flatMap((template) => template.versions
+        .filter((version) => version.status.toLowerCase() === "published" && (version.id === readyVersion(template)?.id || version.id === preferredTemplateVersionId))
+        .map((version) => ({ template, version })));
     return <TeacherPlatformPage compactNav><TeacherPlatformHeader compact active="classes" backHref="/teacher/classes" backLabel="返回教学班"/>
 
     <div className="pbl-workspace-content pbl-teacher-course-page">
@@ -428,6 +444,11 @@ export default function TeacherClassEditorPage() {
           {offering.status.toLowerCase() === "draft" ? <button disabled={busy} className="pbl-course-open-action" onClick={() => void run(async () => { await mutate(`/api/platform/offerings/${offeringId}`, { status: "open", version: offering.version }); }, "课程已开放，学生现在可以进入已解锁内容")}><UnlockKeyhole size={15}/>开放课程给学生</button> : null}
         </div>
       </div>
+      {preferredTemplateVersionId ? <section aria-label="待安排课程" className="mb-5 flex flex-wrap items-center justify-between gap-3 border-y border-[var(--pbl-border)] py-4">
+        <div>{preferredTemplate && preferredVersion ? <><h2 className="text-base font-semibold">待安排：《{preferredTemplate.title}》 <span className="font-normal text-[var(--pbl-text-muted)]">v{preferredVersion.version}</span></h2><p className="mt-1 text-sm text-[var(--pbl-text-muted)]">{offering.chapters.length ? "选择目标章节，再确认课堂信息。" : "先添加章节，再将课堂安排到章节中。"}</p></>
+          : <p role="alert" className="text-sm text-[var(--pbl-danger)]">这份已发布版本暂不可安排，请返回课程库重新选择。</p>}</div>
+        <div className="flex flex-wrap items-center gap-3">{!preferredTemplate ? <Link className="inline-flex min-h-11 items-center text-sm text-[var(--pbl-teacher)]" href="/teacher/templates">返回课程库</Link> : null}<button className="min-h-11 px-3 text-sm text-[var(--pbl-text-muted)]" type="button" onClick={clearArrangement}>取消安排</button></div>
+      </section> : null}
       <div className="pbl-teacher-course-tabs">
         <div role="tablist" aria-label="课程管理" className="flex gap-7">{[["chapters", "章节目录"], ["overview", "课程主页"]].map(([value, label]) => <button key={value} role="tab" aria-selected={tab === value} className={tab === value ? "is-active" : undefined} onClick={() => setTab(value)}>{label}</button>)}</div>
         <div className="pbl-teacher-course-tab-actions">
@@ -645,9 +666,12 @@ export default function TeacherClassEditorPage() {
                         <p className="pbl-teacher-chapter-empty">本章还没有内容。可以从课程库选择课堂，或添加其他学习任务。</p>
                       ) : null}
                       </div>
-                      <button className="pbl-teacher-add-activity" onClick={() => openActivity(chapter)}>
-                        <Plus size={15} />添加学习内容
-                      </button>
+                      <div className="flex flex-wrap items-center gap-3">
+                        {preferredTemplate && preferredVersion ? <button className="inline-flex min-h-11 items-center gap-2 rounded-[8px] bg-[var(--pbl-teacher)] px-4 text-sm font-medium text-white" type="button" disabled={busy} aria-label={`将《${preferredTemplate.title}》安排到“${chapter.title}”`} onClick={() => openActivity(chapter)}><Plus size={15} />安排到本章</button> : null}
+                        <button className="pbl-teacher-add-activity" onClick={() => openActivity(chapter)}>
+                          <Plus size={15} />添加学习内容
+                        </button>
+                      </div>
                     </div>
                   ) : null}
                 </article>
@@ -784,7 +808,7 @@ export default function TeacherClassEditorPage() {
                   <div className="pbl-dialog-section-heading"><div><h3>{activity.type === "Classroom" ? "关联课堂" : "学习要求"}</h3><p>{activity.type === "Classroom" ? "选择备课阶段已发布的教案，进入课堂后仍由原工作台完成配置。" : "填写学生进入内容后需要理解和完成的信息。"}</p></div><span>02</span></div>
                   {activity.type === "Classroom" ? (
                     <>
-                      <label className="pbl-dialog-field" htmlFor="template"><span>课程库教案 <small>必填</small></span><select id="template" required disabled={Boolean(editActivity?.instances?.[0] && editActivity.instances[0].status !== "finished")} className={field} value={activity.templateVersionId} onChange={(event) => { const template = availableTemplates.find((item) => readyVersion(item)?.id === event.target.value); setActivity({ ...activity, templateVersionId: event.target.value, title: template?.title || activity.title }); }}><option value="">选择已发布的课堂教案</option>{availableTemplates.map((template) => { const version = readyVersion(template)!; return <option key={version.id} value={version.id}>{template.title} · 编号 {courseReferenceCode(template.id)} · 首次生成 {formatCourseTimestamp(template.createdAt)} · v{version.version}</option>; })}</select></label>
+                      <label className="pbl-dialog-field" htmlFor="template"><span>课程库教案 <small>必填</small></span><select id="template" required disabled={Boolean(editActivity?.instances?.[0] && editActivity.instances[0].status !== "finished")} className={field} value={activity.templateVersionId} onChange={(event) => { const selected = availableTemplateVersions.find(({ version }) => version.id === event.target.value); setActivity({ ...activity, templateVersionId: event.target.value, title: selected?.template.title || activity.title }); }}><option value="">选择已发布的课堂教案</option>{availableTemplateVersions.map(({ template, version }) => <option key={version.id} value={version.id}>{template.title} · 编号 {courseReferenceCode(template.id)} · 创建于 {formatCourseTimestamp(template.createdAt)} · v{version.version}</option>)}</select></label>
                       {availableTemplates.length ? <p className="pbl-dialog-inline-note"><Check size={15}/>只显示未归档且已有发布版本的教案。关联后不会自动开始课堂。</p> : <div className="pbl-dialog-empty-notice"><BookOpen size={19}/><div><strong>课程库暂无可用教案</strong><p>请先完成备课并发布教案，再返回当前章节进行关联。</p><Link href="/teacher/templates">前往课程库 <ArrowUpRight size={14}/></Link></div></div>}
                     </>
                   ) : (

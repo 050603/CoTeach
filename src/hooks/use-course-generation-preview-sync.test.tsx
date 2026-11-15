@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCourseGenerationPreviewSync } from "./use-course-generation-preview-sync";
 
 const response = (data: unknown) => new Response(JSON.stringify(data));
-const settle = () => act(async () => { await Promise.resolve(); });
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
 
 beforeEach(() => {

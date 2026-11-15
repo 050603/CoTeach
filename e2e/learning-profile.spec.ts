@@ -30,7 +30,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 560
     await page.setViewportSize(viewport);
     await page.goto("/student/courses/profile-offering?tab=records");
     await expect(page.getByRole("region", { name: "课堂阶段矩阵" })).toBeVisible({ timeout: 15_000 });
-    await expect(page.locator(".recharts-surface")).toHaveCount(2);
+    await expect(page.locator(".recharts-surface")).toHaveCount(1);
+    await expect(page.getByRole("list", { name: "知识点已核验得分率", exact: true })).toBeVisible();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     if (viewport.width < 768) {
       await expect(page.locator(".pbl-student-course-cover")).toBeHidden();

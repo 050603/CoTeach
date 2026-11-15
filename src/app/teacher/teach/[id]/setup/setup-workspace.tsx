@@ -4,14 +4,14 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   History,
   PlayCircle,
   RefreshCw,
   Users,
 } from "lucide-react";
-import { PreparationShell } from "@/components/teacher/preparation-shell";
+import { PreparationShell, preparationThemeClassName } from "@/components/teacher/preparation-shell";
 import { InviteCodeCard } from "@/components/invite-code-card";
 import { Card, Pill, PrimaryButton, SaveStatus } from "@/components/ui";
 import { useSession, useCourse, useHydrated } from "@/lib/session/store";
@@ -21,6 +21,8 @@ import { isAdvisoryCourseReadinessCheck } from "@/lib/course-quality-review/teac
 import { MakeArtifactModeSetting } from "@/components/teacher/make-artifact-mode-setting";
 import { DocumentContentMonitorSetting } from "@/components/teacher/document-content-monitor-setting";
 import { EvaluationSetupEntry } from "@/components/evaluation/teacher-evaluation";
+import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 export default function TeachSetupWorkspace({ activityId, offeringId, templateVersionId, templateId }: { activityId: string; offeringId: string; templateVersionId: string; templateId: string }) {
   const params = useParams<{ id: string }>();
@@ -35,16 +37,35 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
   });
 
   const existing = course?.classConfig;
-  const [totalStudents, setTotalStudents] = useState<number>(existing?.totalStudents ?? 32);
+  const [configuration, setConfiguration] = useState(() => ({
+    courseId: course?.id,
+    total: existing?.totalStudents ?? 32,
+    savedTotal: existing?.totalStudents ?? 32,
+    state: "saved" as "saved" | "saving" | "error",
+  }));
+  const totalStudents = configuration.total;
+  const configurationDirty = totalStudents !== configuration.savedTotal;
+  const configurationSaving = configuration.state === "saving";
+  const submittedConfiguration = useRef(false);
+  const [pendingNavigation, setPendingNavigation] = useState<{ proceed: () => void } | null>(null);
+  const allowNavigation = useUnsavedNavigation({
+    dirty: configurationDirty || configurationSaving || configuration.state === "error",
+    navigate: (href) => router.push(href),
+    onRequest: setPendingNavigation,
+  });
   const [starting, setStarting] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [startError, setStartError] = useState<string>();
 
-  // Sync local state if course changes
+  // Other setup controls also update the session. Keep a local unsaved headcount
+  // through those updates, and adopt incoming counts only while this draft is clean.
   useEffect(() => {
-    if (!course?.classConfig) return;
-    setTotalStudents(course.classConfig.totalStudents);
-  }, [course?.classConfig]);
+    const total = existing?.totalStudents ?? 32;
+    setConfiguration((current) => {
+      if (current.courseId === course?.id && (current.total !== current.savedTotal || current.state !== "saved")) return current;
+      return { courseId: course?.id, total, savedTotal: total, state: "saved" };
+    });
+  }, [course?.id, existing?.totalStudents]);
 
   const inviteCode = course?.inviteCode;
   const isTeaching = course?.status === "teaching";
@@ -74,12 +95,11 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
   }
 
   async function start() {
-    if (!course) return;
+    if (!course || starting || configurationSaving) return;
     setStartError(undefined);
     setStarting(true);
     try {
-      if (saveState === "error") await retrySave();
-      if (!await flushSaves()) throw new Error("配置尚未保存，请重试");
+      if (!await saveConfiguration("配置尚未保存，请重试")) return;
       const code = startTeaching(course.id, {
         groupMode: "solo",
         totalStudents: Math.max(1, Number(totalStudents) || 1),
@@ -87,7 +107,7 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
         crossClass: false,
       });
       if (!await flushSaves()) throw new Error("开始课堂未保存，请重试");
-      router.push(`/teacher/teach/${course.id}/classroom`);
+      allowNavigation(() => router.push(`/teacher/teach/${course.id}/classroom`));
       return code;
     } catch (error) {
       setStartError(error instanceof Error ? error.message : "课程尚未准备完成");
@@ -107,10 +127,63 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
     finally { setRestarting(false); }
   }
 
-  async function saveConfiguration() {
-    if (!course) return;
-    updateCourse(course.id, { classConfig: { groupMode: "solo", totalStudents: Math.max(1, totalStudents), perGroup: 1, crossClass: false } });
-    setStartError(await flushSaves() ? undefined : "配置保存失败，请重试");
+  async function saveConfiguration(failureMessage = "配置保存失败，请重试") {
+    if (!course || configurationSaving) return false;
+    const total = Math.max(1, Math.trunc(totalStudents) || 1);
+    setStartError(undefined);
+    setConfiguration((current) => ({ ...current, state: "saving" }));
+    try {
+      // Flush the shared session queue as well: the other setup controls retain
+      // their existing save boundary, and failed requests must settle before retry.
+      if (saveState === "error" || configuration.state === "error") await retrySave();
+      if (configurationDirty || submittedConfiguration.current) {
+        submittedConfiguration.current = true;
+        updateCourse(course.id, { classConfig: { groupMode: "solo", totalStudents: total, perGroup: 1, crossClass: false } });
+      }
+      if (!await flushSaves()) throw new Error(failureMessage);
+      submittedConfiguration.current = false;
+      setConfiguration((current) => ({ ...current, total, savedTotal: total, state: "saved" }));
+      return true;
+    } catch (error) {
+      setConfiguration((current) => ({ ...current, state: "error" }));
+      setStartError(error instanceof Error ? error.message : failureMessage);
+      return false;
+    }
+  }
+
+  async function enterClassroom() {
+    if (!course || starting || configurationSaving) return;
+    setStarting(true);
+    try {
+      if (await saveConfiguration("课堂尚未保存，请重试")) allowNavigation(() => router.push(`/teacher/teach/${course.id}/classroom`));
+    } finally { setStarting(false); }
+  }
+
+  async function resolveNavigation(save: boolean) {
+    if (!pendingNavigation || configurationSaving || !course) return;
+    if (save) {
+      if (!await saveConfiguration()) return;
+    } else if (submittedConfiguration.current) {
+      // A failed write can already exist in the shared retry queue. Settle it,
+      // then restore the saved count before leaving, so a later retry cannot
+      // apply the discarded value to this classroom.
+      setConfiguration((current) => ({ ...current, state: "saving" }));
+      try {
+        await retrySave();
+        if (!await flushSaves()) throw new Error("尚未恢复已保存的配置，请重试");
+        updateCourse(course.id, { classConfig: { groupMode: "solo", totalStudents: configuration.savedTotal, perGroup: 1, crossClass: false } });
+        if (!await flushSaves()) throw new Error("尚未恢复已保存的配置，请重试");
+        submittedConfiguration.current = false;
+      } catch (error) {
+        setConfiguration((current) => ({ ...current, state: "error" }));
+        setStartError(error instanceof Error ? error.message : "配置恢复失败，请重试");
+        return;
+      }
+    }
+    const { proceed } = pendingNavigation;
+    setPendingNavigation(null);
+    setConfiguration((current) => ({ ...current, total: save ? current.total : current.savedTotal, state: "saved" }));
+    allowNavigation(proceed);
   }
 
   return (
@@ -130,7 +203,8 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
           {isTeaching ? (
             <PrimaryButton
               className="h-12 w-full text-base"
-              onClick={async () => { if (saveState === "error") await retrySave(); if (await flushSaves()) router.push(`/teacher/teach/${course.id}/classroom`); else setStartError("课堂尚未保存，请重试"); }}
+              disabled={starting || configurationSaving}
+              onClick={() => void enterClassroom()}
               type="button"
             >
               <PlayCircle size={18} /> 进入教室
@@ -138,7 +212,7 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
           ) : (
             <PrimaryButton
               className="h-12 w-full text-base"
-              disabled={starting || course.status === "finished" || readinessBlockers.length > 0}
+              disabled={starting || configurationSaving || course.status === "finished" || readinessBlockers.length > 0}
               onClick={start}
               type="button"
             >
@@ -147,7 +221,8 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
           )}
           <div className="mt-2 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-stone-500">
             <span>{isTeaching ? "课堂已开启" : course.status === "finished" ? "学习记录已保留" : readinessBlockers.length ? `还需完成 ${readinessBlockers.length} 项准备` : "开始后学生即可进入"}</span>
-            <SaveStatus state={saveState} lastSavedAt={lastSavedAt} onRetry={() => void retrySave()} />
+            <SaveStatus state={configurationSaving ? "saving" : configuration.state === "error" || saveState === "error" ? "error" : configurationDirty ? "unsaved" : saveState}
+              lastSavedAt={lastSavedAt} onRetry={() => void saveConfiguration()} />
           </div>
           {startError ? <p className="mt-2 max-w-sm text-sm font-semibold text-red-700" role="alert">{startError}</p> : null}
         </section>
@@ -204,9 +279,9 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
                 </span>
                 <input
                   className="h-11 w-full rounded-[6px] border border-stone-300 px-4 outline-none focus:border-blue-500"
-                  disabled={course.status === "finished"}
+                  disabled={course.status === "finished" || configurationSaving || starting}
                   min={1}
-                  onChange={(e) => setTotalStudents(Number(e.target.value) || 1)}
+                  onChange={(e) => setConfiguration((current) => ({ ...current, total: Math.max(1, Math.trunc(Number(e.target.value)) || 1) }))}
                   type="number"
                   value={totalStudents}
                 />
@@ -220,7 +295,7 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
                 </div>
               </div>
             </div>
-            {course.status !== "finished" ? <PrimaryButton className="mt-4" onClick={saveConfiguration} disabled={saveState === "saving"}>保存配置</PrimaryButton> : null}
+            {course.status !== "finished" ? <PrimaryButton className="mt-4" onClick={() => void saveConfiguration()} disabled={configurationSaving || starting || saveState === "saving"}>保存配置</PrimaryButton> : null}
             <p className="mt-4 text-sm leading-6 text-stone-500">每位加入课堂的学生都会自动获得一个私有项目空间。</p>
           </Card>
 
@@ -336,6 +411,17 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
           )}
         </aside>
       </div>
+      <Dialog open={pendingNavigation !== null} onOpenChange={(open) => { if (!open && !configurationSaving) setPendingNavigation(null); }}>
+        <DialogContent className={preparationThemeClassName}>
+          <DialogHeader><DialogTitle>保存当前修改后再离开？</DialogTitle><DialogDescription>班级人数有未保存的修改。选择保存、放弃修改或继续留在当前页面。</DialogDescription></DialogHeader>
+          {startError ? <p role="alert" className="text-sm text-red-700">{startError}</p> : null}
+          <DialogFooter>
+            <button className="min-h-11 rounded-[8px] px-4 text-sm text-stone-600" disabled={configurationSaving} onClick={() => setPendingNavigation(null)} type="button">取消</button>
+            <button className="min-h-11 rounded-[8px] border border-stone-300 px-4 text-sm text-stone-800" disabled={configurationSaving} onClick={() => void resolveNavigation(false)} type="button">放弃修改</button>
+            <button className="min-h-11 rounded-[8px] bg-[var(--pbl-teacher)] px-4 text-sm font-medium text-white" disabled={configurationSaving} onClick={() => void resolveNavigation(true)} type="button">保存并继续</button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </PreparationShell>
   );
 }

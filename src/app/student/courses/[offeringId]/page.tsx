@@ -14,7 +14,6 @@ import {
   FileText,
   LockKeyhole,
   LoaderCircle,
-  Sparkles,
 } from "lucide-react";
 import { CoTeachLogo } from "@/components/brand/coteach-logo";
 import { ActivityTypeIcon } from "@/components/platform/activity-type-icon";
@@ -95,6 +94,8 @@ type ReminderReadState = {
   reminders: string[];
 };
 
+type CourseReminder = { text: string; href?: string };
+
 const REMINDER_READ_STORAGE_PREFIX = "openpbl.course-reminders.read.v1";
 
 const tabs: Array<{ id: Tab; label: string }> = [
@@ -157,7 +158,7 @@ function CourseTopbar({
   courseId: string;
   studentId: string;
   viewerName: string;
-  reminders: string[];
+  reminders: CourseReminder[];
 }) {
   const storageKey = reminderReadStorageKey(studentId, courseId);
   const [readState, setReadState] = useState<ReminderReadState>({
@@ -168,7 +169,7 @@ function CourseTopbar({
     ? new Set(readState.reminders)
     : new Set<string>();
   const unreadCount = readState.storageKey === storageKey
-    ? reminders.filter((reminder) => !readReminders.has(reminder)).length
+    ? reminders.filter((reminder) => !readReminders.has(reminder.text)).length
     : 0;
 
   useEffect(() => {
@@ -189,7 +190,7 @@ function CourseTopbar({
     const persisted = readState.storageKey === storageKey
       ? readState.reminders
       : loadReadReminders(storageKey);
-    const next = Array.from(new Set([...persisted, ...reminders])).slice(-50);
+    const next = Array.from(new Set([...persisted, ...reminders.map(reminder => reminder.text)])).slice(-50);
     setReadState({ storageKey, reminders: next });
     saveJSON(storageKey, next);
   }
@@ -230,7 +231,6 @@ function CourseTopbar({
               className="pbl-platform-theme pbl-course-reminder-popover"
             >
               <div className="flex items-center gap-2">
-                <Sparkles size={16} className="text-[var(--pbl-student)]" />
                 <h2 className="font-semibold text-[var(--pbl-text-strong)]">
                   课程提醒
                 </h2>
@@ -241,8 +241,8 @@ function CourseTopbar({
               {reminders.length ? (
                 <ul className="mt-3 grid gap-2">
                   {reminders.map((reminder) => (
-                    <li key={reminder} className="pbl-course-reminder-item">
-                      {reminder}
+                    <li key={reminder.text} className="pbl-course-reminder-item">
+                      {reminder.href ? <Link href={reminder.href} className="flex min-h-11 items-center justify-between gap-3 text-[var(--pbl-student)]"><span>{reminder.text}</span><ArrowRight size={16} aria-hidden="true" /></Link> : reminder.text}
                     </li>
                   ))}
                 </ul>
@@ -270,7 +270,7 @@ function WorkspaceFrame({
   courseId?: string;
   studentId?: string;
   viewerName: string;
-  reminders?: string[];
+  reminders?: CourseReminder[];
   children: ReactNode;
 }) {
   return (
@@ -385,21 +385,20 @@ export default function StudentCoursePage() {
     : false;
   const allCompleted = tasks.length > 0 && completed === tasks.length;
   const lockedChapters = course?.chapters.filter((chapter) => !chapter.isOpen).length ?? 0;
-  const reminders = useMemo(() => {
+  const reminders = useMemo<CourseReminder[]>(() => {
     if (!course) return [];
-    if (allCompleted) return ["你已完成全部学习任务，可以查看学习记录。"];
-    const items: string[] = [];
+    const recordsHref = `/student/courses/${encodeURIComponent(course.id)}?tab=records`;
+    if (allCompleted) return [{ text: "你已完成全部学习任务，可以查看学习记录。", href: recordsHref }];
+    const items: CourseReminder[] = [];
     if (nextTask) {
-      items.push(
-        `${isInProgress(nextTask.activity) ? "继续" : "下一项"}：${nextTask.activity.title}`,
-      );
+      items.push({ text: `${isInProgress(nextTask.activity) ? "继续" : "下一项"}：${nextTask.activity.title}`, href: `/student/activities/${encodeURIComponent(nextTask.activity.id)}` });
     } else if (courseFinished) {
-      items.push("课程已经结束，当前可以查看已完成的学习记录。");
+      items.push({ text: "课程已经结束，当前可以查看已完成的学习记录。", href: recordsHref });
     } else {
-      items.push("当前没有已开放且未完成的任务。");
+      items.push({ text: "当前没有已开放且未完成的任务。" });
     }
     if (lockedChapters) {
-      items.push(`${lockedChapters} 个章节尚待教师解锁。`);
+      items.push({ text: `${lockedChapters} 个章节尚待教师解锁。` });
     }
     return items;
   }, [allCompleted, course, courseFinished, lockedChapters, nextTask]);

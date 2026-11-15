@@ -1,5 +1,7 @@
 'use client';
 
+import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
+
 import Link from 'next/link';
 import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -190,10 +192,14 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
   const renderRunId = useRef<string | undefined>(undefined);
   const loadVersion = useRef(0);
   const inFlightPage = useRef(false);
-  const load = useCallback(async () => {
-    const version = loadVersion.current;
-    try {
-      const next = await fetch(`/api/courses/${courseId}/quality-review`, { cache: 'no-store' }).then(responseJson<ReviewSnapshot>);
+  const sync = useVisibilityPolling({
+    scopeKey: `${courseId}:quality-review`, intervalMs: 4_000, paused: busy !== null,
+    request: async (signal) => {
+      const version = loadVersion.current;
+      const next = await fetch(`/api/courses/${courseId}/quality-review`, { cache: 'no-store', signal }).then(responseJson<ReviewSnapshot>);
+      return { next, version };
+    },
+    onData: ({ next, version }) => {
       if (!mounted.current || version !== loadVersion.current) return;
       if (signature.current !== next.signature) {
         signature.current = next.signature;
@@ -204,8 +210,7 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
         setRenderRequested(false);
         setFilter('action');
       }
-      // Keep stable scene references while polling the same content version.
-      // An older poll must not restore pages from before a teacher's recheck.
+      // Keep the playing canvas and current review runs stable across reads.
       setSnapshot((previous) => previous?.signature === next.signature ? {
         ...next, classroom: previous.classroom,
         quality: qualityRunId.current && next.quality?.runId !== qualityRunId.current
@@ -213,15 +218,12 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
         renderReview: renderRunId.current && next.renderReview?.runId !== renderRunId.current
           ? previous.renderReview : next.renderReview,
       } : next);
-      setError('');
-    } catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : '检查暂时不可用。'); }
-  }, [courseId]);
+    },
+  });
   useEffect(() => {
     mounted.current = true;
-    const start = setTimeout(() => void load(), 0);
-    const timer = setInterval(() => void load(), 4000);
-    return () => { mounted.current = false; clearTimeout(start); clearInterval(timer); };
-  }, [load]);
+    return () => { mounted.current = false; };
+  }, [courseId]);
   const pages = useMemo(() => {
     const byId = new Map((snapshot?.renderReview?.pages ?? []).map((page) => [page.sceneId, page]));
     for (const page of localPages) byId.set(page.sceneId, page);
@@ -330,6 +332,8 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
   }
 
   async function runCheck(scope: CheckScope, mode: CheckMode = 'all') {
+    sync.invalidate();
+    loadVersion.current += 1;
     setBusy(scope);
     setError('');
     try {
@@ -342,7 +346,7 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
         }
       }
       if (scope === 'all' || scope === 'pages') await preparePageCheck(mode);
-      await load();
+      await sync.refresh();
     } catch (reason) { setError(reason instanceof Error ? reason.message : '检查未能启动，请稍后重试。'); }
     finally { setBusy(null); }
   }
@@ -364,6 +368,10 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
 
   return <>
   <section aria-label="课程质量与教师终审" className="overflow-hidden bg-white" hidden={!visible}>
+    {sync.error ? <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 px-4 py-3 text-sm text-stone-600 sm:px-7" role="status">
+      <p>检查进度暂时无法同步，已有检查结果保留。</p>
+      <button className="min-h-11 font-medium underline" disabled={sync.syncing} onClick={() => void sync.refresh()} type="button">重新同步检查进度</button>
+    </div> : null}
     <header className="border-b border-stone-200 bg-stone-50/55 px-4 py-3 sm:px-7">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="max-w-3xl">
@@ -447,7 +455,7 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
 
       {error ? <div className="mx-4 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 sm:mx-6" role="alert">
         <span>{error}</span>
-        <button className="min-h-11 font-bold underline underline-offset-4" onClick={() => void load()} type="button">刷新状态</button>
+        <button className="min-h-11 font-bold underline underline-offset-4" onClick={() => void sync.refresh().then((result) => { if (result) setError(''); })} type="button">刷新状态</button>
       </div> : null}
 
       {snapshot.quality?.status === 'failed' ? <div className="mx-4 mt-4 flex items-start gap-2 rounded-[10px] border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950 sm:mx-6">

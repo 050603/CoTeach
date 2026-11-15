@@ -1,7 +1,7 @@
 import Link from "next/link";
 import {
   ArrowDown, ArrowRight, AudioLines, BookOpen, Check, ClipboardCheck,
-  Flag, GraduationCap, Layers, PenTool, Presentation, RotateCw, Sparkles, UsersRound,
+  Flag, GraduationCap, Layers, PenTool, Presentation, Sparkles, UsersRound,
 } from "lucide-react";
 import { CoTeachLogo } from "@/components/brand/coteach-logo";
 import { BrandScene } from "@/components/brand/brand-scene";
@@ -12,11 +12,11 @@ import { ProductFilm } from "@/components/home/product-film";
 import styles from "@/components/home/home.module.css";
 
 const STAGES = [
-  { label: "课堂导入", icon: Flag, desc: "教师明确学习主题、目标与任务" },
+  { label: "项目启动", icon: Flag, desc: "教师明确学习主题、目标与任务" },
   { label: "知识讲授", icon: BookOpen, desc: "教师与 AI 参与讲授，结合小测开展讲解与答疑" },
-  { label: "协作实践", icon: PenTool, desc: "学生运用所学开展创作，与 AI 协作完成学习任务" },
-  { label: "成果交流", icon: Presentation, desc: "展示学习成果，开展交流与评价" },
-  { label: "后测", icon: RotateCw, desc: "回顾学习过程，梳理收获与问题" },
+  { label: "项目实践", icon: PenTool, desc: "学生运用所学开展创作，与 AI 协作完成学习任务" },
+  { label: "成果汇报", icon: Presentation, desc: "展示学习成果，开展交流与评价" },
+  { label: "项目评价", icon: ClipboardCheck, desc: "依据作品与过程证据开展自评、互评和教师评价" },
 ] as const;
 const FEATURES = [
   { icon: Layers, title: "协同备课", desc: "教师与 AI 共同编排课程大纲、课件与教学活动。", kind: "prepare" },
@@ -42,6 +42,7 @@ export default function Home() {
           <Link href="/" aria-label="CoTeach 首页" className={styles.brand}><CoTeachLogo variant="horizontalSolid" height={32} priority /></Link>
           <nav aria-label="首页导航" className={styles.nav}>
             <a href="#community">共同教学</a><a href="#features">平台能力</a><a href="#workflow">课堂教学</a>
+            <Link href="/teacher/login" className={styles.teacherEntry}>教师入口</Link>
             <LearningLink compact />
           </nav>
         </div>
@@ -88,9 +89,9 @@ export default function Home() {
           <div className={styles.container}>
             <CosmicReveal className={styles.centerHeading}>
               <p className={styles.kicker}>一堂课，持续生长</p><h2 id="workflow-title">让每个教学环节，都有连接</h2>
-              <p>从共同的目标出发，在实践、交流与回顾中形成理解。</p>
+              <p>从共同的目标出发，在实践、交流与评价中形成理解。<br />前后测按课程需要独立安排。</p>
             </CosmicReveal>
-            <ol className={styles.stages} aria-label="课堂教学环节：从课堂导入依次推进至后测">
+            <ol className={styles.stages} aria-label="课堂教学环节：从项目启动依次推进至项目评价">
               {STAGES.map(({ label, icon: Icon, desc }, index) => (
                 <CosmicReveal as="li" key={label} delay={index * 80} className={styles.stage}>
                   <div className={styles.stageTop}><span className={styles.stageIcon}><Icon size={25} strokeWidth={1.5} aria-hidden="true" /></span><span className={styles.stageNumber}>0{index + 1}</span></div>

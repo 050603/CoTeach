@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useVisibilityPolling } from "./use-visibility-polling";
 
 const ACTIVE_STATUSES = new Set(["queued", "pending", "running", "cancelling"]);
 const POLL_MS = 3_000;
@@ -21,86 +22,55 @@ export function useCourseGenerationPreviewSync({
 }: Options): { refreshKey: string; previewClassroomId?: string } {
   const [revision, setRevision] = useState(0);
   const [preview, setPreview] = useState<{ courseId: string; classroomId?: string }>();
+  const scopeKey = `${courseId ?? ""}:${courseVersion ?? ""}`;
+  const [polling, setPolling] = useState<{ scopeKey: string; again: boolean }>();
+  const deferredProbe = useRef(true);
   const current = useRef({ classroomId, refreshCourse });
   useEffect(() => {
     current.current = { classroomId, refreshCourse };
   }, [classroomId, refreshCourse]);
 
-  useEffect(() => {
-    if (!courseId) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let inFlight = false;
-    let active = false;
-    // Promotion writes the course version just before enqueueing the job. A
-    // single deferred probe closes that race, without polling completed courses.
-    let deferredProbe = true;
-    let initialRetries = 2;
-    const headers = { "X-OpenPBL-Role": "teacher" };
-
-    const sync = async () => {
-      if (inFlight || controller.signal.aborted) return;
-      clearTimeout(timer);
-      inFlight = true;
-      try {
-        const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/generation`, {
-          cache: "no-store", headers, signal: controller.signal,
+  useEffect(() => { deferredProbe.current = true; }, [scopeKey]);
+  useVisibilityPolling({
+    scopeKey, enabled: Boolean(courseId),
+    intervalMs: polling?.scopeKey !== scopeKey || polling.again ? POLL_MS : false,
+    request: async (signal) => {
+        const headers = { "X-OpenPBL-Role": "teacher" };
+        const response = await fetch(`/api/courses/${encodeURIComponent(courseId ?? "")}/generation`, {
+          cache: "no-store", headers, signal,
         });
         if (!response.ok) throw new Error(`Generation status: ${response.status}`);
         const { job } = await response.json() as {
           job?: { status?: string; preview?: { classroomId?: string } | null } | null;
         };
-        if (controller.signal.aborted) return;
+        signal.throwIfAborted();
         const nextActive = ACTIVE_STATUSES.has(job?.status?.toLowerCase() ?? "");
-        const stateResponse = await fetch(`/api/courses/${encodeURIComponent(courseId)}/state`, {
-          cache: "no-store", headers, signal: controller.signal,
+        const stateResponse = await fetch(`/api/courses/${encodeURIComponent(courseId ?? "")}/state`, {
+          cache: "no-store", headers, signal,
         });
         if (!stateResponse.ok) throw new Error(`Course state: ${stateResponse.status}`);
         const { course } = await stateResponse.json() as {
           course?: { aiLearningClassroomId?: string; content?: { _openmaicClassroomId?: string } };
         };
-        if (controller.signal.aborted) return;
+        signal.throwIfAborted();
         const nextClassroomId = course?.aiLearningClassroomId || course?.content?._openmaicClassroomId;
+        return { nextActive, nextClassroomId, previewClassroomId: job?.preview?.classroomId };
+    },
+    onData: ({ nextActive, nextClassroomId, previewClassroomId }) => {
         if (nextClassroomId && nextClassroomId !== current.current.classroomId) {
-          await current.current.refreshCourse();
+          void current.current.refreshCourse().catch(() => { /* The next read or foreground wake retries course hydration. */ });
         }
-        if (controller.signal.aborted) return;
-        setPreview((previous) => previous?.courseId === courseId
-          && previous.classroomId === job?.preview?.classroomId
+        setPreview((previous) => previous && previous.courseId === courseId
+          && previous.classroomId === previewClassroomId
           ? previous
-          : { courseId, classroomId: job?.preview?.classroomId });
-        active = nextActive;
+          : { courseId: courseId!, classroomId: previewClassroomId });
+        // Course-version promotion can precede enqueue. Keep one deferred
+        // probe to discover that job, then stop once a terminal state is read.
+        setPolling({ scopeKey, again: nextActive || deferredProbe.current });
+        deferredProbe.current = false;
         setRevision((value) => value + 1);
-        initialRetries = 0;
-        if (active) {
-          deferredProbe = false;
-          timer = setTimeout(() => void sync(), POLL_MS);
-        } else if (deferredProbe) {
-          deferredProbe = false;
-          timer = setTimeout(() => void sync(), POLL_MS);
-        }
-      } catch {
-        // A service restart must not terminate an already active preview sync.
-        if (!controller.signal.aborted && (active || initialRetries-- > 0)) {
-          timer = setTimeout(() => void sync(), POLL_MS);
-        }
-      } finally {
-        inFlight = false;
-      }
-    };
-    const wake = () => {
-      if (document.visibilityState === "visible") void sync();
-    };
-    void sync();
-    window.addEventListener("focus", wake);
-    document.addEventListener("visibilitychange", wake);
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-      window.removeEventListener("focus", wake);
-      document.removeEventListener("visibilitychange", wake);
-    };
-  }, [courseId, courseVersion]);
+    },
+  });
 
   return {
     refreshKey: `${courseId ?? ""}:${revision}`,

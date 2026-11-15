@@ -420,6 +420,35 @@ describe("FastCourseGenerator knowledge references", () => {
     })));
   });
 
+  it("keeps generation drafts and task identity when progress reads disconnect", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    const requests: RequestInit[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      requests.push(init);
+      if (String(input).endsWith("/design-generation")) {
+        reads += 1;
+        if (reads === 2) throw new TypeError("测试连接中断");
+        return Response.json({ backgroundEnabled: true, job: {
+          id: "preserved-job", version: 4, status: "running", step: "outline", progress: 35,
+          trace: [], requestPreview: { teacherBrief: "保留本轮教师要求" },
+        } });
+      }
+      return Response.json({ job: null });
+    }));
+    render(<FastCourseGenerator course={{ id: "reconnect-course" } as Course} onOpenDetailed={vi.fn()} simplified />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.getByText(/进度连接暂时中断/)).toBeInTheDocument();
+    expect(screen.queryByText("生成失败")).not.toBeInTheDocument();
+    expect(screen.getByText("保留本轮教师要求", { exact: false })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新同步" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.queryByText(/进度连接暂时中断/)).not.toBeInTheDocument();
+    expect(reads).toBe(3);
+    expect(requests.every((init) => !init.method || init.method === "GET")).toBe(true);
+  });
+
   it("opens the finished test lesson for teacher preview without starting the rest of the course", async () => {
     vi.useFakeTimers();
     const requests: Array<{ url: string; method: string }> = [];
@@ -442,6 +471,7 @@ describe("FastCourseGenerator knowledge references", () => {
 
     render(<FastCourseGenerator course={{ id: "test-preview-course" } as Course} onOpenDetailed={vi.fn()} simplified />);
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const overview = screen.getByRole("button", { name: "查看课程总览" });
     expect(push).not.toHaveBeenCalled();
     fireEvent.click(overview);

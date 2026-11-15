@@ -64,7 +64,7 @@ describe("learning profile", () => {
     expect(screen.queryByRole("navigation", { name: "学习档案导航" })).not.toBeInTheDocument();
     const metric = screen.getByText("开放活动完成").parentElement!;
     expect(metric).toHaveTextContent("2/3项");
-    expect(screen.getByRole("img", { name: /知识点已核验得分率.*0%/ })).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "知识点已核验得分率" })).toHaveTextContent("0%");
     expect(screen.getByRole("button", { name: /知识讲授，已记录 0%/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /完整保留的长知识点名称与定义条件，0\/10/ }));
     const evidence = screen.getByLabelText("完整保留的长知识点名称与定义条件的保存答案");
@@ -73,6 +73,29 @@ describe("learning profile", () => {
     expect(within(evidence).getByText("当时的题目：为什么需要对照条件？")).toBeVisible();
     expect(fetcher).toHaveBeenCalledTimes(1);
     for (const [, options] of fetcher.mock.calls) expect(options.method ?? "GET").toBe("GET");
+  });
+
+  it("keeps each complete knowledge label, value and evidence together in a native button row", async () => {
+    const lesson = classroom();
+    lesson.knowledge.push({ ...lesson.knowledge[0], id: "second", name: "第二个知识点", percentage: 70, earned: 7 });
+    mockSummary(summary({ classrooms: [lesson] }));
+    render(<LearningProfile offeringId="offering" enrollmentId="member" role="teacher" />);
+    const rows = await screen.findByRole("list", { name: "知识点已核验得分率" });
+    expect(within(rows).getAllByRole("button")).toHaveLength(2);
+    const first = within(rows).getByRole("button", { name: /完整保留的长知识点名称与定义条件，0\/10.*得分率 0%/ });
+    expect(first).toHaveAttribute("type", "button");
+    first.focus();
+    expect(first).toHaveFocus();
+    fireEvent.click(first);
+    expect(first).toHaveAttribute("aria-expanded", "true");
+    const evidence = document.getElementById(first.getAttribute("aria-controls")!);
+    expect(evidence).toBeVisible();
+    expect(first.closest("li")).toContainElement(evidence);
+    expect(within(evidence!).getByText("第 1 题 · 第一节")).toBeVisible();
+    fireEvent.click(first);
+    expect(first).toHaveAttribute("aria-expanded", "false");
+    expect(evidence).not.toBeVisible();
+    expect(within(rows).getByText("第二个知识点")).toBeVisible();
   });
 
   it("keeps unassessable dimensions separate from a reference score of zero and exposes evidence gaps", async () => {
@@ -178,7 +201,7 @@ describe("learning profile", () => {
     expect(container.querySelector(".recharts-surface")).toBeNull();
     measuredWidth = 360;
     act(() => { for (const callback of resizeCallbacks) callback([], {} as ResizeObserver); });
-    await waitFor(() => expect(container.querySelectorAll(".recharts-surface")).toHaveLength(2));
+    await waitFor(() => expect(container.querySelectorAll(".recharts-surface")).toHaveLength(1));
     expect(container.querySelector(".recharts-surface")).toHaveAttribute("width", "360");
   });
 
@@ -192,7 +215,7 @@ describe("learning profile", () => {
     act(() => { window.dispatchEvent(new PopStateEvent("popstate")); });
     expect(screen.getByRole("button", { name: "成长概览" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("combobox", { name: "课堂" })).toHaveValue("");
-    expect(screen.queryByRole("img", { name: /知识点已核验得分率/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "知识点已核验得分率" })).not.toBeInTheDocument();
   });
 
   it("shows a recoverable read error instead of fabricated zeros", async () => {
@@ -258,9 +281,9 @@ describe("learning profile", () => {
     expect(screen.queryByText(/其他学生/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
     expect(await screen.findByText("未找到所选课堂的学习记录。")).toBeVisible();
-    expect(screen.queryByRole("img", { name: /知识点已核验得分率/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "知识点已核验得分率" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "查看最近课堂" }));
-    expect(screen.getByRole("img", { name: /知识点已核验得分率/ })).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "知识点已核验得分率" })).toBeInTheDocument();
   });
 
   it("links a timeline work version to that saved version", async () => {

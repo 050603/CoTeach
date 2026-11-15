@@ -339,8 +339,8 @@ describe("课程章节管理", () => {
     render(<Page />);
     fireEvent.click(await screen.findByRole("button", { name: "添加学习内容" }));
 
-    expect(screen.getByRole("option", { name: /同名课程 · 编号 AAAAAAAA · 首次生成 .+ · v1/ })).toHaveValue("version-a");
-    expect(screen.getByRole("option", { name: /同名课程 · 编号 BBBBBBBB · 首次生成 .+ · v1/ })).toHaveValue("version-b");
+    expect(screen.getByRole("option", { name: /同名课程 · 编号 AAAAAAAA · 创建于 .+ · v1/ })).toHaveValue("version-a");
+    expect(screen.getByRole("option", { name: /同名课程 · 编号 BBBBBBBB · 创建于 .+ · v1/ })).toHaveValue("version-b");
   });
   it("keeps the exact course version selected before choosing a teaching class", async () => {
     window.history.replaceState({}, "", "/teacher/classes/course-1?templateVersionId=new-version");
@@ -348,20 +348,53 @@ describe("课程章节管理", () => {
       if (options?.method) return new Response(JSON.stringify({ activity: { id: "activity" } }), { status: 201 });
       return new Response(JSON.stringify(url === "/api/platform/templates" ? { templates: [
         { id: "old-template", title: "旧课程", status: "ACTIVE", versions: [{ id: "old-version", version: 1, status: "published" }] },
-        { id: "new-template", title: "本次选择的课程", status: "ACTIVE", versions: [{ id: "new-version", version: 3, status: "published" }] },
+        { id: "new-template", title: "本次选择的课程", status: "ACTIVE", versions: [{ id: "later-version", version: 4, status: "published" }, { id: "new-version", version: 3, status: "published" }] },
       ] } : { offerings: [offering] }));
     });
     render(<Page />);
-    fireEvent.click(await screen.findByRole("button", { name: "添加学习内容" }));
+    expect(await screen.findByRole("region", { name: "待安排课程" })).toHaveTextContent("待安排：《本次选择的课程》 v3");
+    expect(fetcher.mock.calls.some(([, options]) => options?.method)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "将《本次选择的课程》安排到“发现问题”" }));
 
     expect(screen.getByLabelText(/课程库教案/)).toHaveValue("new-version");
     expect(screen.getByLabelText("标题")).toHaveValue("本次选择的课程");
+    expect(fetcher.mock.calls.some(([, options]) => options?.method)).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "添加到章节" }));
 
     await waitFor(() => expect(fetcher).toHaveBeenCalledWith(
       "/api/platform/offerings/course-1/chapters/chapter-1/activities",
       expect.objectContaining({ method: "POST", body: expect.stringContaining('"templateVersionId":"new-version"') }),
     ));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "待安排课程" })).toBeNull());
+    expect(screen.getByText("《本次选择的课程》已安排到“发现问题”")).toBeVisible();
+    expect(window.location.search).toBe("");
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith("/instance"))).toBe(false);
+  });
+  it("can cancel a pending classroom arrangement without creating an activity", async () => {
+    window.history.replaceState({}, "", "/teacher/classes/course-1?templateVersionId=version&source=library");
+    fetcher.mockImplementation(async (url: string) => Response.json(url === "/api/platform/templates"
+      ? { templates: [{ id: "template", title: "待安排课堂", status: "ACTIVE", versions: [{ id: "version", version: 2, status: "published" }] }] }
+      : { offerings: [offering] }));
+    render(<Page />);
+    await screen.findByRole("region", { name: "待安排课程" });
+    fireEvent.click(screen.getByRole("button", { name: "取消安排" }));
+    expect(screen.queryByRole("region", { name: "待安排课程" })).toBeNull();
+    expect(window.location.search).toBe("?source=library");
+    expect(fetcher.mock.calls.some(([, options]) => options?.method)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "添加学习内容" }));
+    expect(screen.getByLabelText(/课程库教案/)).toHaveValue("");
+  });
+  it("keeps an unavailable requested version explicit instead of selecting another course", async () => {
+    window.history.replaceState({}, "", "/teacher/classes/course-1?templateVersionId=archived-version");
+    fetcher.mockImplementation(async (url: string) => Response.json(url === "/api/platform/templates"
+      ? { templates: [{ id: "archived", title: "归档课堂", status: "ARCHIVED", versions: [{ id: "archived-version", version: 1, status: "published" }] }, { id: "other", title: "另一课堂", status: "ACTIVE", versions: [{ id: "other-version", version: 1, status: "published" }] }] }
+      : { offerings: [offering] }));
+    render(<Page />);
+    expect(await screen.findByRole("region", { name: "待安排课程" })).toHaveTextContent("这份已发布版本暂不可安排，请返回课程库重新选择。");
+    expect(screen.queryByRole("button", { name: /安排到“发现问题”/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "添加学习内容" }));
+    expect(screen.getByLabelText(/课程库教案/)).toHaveValue("");
+    expect(fetcher.mock.calls.some(([, options]) => options?.method)).toBe(false);
   });
   it("uploads a PDF and saves it as a file reference", async () => {
     fetcher.mockImplementation(async (url: string, options?: RequestInit) => {

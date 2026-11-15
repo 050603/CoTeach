@@ -118,7 +118,7 @@ function ProcessEvaluationPanelContent({ course, participationId, studentId, act
   }) ?? [];
   return <div className={styles.root}>
     <p className={styles.muted}>结合知识学习、作品修改与 AI 协作的真实记录生成报告。报告在教师发布前仅教师可见。</p>
-    {error || loadError ? <p className={styles.error} role="alert">{error || loadError}</p> : null}
+    {error || loadError ? <div className={styles.error} role="alert"><p>{error || loadError}</p>{loadError ? <button className={styles.button} type="button" onClick={() => void refreshAll()}>重新读取过程档案</button> : null}</div> : null}
     {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
     {snapshot ? <>
       {!scoped ? <section className={styles.section} aria-label="班级关注点"><h3>班级关注点</h3>
@@ -132,7 +132,7 @@ function ProcessEvaluationPanelContent({ course, participationId, studentId, act
       {job && pending(job) ? <p className={styles.notice} role="status">{job.status.toLowerCase() === "running" ? "正在分析真实过程证据…" : "已排队，等待生成过程报告…"}</p> : failed ? <p className={styles.error} role="alert">报告生成失败：{job.error || "服务暂不可用，请重试。"} 已有报告仍保留，可重试此人报告。</p> : null}
       {selected ? <ProcessReport report={selected.processReport} /> : null}
       {selected?.processReport ? <ProcessEvidenceTimeline key={currentId} report={rawReport} loading={evidenceLoading} error={evidenceError} onExpand={() => void readEvidence()} onOpenChange={setEvidenceOpen} /> : null}
-    </> : <p className={styles.empty}>正在加载学生过程档案…</p>}
+    </> : !loadError ? <p className={styles.empty} role="status">正在加载学生过程档案…</p> : null}
   </div>;
 }
 

@@ -74,6 +74,14 @@ describe("QuickGenerationStage", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("explains when the current environment still needs the page open", () => {
+    render(<QuickGenerationStage artifacts={[]} backgroundEnabled={false} brief="课程要求" cancelling={false}
+      completed={false} confirmCancel={false} message="正在生成" onCancel={vi.fn()} onOpenCourse={vi.fn()}
+      onReview={vi.fn()} progress={20} paused={false} remainingLabel="继续生成中" reviewAvailable={false} startedAt={null} />);
+    expect(screen.getByText(/当前环境请保持页面打开/)).toBeVisible();
+    expect(screen.queryByText(/离开页面不会中断生成/)).toBeNull();
+  });
+
   it.each([
     { completed: false, failed: false, paused: false, recovering: false },
     { completed: false, failed: false, paused: true, recovering: false },
@@ -291,8 +299,7 @@ describe("QuickGenerationStage", () => {
     expect(screen.getByRole("progressbar", { name: "讲授动作进度" }).getAttribute("aria-valuenow")).toBe("1");
     expect(screen.getAllByText("第 2 页").length).toBeGreaterThanOrEqual(2);
     expect(screen.queryByText("每一行均来自后台正在执行的真实步骤")).toBeNull();
-    expect(screen.getByTestId("quick-generation-card-scroll").className).toContain("overflow-hidden");
-    expect(screen.getByTestId("quick-generation-card-scroll").className).toContain("max-md:overflow-y-auto");
+    expect(screen.getByTestId("quick-generation-card-scroll").className).toContain("overflow-y-auto");
     expect(screen.getByTestId("quick-generation-card-scroll").getAttribute("tabindex")).toBe("0");
   });
 
@@ -382,7 +389,7 @@ describe("QuickGenerationStage", () => {
     expect(screen.getByTestId("quick-generation-main-card-stage").getAttribute("aria-label")).toBe("第 4 张，共 4 张");
   });
 
-  it("updates aggregate page progress and stops live effects during recovery or reduced motion", () => {
+  it("updates real stage counters without decorative live effects across recovery and reduced motion", () => {
     const snapshot: QuickClassroomGenerationSnapshot = {
       status: "running", step: "generating_scenes", progress: 40,
       message: "正在制作课堂页面", scenesGenerated: 0, totalScenes: 4, events: [],
@@ -409,7 +416,7 @@ describe("QuickGenerationStage", () => {
       ],
     }, { aiLearningOnly: true });
     const { rerender } = render(<QuickGenerationStage {...props} artifacts={artifacts(0)} />);
-    expect(screen.getByTestId("ai-plan-shimmer")).toBeTruthy();
+    expect(screen.queryByTestId("ai-plan-shimmer")).toBeNull();
     rerender(<QuickGenerationStage {...props} artifacts={artifacts(2)} />);
     expect(screen.getByRole("progressbar", { name: "课堂页面阶段任务进度" }).getAttribute("aria-valuenow")).toBe("2");
     const contentProgress = screen.getByRole("progressbar", { name: "页面正文与版式进度" });
@@ -422,11 +429,11 @@ describe("QuickGenerationStage", () => {
 
     motionPreference.reduced = true;
     rerender(<QuickGenerationStage {...props} artifacts={artifacts(2)} />);
-    expect(screen.getByTestId("ai-plan-shimmer").className).toContain("motion-reduce:hidden");
+    expect(screen.queryByTestId("ai-plan-shimmer")).toBeNull();
     expect(screen.getByRole("progressbar", { name: "课堂页面阶段任务进度" }).getAttribute("aria-valuenow")).toBe("2");
   });
 
-  it("renders one scrollable course outline card with timing and flowing progress", () => {
+  it("keeps the course outline, elapsed time and review action readable together", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-10T10:01:05.000Z"));
     const onReview = vi.fn();
@@ -658,6 +665,33 @@ describe("QuickGenerationStage", () => {
     expect(screen.getAllByText("正在自动恢复").length).toBeGreaterThan(0);
     expect(screen.getByText(/任务心跳暂时中断/)).toBeTruthy();
     expect(screen.getByText("正在重新连接后台生成任务")).toBeTruthy();
-    expect(screen.getByTestId("quick-generation-progress-flow").className).toContain("animation:none");
+    expect(screen.getByRole("progressbar", { name: "课程生成总进度" })).toHaveAttribute("aria-valuenow", "82");
+  });
+
+  it.each([{ completed: false, failed: true }, { completed: true, failed: false }])("keeps saved pages available after generation stops: %j", (state) => {
+    const preview = vi.fn(), retry = vi.fn();
+    render(<QuickGenerationStage {...state} artifacts={[outlineArtifact]} backgroundEnabled brief="课程要求"
+      cancelling={false} confirmCancel={false} message="已有页面已保存" onCancel={vi.fn()} onOpenCourse={vi.fn()}
+      onReview={vi.fn()} onRetry={retry} onPreviewGenerated={preview} previewScenesCount={3}
+      paused={false} progress={80} remainingLabel="等待继续" reviewAvailable={false} startedAt={null} />);
+    fireEvent.click(screen.getByRole("button", { name: "预览已生成 3 页" }));
+    expect(preview).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it("separates a disconnected progress read from task failure and keeps saved-page access", () => {
+    const refresh = vi.fn(), preview = vi.fn();
+    render(<QuickGenerationStage artifacts={[outlineArtifact]} backgroundEnabled brief="课程要求" completed={false}
+      cancelling={false} confirmCancel={false} message="正在制作课堂页面" onCancel={vi.fn()} onOpenCourse={vi.fn()}
+      onReview={vi.fn()} onRefreshSync={refresh} syncError="网络暂时不可用" lastSyncedAt={Date.now()}
+      onPreviewGenerated={preview} previewScenesCount={2} paused={false} progress={70}
+      remainingLabel="等待重新同步" reviewAvailable={false} startedAt={null} />);
+    expect(screen.getByText(/进度连接暂时中断/)).toBeVisible();
+    expect(screen.getByRole("heading", { name: "正在生成课程" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "恢复生成" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新同步" }));
+    expect(refresh).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "预览已生成 2 页" }));
+    expect(preview).toHaveBeenCalledOnce();
   });
 });

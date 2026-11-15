@@ -21,6 +21,20 @@ function authorizedSnapshot(): PblEvaluationSnapshot {
 describe("teacher process evaluation status and evidence", () => {
   beforeEach(() => { vi.clearAllMocks(); mocks.hook.mockReturnValue({ snapshot: authorizedSnapshot(), refresh: vi.fn().mockResolvedValue(undefined) }); });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+  it("replaces first-read loading with a recoverable error and retries the authorized read", async () => {
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    mocks.hook.mockReturnValue({ snapshot: undefined, error: "暂时无法读取评价。", refresh });
+    const view = render(<ProcessEvaluationPanel course={{ id: "class" } as Course} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("暂时无法读取评价。");
+    expect(screen.queryByText("正在加载学生过程档案…")).not.toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重新读取过程档案" })); });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    mocks.hook.mockReturnValue({ snapshot: undefined, error: "", refresh });
+    view.rerender(<ProcessEvaluationPanel course={{ id: "class" } as Course} />);
+    expect(screen.getByRole("status")).toHaveTextContent("正在加载学生过程档案…");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
   it("shows global gaps, preserves the report on failure and retries with teacher authorization", async () => {
     let status = "FAILED";
     mocks.fetch.mockImplementation(async (_url: string, init: RequestInit) => {

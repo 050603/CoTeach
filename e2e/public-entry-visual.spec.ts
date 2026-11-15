@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { DEFAULT_STAGES } from "../src/lib/session/types";
 
 const routes = ["/", "/teacher/login", "/teacher/register", "/student/login", "/student/register", "/student/reset-password"];
 const resetUrl = "**/api/platform/auth/password-reset-request";
@@ -59,6 +60,10 @@ for (const viewport of [
       await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
       await expect(page.locator("[data-coteach-animation]")).toBeVisible();
       if (route === "/") {
+        const teacherEntry = page.getByRole("navigation", { name: "首页导航" }).getByRole("link", { name: "教师入口", exact: true });
+        await expect(teacherEntry).toHaveAttribute("href", "/teacher/login");
+        await expect(teacherEntry).toBeInViewport();
+        await expect(page.locator("#workflow li h3")).toHaveText(DEFAULT_STAGES.map(stage => stage.label));
         const entry = page.getByRole("link", { name: "开始学习", exact: true }).first();
         await expect(entry).toHaveAttribute("href", "/student/login");
         if (viewport.height >= 740) await expect(entry).toBeInViewport();

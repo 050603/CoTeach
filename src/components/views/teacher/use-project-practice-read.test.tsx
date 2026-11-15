@@ -79,6 +79,40 @@ it("drops an old classroom snapshot before another classroom finishes loading", 
   await tick(); expect(result.current.data?.courseId).toBe("other");
 });
 
+it.each([401, 403, 404])("rechecks the same authorized student scope only on explicit retry after HTTP %i", async status => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json(detail("s1")))
+    .mockResolvedValueOnce(new Response("Denied", { status }))
+    .mockResolvedValueOnce(new Response("Still denied", { status }))
+    .mockResolvedValueOnce(Response.json(detail("s1")));
+  vi.stubGlobal("fetch", fetch);
+  const { result } = renderHook(() => useProjectPracticeStudentDetail(course, "s1", true));
+  await tick();
+  expect(result.current.data?.row.student.id).toBe("s1");
+  act(() => notifyProjectPracticeInvalidated({ courseId: course.id, studentId: "s1", immediate: true }));
+  await tick();
+  expect(result.current.data).toBeUndefined();
+  act(() => { window.dispatchEvent(new Event("focus")); });
+  await tick(10_000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  act(() => result.current.refresh());
+  await tick();
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(result.current.data).toBeUndefined();
+  expect(result.current.error).toContain("不可访问");
+  await tick(10_000);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  act(() => result.current.refresh());
+  await tick();
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(result.current.data?.row.student.id).toBe("s1");
+  expect(result.current.error).toBe("");
+  for (const [url, options] of fetch.mock.calls) {
+    expect(url).toBe("/api/courses/course/project-practice/students/s1?stageIndex=2&stageVersion=1");
+    expect(options.headers["X-OpenPBL-Role"]).toBe("teacher");
+    expect(options.method ?? "GET").toBe("GET");
+  }
+});
+
 it("reconciles a conflicting stage version once and resets the read scope even at the same stage index", async () => {
   const stale = vi.fn(); window.addEventListener(PROJECT_PRACTICE_SCOPE_STALE_EVENT, stale);
   const fetch = vi.fn().mockResolvedValueOnce(Response.json(summary()))

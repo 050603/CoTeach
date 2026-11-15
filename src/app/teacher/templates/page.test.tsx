@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPblTemplateCourse, encodePblTemplate } from "@/lib/platform/pbl-template";
 import TeacherTemplatesPage from "./page";
@@ -22,6 +22,42 @@ function completedPblSnapshot(id: string, input: { name: string; coverImageUrl?:
 describe("teacher course library", () => {
   beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("fetch", fetchMock); fetchMock.mockResolvedValue({ ok: true, json: async () => ({ templates: [template] }) }); });
   afterEach(() => vi.unstubAllGlobals());
+  it("counts and filters actual preparation states separately from archived courses", async () => {
+    const incomplete = encodePblTemplate(createPblTemplateCourse("draft", { name: "备课草稿" }));
+    const completed = completedPblSnapshot("complete", { name: "待确认发布课程" });
+    const testLesson = encodePblTemplate(createPblTemplateCourse("test", { name: "首小节测试课程" }));
+    testLesson.design.content.classroomGenerationRun = { scope: "test-lesson", status: "completed", generatedOutlineIds: ["page"], fullOutlineCount: 3 };
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ templates: [
+      { ...template, id: "draft", title: "备课草稿", generationStatus: "failed", versions: [{ version: 1, status: "DRAFT", snapshot: incomplete }] },
+      { ...template, id: "test", title: "首小节测试课程", versions: [{ version: 1, status: "DRAFT", snapshot: testLesson }] },
+      { ...template, id: "generating", title: "正在生成课程", generationStatus: "running", versions: [{ version: 1, status: "DRAFT", snapshot: incomplete }] },
+      { ...template, id: "waiting", title: "待确认发布课程", versions: [{ version: 1, status: "DRAFT", snapshot: completed }] },
+      { ...template, id: "published", title: "已发布课程", versions: [{ version: 1, status: "PUBLISHED", snapshot: completed }] },
+      { ...template, id: "archived", title: "归档课程", status: "ARCHIVED", versions: [{ version: 1, status: "PUBLISHED", snapshot: completed }] },
+    ] }) });
+    render(<TeacherTemplatesPage />);
+    await screen.findByRole("heading", { name: "备课草稿" });
+    const filters = within(screen.getByRole("group", { name: "课程状态" }));
+    for (const [name, count] of [["全部课程", 5], ["备课中", 2], ["生成中", 1], ["待发布", 1], ["已发布", 1], ["已归档", 1]] as const) {
+      expect(filters.getByRole("button", { name })).toHaveTextContent(`${name}${count}`);
+    }
+    expect(screen.getAllByRole("article")).toHaveLength(5);
+    fireEvent.click(filters.getByRole("button", { name: "备课中" }));
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+    expect(screen.getByRole("heading", { name: "首小节测试课程" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "正在生成课程" })).toBeNull();
+    fireEvent.click(filters.getByRole("button", { name: "生成中" }));
+    expect(screen.getByRole("heading", { name: "正在生成课程" })).toBeVisible();
+    fireEvent.click(filters.getByRole("button", { name: "待发布" }));
+    expect(screen.getByRole("heading", { name: "待确认发布课程" })).toBeVisible();
+    fireEvent.click(filters.getByRole("button", { name: "已发布" }));
+    expect(screen.getByRole("heading", { name: "已发布课程" })).toBeVisible();
+    fireEvent.click(filters.getByRole("button", { name: "已归档" }));
+    expect(screen.getByRole("heading", { name: "归档课程" })).toBeVisible();
+    fireEvent.click(filters.getByRole("button", { name: "全部课程" }));
+    expect(screen.queryByRole("heading", { name: "归档课程" })).toBeNull();
+    expect(screen.getAllByRole("article")).toHaveLength(5);
+  });
   it("lets administrators switch between all courses and their own while displaying ownership", async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url === "/api/auth/me") return Response.json({ user: { role: "admin", displayName: "管理员", username: "admin" } });
@@ -68,7 +104,7 @@ describe("teacher course library", () => {
     render(<TeacherTemplatesPage />);
     expect((await screen.findByRole("link", { name: /打开课程 五阶段项目/ })).getAttribute("href")).toBe("/teacher/prepare/pbl/preview");
     expect(screen.getByRole("link", { name: "查看课程" }).getAttribute("href")).toBe("/teacher/prepare/pbl/preview");
-    expect(screen.getByText("已完成未发布")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /打开课程 五阶段项目/ }).closest("article")).toHaveTextContent("待发布");
     expect(screen.queryByRole("link", { name: "完整五阶段备课" })).toBeNull();
   });
   it("returns an incomplete PBL course to the generation card instead of opening partial details", async () => {
@@ -85,7 +121,7 @@ describe("teacher course library", () => {
       .toBe("/teacher/prepare/pbl/verify");
     expect(screen.getByRole("link", { name: "继续备课" }).getAttribute("href"))
       .toBe("/teacher/prepare/pbl/verify");
-    expect(screen.getByText("未完成")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /打开课程 尚未完成的项目/ }).closest("article")).toHaveTextContent("备课中");
   });
   it("returns generating courses to the generation workspace", async () => {
     const snapshot = encodePblTemplate(createPblTemplateCourse("pbl", { name: "生成中的项目" }));
@@ -102,7 +138,7 @@ describe("teacher course library", () => {
       .toBe("/teacher/prepare/pbl/verify");
     expect(screen.getByRole("link", { name: "查看生成进度" }).getAttribute("href"))
       .toBe("/teacher/prepare/pbl/verify");
-    expect(screen.getByText("生成中")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /打开课程 生成中的项目/ }).closest("article")).toHaveTextContent("生成中");
   });
   it("marks a published course and opens its complete details", async () => {
     const snapshot = completedPblSnapshot("pbl", { name: "已发布的项目" });
@@ -118,7 +154,7 @@ describe("teacher course library", () => {
       .toBe("/teacher/prepare/pbl/preview");
     expect(screen.getByRole("link", { name: "查看课程" }).getAttribute("href"))
       .toBe("/teacher/prepare/pbl/preview");
-    expect(screen.getByText("已发布")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /打开课程 已发布的项目/ }).closest("article")).toHaveTextContent("已发布");
   });
   it("shows the latest generated classroom cover on its course-library card", async () => {
     const coverImageUrl = "/api/openmaic/classroom-media/template-cover-pbl/media/classroom-cover-v2.webp";
@@ -151,7 +187,7 @@ describe("teacher course library", () => {
       .toBe("/teacher/prepare/11111111-1111-4111-8111-111111111111/preview");
     expect(screen.getByRole("link", { name: /打开课程 相同资源课（课程编号 22222222）/ }).getAttribute("href"))
       .toBe("/teacher/prepare/22222222-2222-4222-8222-222222222222/preview");
-    expect(screen.getAllByText("首次生成时间")).toHaveLength(2);
+    expect(screen.getAllByText("创建时间")).toHaveLength(2);
     expect(screen.getAllByText("最近修改时间")).toHaveLength(2);
     expect(container.querySelectorAll('time[datetime="2026-09-20T01:02:03.000Z"]')).toHaveLength(1);
     expect(container.querySelectorAll('time[datetime="2026-09-22T02:03:04.000Z"]')).toHaveLength(1);

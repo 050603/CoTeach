@@ -18,6 +18,25 @@ function props(): ComponentProps<typeof CodeAiCommentThreadPanel> {
 }
 
 describe('code comment waiting state', () => {
+  it('keeps file preview and closing separate from accepting a proposed change', () => {
+    const input = props();
+    render(<CodeAiCommentThreadPanel {...input} busy={false} changeSet={{ title: '补充边界检查', summary: '仅在读取数组前核对有效范围。', changes: [
+      { filePath: 'src/validation/check_array_bounds.c', operation: 'modify', proposedContent: 'if (index < count) return items[index];', reason: '避免越界' },
+      { filePath: 'src/validation/check_input.c', operation: 'create', proposedContent: 'return count > 0;', reason: '验证输入' },
+    ] }} />);
+    expect(screen.getByText('主编辑区已显示红绿差异，确认前不会写入代码。')).toBeVisible();
+    expect(screen.getByRole('textbox', { name: '回复代码批注' })).toBeDisabled();
+    const selected = screen.getByRole('button', { name: /src\/validation\/check_array_bounds\.c.*修改/ });
+    expect(selected).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: /src\/validation\/check_input\.c.*新增/ }));
+    expect(input.onPreviewChange).toHaveBeenCalledWith(1);
+    expect(input.onAcceptChangeSet).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '收起修改说明，仍可从顶部决定是否采用' }));
+    expect(input.onClose).toHaveBeenCalledTimes(1);
+    expect(input.onAcceptChangeSet).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '接受修改' }));
+    expect(input.onAcceptChangeSet).toHaveBeenCalledTimes(1);
+  });
   it('shows one shared thinking indicator while pending and replaces it with the saved reply', () => {
     const input = props();
     const view = render(<CodeAiCommentThreadPanel {...input} />);

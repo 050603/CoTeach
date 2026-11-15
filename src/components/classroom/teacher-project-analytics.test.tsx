@@ -6,10 +6,10 @@ import { deriveProjectPracticeRows } from "@/lib/classroom/project-practice-anal
 import { projectPracticeSummaryRow } from "@/lib/project-practice/practice-read-contract";
 import { TeacherProjectAnalytics } from "./teacher-project-analytics";
 
-const monitor = vi.hoisted(() => ({ active: vi.fn(), loading: false, refreshing: false, studentCounts: undefined as Array<{ studentId: string; pendingCount: number; reviewedCount: number; dismissedCount: number }> | undefined, nextCursor: undefined as string | undefined }));
+const monitor = vi.hoisted(() => ({ active: vi.fn(), refresh: vi.fn(), loading: false, refreshing: false, unavailable: false, error: "", studentCounts: undefined as Array<{ studentId: string; pendingCount: number; reviewedCount: number; dismissedCount: number }> | undefined, nextCursor: undefined as string | undefined }));
 vi.mock("@/components/evaluation/process-evaluation-overview", () => ({ ProcessEvaluationSummary: ({ course, active = true }: { course: Course; active?: boolean }) => course.evaluationContractVersion === 2 ? <section aria-label="课堂过程评价" data-active={active}><button type="button">AI 过程评价</button></section> : null }));
 vi.mock("@/components/views/teacher/use-project-practice-read", () => ({
-  useProjectPracticeSummary: (course: Course) => ({ data: monitor.loading ? undefined : { rows: deriveProjectPracticeRows(course).map(row => projectPracticeSummaryRow(row, monitor.studentCounts?.find(item => item.studentId === row.student.id))) }, loading: monitor.loading || monitor.refreshing, error: "" }),
+  useProjectPracticeSummary: (course: Course) => ({ data: monitor.loading || monitor.unavailable ? undefined : { rows: deriveProjectPracticeRows(course).map(row => projectPracticeSummaryRow(row, monitor.studentCounts?.find(item => item.studentId === row.student.id))) }, loading: monitor.loading || monitor.refreshing, error: monitor.error, refresh: monitor.refresh }),
   useProjectPracticeStudentDetail: (course: Course, studentId: string) => ({ data: { row: deriveProjectPracticeRows(course).find(row => row.student.id === studentId) }, loading: false, error: "" }),
 }));
 vi.mock("@/components/views/teacher/teacher-content-monitor", () => ({
@@ -45,7 +45,7 @@ describe("project practice analytics", () => {
     expect(ids()[0]).toBe("s2");
   });
   beforeEach(() => {
-    monitor.active.mockClear(); monitor.nextCursor = undefined; monitor.loading = false; monitor.refreshing = false;
+    monitor.active.mockClear(); monitor.refresh.mockClear(); monitor.nextCursor = undefined; monitor.loading = false; monitor.refreshing = false; monitor.unavailable = false; monitor.error = "";
     monitor.studentCounts = [{ studentId: "s1", pendingCount: 2, reviewedCount: 0, dismissedCount: 0 }];
   });
   it("routes overview statistics to filtered lists and opens a single collaboration drawer", () => {
@@ -135,6 +135,37 @@ describe("project practice analytics", () => {
     fireEvent.keyDown(within(tabs).getByRole("tab", { name: "概览" }), { key: "ArrowRight" });
     expect(within(tabs).getByRole("tab", { name: "学生进度", selected: true })).toHaveFocus();
     expect(within(screen.getByRole("tabpanel", { name: "学生进度" })).getByText("暂无学生进入本场课堂。")).toBeInTheDocument();
+  });
+  it("keeps first-read loading and failure separate from real zero counts and empty classrooms", () => {
+    monitor.loading = true;
+    const view = render(<TeacherProjectAnalytics course={fixture()} onStudentWork={vi.fn()} />);
+    expect(screen.getByText("正在同步班级学情…")).toBeVisible();
+    expect(screen.getByRole("button", { name: /累计 AI 交互/ }).querySelector("strong")).toHaveTextContent("—");
+    expect(screen.queryByText("暂无学生进入本场课堂。")).not.toBeInTheDocument();
+    expect(screen.queryByText(/已进入本场 0 人/)).not.toBeInTheDocument();
+    monitor.loading = false; monitor.unavailable = true; monitor.error = "网络中断，请重试。";
+    view.rerender(<TeacherProjectAnalytics course={fixture()} onStudentWork={vi.fn()} />);
+    expect(screen.queryByText("正在同步班级学情…")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新同步" }));
+    expect(monitor.refresh).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("tab", { name: "AI 协作" }));
+    expect(screen.queryByText("暂无学生进入本场课堂。")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("tabpanel", { name: "AI 协作" })).getByText("待同步")).toBeVisible();
+  });
+  it("preserves the last student rows and metrics after a refresh fails and offers retry", () => {
+    const course = fixture();
+    const view = render(<TeacherProjectAnalytics course={course} onStudentWork={vi.fn()} />);
+    const cumulative = screen.getByRole("button", { name: /累计 AI 交互/ });
+    expect(cumulative.querySelector("strong")).toHaveTextContent("1次");
+    monitor.error = "同步失败。";
+    view.rerender(<TeacherProjectAnalytics course={course} onStudentWork={vi.fn()} />);
+    expect(screen.getByText("同步失败。 当前保留最近读取的记录。")).toBeVisible();
+    expect(cumulative.querySelector("strong")).toHaveTextContent("1次");
+    fireEvent.click(screen.getByRole("tab", { name: "学生进度" }));
+    expect(screen.getByRole("button", { name: "查看小明的 AI 协作" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "重新同步" }));
+    expect(monitor.refresh).toHaveBeenCalledTimes(1);
+    monitor.error = "";
   });
 });
 

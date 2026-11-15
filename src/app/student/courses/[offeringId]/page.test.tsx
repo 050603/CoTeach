@@ -196,6 +196,7 @@ describe("学生课程工作区", () => {
     fireEvent.click(trigger);
     const reminder = await screen.findByText("继续：城市问题发现课");
     expect(reminder).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "继续：城市问题发现课" })).toHaveAttribute("href", "/student/activities/task-current");
     expect(screen.getByText("1 个章节尚待教师解锁。")).toBeInTheDocument();
     expect(trigger).toHaveAccessibleName("课程提醒，共 0 条");
 
@@ -238,6 +239,7 @@ describe("学生课程工作区", () => {
     fireEvent.click(await screen.findByRole("button", { name: "课程提醒，共 1 条" }));
     const popover = await screen.findByText("你已完成全部学习任务，可以查看学习记录。");
     expect(within(popover.closest("li")!).getByText(/全部学习任务/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "你已完成全部学习任务，可以查看学习记录。" })).toHaveAttribute("href", "/student/courses/series-1?tab=records");
   });
 
   it("changes the primary action to learning records after the course ends", async () => {

@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
 import { browserRandomUUID } from "@/lib/browser/random-uuid";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { Check, CheckCircle2, CircleAlert, Clock3, FileArchive, FileCheck2, LoaderCircle, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
@@ -162,23 +163,16 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
     });
   }, [onConfirmed, onPackagePresent, onSnapshot, storageKey]);
 
-  const load = useCallback(async () => {
-    const response = await fetch(endpoint, { cache: "no-store" });
-    const payload = await readJsonResponse<PackageResponse>(response, "无法读取资源包，请重试。");
-    if (!response.ok) throw new Error(payload.detail || payload.message || payload.error || "无法读取资源包");
-    applySnapshot(payload.job);
-    setError(undefined);
-  }, [applySnapshot, endpoint]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => void load().catch((cause) => setError(cause instanceof Error ? cause.message : "资源包读取失败")), 0);
-    return () => window.clearTimeout(timer);
-  }, [load]);
-  useEffect(() => {
-    if (!processing) return;
-    const timer = window.setInterval(() => void load().catch((cause) => setError(cause instanceof Error ? cause.message : "状态同步失败，请重试")), 2_000);
-    return () => window.clearInterval(timer);
-  }, [load, processing]);
+  const sync = useVisibilityPolling({
+    scopeKey: endpoint, paused: busy, intervalMs: processing ? 2_000 : false,
+    request: async (signal) => {
+      const response = await fetch(endpoint, { cache: "no-store", signal });
+      const payload = await readJsonResponse<PackageResponse>(response, "无法读取资源包，请重试。");
+      if (!response.ok) throw new Error(payload.detail || payload.message || payload.error || "无法读取资源包");
+      return payload;
+    },
+    onData: (payload) => applySnapshot(payload.job),
+  });
 
   function change(next: ResourcePackageDraft) {
     setDraft(next);
@@ -210,6 +204,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
   }
 
   async function update(body: Record<string, unknown>) {
+    sync.invalidate();
     setBusy(true);
     setError(undefined);
     onConfirmed(null);
@@ -221,6 +216,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
       const payload = await readJsonResponse<PackageResponse>(response, "资源包保存失败，请重试。");
       if (!response.ok) throw new Error(payload.detail || payload.message || payload.error || "资源包保存失败");
       try { window.sessionStorage.removeItem(storageKey); } catch { /* Optional storage. */ }
+      sync.invalidate();
       applySnapshot(payload.job, true);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "资源包保存失败");
@@ -233,6 +229,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
     if (!/\.zip$/i.test(file.name)) { setError("请上传 ZIP 格式的完整资源包。"); return; }
     if (file.size > 50 * 1024 * 1024) { setError("资源包不能超过 50 MiB。"); return; }
     onPackagePresent?.(true);
+    sync.invalidate();
     setBusy(true);
     setError(undefined);
     onConfirmed(null);
@@ -250,6 +247,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
       const payload = await readJsonResponse<PackageResponse>(response, "资源包解析未启动，请重试。");
       if (!response.ok) throw new Error(payload.detail || payload.message || payload.error || "资源包解析未启动");
       try { window.sessionStorage.removeItem(storageKey); } catch { /* Optional storage. */ }
+      sync.invalidate();
       applySnapshot(payload.job, true);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "资源包上传失败");
@@ -288,9 +286,13 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
       {processing ? <progress aria-label="资源包解析进度" className="h-2 w-full accent-stone-700" max={100} value={snapshot.progress} /> : null}
       {processing ? <p className="text-xs text-stone-500">当前步骤：{snapshot.step === "convert" ? "转换启动课件" : "识别资料并提取字段"}。刷新页面不会中断处理。</p> : null}
     </div> : null}
+    {sync.error ? <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-stone-600" role="status">
+      <p>资源包状态暂时无法同步，已读取的资料保留。</p>
+      <button className={BUTTON} disabled={sync.syncing || busy} onClick={() => void sync.refresh()} type="button">重新同步状态</button>
+    </div> : null}
     {error || snapshot?.status === "failed" ? <div className="space-y-2 rounded-[10px] bg-red-50 p-3 text-sm text-red-800" role="alert">
       <p>{error || snapshot?.error || snapshot?.message || "解析未完成，请重试。"}</p>
-      <button className={BUTTON} disabled={disabled || busy || processing} onClick={() => void (snapshot?.status === "failed" ? update({ action: "retry", selections }) : load().catch((cause) => setError(cause instanceof Error ? cause.message : "读取失败")))} type="button"><RefreshCw aria-hidden className="size-4" />{snapshot?.status === "failed" ? "重试解析与课件转换" : "重新读取状态"}</button>
+      <button className={BUTTON} disabled={disabled || busy || processing} onClick={() => void (snapshot?.status === "failed" ? update({ action: "retry", selections }) : sync.refresh())} type="button"><RefreshCw aria-hidden className="size-4" />{snapshot?.status === "failed" ? "重试解析与课件转换" : "重新读取状态"}</button>
     </div> : null}
     <div hidden={displayStep === "upload"} className="space-y-5">
     {snapshot?.package?.conflicts?.length && !snapshot.package.adaptation ? <section aria-label="资源包兼容性冲突" className="space-y-3 rounded-[10px] border border-amber-300 bg-amber-50 p-4">

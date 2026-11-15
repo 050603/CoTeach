@@ -45,6 +45,7 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
   const id = useId();
   const summary = useProjectPracticeSummary(course, active);
   const rows = summary.data?.rows ?? [];
+  const hasSummary = Boolean(summary.data);
   const documentMode = normalizePblCourseConfig(course.pblConfig).makeArtifactMode === "document";
   const [tab, setTab] = useState<ProjectTab>("overview");
   const [query, setQuery] = useState("");
@@ -117,19 +118,19 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
   ];
 
   return <section className={styles.root} aria-label="第三阶段班级学情" hidden={!active}>
-    <header className={styles.header}><h2>班级学情</h2><p>项目实践 · 已进入本场 {rows.length} 人</p></header>
+    <header className={styles.header}><h2>班级学情</h2><p>项目实践{hasSummary ? ` · 已进入本场 ${rows.length} 人` : ""}</p></header>
     {degraded ? <p role="status" className={styles.notice}>数据同步延迟，当前显示最近收到的课堂记录</p> : null}
-    {summary.error ? <p role="status" className={styles.notice}>{summary.error}</p> : summary.loading && !summary.data ? <p role="status" className={styles.notice}>正在同步班级学情…</p> : null}
+    {summary.error ? <div role="status" className={`${styles.notice} ${styles.readNotice}`}><span>{summary.error}{hasSummary ? " 当前保留最近读取的记录。" : ""}</span><button type="button" disabled={summary.loading} onClick={summary.refresh}>重新同步</button></div> : summary.loading && !summary.data ? <p role="status" className={styles.notice}>正在同步班级学情…</p> : null}
     {documentMode && monitor.error ? <p role="status" className={styles.notice}>外部提醒同步失败，{reminderCounts ? "保留上次读取的统计。" : "待同步学生提醒数量。"}</p> : null}
     <TabBar id={id} label="项目实践班级学情内容" tabs={TABS} value={tab} onChange={setTab} />
     <section {...panelProps("overview")} ref={node => { panels.current.overview = node; }} onScroll={event => rememberScroll("overview", event)}>
       <div className={styles.metrics} role="group" aria-label="项目实践关键统计">
-        {headlineMetrics.map(metric => <button key={metric.label} type="button" data-tone={metric.tone} onClick={metric.onClick}>
-          <span>{metric.label}<ChevronRight size={16} /></span><strong>{metric.tone === "interactions" ? <><span className={styles.counterDigits}>{new Intl.NumberFormat("zh-CN").format(metric.count).split("").map((digit, index) => <span key={index} className={/\d/.test(digit) ? styles.counterDigit : styles.counterSeparator}>{digit}</span>)}</span><small>{metric.unit}</small></> : rows.length ? <>{metric.count}<small>{metric.unit}</small></> : "—"}</strong>
+        {headlineMetrics.map(metric => <button key={metric.label} type="button" data-tone={metric.tone} onClick={metric.onClick} disabled={!hasSummary}>
+          <span>{metric.label}<ChevronRight size={16} /></span><strong>{!hasSummary ? "—" : metric.tone === "interactions" ? <><span className={styles.counterDigits}>{new Intl.NumberFormat("zh-CN").format(metric.count).split("").map((digit, index) => <span key={index} className={/\d/.test(digit) ? styles.counterDigit : styles.counterSeparator}>{digit}</span>)}</span><small>{metric.unit}</small></> : <>{metric.count}<small>{metric.unit}</small></>}</strong>
           <small>{metric.helper}</small>
         </button>)}
       </div>
-      {!rows.length ? <p className={styles.empty}>暂无学生进入本场课堂。</p> : <div className={styles.overviewGrid}>
+      {!hasSummary ? null : !rows.length ? <p className={styles.empty}>暂无学生进入本场课堂。</p> : <div className={styles.overviewGrid}>
         <section className={styles.chart} aria-label="项目推进分布">
           <header><h3>项目推进分布</h3><span>{rows.length} 人</span></header>
           <div className={styles.stacked} role="img" aria-label={progressSegments.map(item => `${item.label} ${item.count} 人`).join("，")}>
@@ -149,7 +150,7 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
     </section>
     {(["progress", "collaboration"] as const).map(value => <section {...panelProps(value)} key={value} ref={node => { panels.current[value] = node; }} onScroll={event => rememberScroll(value, event)}>
       {value === "collaboration" ? <div className={styles.collaborationHeader} role="group" aria-label="AI 协作汇总">
-        <div className={styles.collaborationSummary}><span>参与 <strong>{participating.length}</strong> 人</span><span>采纳或修改 <strong>{counts.adopted}</strong> 次</span><span>未采纳 <strong>{counts.rejected}</strong> 次</span></div>
+        <div className={styles.collaborationSummary}><span>参与 <strong>{hasSummary ? participating.length : "—"}</strong> 人</span><span>采纳或修改 <strong>{hasSummary ? counts.adopted : "—"}</strong> 次</span><span>未采纳 <strong>{hasSummary ? counts.rejected : "—"}</strong> 次</span></div>
         {documentMode ? <button type="button" className={styles.reminders} onClick={openReminders}>{reminderLabel}<ChevronRight size={16} /></button> : null}
       </div> : null}
       <div className={styles.toolbar}>
@@ -158,7 +159,7 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
           : <label className={styles.selectLabel}><span className="sr-only">协作筛选</span><select value={collaborationFilter} onChange={event => setCollaborationFilter(event.target.value as CollaborationFilter)}><option value="all">全部学生</option><option value="participating">参与 AI 协作</option><option value="adopted">采纳或修改建议</option><option value="rejected">未采纳建议</option><option value="boundary">AI 边界触发</option>{documentMode ? <option value="external" disabled={!reminderCounts}>外部待核实{!reminderCounts ? "（待同步）" : ""}</option> : null}</select></label>}
         <label className={styles.selectLabel}><span className="sr-only">排序</span><select value={sort} onChange={event => { const mode = event.target.value as typeof sort; setSort(mode); setOrder(rankRows(mode)); }}><option value="updated">最近更新</option><option value="name">学生姓名</option></select></label>
         <button type="button" disabled={!orderChanged} onClick={() => setOrder(rankRows(sort))}><RefreshCw aria-hidden="true" size={14} />更新排序{orderChanged ? " · 有变化" : ""}</button>
-        <span className={styles.listCount}>{incompleteAttention ? visibleRows.length ? `已知 ${visibleRows.length} 人` : "待同步" : `${visibleRows.length} 人`}</span>
+        <span className={styles.listCount}>{!hasSummary ? "待同步" : incompleteAttention ? visibleRows.length ? `已知 ${visibleRows.length} 人` : "待同步" : `${visibleRows.length} 人`}</span>
       </div>
       {value === "progress" && incompleteAttention ? <p role="status" className={styles.caption}>外部提醒尚未同步，当前仅显示已知的学习提醒与 AI 边界。</p> : null}
       {value === "collaboration" && incompleteExternalFilter ? <p role="status" className={styles.caption}>完整外部提醒统计待同步，暂时显示全部学生。</p> : null}
@@ -176,7 +177,7 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
           <footer className={styles.cardFooter}><span title={`最近更新：${time(row.updatedAt)}`}>{time(row.updatedAt)}</span><button type="button" onClick={() => onStudentWork(row.student.id)}>查看成果</button></footer>
         </li>)}
       </ul>
-      {!visibleRows.length ? <p className={styles.empty}>{rows.length ? incompleteAttention ? "正在同步完整关注名单…" : "没有匹配的学生，可调整搜索或筛选条件。" : "暂无学生进入本场课堂。"}</p> : null}
+      {hasSummary && !visibleRows.length ? <p className={styles.empty}>{rows.length ? incompleteAttention ? "正在同步完整关注名单…" : "没有匹配的学生，可调整搜索或筛选条件。" : "暂无学生进入本场课堂。"}</p> : null}
     </section>)}
     <TeacherOperationDrawer wide open={active && detail.open} onOpenChange={open => setDetail(previous => ({ ...previous, open }))} title={selected ? `${selected.student.name} · AI 协作` : "AI 协作详情"} description="查看协作过程与建议处理；外部内容提醒需要结合学生说明核实。">
       <div className={styles.detail}>

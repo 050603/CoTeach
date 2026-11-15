@@ -52,6 +52,20 @@ function phasedSnapshot() {
 }
 
 describe('optional course review panel', () => {
+  it('refreshes status after a rejected check without starting another check', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (_url, options) => options?.method === 'POST'
+      ? { ok: false, json: async () => ({ error: '检查请求未接收' }) } : respond(snapshot));
+    vi.stubGlobal('fetch', fetchMock);
+    const view = render(<CourseQualityReview courseId="course" onDecisionChange={vi.fn()} onOpenPage={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: '检查内容' }));
+    expect(await screen.findByText('检查请求未接收')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '刷新状态' }));
+    await waitFor(() => expect(screen.queryByText('检查请求未接收')).toBeNull());
+    expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
+    expect(fetchMock.mock.lastCall?.[1]).toMatchObject({ cache: 'no-store', signal: expect.any(AbortSignal) });
+    view.unmount();
+  });
+
   it('checks every relationship frame sequentially and saves one result with later-step issues', async () => {
     const current = phasedSnapshot();
     const before = structuredClone(current);

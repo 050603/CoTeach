@@ -79,7 +79,7 @@ beforeEach(() => {
     ? { issues: mocks.resources, repair: mocks.repair ?? { status: 'idle' }, syncRepair: { status: 'idle' } }
     : { generationInput: mocks.generationInput })));
 });
-afterEach(() => { cleanup(); restoreFullscreen(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); restoreFullscreen(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 function mockNativeFullscreen() {
   let element: Element | null = null;
@@ -120,6 +120,92 @@ function setConfigurableCourse() {
 }
 
 describe('course publication readiness', () => {
+  it('rereads terminal resource diagnostics when the course version changes without a focus event', async () => {
+    vi.useFakeTimers();
+    mocks.search = 'view=checks';
+    course.version = 7;
+    const view = render(<PreviewCoursePage />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const reads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/resource-repair'));
+    expect(reads()).toHaveLength(1);
+    expect(screen.getByText('教材清单')).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+    expect(reads()).toHaveLength(1);
+    mocks.resources = [{ id: 'content:changed-source', type: 'source-consistency', title: '新版资源诊断', detail: '课程版本已变化' }];
+    course = { ...course, version: 8 };
+    view.rerender(<PreviewCoursePage />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(reads()).toHaveLength(2);
+    expect(screen.getByText('新版资源诊断')).toBeInTheDocument();
+    expect(screen.queryByText('教材清单')).not.toBeInTheDocument();
+    expect(reads().every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
+  });
+
+  it('rereads server diagnostics after a rejected local repair without submitting a replacement request', async () => {
+    vi.useFakeTimers();
+    mocks.search = 'view=checks';
+    course.version = 7;
+    let submitted = false;
+    const issue = { id: 'animation:page-one', type: 'teaching-tool', title: '动画诊断', detail: '原动画需要核对',
+      recoveryAction: 'repair-teaching-animation', outlineId: 'page-one' };
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (!String(url).endsWith('/resource-repair')) return Response.json({ generationInput: null });
+      if (init?.method === 'POST') {
+        submitted = true;
+        return Response.json({ error: '动画修复未接受' }, { status: 503 });
+      }
+      return Response.json({ issues: [{ ...issue, title: submitted ? '最新服务端诊断' : issue.title }],
+        repair: { status: 'idle' }, syncRepair: { status: 'idle' },
+        animationRepair: { status: submitted ? 'failed' : 'idle', version: submitted ? 5 : 4 } });
+    });
+    render(<PreviewCoursePage />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    fireEvent.click(screen.getByRole('button', { name: '修复此页动画' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText('最新服务端诊断')).toBeInTheDocument();
+    const requests = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/resource-repair'));
+    expect(requests().filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+    expect(requests().filter(([, init]) => !init?.method || init.method === 'GET')).toHaveLength(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+    expect(requests()).toHaveLength(3);
+  });
+
+  it('shares a cancellable read across all repairs, pauses hidden pages, and recovers without restarting work', async () => {
+    vi.useFakeTimers();
+    mocks.search = 'view=checks';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    let reads = 0;
+    vi.mocked(fetch).mockImplementation(async (url) => {
+      if (!String(url).endsWith('/resource-repair')) return Response.json({ generationInput: null });
+      reads += 1;
+      if (reads === 2) throw new TypeError('连接中断');
+      return Response.json({ issues: [], repair: { status: 'running' }, syncRepair: { status: 'running' }, animationRepair: { status: 'running', version: 4 } });
+    });
+    render(<PreviewCoursePage />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(reads).toBe(1);
+    act(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+    expect(reads).toBe(1);
+    await act(async () => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(reads).toBe(2);
+    expect(screen.getByText('连接中断')).toBeInTheDocument();
+    expect(screen.queryByText('补齐失败')).not.toBeInTheDocument();
+    expect(screen.queryByText('修复失败')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(reads).toBe(3);
+    expect(screen.queryByText('连接中断')).not.toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
+  });
+
   it('labels the authorized wording revision before its preserved historical teacher review', async () => {
     mocks.search = 'view=checks';
     course.content.teacherReview = { schemaVersion: 1, courseId: course.id, classroomId: 'old-classroom', signature: 'a'.repeat(64),

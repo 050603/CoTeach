@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Award, BookOpen, Check, ChevronRight, Clock3, FileText, History, RefreshCw } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
 import { EvaluationRecord } from "@/components/evaluation/evaluation-record";
@@ -101,6 +101,7 @@ export function LearningProfile(props: ProfileProps) {
 }
 
 function LearningProfileContent({ offeringId, enrollmentId, role, initialView = "overview" }: ProfileProps) {
+  const knowledgeId = useId();
   const endpoint = `/api/platform/offerings/${encodeURIComponent(offeringId)}/${role === "teacher" ? `students/${encodeURIComponent(enrollmentId!)}` : "me"}/learning-profile`;
   const { data, error, loading, refresh, revision } = useProfileSummary(endpoint, role, offeringId, enrollmentId);
   const [studentView, setStudentView] = useState<ProfileView>(initialView);
@@ -175,9 +176,17 @@ function LearningProfileContent({ offeringId, enrollmentId, role, initialView = 
 
         {classroom ? <div className={styles.chartGrid}>
           <section className={styles.panel} aria-label="知识点表现"><div className={styles.sectionHeading}><h3>知识点表现</h3><span>已核验小测</span></div>{classroom.knowledge.length ? <>
-            <EvidenceChart rows={classroom.knowledge.map(point => ({ id: point.id, name: point.name, value: point.percentage }))} label="知识点已核验得分率" unit="%" color="var(--profile-accent)" onSelect={id => setKnowledgeSelection({ instanceId: classroom.instanceId, id })} />
-            <div className={styles.chartValues} aria-label="知识点数值与答案">{classroom.knowledge.map(point => <button type="button" key={point.id} aria-label={`${point.name}，${point.earned}/${point.possible} 分，${point.questionCount} 道有效题目`} aria-expanded={selectedKnowledge?.id === point.id} onClick={() => setKnowledgeSelection({ instanceId: classroom.instanceId, id: point.id })}><span>{point.name}</span><strong>{point.earned}/{point.possible}<small> · {point.questionCount} 题</small></strong><ChevronRight size={15} aria-hidden /></button>)}</div>
-            {selectedKnowledge ? <KnowledgeEvidence key={`${classroom.instanceId}:${selectedKnowledge.id}`} point={selectedKnowledge} href={detailHref(classroom.href, { tab: "answers" })} /> : null}
+            <ul className={styles.knowledgeRows} aria-label="知识点已核验得分率">{classroom.knowledge.map((point, index) => {
+              const expanded = selectedKnowledge?.id === point.id;
+              const evidenceId = `${knowledgeId}-${index}`;
+              return <li key={point.id}>
+                <button type="button" className={styles.knowledgeRow} aria-label={`${point.name}，${point.earned}/${point.possible} 分，${point.questionCount} 道有效题目，得分率 ${point.percentage}%`} aria-expanded={expanded} aria-controls={evidenceId} onClick={() => setKnowledgeSelection(expanded ? undefined : { instanceId: classroom.instanceId, id: point.id })}>
+                  <span className={styles.knowledgeName}>{point.name}</span><span className={styles.knowledgeValue}><strong>{point.percentage}%</strong><small>{point.earned}/{point.possible} 分 · {point.questionCount} 题</small></span><ChevronRight size={16} aria-hidden />
+                  <span className={styles.knowledgeTrack} aria-hidden><span style={{ width: `${Math.max(0, Math.min(100, point.percentage))}%` }} /></span>
+                </button>
+                <div id={evidenceId} hidden={!expanded}>{expanded ? <KnowledgeEvidence point={point} href={detailHref(classroom.href, { tab: "answers" })} /> : null}</div>
+              </li>;
+            })}</ul>
           </> : <Empty>暂无已核验的小测表现。未作答、待评或无法核验的记录不计作零分。</Empty>}</section>
 
           <section className={styles.panel} aria-label="四维过程评价"><div className={styles.sectionHeading}><h3>过程评价</h3><span>AI 参考判断</span></div>{classroom.evaluation.processReport ? <>

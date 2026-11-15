@@ -281,6 +281,30 @@ describe("AdaptiveAiLearningRuntime seamless sequencing", () => {
     expect(body.answers).toEqual({ "choice-1": -1, "matching-1": {} });
   });
 
+  it("exposes warm-up answers as native single-choice inputs and submits the selected option index", async () => {
+    const pretestCourse = structuredClone(course);
+    delete pretestCourse.aiLearningProgress!["student-1"].adaptiveLearning!.pretestCompletedAt;
+    pretestCourse.content.adaptiveLearningPlan!.pretest.questions = [{ id: "choice", type: "single-choice", prompt: "选择可靠证据", options: ["猜测", "测量记录"], correctOptionIndex: 1, knowledgePointIds: [] }];
+    const fetchMock = vi.fn(async () => Response.json({ state: adaptiveState }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AdaptiveAiLearningRuntime backHref="/student/course-1" classroomId="main-classroom" course={pretestCourse} studentId="student-1" studentName="张三" />);
+    const first = screen.getByRole("radio", { name: "猜测" });
+    const second = screen.getByRole("radio", { name: "测量记录" });
+    expect(first).not.toBeChecked();
+    expect(second).not.toBeChecked();
+    expect(first).toHaveAttribute("name", second.getAttribute("name"));
+    expect(screen.getByRole("button", { name: "开始学习" })).toBeDisabled();
+    fireEvent.click(first);
+    expect(first).toBeChecked();
+    fireEvent.click(second);
+    expect(first).not.toBeChecked();
+    expect(second).toBeChecked();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "开始学习" })); });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit];
+    expect(JSON.parse(String(request[1].body))).toMatchObject({ action: "submit-pretest", answers: { choice: 1 } });
+  });
+
   it("keeps one main player mounted and inserts prepared scenes into its queue", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ state: adaptiveState })));
     render(
