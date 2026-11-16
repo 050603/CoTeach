@@ -422,6 +422,25 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     await expect(withScheduledProviderCall({kind:'llm',providerId:'outage'},operation)).rejects.toMatchObject({code:'PROVIDER_QUOTA_UNAVAILABLE'});
     expect(operation).not.toHaveBeenCalled();
   });
+  it('guards operator release by the exact epoch and active binding, without touching a newer request',async()=>{
+    let receipt!:ProviderQuotaLeaseReceipt;
+    await expect(withScheduledProviderCall({kind:'tts',providerId:'orphan-repair',modelId:'model',onLease:value=>{receipt=value;}},async()=>{
+      throw new Error('unknown paid result');
+    })).rejects.toThrow('unknown paid result');
+    const prefix=`openpbl:provider-quota:v1:{${receipt.account}}`;
+    const newer='a-newer-running-request';
+    for(const key of [`${prefix}:active`,`${prefix}:${receipt.model}:active`,`${prefix}:kind:tts:active`])await client.zAdd(key,{score:Date.now(),value:newer});
+    const bindingFingerprint=(await client.get('openpbl:provider-quota:v1:binding-version'))!;
+    await expect(releaseProviderQuotaReceipt(receipt,{epoch:'wrong',bindingFingerprint})).rejects.toThrow('authority changed');
+    expect(await client.zCard(`${prefix}:active`)).toBe(2);
+    await client.set('openpbl:provider-quota:v1:binding-migration','moving');
+    await expect(releaseProviderQuotaReceipt(receipt,{epoch:'fixture-epoch',bindingFingerprint})).rejects.toThrow('authority changed');
+    await client.del('openpbl:provider-quota:v1:binding-migration');
+    await releaseProviderQuotaReceipt(receipt,{epoch:'fixture-epoch',bindingFingerprint});
+    await releaseProviderQuotaReceipt(receipt,{epoch:'fixture-epoch',bindingFingerprint});
+    expect(await client.zRange(`${prefix}:active`,0,-1)).toEqual([newer]);
+    expect(await client.zRange(`${prefix}:kind:tts:active`,0,-1)).toEqual([newer]);
+  });
   it('reports real shared unknown permits to administrators and settles the DB callback before releasing',async()=>{
     let captured!:ProviderQuotaLeaseReceipt;
     await expect(withScheduledProviderCall({kind:'llm',providerId:'observable',modelId:'model',onLease:receipt=>{captured=receipt;}},async()=>{throw new Error('unknown');})).rejects.toThrow('unknown');

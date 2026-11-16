@@ -74,7 +74,18 @@ export type CourseGenerationPolicyVersion = typeof COURSE_GENERATION_POLICY_VERS
 export type CourseGenerationPolicyPins = {
   outputBudgetPolicy?: CourseOutputBudgetVersion;
   generationPolicyVersion?: CourseGenerationPolicyVersion;
+  /** Retired experiments: new requests clear these; saved requests are refused. */
+  inputEncodingPolicy?: 'lossless-records-v1';
+  generationSchedulingVersion?: 'dependency-ready-v1';
 };
+
+/** New requests use the established full-input and stage-order contract.
+ * Clear copied experimental pins explicitly; omitting keys here would preserve
+ * client/previous-job values after object spread. Saved requests are resolved
+ * separately so retired experiments cannot silently buy different input. */
+export function newCourseGenerationExecutionPins() {
+  return { inputEncodingPolicy: undefined, generationSchedulingVersion: undefined };
+}
 
 /** Only durable pre-pin jobs interpret absence as the exact previous contract.
  * Direct generation and genuinely new submissions always default to latest.
@@ -83,7 +94,10 @@ export type CourseGenerationPolicyPins = {
 export function resolveCourseGenerationPolicyPins(
   input: CourseGenerationPolicyPins = {},
   context: 'new-request' | 'saved-job' = 'new-request',
-): Required<CourseGenerationPolicyPins> {
+): Required<Pick<CourseGenerationPolicyPins, 'outputBudgetPolicy' | 'generationPolicyVersion'>> {
+  if (input.inputEncodingPolicy !== undefined || input.generationSchedulingVersion !== undefined) {
+    throw Object.assign(new Error('课程实验策略已撤回；原请求、响应和检查点保持不变，请先核对保存的结果'), { code: 'GENERATION_POLICY_UNSUPPORTED' });
+  }
   const outputBudgetPolicy = input.outputBudgetPolicy ?? (context === 'saved-job'
     ? LEGACY_COURSE_OUTPUT_BUDGET_VERSION : COURSE_OUTPUT_BUDGET_VERSION);
   const generationPolicyVersion = input.generationPolicyVersion ?? (context === 'saved-job'

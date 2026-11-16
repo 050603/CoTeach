@@ -1,5 +1,5 @@
 import { isCourseMindMapSourceFingerprintCurrent } from '@/lib/course-mind-map/source';
-import { resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { IMAGE_GUIDANCE_VERSION } from '@/lib/openmaic/generation/image-grounded-guidance';
 import { animationResourceSourceFingerprint } from '@/lib/course-generation/teaching-animation-resource-state';
 import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
@@ -542,6 +542,7 @@ async function queueClassroomCandidate(
   const request: PersistedCourseGenerationRequest = {
     ...previous,
     generationPolicyVersion: resolveCourseGenerationPolicyPins().generationPolicyVersion,
+    ...newCourseGenerationExecutionPins(),
     imageGuidanceVersion: IMAGE_GUIDANCE_VERSION,
     courseId: course.id,
     authoringRequestId: randomUUID(),

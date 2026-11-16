@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import type { ProviderQuotaLeaseReceipt } from './shared-provider-quota';
+import { isProviderQuotaAdmissionReleased, providerQuotaAdmissionReleaseName } from './provider-quota-admission';
 
 export const PROVIDER_QUOTA_EPOCH_KEY = 'openpbl:provider-quota:v1:epoch';
 const selector = { ownerId: null, provider: 'scheduler', name: 'course-generation-quota-epoch' } as const;
@@ -11,7 +12,7 @@ type RedisQuota = { eval(script: string, options: { keys: string[]; arguments: s
 type LockedStore = {
   marker(): Promise<ProviderQuotaEpochMarker | null>;
   save(marker: ProviderQuotaEpochMarker): Promise<void>;
-  unsettled(after: string | undefined, limit: number): Promise<Array<{ id: string; receipt: ProviderQuotaLeaseReceipt }>>;
+  unsettled(after: string | undefined, limit: number): Promise<Array<{ id: string; receipt: ProviderQuotaLeaseReceipt; admissionRelease?: unknown }>>;
 };
 type EpochStore = { withLock<T>(work: (store: LockedStore) => Promise<T>): Promise<T> };
 export class ProviderQuotaRecoveryRequired extends Error {
@@ -67,12 +68,13 @@ export function createProviderQuotaBootstrap(dependencies: { store: EpochStore; 
           const batch = await store.unsettled(after, BATCH_SIZE);
           recovered += batch.length;
           if (recovered > MAX_RECOVERY_RECEIPTS) throw new ProviderQuotaRecoveryRequired('待恢复的供应商请求超过安全批量上限，已暂停新派发，请通过账本执行离线恢复');
-          if (batch.length) {
-            const keys = batch.flatMap(({ receipt }) => {
+          const occupying = batch.filter(row => !isProviderQuotaAdmissionReleased(row.admissionRelease, row.receipt));
+          if (occupying.length) {
+            const keys = occupying.flatMap(({ receipt }) => {
               const prefix = `openpbl:provider-quota:v1:{${receipt.account}}`;
               return [`${prefix}:active`, `${prefix}:${receipt.model}:active`, receipt.kind ? `${prefix}:kind:${receipt.kind}:active` : `${prefix}:active`];
             });
-            await boundedQuotaEval(client, RESTORE_SCRIPT, { keys: [...keys, 'openpbl:provider-quota:v1:accounts'], arguments: batch.flatMap(row => [row.receipt.leaseId, row.receipt.account]) });
+            await boundedQuotaEval(client, RESTORE_SCRIPT, { keys: [...keys, 'openpbl:provider-quota:v1:accounts'], arguments: occupying.flatMap(row => [row.receipt.leaseId, row.receipt.account]) });
           }
           if (batch.length < BATCH_SIZE) break;
           after = batch.at(-1)!.id;
@@ -123,7 +125,7 @@ const productionBootstrap = createProviderQuotaBootstrap({
             WHERE step LIKE 'provider-quota:v1:%' AND state->>'outcome' IN ('reserved', 'unknown')
               AND (${after ?? null}::text IS NULL OR id > ${after ?? null}::text)
             ORDER BY id LIMIT ${limit} FOR UPDATE`;
-          return rows.map(row => {
+          const restored = rows.map(row => {
             const state = row.state as Record<string, unknown>;
             const receipt = state.receipt as ProviderQuotaLeaseReceipt;
             if (receipt?.schemaVersion !== 1 || !/^[a-f0-9]{64}$/u.test(receipt.account)
@@ -132,6 +134,10 @@ const productionBootstrap = createProviderQuotaBootstrap({
             }
             return { id: row.id, receipt };
           });
+          const releases = await tx.providerCredential.findMany({ where: { ownerId: null, provider: 'scheduler',
+            name: { in: restored.map(row => providerQuotaAdmissionReleaseName(row.receipt)) } }, select: { name: true, config: true } });
+          const byName = new Map(releases.map(row => [row.name, row.config]));
+          return restored.map(row => ({ ...row, admissionRelease: byName.get(providerQuotaAdmissionReleaseName(row.receipt)) }));
         },
       });
     });

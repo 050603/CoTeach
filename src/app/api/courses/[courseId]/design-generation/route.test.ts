@@ -362,7 +362,8 @@ describe("resource-package design generation admission", () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
-  it('starts from the confirmed collaborative snapshot and uses only its adopted sources', async () => {
+  it.each([false, true])('keeps the confirmed snapshot on the original execution path despite the retired encoding gate %s', async (accepted) => {
+    vi.stubEnv('COURSE_GENERATION_LOSSLESS_INPUT_QUALITY_ACCEPTED', String(accepted));
     const confirmedPreparation = { sessionId: 'preparation-1', revision: 4, confirmedAt: '2026-10-23T01:00:00Z', confirmedBy: 'teacher-1',
       plan: { teacherRequirements: ['保留推理过程'], knowledgePoints: [] }, referenceIds: ['source-1'], textbookSelections: [] };
     mocks.preparation.mockResolvedValue(confirmedPreparation);
@@ -376,6 +377,7 @@ describe("resource-package design generation admission", () => {
       outputBudgetPolicy: 'course-output-budget-v3', generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION,
       learningEntryPolicy: 'budgeted-concrete-learning-entry-v1',
       studentTimeReservePercent: 15 });
+    expect(JSON.stringify(mocks.create.mock.calls[0][0].data.request)).not.toMatch(/inputEncodingPolicy|generationSchedulingVersion/);
     expect(mocks.create.mock.calls[0][0].data.request.resourcePackage).toBeUndefined();
     expect(await response.json()).toMatchObject({ job: { requestPreview: { preparationSessionId: 'preparation-1', preparationRevision: 4, confirmedPreparation } } });
   });
@@ -743,17 +745,22 @@ describe("resource-package design generation admission", () => {
     expect(saved.request).toEqual(original);
     expect(Object.hasOwn(saved.request as object, 'teachingAnimationAuthoringVersion')).toBe(Boolean(teachingAnimationAuthoringVersion));
   });
-  it.each([undefined, 'budgeted-concrete-learning-entry-v1'] as const)('preserves saved v70 learning entry policy %s on identical resume', async learningEntryPolicy => {
+  it.each([undefined, 'budgeted-concrete-learning-entry-v1'] as const)('preserves saved v70 learning entry %s and absent efficiency pins on identical resume', async learningEntryPolicy => {
     const original = { courseId: 'course-1', teacherBrief: '保留已付费知识规划',
       generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION,
       generationModelString: 'deepseek:deepseek-v4-flash', ...(learningEntryPolicy ? { learningEntryPolicy } : {}) };
     const saved = storedJob(original, 'failed');
     mocks.find.mockResolvedValue(saved);
     mocks.managedRecover.mockResolvedValue({ ...saved, status: 'queued' });
-    const response = await POST(request({ teacherBrief: original.teacherBrief, learningEntryPolicy: 'client-contract' }), context);
+    const response = await POST(request({ teacherBrief: original.teacherBrief, learningEntryPolicy: 'client-contract',
+      inputEncodingPolicy: 'lossless-records-v1', generationSchedulingVersion: 'dependency-ready-v1' }), context);
     expect(response.status).toBe(202);
     expect(mocks.managedRecover).toHaveBeenCalledOnce();
     expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(saved.request).not.toHaveProperty('inputEncodingPolicy');
+    expect(saved.request).not.toHaveProperty('generationSchedulingVersion');
     expect(saved.request).toEqual(original);
   });
 

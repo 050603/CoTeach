@@ -38,6 +38,7 @@ import { GET, POST } from "./route";
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv('COURSE_GENERATION_SINGLE_PASS_QUALITY_ACCEPTED', 'false');
+  vi.stubEnv('COURSE_GENERATION_LOSSLESS_INPUT_QUALITY_ACCEPTED', 'false');
   mocks.managedRecover.mockReset();
   mocks.recoveryCapability.mockResolvedValue({ available: false, action: 'wait', remainingContentCalls: 0 });
   mocks.authorize.mockResolvedValue("teacher-1");
@@ -56,6 +57,7 @@ it.each([
   const response = await POST(new NextRequest('http://localhost/api/courses/course-1/generation', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ courseId: 'course-1',
       requirement: '使用完整已确认来源', teachingAnimationPolicy: 'teaching-animation-v6',
+      inputEncodingPolicy: 'lossless-records-v1', generationSchedulingVersion: 'client-policy',
       teachingAnimationAuthoringVersion: 'planned-first-pass-v1', sceneOutlines: [] }),
   }), { params: Promise.resolve({ courseId: 'course-1' }) });
   expect(response.status).toBe(202);
@@ -63,6 +65,9 @@ it.each([
     teachingAnimationPolicy: policy, teachingAnimationAuthoringVersion: authoringVersion,
     imageGuidanceVersion: 'image-grounded-guidance-v1',
   });
+  expect(mocks.createJob.mock.lastCall?.[0].data.request.inputEncodingPolicy).toBeUndefined();
+  expect(mocks.createJob.mock.lastCall?.[0].data.request.generationSchedulingVersion).toBeUndefined();
+  expect(JSON.stringify(mocks.createJob.mock.lastCall?.[0].data.request)).not.toMatch(/inputEncodingPolicy|generationSchedulingVersion/);
   expect(mocks.managedRecover).not.toHaveBeenCalled();
 });
 

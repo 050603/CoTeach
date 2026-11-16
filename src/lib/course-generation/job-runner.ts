@@ -1577,6 +1577,7 @@ async function generateAndPersistCourseCover(
   const course = await getCourse(courseId);
   if (!course) return "failed";
   if (course.coverImageUrl) return "ready";
+  await assertCourseGenerationExecution(job);
   await serializeWrite(() => persistWorkerPhase(job, {
     step: "generating_course_cover",
     progress: 99,
@@ -1589,6 +1590,7 @@ async function generateAndPersistCourseCover(
       `${TEMPLATE_COVER_MEDIA_PREFIX}${courseId}`,
       signal,
     );
+    await assertCourseGenerationExecution(job);
     await updateCourse(courseId, (current) => ({ ...current, coverImageUrl }));
     await serializeWrite(() => persistWorkerPhase(job, {
       step: "course_cover_ready",
@@ -1598,7 +1600,7 @@ async function generateAndPersistCourseCover(
     }));
     return "ready";
   } catch (coverError) {
-    if (signal.aborted || isAbortError(coverError)) throw coverError;
+    if (signal.aborted || isAbortError(coverError) || coverError instanceof CourseGenerationExecutionLostError) throw coverError;
     log.error("Automatic quick-course cover generation failed", coverError);
     await serializeWrite(() => persistWorkerPhase(job, {
       step: "course_cover_failed",

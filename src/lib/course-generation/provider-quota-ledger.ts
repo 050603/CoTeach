@@ -1,6 +1,7 @@
 import { currentGenerationExecution } from './execution-context';
 import type { ProviderQuotaLeaseReceipt, ProviderQuotaRequest } from './shared-provider-quota';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isProviderQuotaAdmissionReleased, providerQuotaAdmissionReleaseName, validProviderQuotaReceipt } from './provider-quota-admission';
 
 type QuotaIdentity = { source: string; requestFingerprint?: string };
 type QuotaObserver = (event: QuotaIdentity & { receipt: ProviderQuotaLeaseReceipt; outcome: string }) => Promise<void> | void;
@@ -67,14 +68,24 @@ export async function reconcileKnownGenerationProviderQuota(jobId: string): Prom
   const rows = await prisma.generationCheckpoint.findMany({
     where: { jobId, step: { startsWith: 'provider-quota:v1:' } }, select: { state: true },
   });
+  const receipts = rows.flatMap(row => {
+    const state = row.state;
+    return state && typeof state === 'object' && !Array.isArray(state) && validProviderQuotaReceipt(state.receipt) ? [state.receipt] : [];
+  });
+  const releases = receipts.length ? await prisma.providerCredential.findMany({
+    where: { ownerId: null, provider: 'scheduler', name: { in: receipts.map(providerQuotaAdmissionReleaseName) } },
+    select: { name: true, config: true },
+  }) : [];
+  const byName = new Map(releases.map(row => [row.name, row.config]));
   for (const row of rows) {
     const state = row.state;
-    if (!state || typeof state !== 'object' || Array.isArray(state)
-      || !['response', 'rejected', 'not-sent'].includes(String(state.outcome))) continue;
+    if (!state || typeof state !== 'object' || Array.isArray(state)) continue;
     const receipt = state.receipt;
     if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)
       || receipt.schemaVersion !== 1 || typeof receipt.account !== 'string'
       || typeof receipt.model !== 'string' || typeof receipt.leaseId !== 'string') continue;
+    if (!['response', 'rejected', 'not-sent'].includes(String(state.outcome))
+      && !isProviderQuotaAdmissionReleased(byName.get(providerQuotaAdmissionReleaseName(receipt as ProviderQuotaLeaseReceipt)), receipt as ProviderQuotaLeaseReceipt)) continue;
     await releaseProviderQuotaReceipt(receipt as ProviderQuotaLeaseReceipt);
   }
 }

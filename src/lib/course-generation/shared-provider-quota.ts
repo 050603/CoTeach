@@ -360,9 +360,16 @@ function retryAfter(error: unknown): number | undefined {
   return Number.isFinite(seconds) ? Math.max(0, seconds * 1_000) : Math.max(0, Date.parse(raw) - Date.now()) || undefined;
 }
 /** Explicit recovery hook; never call merely because a process lease expired. */
-export async function releaseProviderQuotaReceipt(receipt: ProviderQuotaLeaseReceipt) {
+export async function releaseProviderQuotaReceipt(receipt: ProviderQuotaLeaseReceipt, authority?: { epoch: string; bindingFingerprint: string }) {
   const client = await getClient();
-  await boundedQuotaEval(client, RELEASE_PROVIDER_QUOTA_SCRIPT, { keys: releaseKeys(receipt), arguments: [receipt.leaseId] });
+  const script = authority ? `
+if redis.call('GET', KEYS[17]) ~= ARGV[3] or redis.call('GET', KEYS[18]) ~= ARGV[4]
+  or redis.call('EXISTS', KEYS[19]) == 1 then return -1 end
+${RELEASE_PROVIDER_QUOTA_SCRIPT}` : RELEASE_PROVIDER_QUOTA_SCRIPT;
+  const result = await boundedQuotaEval(client, script, { keys: [...releaseKeys(receipt),
+    ...(authority ? [PROVIDER_QUOTA_EPOCH_KEY, BINDING_VERSION_KEY, BINDING_GATE_KEY] : [])],
+  arguments: [receipt.leaseId, '-1', ...(authority ? [authority.epoch, authority.bindingFingerprint] : [])] });
+  if (Number(result) !== 1) throw new Error('Provider quota authority changed; no admission was released');
 }
 const held = new AsyncLocalStorage<{ identities: ReadonlySet<string>; request: ProviderQuotaRequest; publishResult: () => Promise<void> }>();
 /** A lower transport layer must inherit this exact account/model identity from

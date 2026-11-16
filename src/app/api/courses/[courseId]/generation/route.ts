@@ -1,4 +1,4 @@
-import { resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { IMAGE_GUIDANCE_VERSION } from '@/lib/openmaic/generation/image-grounded-guidance';
 import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
 import { courseGenerationRecoveryCapability, recoverCourseGeneration, GenerationRecoveryError } from '@/lib/course-generation/recovery';
@@ -240,7 +240,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
   // POST creates a fresh request. Recovery endpoints retain the stored policy,
   // including its absence on legacy jobs.
   const teachingAnimationPolicy = newCourseTeachingAnimationPolicy();
-  const requestJson = { ...body, ...resolveCourseGenerationPolicyPins(), imageGuidanceVersion: IMAGE_GUIDANCE_VERSION, resourcePipelineVersion: 'section-resource-pipeline-v1', enableInteractiveWhiteboard: body.enableInteractiveWhiteboard !== false, whiteboardTeachingPolicy: 'reasoning-board-v1', teachingAnimationPolicy, teachingAnimationAuthoringVersion: teachingAnimationAuthoringVersionForNewRequest(teachingAnimationPolicy) } as unknown as Prisma.InputJsonValue;
+  const requestJson = { ...body, ...resolveCourseGenerationPolicyPins(), ...newCourseGenerationExecutionPins(), imageGuidanceVersion: IMAGE_GUIDANCE_VERSION, resourcePipelineVersion: 'section-resource-pipeline-v1', enableInteractiveWhiteboard: body.enableInteractiveWhiteboard !== false, whiteboardTeachingPolicy: 'reasoning-board-v1', teachingAnimationPolicy, teachingAnimationAuthoringVersion: teachingAnimationAuthoringVersionForNewRequest(teachingAnimationPolicy) } as unknown as Prisma.InputJsonValue;
   let job = await contentGenerationJobs.findUnique({ where: { courseId } });
 
   if (!job) {

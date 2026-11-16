@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ execution: vi.fn(), save: vi.fn(), find: vi.fn(), findOne: vi.fn(), update: vi.fn(), release: vi.fn() }));
+const mocks = vi.hoisted(() => ({ execution: vi.fn(), save: vi.fn(), find: vi.fn(), findOne: vi.fn(), update: vi.fn(), release: vi.fn(), certificates: vi.fn() }));
 vi.mock('./execution-context', () => ({ currentGenerationExecution: mocks.execution }));
 vi.mock('./checkpoint-storage', () => ({ saveGenerationCheckpoint: mocks.save }));
 vi.mock('./shared-provider-quota', () => ({ releaseProviderQuotaReceipt: mocks.release }));
-vi.mock('@/lib/db/client', () => ({ prisma: { generationCheckpoint: { findMany: mocks.find, findUnique: mocks.findOne, updateMany: mocks.update } } }));
+vi.mock('@/lib/db/client', () => ({ prisma: { generationCheckpoint: { findMany: mocks.find, findUnique: mocks.findOne, updateMany: mocks.update }, providerCredential: { findMany: mocks.certificates } } }));
 import { generationProviderQuotaLedger, reconcileKnownGenerationProviderQuota, runWithGenerationProviderQuotaObserver } from './provider-quota-ledger';
 const receipt = { schemaVersion: 1 as const, account: 'account-hash', model: 'model-hash', leaseId: 'paid-identity' };
-beforeEach(() => { vi.resetAllMocks(); mocks.save.mockResolvedValue(undefined); mocks.update.mockResolvedValue({ count: 1 }); });
+beforeEach(() => { vi.resetAllMocks(); mocks.save.mockResolvedValue(undefined); mocks.update.mockResolvedValue({ count: 1 }); mocks.certificates.mockResolvedValue([]); });
 
 describe('durable provider permit evidence', () => {
   it('persists the exact execution receipt before send and its real outcome', async () => {
@@ -59,5 +59,21 @@ describe('durable provider permit evidence', () => {
     })));
     await reconcileKnownGenerationProviderQuota('job-a');
     expect(mocks.release.mock.calls.map(([value]) => value.leaseId)).toEqual(['attempt-0', 'attempt-1', 'attempt-2']);
+  });
+  it('reconciles certified stopped unknown occupancy without rewriting its paid outcome', async () => {
+    const exact = { ...receipt, account: 'a'.repeat(64), model: 'b'.repeat(64), epoch: 'epoch', kind: 'tts' as const };
+    const original = { outcome: 'unknown', receipt: exact, executionId: 'old-execution', rawResponse: 'partial' };
+    mocks.find.mockResolvedValue([{ state: original }]);
+    mocks.certificates.mockResolvedValue([{ name: `course-generation-quota-admission-release:${exact.leaseId}`, config: {
+      schemaVersion: 1, disposition: 'released-concurrency', receipt: exact, checkpoint: null,
+      confirmation: { kind: 'operator-confirmed-stopped', at: '2026-11-15T00:00:00Z', reason: 'Verified stopped' }, authorityFingerprint: 'c'.repeat(64),
+    } }]);
+    await reconcileKnownGenerationProviderQuota('job-a');
+    expect(mocks.release).toHaveBeenCalledExactlyOnceWith(exact);
+    expect(original.outcome).toBe('unknown'); expect(mocks.update).not.toHaveBeenCalled();
+    mocks.release.mockClear();
+    mocks.find.mockResolvedValue([{ state: { ...original, receipt: { ...exact, kind: undefined } } }]);
+    await reconcileKnownGenerationProviderQuota('job-a');
+    expect(mocks.release).not.toHaveBeenCalled();
   });
 });

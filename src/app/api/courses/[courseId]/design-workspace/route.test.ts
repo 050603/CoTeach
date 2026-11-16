@@ -171,10 +171,11 @@ describe("course design workspace route", () => {
     expect(course.content.knowledgePoints[0]!.teachingSelection?.purpose).toBe('解释原范围');
   });
 
-  it('queues only the adopted test section with its model, sources, budget and classroom revision', async () => {
+  it('queues the adopted section with its original budget while retiring copied experimental pins', async () => {
     const { selected } = testLessonCourse();
     const previous = { requirement: '原要求', generationModelString: 'provider:original-model',
       generationPolicyVersion: 'course-first-pass-v63-goal-led-instructional-design',
+      inputEncodingPolicy: 'lossless-records-v1', generationSchedulingVersion: 'dependency-ready-v1',
       outputBudgetPolicy: 'course-output-budget-v2', resourcePipelineVersion: 'section-resource-pipeline-v1',
       resourcePackageIdentity: { id: 'confirmed-package', revision: 2 }, enableInteractiveWhiteboard: false };
     mocks.contentJob.mockResolvedValue({ id: 'content-job', version: 74, status: 'completed', request: previous });
@@ -198,6 +199,10 @@ describe("course design workspace route", () => {
           affectedSectionIds: ['section-1'], affectedOutlineIds: selected.map((outline) => outline.id) },
       }) }),
     }));
+    const queued = vi.mocked(contentGenerationJobs.replace).mock.lastCall?.[0]?.data?.request;
+    expect(JSON.stringify(queued)).not.toMatch(/inputEncodingPolicy|generationSchedulingVersion/);
+    expect(previous.inputEncodingPolicy).toBe('lossless-records-v1');
+    expect(previous.generationSchedulingVersion).toBe('dependency-ready-v1');
     expect(course).toEqual(original);
     expect(updatePersistedClassroomForEditing).not.toHaveBeenCalled();
   });

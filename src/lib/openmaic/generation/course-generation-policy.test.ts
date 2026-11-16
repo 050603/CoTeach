@@ -27,6 +27,15 @@ const content: GeneratedSlideContent = { elements: [] };
 describe('shared first-pass course policy', () => {
   beforeEach(() => audit.mockReset());
 
+  it.each([
+    { inputEncodingPolicy: 'lossless-records-v1' },
+    { generationSchedulingVersion: 'dependency-ready-v1' },
+  ] as const)('refuses a retired saved request before it can purchase different input: %j', saved => {
+    const before = JSON.stringify(saved);
+    expect(() => resolveCourseGenerationPolicyPins(saved, 'saved-job')).toThrow('课程实验策略已撤回');
+    expect(JSON.stringify(saved)).toBe(before);
+  });
+
   it.each([COURSE_GENERATION_POLICY_VERSION, PREVIOUS_OBSERVATION_LED_GENERATION_POLICY_VERSION] as const)(
     'preserves observation-led execution gates for %s while native authoring stays versioned', version => {
       const saved = { generationPolicyVersion: version };

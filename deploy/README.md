@@ -396,6 +396,10 @@ worker 构建将模块入口交给独立依赖追踪，保留 ESM 导出元数�
 
 Redis 额度代际与 PostgreSQL 标记共同核对。额度状态遗失时，从既有请求许可账本恢复已持久保存的 reserved/unknown 在途项，明确结束项释放；有未被持久账本覆盖的 Web 请求历史时暂停并要求对账，不能假定空 Redis 表示供应商空闲。供应商明确 finish（包括 length 截断）证明执行已结束，但内容仍按失败保存且不可自动重购；真正断流未知请求保留占位。
 
+已由操作员确认停止的孤儿请求可独立归还并发，未知付费账目、原响应、创作次数与禁止自动重购的约束不变。使用服务的 `DATABASE_URL`、`REDIS_URL`，将明确授权的完整 receipt 数组写入忽略目录；不要用运行时所有 active 项作为清理范围。先运行 `pnpm exec tsx scripts/reconcile-provider-quota-admissions.ts --receipts <exact-receipts.json> --out <plan.json>`，默认只读取并生成计划；核对后执行 `pnpm exec tsx scripts/reconcile-provider-quota-admissions.ts --plan <plan.json> --execute --confirm-stopped "停止确认依据与授权范围" --out <result.json>`。工具核对完整 account/model/lease/epoch/kind、原检查点与任务执行身份、当前额度代际和调度配置，不清理仍处于 RUNNING 的所属任务；配置或检查点变化须重新干跑。请求只是超时、进程消失或本地 promise 结束不构成远端停止证据，不按 TTL 自动释放。
+
+确认事实保存在内部 `ProviderCredential`（`provider=scheduler`、`status=INTERNAL`、`name=course-generation-quota-admission-release:<leaseId>`）的独立不可变 JSON 证书中，不覆盖原 unknown 账本，也不出现在供应商设置列表。证书先持久提交，再在与 Redis 重建相同的数据库额度锁下逐项归还并发；中断后可幂等重执行同一计划，已不在 Redis 的旧 receipt 也可补记证书。重建和任务对账使用同一完整身份判定，有证书的项不再恢复为在途；无证据的历史 unknown 继续占位。该操作不改变 epoch、`hasUntrackedCalls`、账号绑定或并发上限，不清空 Redis，也不授权重发。
+
 管理员可用 `llmCoreReserved` 设置正文、讲稿和检测的模型预留，默认 1，设为 0 关闭。该值在本地派发与共享账号／模型额度同时生效，并随额度缩到最多“当前额度减 1”，单额度不会因预留死锁；纯动画阶段可能留一个槽空闲。请求按宿主提供的首段创作合同分类，来源正文中的标记不会改变类别。共享队列以教师散列身份公平派发，不保存明文教师编号；等待任务只清理失效的排队元数据，在途许可不按时间过期。此保护覆盖接入共享许可的课程请求，尚未接入的历史前台模型客户端不能据此声称具备完整账号保护。
 
 失败任务状态不等于请求已经结束。明确响应、拒绝或未发送的许可按账本释放；未知请求保留原响应与已消耗次数。运维在核对真实在途、请求来源与恢复机制后，可按明确清理授权定点解除孤儿容量并记录依据；不得把未知结果改成成功、删除请求预算或通过清空全部 Redis 释放占用。解除容量本身不授权重新购买原请求。
