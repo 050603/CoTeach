@@ -23,6 +23,8 @@ import { Type, type Static } from 'typebox';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { applyHtmlEdits, type Edit } from '@openmaic/lib/edit/html-edit';
 import type { RegenerateActionsDeps, SceneContext } from './regenerate-scene-actions';
+import { isInteractiveGenerationPolicy } from '@openmaic/generation';
+import { findInteractiveRuntimeContractIssues } from '../../generation/interactive-quality';
 
 // ── Params (trust boundary: only id + edits; html comes from deps) ───────────
 
@@ -135,11 +137,22 @@ export function makeEditInteractiveHtmlTool(
         };
       }
 
+      if (isInteractiveGenerationPolicy(ctxData.outline.interactiveGenerationPolicy)) {
+        const plan = ctxData.outline.interactionPlan ?? ctxData.outline.teachingBrief?.interactionPlan;
+        const issues = findInteractiveRuntimeContractIssues(newHtml, { requireReady: true,
+          requiredTargetIds: plan ? [...plan.initialVisibleTargetIds, ...plan.stages.flatMap(stage => stage.targetIds)] : undefined });
+        if (issues.length) return {
+          content: [{ type: 'text', text: `Edit failed: ${issues.join('; ')}. The page has NOT been changed. Read the current HTML and correct only the affected region.` }],
+          details: { sceneId, html: null, editCount: 0 }, isError: true,
+        };
+      }
+
       return {
         content: [
           {
             type: 'text',
-            text: `Applied ${edits.length} edit(s) to the interactive page.`,
+            text: `Applied ${edits.length} edit(s) to the interactive page.${isInteractiveGenerationPolicy(ctxData.outline.interactiveGenerationPolicy)
+              ? ' Check the updated classroom preview and exercise the changed control, its feedback and reset. The edit has been checked for script and activity protocol validity; browser behavior has not been verified by this tool.' : ''}`,
           },
         ],
         details: { sceneId, html: newHtml, editCount: edits.length },

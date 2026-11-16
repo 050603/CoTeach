@@ -2550,6 +2550,7 @@ export function buildTeachingBlueprintInput(
       voiceId: speechTiming.voiceId, language: speechTiming.language },
     assessmentMode: request.assessmentMode ?? "adaptive",
     generationMode: request.generationMode ?? "standard",
+    ...(request.interactiveGenerationPolicy ? { interactiveGenerationPolicy: request.interactiveGenerationPolicy } : {}),
     generationPolicyVersion: resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion,
     resourceCapabilities: {
       imageGenerationEnabled: request.options?.enableImageGeneration === true,
@@ -3956,6 +3957,8 @@ async function runNewSystemCourseDesign(
     const packageKnowledgeNames = new Set(packageKnowledgePoints.map((point) => point.name.trim()));
     const instructionalDesignPolicy = knowledgeInstructionalDesignPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion);
     const knowledgeContext = {
+      ...(request.generationMode === 'deep-interaction' && request.interactiveGenerationPolicy
+        ? { interactiveGenerationPolicy: request.interactiveGenerationPolicy } : {}),
       ...(request.generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry' && request.learningEntryPolicy
         ? { learningEntryPolicy: request.learningEntryPolicy } : {}),
       ...(['course-first-pass-v62-coherent-case-thread-and-explanation',

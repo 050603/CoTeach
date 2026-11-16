@@ -10,6 +10,69 @@ const DIRECT_MANIPULATION_PATTERN = /(?:<input\b|<select\b|<textarea\b|contented
 const EXPLORATION_STATE_PATTERN = /\b(?:visited|inspected|explored|attempts?|history|observations?|comparisons?|completedStates|selectedStates|revealedPaths?)\b|new\s+Set\s*\(/i;
 const PSEUDO_INTERACTION_LABEL = /^(?:下一步|上一步|继续|查看详情|查看详细信息|显示详情|展开|收起|了解更多|next|previous|prev|continue|view details?|show details?|learn more)$/i;
 
+type ScriptNode = { type: string; [key: string]: unknown };
+const scriptNode = (value: unknown): value is ScriptNode => Boolean(value && typeof value === 'object' && 'type' in value && typeof value.type === 'string');
+const scriptIdentifier = (value: unknown, name?: string): value is ScriptNode => scriptNode(value) && value.type === 'Identifier' && (name === undefined || value.name === name);
+const scriptMember = (value: unknown, name: string): value is ScriptNode => scriptNode(value) && value.type === 'MemberExpression'
+  && scriptNode(value.property) && (value.computed ? value.property.type === 'Literal' && value.property.value === name : scriptIdentifier(value.property, name));
+const literalText = (value: unknown): string | undefined => scriptNode(value) && value.type === 'Literal' && typeof value.value === 'string' ? value.value : undefined;
+function walkScript(value: unknown, visit: (value: ScriptNode) => void): void {
+  if (Array.isArray(value)) { value.forEach(child => walkScript(child, visit)); return; }
+  if (!scriptNode(value)) return;
+  visit(value);
+  Object.values(value).forEach(child => { if (Array.isArray(child) || scriptNode(child)) walkScript(child, visit); });
+}
+
+/** Recognize an explicitly named WebGL canvas attached to an existing target.
+ * Keep creation, naming and attachment in the same statement list; arbitrary
+ * DOM factories, string examples and unattached ids provide no such evidence. */
+function attachedRendererTargets(programs: unknown[], existingIds: Set<string>): Set<string> {
+  const targets = new Set<string>();
+  let shadowedRuntime = false;
+  for (const program of programs) walkScript(program, value => {
+    const patterns = value.type === 'VariableDeclarator' || value.type === 'ClassDeclaration' ? [value.id]
+      : ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(value.type)
+        ? [value.id, ...(Array.isArray(value.params) ? value.params : [])] : value.type === 'CatchClause' ? [value.param] : [];
+    if (patterns.some(pattern => scriptIdentifier(pattern) && ['document', 'THREE'].includes(String(pattern.name)))) shadowedRuntime = true;
+  });
+  if (shadowedRuntime) return targets;
+  for (const program of programs) walkScript(program, block => {
+    if (!['Program', 'BlockStatement'].includes(block.type) || !Array.isArray(block.body)) return;
+    const containers = new Set<string>(), renderers = new Map<string, string | undefined>();
+    const bind = (name: string, initializer: unknown) => {
+      containers.delete(name); renderers.delete(name);
+      if (!scriptNode(initializer)) return;
+      if (initializer.type === 'CallExpression' && scriptMember(initializer.callee, 'getElementById') && scriptIdentifier(initializer.callee.object, 'document')
+        && Array.isArray(initializer.arguments) && initializer.arguments.length === 1 && existingIds.has(literalText(initializer.arguments[0]) ?? '')) containers.add(name);
+      if (initializer.type === 'NewExpression' && scriptMember(initializer.callee, 'WebGLRenderer') && scriptIdentifier(initializer.callee.object, 'THREE')) renderers.set(name, undefined);
+    };
+    const canvasOwner = (value: unknown): string | undefined => scriptMember(value, 'domElement') && scriptIdentifier(value.object) ? String(value.object.name) : undefined;
+    for (const statement of block.body) {
+      if (!scriptNode(statement)) continue;
+      if (statement.type === 'VariableDeclaration' && Array.isArray(statement.declarations)) {
+        for (const declaration of statement.declarations) if (scriptNode(declaration) && scriptIdentifier(declaration.id)) bind(String(declaration.id.name), declaration.init);
+      }
+      const expression = statement.type === 'ExpressionStatement' && scriptNode(statement.expression) ? statement.expression : undefined;
+      if (expression?.type === 'AssignmentExpression') {
+        if (scriptIdentifier(expression.left)) bind(String(expression.left.name), expression.operator === '=' ? expression.right : undefined);
+        if (scriptMember(expression.left, 'id')) {
+          const owner = canvasOwner(expression.left.object);
+          if (owner && renderers.has(owner)) renderers.set(owner, expression.operator === '=' ? literalText(expression.right) : undefined);
+        } else {
+          const owner = canvasOwner(expression.left);
+          if (owner) renderers.delete(owner);
+        }
+      }
+      if (expression?.type === 'CallExpression' && scriptMember(expression.callee, 'appendChild') && scriptIdentifier(expression.callee.object)
+        && containers.has(String(expression.callee.object.name)) && Array.isArray(expression.arguments) && expression.arguments.length === 1) {
+        const owner = canvasOwner(expression.arguments[0]), id = owner && renderers.get(owner);
+        if (id) targets.add(id);
+      }
+    }
+  });
+  return targets;
+}
+
 /** Playback protocol validation, independent of teaching-content review. */
 export function findInteractiveRuntimeContractIssues(html: string, options: {
   requiredTargetIds?: string[];
@@ -22,6 +85,7 @@ export function findInteractiveRuntimeContractIssues(html: string, options: {
   if (options.requireReady && !document.signals.has('ready')) reasons.push('missing activity ready signal');
   const ids = new Set(document.elements.flatMap(element => element.attrs
     .filter(attribute => attribute.name === 'id').map(attribute => attribute.value)));
+  for (const id of attachedRendererTargets(document.programs, ids)) ids.add(id);
   for (const id of new Set(options.requiredTargetIds ?? [])) {
     if (!ids.has(id)) reasons.push(`missing teaching target: ${id}`);
   }

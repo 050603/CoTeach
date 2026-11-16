@@ -1118,6 +1118,8 @@ export type TeachingBlueprintSection = {
 
 /** Teacher-private, versioned intermediate artifact used to make classroom pages. */
 export type TeachingBlueprint = {
+  /** First-draft interaction method pin, absent on historical blueprints. */
+  interactiveGenerationPolicy?: import('@openmaic/generation').InteractiveGenerationPolicy;
   /** Nonblocking review findings; never substitute for actual teaching content. */
   qualityDiagnostics?: string[];
   /** Frozen authoring inputs, never a replacement for executable page content. */

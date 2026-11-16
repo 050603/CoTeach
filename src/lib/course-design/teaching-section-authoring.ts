@@ -16,9 +16,9 @@ import { PPT_PAGE_PLANNING_CONTRACT as LEGACY_PAGE_CONTRACT, PPT_PAGE_PLANNING_G
 import type { SourceSequenceUse } from '@/lib/textbook/source-sequence-use';
 import type { CourseEvidenceItem } from '@/lib/textbook/course-evidence-types';
 import { loadSnippet } from '@/lib/openmaic/prompts';
-import { DIAGRAM_AUTHORING_CONTRACT, validateDiagramPlan } from '@openmaic/generation';
+import { baselineInteractiveDesignGuidance, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, validateDiagramPlan } from '@openmaic/generation';
 import { spokenSectionRequestFingerprint } from './spoken-section-request-identity';
-import { normalizeInteractiveWidgetContract } from '@/lib/openmaic/generation/interactive-widget-contract';
+import { normalizeInteractiveWidgetContract, resolveInteractiveLearningTaskAlias } from '@/lib/openmaic/generation/interactive-widget-contract';
 import { GUIDED_TEACHING_CONTRACT, GUIDED_TEACHING_CONTRACT_V2, GUIDED_TEACHING_CONTRACT_V3, GUIDED_TEACHING_CONTRACT_V4 } from './legacy-guided-prompt-compat';
 import { compileSavedCasePresentation, includeSavedCasePresentation, CONTINUOUS_TEACHING_CONTRACT } from './continuous-teaching';
 import { projectInteractivePageToLecture, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from '@/lib/openmaic/generation/interaction-mode-policy';
@@ -112,7 +112,7 @@ const kinds = new Set(['term', 'concept', 'relation', 'mechanism', 'example', 'c
 
 function compileInteractiveTeachingPlan(value: unknown, page: TeachingBlueprintPage,
   segmentMap: ReadonlyMap<string, string>, diagnostics: Set<string>, sourceResponseEvidence = false,
-  explicitInitialVisibility = false): InteractiveTeachingPlan {
+  explicitInitialVisibility = false, exploratoryInteraction = false): InteractiveTeachingPlan {
   const owned = new Set(page.introducesNodeIds ?? []);
   const plan = value && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : undefined;
   if (plan?.version !== undefined && plan.version !== 'guided-operation-v1') throw new Error('互动讲解合同版本未知，保留原始响应');
@@ -136,7 +136,8 @@ function compileInteractiveTeachingPlan(value: unknown, page: TeachingBlueprintP
       ? [...new Set(list(plan.initialVisibleTargetIds))] : targetIds,
       stages: [{ id: 'operate', targetIds, segmentIds: [...owned], operation: task,
         feedback: '显示当前操作的实际结果与任务反馈',
-        completion: page.widgetOutline?.successCriteria?.join('；') || `完成${task}并查看任务反馈`,
+        completion: exploratoryInteraction ? '学生点击始终可用的“完成探索”自主继续课程；不检查知识掌握，不设固定操作次数或时长门槛，不在首次操作时自动完成'
+          : page.widgetOutline?.successCriteria?.join('；') || `完成${task}并查看任务反馈`,
         ...(responseInputs.length ? { responseEvidenceIds: responseInputs.map((input) => input.id) } : {}) }],
       estimatedOperationSec: fallbackSeconds };
   };
@@ -818,6 +819,7 @@ const MANUSCRIPT_FIRST_ENDING_GUIDANCE = '- Jointly plan the section teaching re
 
 export type SpokenSectionRequest = { sectionId: string; system: string; prompt: string;
   sourceBlocks: ReturnType<typeof spokenSectionSources>; authoringPolicy: SpokenSectionPolicy; fingerprint: string;
+  interactiveGenerationPolicy?: TeachingBlueprintInput['interactiveGenerationPolicy'];
   budgetReference?: { system: string; prompt: string } };
 
 // First-draft teaching duties belong in authoring, before speech, page ownership
@@ -1013,9 +1015,53 @@ const OBSERVATION_LED_LAYOUT_RULE = '每页先确定一个视觉焦点与阅读�
 const CONCRETE_LEARNING_ENTRY_RULE = '开始建立新认识时，先呈现学生能够观察或检查的明确学科对象与当前处境，给出本次判断所需的已知材料和待解释、比较或解决的具体问题，再推进抽象、定义或机制。对象可以是具体事件、算式或待证命题、实验现象、文本或作品片段、代码输入输出，不强制生活故事或固定三页模板。只有“日常选择”等类别名称、通用条件清单、学习目标或换成问句的结论，不构成具体引入。当入口涉及选择、比较或判断时，应实际呈现要比较的对象或备选行动，以及至少一项与目标有关的可观察差异、条件或证据；只有“多种早餐”“多个方案”“查看价格”“根据需要”等泛指仍未建立可分析材料。所选原例只给出概括时，可在已选情境内补足必要的教学设定，使学生看见具体对象与区别，沿既有 origin/caseOrigin 在内部标明改编，不能把新增细节或数值当作教材事实；不为具体化堆无关参数，也不在缺少判断依据时宣称唯一最优。认识缺口是当前对象中尚待解释的关系、根据或步骤，不编造反常现象、必然失败或资料缺口。需要先建立情境或观察材料时，先安排一张实质引入页，让学生看见眼前处境、已知条件与问题，不先讲完整答案；简单对象可在实际解释页自然建立，不机械增加页数。具体事件和判断必需条件留在PPT，完整依据和推理写进本页连续讲稿；不靠无人回应的反问或学生独立作答替代必教解释。定义或抽象之后，用已建立对象解释其信息、动作或结果与当前认识的对应关系。目标需要从熟悉经验桥接到新学科对象时，可先用一个适用的教材具体例建立问题，讲清对应与关键差异后再完整建立新对象；这是有依据的概念桥接，不是无解释换故事，不要求开场例覆盖整节全部知识。应教事实与完整过程在实际承担分析的页面和连续讲稿中展开，不在引入页预先讲完后重复。后续小节可承接已建立对象和新增问题，纯目录、回顾或续讲不另造故事。';
 const CONCRETE_LEARNING_AUTHORING_TASK = '先依据教师要求、学科目标、学情与时间选择连续解释路径，从可检查的具体学科对象、当前已知材料与待解问题进入新认识，抽象或定义之后解释与已建立对象的对应关系；目标需要跨对象概念桥接时，先说明对应与差异再建立新对象。具体对象不等于生活故事，不固定案例教法；续讲承接已有对象与新增问题。自动知识概括、keyInfo 或组织摘要中的共同结构、减少同作用故事等要求，只约束应教含义和去重复，不等于取消一个必要具体任务，也不能升级为教师禁止案例的指令；教师明确指定的范围与教法仍优先。根据扣除检测、操作与转换后的实际内容时间决定已选材料的讲解深度和数量；时间充足可充分展开多个适用教材例子，时间有限再择代表例讲透，不固定只用一例，也不将减少同作用例子当作永久规则。优先使用实际选入的教材具体材料；未选旁例不进入口播或页面，教师明确排除优先。必要换例完整建立新对象与条件。具体教学设定沿既有 caseOrigin 与来源身份标记，不把新增处境、数值或行动结果冒充原文事实。';
 
+const EXPLORATORY_INTERACTIVE_PAGE_SCHEMA = [
+  '互动页字段位置：每个 pages[] 互动页在顶层同时声明 type、widgetType、learningTask、widgetOutline、interactionPlan。learningTask 首选一条明确描述探索操作的非空字符串，不只放在 widgetOutline 中；也可采用正式六字段对象 {learnerAction,newContribution,reasoningFocus,caseUse,changedConditions,preservedConditions}，caseUse 为 introduce|reuse|variant|independent，两个 Conditions 字段为数组，按真实任务填写，不为结构制造案例条件。不要用 {target,operation,expectedOutput} 代替顶层 learningTask 合同；可观察的系统结果可作为 widgetOutline.expectedOutput 保留，不要求学生作答。',
+  'interactionPlan 必须是同一页的顶层对象，version 固定 guided-operation-v1，包含 initialVisibleTargetIds、stages 数组与正整数 estimatedOperationSec。每个 stages[] 含 id、targetIds、segmentIds、operation、feedback、completion；不写单数 stage 或用 studentActions/immediateFeedback 替代 stages。targetIds 是该阶段真实 DOM id；segmentIds 只引用本页 segments 中活动前讲稿的真实 id；feedback 解释操作引起的当前变化，completion 写成可随时点击完成探索自主继续，不增加作答、次数、时长或正确性条件。',
+  'estimatedOperationSec 放在 interactionPlan 顶层，不只放 interactionDecision 或 stage；它只估计操作占用的现有内容预算，按 speechBudget 扣除操作与每页转换后安排完整讲授和章节检测，不占学生机动时间，不作为倒计时或完成门槛。以下示例的组件、DOM id、段落 id、变量和秒数仅说明结构，必须换成本页实际设计与预算，不限定选型或固定操作时间。',
+  `互动页结构示例：\n${JSON.stringify({ type: 'interactive', widgetType: 'simulation',
+    learningTask: '调节当前变量，观察系统结果与即时解释',
+    widgetOutline: { designIdea: '让变量变化直接揭示当前知识关系', controls: ['当前变量控件'], readouts: ['当前状态与变化原因'] },
+    interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['workspace', 'variable-control', 'complete-exploration'],
+      stages: [{ id: 'explore', targetIds: ['workspace', 'variable-control'], segmentIds: ['s1'],
+        operation: '调节当前变量并观察真实结果', feedback: '即时显示当前状态及变化原因',
+        completion: '学生可随时点击始终可用的完成探索控件自主继续课程' }], estimatedOperationSec: 60 } })}`,
+].join('\n');
+
 export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: number,
   previousSections: readonly TeachingBlueprintSection[] = [],
   authoringPolicy: SpokenSectionPolicy = SPOKEN_SECTION_POLICY): SpokenSectionRequest {
+  if (authoringPolicy === SPOKEN_SECTION_POLICY && input.generationMode === 'deep-interaction'
+    && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy)) {
+    // The independent interaction pin must not alter the paid request contract
+    // of ordinary mode or any historical section-authoring policy.
+    const original = buildSpokenSectionRequest({ ...input, interactiveGenerationPolicy: undefined },
+      index, previousSections, authoringPolicy);
+    const payload = JSON.parse(original.prompt) as RecordValue;
+    const interactiveGenerationPolicy = input.interactiveGenerationPolicy;
+    payload.interactiveGenerationPolicy = interactiveGenerationPolicy;
+    const planning = object(payload.pagePlanningContract);
+    planning.interactiveDesign = {
+      authoringOrder: 'select-interaction-before-page-materials-and-narration-in-the-same-response',
+      authority: 'pages.widgetOutline-and-interactionPlan',
+    };
+    const exploratory = interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY;
+    if (exploratory) Object.assign(planning.interactiveDesign as RecordValue, {
+      purpose: 'understand-mechanisms-through-direct-exploration',
+      assessmentAuthority: 'section-assessmentPlan', completionAuthority: 'learner-controlled-exploration',
+    });
+    const system = exploratory
+      ? `${EXPLORATORY_INTERACTIVE_PAGE_SCHEMA}\n\n${original.system.split('\n').map((line) => {
+        if (line.startsWith('互动执行合同：')) return '互动执行合同：widgetType 只支持 simulation|diagram|code|game|visualization3d|procedural-skill，procedural-skill 仅在能力已启用时采用；widgetOutline 是完整非空对象。interactive 用于直观理解与探索：学生操作变量、结构、代码或视角，页面即时呈现真实状态、读数、关系及其因果解释。选择形式依据具体知识机制，game 采用实际操控或策略机制，不默认 gameType=quiz。learningTask 描述探索对象与操作，expectedOutput 表示可观察的系统结果，不是要求学生作答。完整声明控件、初始状态、变量范围与单位、读数、反馈解释和重置；不要求回答问题、用自己的话说明、记录或提交，不强制 responseInputs。interactionPlan 与 widgetOutline 同级，targetIds 对应真实 DOM id，initialVisibleTargetIds 和活动前讲解目标初始可见；stage.segmentIds 只引用本页活动前讲稿。讲稿讲清前提、可见对象与首个操作后交接，互动页即时解释操作揭示的关系；完整必教知识、案例与推理仍由实际 PPT 和连续讲稿讲清。completion 是学生点击始终可用的中性“完成探索”控件自主继续课程，不在首次操作时自动完成；不检查知识掌握、正确性、固定操作次数或时长，预计操作时间只用于课程预算。沿用既有桥接记录真实操作事件，可附当前状态快照，不声称完整状态已入库；重置恢复探索起始状态，不增加学生填写学习记录的任务。';
+        if (line.startsWith('assessmentPlan 只规划节末检测，')) return '讲授、探索与检测职责：原始资料中的题目、独立判断、写出推理或说明依据要求归入已有 assessmentPlan 对应的章节小测，按原测验配置保留目标与检测责任；互动保留这些知识内容、真实对象和机制，用可视操作与即时解释帮助理解，不复制答题任务或正确性门槛。深度交互在根 interactionDecision 中记录 selected 与具体教学 reason，不宣读后台理由。';
+        return line;
+      }).join('\n')}\n\n${baselineInteractiveDesignGuidance(interactiveGenerationPolicy)}\n互动设计先行：在同一次首稿中先依据原始资料、已确认目标与理解难点选择有教学价值的探索对象、形式和机制，再共同编写对应页面、即时因果讲解与完整讲稿。widgetOutline.designIdea 写明学生改变什么、观察什么及如何形成理解；keyVariables 可使用带 name、range 和适用 unit 的对象。所有来源事实、确认目标、教学顺序、完整PPT讲稿和章节检测责任保持；操作与转换纳入现有 speechBudget，不占学生机动时间，不设互动比例或类型配额，不增加规划、审查或修复调用。`
+      : `${original.system.replace('选择作答用 game 且 gameType=quiz。',
+        '只有任务本身是独立选择作答时才用 game 且 gameType=quiz；分类、配对、结构探索或状态比较依据实际操作机制选择类型，不一律改成选择题。')}\n\n${baselineInteractiveDesignGuidance(interactiveGenerationPolicy)}\n互动设计先行：在同一次首稿中先依据本节原始资料、已确认目标与具体理解难点决定是否互动，并选择最有解释力的形式、机制、学生任务、可观察变化、反馈、完成条件及预计操作时间；再共同编写该设计对应的可见材料和完整讲稿，不增加独立规划或审查调用。互动选题不能被尚未编写的讲稿固定，后续 HTML 完整实现本次设计。保留 learningObjective、interactionDecision、assessmentPlan、sharedContext 和 pages 的现有职责。\n每个互动页的 widgetOutline.designIdea 写出具体机制及它为何帮助理解；keyVariables 可使用带 name、range 和适用 unit 的对象，准确保留范围与单位，并按所选类型完整声明实际控件、可观察读数、状态变化、操作步骤和任务要求。learningTask、widgetOutline 与 interactionPlan 必须执行同一任务，阶段引用实际 DOM id 与本页 segmentIds，活动前讲稿只讲清前提、可见对象与首个操作后交接学生；完整必教解释、案例与来源仍由原有讲授页承担。原任务要求写出或提交依据时保留真实 responseInputs，不增加来源未要求的作答门槛。\n互动操作与转换按现有 speechBudget 从本节内容预算扣除，保留全部教师确认知识、来源、顺序和章节检测责任；不占用学生机动时间，不设置互动比例或类型配额，不为凑数把静态讲解、点击展开或另一次测验包装成互动。`;
+    const prompt = JSON.stringify(payload);
+    return { ...original, system, prompt, interactiveGenerationPolicy,
+      fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt }, input.generationModelFingerprint) };
+  }
   if (authoringPolicy === SPOKEN_SECTION_POLICY) {
     const archived = buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY);
     const payload = JSON.parse(archived.prompt) as RecordValue;
@@ -1747,6 +1793,9 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   const native = request.authoringPolicy !== LEGACY_SPOKEN_SECTION_POLICY;
   const allowed = new Set(plan.knowledgePointIds);
   const sent = object(JSON.parse(request.prompt));
+  const interactiveGenerationPolicy = input.generationMode === 'deep-interaction'
+    && isInteractiveGenerationPolicy(sent.interactiveGenerationPolicy) ? sent.interactiveGenerationPolicy : undefined;
+  const baselineInteraction = interactiveGenerationPolicy !== undefined;
   const priorConfirmed = new Set(input.sectionPlans!.slice(0, index).flatMap((section) => section.knowledgePointIds));
   const sentPrior = isConfirmedContextSpokenPolicy(request.authoringPolicy) ? sent.priorKnowledge : undefined;
   // Background prerequisites already declared in the immutable request are
@@ -1903,6 +1952,8 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   });
   const unitId = `${request.sectionId}:unit`;
   const owned = new Set<string>();
+  const sectionInteractivePageCount = baselineInteraction
+    ? raw.pages.filter((value) => object(value).type === 'interactive').length : 0;
   const pages: TeachingBlueprintPage[] = raw.pages.map((value, pageIndex) => {
     const originalPage = object(value);
     const projected = isGuidedSpokenPolicy(request.authoringPolicy) && input.generationMode !== 'deep-interaction'
@@ -1962,7 +2013,13 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
           ? role : 'key-point') as NonNullable<TeachingBlueprintPage['presentationItems']>[number]['role'] };
     });
     const type = page.type === 'interactive' ? 'interactive' : 'slide';
-    if (type === 'interactive' && (!page.learningTask || !page.widgetType || !page.widgetOutline)) throw new Error('互动页缺少实际学生任务与执行配置');
+    const learningTask = type === 'interactive' ? resolveInteractiveLearningTaskAlias({
+      learningTask: page.learningTask, widgetOutline: page.widgetOutline,
+      ...(baselineInteraction ? { interactiveGenerationPolicy } : {}),
+    }) : page.learningTask;
+    if (type === 'interactive' && (!learningTask || !page.widgetOutline || !page.widgetType && !baselineInteraction)) {
+      throw new Error('互动页缺少实际学生任务与执行配置');
+    }
     let widgetOutline = page.widgetOutline;
     // Read complete, explicitly named v14+ envelope aliases into the sole
     // widget authority; never infer inputs from questions or evidence references.
@@ -1983,6 +2040,9 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       sourceDiagnostics.add(`${title}：页级 responseInputs 已归一到唯一 widgetOutline.responseInputs，保留原始输入与响应`);
     }
     const widget = type === 'interactive' ? normalizeInteractiveWidgetContract({ widgetType: page.widgetType,
+      ...(baselineInteraction ? { interactiveGenerationPolicy,
+        interactionDecision: raw.interactionDecision, sectionInteractivePageCount,
+        sourcePageIds: [page.id, page.pageId, `page-${pageIndex + 1}`] } : {}),
       widgetOutline, pageId: `${request.sectionId}-page-${pageIndex + 1}` }) : undefined;
     const resources = native ? nativePageResources(page, input, sourceDiagnostics, request)
       : { ...(page.resourceNeeds ? { resourceNeeds: pageResources(page.resourceNeeds, input) } : {}),
@@ -2008,7 +2068,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       ...resources,
       ...(visualRelationship ? { visualRelationship } : {}),
       ...(page.sourceSequenceUses ? { sourceSequenceUses: page.sourceSequenceUses as TeachingBlueprintPage['sourceSequenceUses'] } : {}),
-      ...(type === 'interactive' ? { learningTask: page.learningTask as TeachingBlueprintPage['learningTask'],
+      ...(type === 'interactive' ? { learningTask: learningTask as TeachingBlueprintPage['learningTask'],
         ...widget } : {}),
     };
   });
@@ -2059,7 +2119,8 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   if (isOperationSpokenPolicy(request.authoringPolicy)) pages.forEach((page, pageIndex) => {
     if (page.type === 'interactive') page.interactionPlan = compileInteractiveTeachingPlan(
       object((raw.pages as unknown[])[pageIndex]).interactionPlan, page, idMap, sourceDiagnostics,
-      isResponseEvidenceSpokenPolicy(request.authoringPolicy), isExplicitInitialVisibilitySpokenPolicy(request.authoringPolicy));
+      isResponseEvidenceSpokenPolicy(request.authoringPolicy), isExplicitInitialVisibilitySpokenPolicy(request.authoringPolicy),
+      interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY);
   });
   // A summary page can refer to a list actually taught on earlier pages.
   // Recover tracking only on pages whose scope was unspecified, from their
@@ -2205,6 +2266,9 @@ export async function generateSpokenTeachingBlueprint(input: TeachingBlueprintIn
       .map((id) => `${section.title}：首稿未声明实际讲授知识点 ${id}，保留首稿供审阅`)];
   });
   const blueprint: TeachingBlueprint = { schemaVersion: 3, inputFingerprint, createdAt: new Date().toISOString(),
+    ...(authoringPolicy === SPOKEN_SECTION_POLICY && input.generationMode === 'deep-interaction'
+      && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy)
+      ? { interactiveGenerationPolicy: input.interactiveGenerationPolicy } : {}),
     assessmentMode: input.assessmentMode, qualityDiagnostics, sections,
     knowledgeLearningSequence: input.knowledgePoints.map((point, index) => ({ id: point.id, name: point.name,
       prerequisiteKnowledge: pointBoundaries[index]?.prerequisiteKnowledge ?? [] })),

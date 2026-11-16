@@ -1,4 +1,5 @@
-import { DIAGRAM_AUTHORING_CONTRACT } from '@openmaic/generation';
+import { DIAGRAM_AUTHORING_CONTRACT, isInteractiveGenerationPolicy } from '@openmaic/generation';
+import { isWidgetType } from '@openmaic/dsl';
 import { isTeachingAnimationPolicy, teachingAnimationNarrationGuidance } from '../teaching-animation/policy';
 /**
  * Stage 1: Generate scene outlines from user requirements.
@@ -735,11 +736,16 @@ function normalizeInteractiveIntent(outline: SceneOutline): SceneOutline {
   }
   if (outline.type !== 'interactive' && !requestsInteractive) return outline;
 
-  const widgetType: WidgetType = requestsCode
+  // A pinned first draft has already selected the operation's teaching mechanism.
+  // Subject keywords (e.g. a Python dependency diagram) must not replace it.
+  const adoptedWidgetType = isInteractiveGenerationPolicy(outline.interactiveGenerationPolicy)
+    && isWidgetType(outline.widgetType) && outline.widgetType !== 'procedural-skill'
+    ? outline.widgetType : undefined;
+  const widgetType: WidgetType = adoptedWidgetType ?? (requestsCode
     ? 'code'
     : outline.widgetType && outline.widgetType !== 'procedural-skill'
       ? outline.widgetType
-      : 'simulation';
+      : 'simulation');
   const widgetOutline = {
     ...(outline.widgetOutline ?? {}),
     concept: outline.widgetOutline?.concept || outline.title,

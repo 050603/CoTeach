@@ -59,6 +59,8 @@ export interface UploadedDocument {
  * All details (topic, duration, style, etc.) should be included in the requirement text
  */
 export interface UserRequirements {
+  /** Fixed only for newly submitted interactive courses; absence preserves saved prompts. */
+  interactiveGenerationPolicy?: import('@openmaic/generation').InteractiveGenerationPolicy;
   /** Durable jobs retain their adopted generation contract when resuming. */
   generationPolicyVersion?: import('../generation/course-generation-policy').CourseGenerationPolicyVersion;
   /** False disables generated boards and animations; omission preserves saved behavior. */
@@ -120,9 +122,10 @@ export interface WidgetOutline {
   [configurationKey: string]: unknown;
   // Common field
   concept?: string;
+  designIdea?: string;
 
   // Type-specific fields
-  keyVariables?: string[]; // simulation
+  keyVariables?: Array<string | import('@openmaic/generation').WidgetVariable>; // simulation
   diagramType?: 'flowchart' | 'mindmap' | 'hierarchy' | 'system'; // diagram
   language?: 'python' | 'javascript' | 'typescript' | 'java' | 'cpp'; // code
   gameType?: 'quiz' | 'puzzle' | 'strategy' | 'card' | 'action'; // game
@@ -299,6 +302,8 @@ export type SceneVisualIntent = {
  * Gives AI more freedom, only requiring intent description and key points
  */
 export interface SceneOutline {
+  /** Interactive-only implementation contract; never inferred from a saved page. */
+  interactiveGenerationPolicy?: import('@openmaic/generation').InteractiveGenerationPolicy;
   teachingBrief?: import("@/lib/course-quality-review/types").TeachingBrief;
   /** Adopted before authoring the quiz; absent on historical page contracts. */
   assessmentPlan?: import('@/lib/pbl-time-estimation').PblAssessmentPlan;

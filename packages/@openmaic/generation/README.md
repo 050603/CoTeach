@@ -22,6 +22,8 @@ CoTeach 当前页面适配使用 `nativeDesignBaseline` 与 `preserveNativeCompo
 
 包内生成模板与本地编译扩展均在本仓库维护。修改时核对实际调用方、提示词或编译政策、检查点指纹和回归；工作区版本号不表示本地扩展已经由上游发布。
 
+互动页面可显式保存 `SceneOutline.interactiveGenerationPolicy = INTERACTIVE_GENERATION_POLICY`（`baseline-interactive-v2`），采用固定上游 [b133169](https://github.com/THU-MAIC/OpenMAIC/tree/b133169d93f2471c52676bb281fd1790a203d571) 的互动选型与内容设计方法。`baselineInteractiveDesignGuidance(policy?)` 供宿主在现有统一小节规划中引用，不增加模型调用或整课规划。版本片段仅作用于 simulation、diagram、code、game、visualization3d，保留宿主运行库地址、动作桥和学习生命周期；新版以模型操作、即时观察和状态解释帮助理解，检测交给章节小测，不强制填写、提交或正确性门槛；中性完成控件只表示学生自主继续课程。`LEGACY_INTERACTIVE_GENERATION_POLICY`（`baseline-interactive-v1`）及无标记历史提示词保持不变，恢复须传原策略；`isInteractiveGenerationPolicy` 可识别两版。`WidgetOutline` 接受结构化变量与开放设计字段，已选择版本的生成器会将范围、单位和额外控制/读数要求完整传递给页面作者。
+
 ## 输出与失败
 
 `generateSceneContent` 对部分无法准备提示词或无法解析的非 PBL 响应返回 `null`。`onFailure` 可在返回前接收 `prompt-unavailable` 或 `invalid-model-output`，后者还可携带详情和容量分类；其他结构或调用错误可能直接抛出。`generateWidgetContent` 支持相应失败回调。调用方必须区分空或不可执行结果、可用首稿的质量诊断和真实基础设施故障。

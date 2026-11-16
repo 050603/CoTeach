@@ -31,7 +31,10 @@ import {
   normalizeSceneOutlinesForDuration,
 } from '@openmaic/lib/generation/outline-generator';
 import { splitLongStudentSlides } from '@openmaic/lib/generation/student-slide-duration-policy';
-import { resolveOutlinePromptPlan } from '@openmaic/lib/generation/outline-prompt-plan';
+import { resolveCourseGenerationMode, resolveOutlinePromptPlan } from '@openmaic/lib/generation/outline-prompt-plan';
+import { activeInteractiveGenerationPolicy, newInteractiveGenerationPins, withInteractiveGenerationPolicy } from '@/lib/openmaic/generation/interactive-generation-policy';
+import { COURSE_GENERATION_POLICY_VERSION } from '@/lib/openmaic/generation/course-generation-policy';
+import { baselineInteractiveDesignGuidance } from '@openmaic/generation';
 import { applyInteractionModeToOutlines, interactionModePrompt, outlineInteractionPlanningVariables } from '@openmaic/lib/generation/interaction-mode-policy';
 import {
   buildOpenMaicBaselineOutlinePrompt,
@@ -323,7 +326,7 @@ export async function POST(req: NextRequest) {
       return apiError('MISSING_REQUIRED_FIELD', 400, 'Requirements are required');
     }
 
-    const { requirements, pdfText, pdfImages, imageMapping, researchContext, agents } = body as {
+    const { requirements: submittedRequirements, pdfText, pdfImages, imageMapping, researchContext, agents } = body as {
       requirements: UserRequirements & { moduleTimingPlan?: PblModuleTimingPlan };
       pdfText?: string;
       pdfImages?: PdfImage[];
@@ -331,6 +334,11 @@ export async function POST(req: NextRequest) {
       researchContext?: string;
       agents?: AgentInfo[];
     };
+    const requirements = { ...submittedRequirements,
+      ...(!submittedRequirements.generationPolicyVersion || submittedRequirements.generationPolicyVersion === COURSE_GENERATION_POLICY_VERSION
+        ? newInteractiveGenerationPins({ generationMode: resolveCourseGenerationMode(submittedRequirements) }) : {}) };
+    const interactiveGenerationPolicy = activeInteractiveGenerationPolicy({ ...requirements,
+      generationMode: resolveCourseGenerationMode(requirements) });
     requirementSnippet = requirements?.requirement?.substring(0, 60);
 
     if (
@@ -455,7 +463,8 @@ export async function POST(req: NextRequest) {
       const current = applyContinuousLectureOutlinePrompt(requirements, prompts);
       prompts.system = current.system;
       prompts.user = current.user;
-      if (!modeVariables.lecturePlanning) prompts.system = [prompts.system, interactionModePrompt(requirements)].filter(Boolean).join('\n\n');
+      if (!modeVariables.lecturePlanning) prompts.system = [prompts.system, interactionModePrompt(requirements),
+        interactiveGenerationPolicy ? baselineInteractiveDesignGuidance() : ''].filter(Boolean).join('\n\n');
     }
 
     log.info(
@@ -594,7 +603,8 @@ export async function POST(req: NextRequest) {
                   const normalized = taskEngineMode
                     ? normalizeTaskEngineOutline(enrichedBase, requirements.requirement)
                     : sanitizeNonTaskEngineOutline(enrichedBase);
-                  const enriched = ensureUniqueOutlineId(applyInteractionModeToOutlines([normalized], requirements)[0]!, usedOutlineIds);
+                  const enriched = ensureUniqueOutlineId(withInteractiveGenerationPolicy(
+                    applyInteractionModeToOutlines([normalized], requirements)[0]!, interactiveGenerationPolicy), usedOutlineIds);
                   parsedOutlines.push(enriched);
 
                   const event = JSON.stringify({
@@ -670,7 +680,8 @@ export async function POST(req: NextRequest) {
             const contractOutlines = requirements.pblProfile?.generationTemplate === 'pbl-six-stage'
               ? enforcePblOutlineContract(parsedOutlines, requirements)
               : parsedOutlines;
-            const modeOutlines = applyInteractionModeToOutlines(contractOutlines, requirements);
+            const modeOutlines = applyInteractionModeToOutlines(contractOutlines, requirements)
+              .map(outline => withInteractiveGenerationPolicy(outline, interactiveGenerationPolicy));
             const normalizedOutlines = useOpenMaicBaseline
               ? modeOutlines
               : normalizeSceneOutlinesForDuration(splitLongStudentSlides(modeOutlines));

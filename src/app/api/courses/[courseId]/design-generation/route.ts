@@ -2,6 +2,7 @@ import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT, isValidStudentTimeReservePercent 
 import { courseGenerationRecoveryCapability, recoverCourseGeneration, GenerationRecoveryError } from '@/lib/course-generation/recovery';
 import { newCourseTeachingAnimationPolicy } from '@/lib/course-generation/animation-rollout';
 import { newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { newInteractiveGenerationPins } from '@/lib/openmaic/generation/interactive-generation-policy';
 import { IMAGE_GUIDANCE_VERSION } from '@/lib/openmaic/generation/image-grounded-guidance';
 import { teachingAnimationAuthoringVersionForNewRequest } from '@/lib/openmaic/teaching-animation/policy';
 import { Prisma } from "@prisma/client";
@@ -338,6 +339,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
         ? previousRequest?.authoringRequestId : randomUUID(),
       generationModelString: previousRequest ? previousRequest.generationModelString : findServerDefaultModelString(),
       ...(previousRequest ? {
+        ...(previousRequest.interactiveGenerationPolicy ? { interactiveGenerationPolicy: previousRequest.interactiveGenerationPolicy } : {}),
         ...(previousRequest.outputBudgetPolicy ? { outputBudgetPolicy: previousRequest.outputBudgetPolicy } : {}),
         ...(previousRequest.generationPolicyVersion ? { generationPolicyVersion: previousRequest.generationPolicyVersion } : {}),
         ...(previousRequest.inputEncodingPolicy ? { inputEncodingPolicy: previousRequest.inputEncodingPolicy } : {}),
@@ -368,6 +370,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       generationMode: body?.generationMode === "deep-interaction"
         ? "deep-interaction"
         : "standard",
+      ...(!previousRequest ? newInteractiveGenerationPins({ generationMode: body?.generationMode === 'deep-interaction'
+        ? 'deep-interaction' : 'standard' }) : {}),
       ...(previousRequest?.generationContractVersion
         ? { generationContractVersion: previousRequest.generationContractVersion }
         : !previousRequest || confirmedPreparation ? { generationContractVersion: 3 as const } : {}),
@@ -391,6 +395,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       if (body?.studentTimeReservePercent === undefined) quickRequest.studentTimeReservePercent = DEFAULT_STUDENT_TIME_RESERVE_PERCENT;
       quickRequest.generationModelString = findServerDefaultModelString();
       Object.assign(quickRequest, resolveCourseGenerationPolicyPins(), newCourseGenerationExecutionPins());
+      Object.assign(quickRequest, newInteractiveGenerationPins(quickRequest));
       quickRequest.learningEntryPolicy = 'budgeted-concrete-learning-entry-v1';
       quickRequest.imageGuidanceVersion = IMAGE_GUIDANCE_VERSION;
     }

@@ -41,7 +41,18 @@ const TEMPLATE_SNIPPET_IDS = [
 ] as const satisfies readonly SnippetId[];
 // The capability-aware outline generator loads this policy directly, rather
 // than interpolating it from a template.
-const SNIPPET_IDS = [...TEMPLATE_SNIPPET_IDS, 'lecture-only-outline-policy'] as const satisfies readonly SnippetId[];
+const SNIPPET_IDS = [
+  ...TEMPLATE_SNIPPET_IDS,
+  'lecture-only-outline-policy',
+  'baseline-interactive-design-v1',
+  'baseline-interactive-simulation-v1',
+  'baseline-interactive-diagram-v1',
+  'baseline-interactive-code-v1',
+  'baseline-interactive-game-v1',
+  'baseline-interactive-visualization3d-v1',
+  'baseline-interactive-design-v2',
+  'baseline-interactive-exploration-v2',
+] as const satisfies readonly SnippetId[];
 
 const GRANDFATHERED_NON_CAMEL_CASE_PLACEHOLDERS = [
   'slide-content/system.md: {{canvas_height}}',

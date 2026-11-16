@@ -1,4 +1,5 @@
 import type { WidgetType } from '@openmaic/dsl';
+import type { InteractiveGenerationPolicy } from './interactive-generation-policy.js';
 
 export type { WidgetType } from '@openmaic/dsl';
 
@@ -46,11 +47,24 @@ export interface UserRequirements {
   taskEngineMode?: boolean;
 }
 
+/** A controllable variable may carry its actual bounds, units and defaults. */
+export interface WidgetVariable {
+  name?: string;
+  label?: string;
+  range?: unknown;
+  min?: number;
+  max?: number;
+  unit?: string;
+  [key: string]: unknown;
+}
+
 export interface WidgetOutline {
   /** Preserve the adopted task's executor-specific questions, feedback and conditions. */
   [configurationKey: string]: unknown;
   concept?: string;
-  keyVariables?: string[];
+  keyVariables?: Array<string | WidgetVariable>;
+  /** Interaction and layout brief; preferred over the legacy interactiveConfig. */
+  designIdea?: string;
   diagramType?: 'flowchart' | 'mindmap' | 'hierarchy' | 'system';
   language?: 'python' | 'javascript' | 'typescript' | 'java' | 'cpp';
   gameType?: 'quiz' | 'puzzle' | 'strategy' | 'card' | 'action';
@@ -204,6 +218,8 @@ export interface SceneOutline {
   keyPoints: string[];
   displayGroups?: PageDisplayGroup[];
   interactionPlan?: InteractiveTeachingPlan;
+  /** Saved before generation; absent keeps the historical interactive method. */
+  interactiveGenerationPolicy?: InteractiveGenerationPolicy;
   /** Adopted before authoring and shared by measurement and native compilation. */
   presentationTypography?: { bodyFontSize: number; minimumBodyFontSize: number; titleFontSize: number; minimumTitleFontSize: number; chartFontSize?: number };
   teachingObjective?: string;

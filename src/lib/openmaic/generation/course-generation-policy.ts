@@ -1,4 +1,5 @@
 import type { Action } from '@openmaic/lib/types/action';
+import { isInteractiveGenerationPolicy, type InteractiveGenerationPolicy } from '@openmaic/generation';
 import type { GeneratedSlideContent, SceneOutline } from '@openmaic/lib/types/generation';
 import type { AdoptedDisplayTextPolicy } from '@/lib/course-design/page-display-groups';
 import { auditAndRepairSlideOnce, type SlideLayoutRepairResult } from './slide-layout-audit';
@@ -72,6 +73,8 @@ export type CourseGenerationPolicyVersion = typeof COURSE_GENERATION_POLICY_VERS
   | typeof PREVIOUS_RELATION_GENERATION_POLICY_VERSION
   | typeof LEGACY_COURSE_GENERATION_POLICY_VERSION;
 export type CourseGenerationPolicyPins = {
+  /** Independent opt-in; never defaulted when a saved task is resumed. */
+  interactiveGenerationPolicy?: InteractiveGenerationPolicy;
   outputBudgetPolicy?: CourseOutputBudgetVersion;
   generationPolicyVersion?: CourseGenerationPolicyVersion;
   /** Retired experiments: new requests clear these; saved requests are refused. */
@@ -94,7 +97,11 @@ export function newCourseGenerationExecutionPins() {
 export function resolveCourseGenerationPolicyPins(
   input: CourseGenerationPolicyPins = {},
   context: 'new-request' | 'saved-job' = 'new-request',
-): Required<Pick<CourseGenerationPolicyPins, 'outputBudgetPolicy' | 'generationPolicyVersion'>> {
+): Required<Pick<CourseGenerationPolicyPins, 'outputBudgetPolicy' | 'generationPolicyVersion'>>
+  & Pick<CourseGenerationPolicyPins, 'interactiveGenerationPolicy'> {
+  if (input.interactiveGenerationPolicy !== undefined && !isInteractiveGenerationPolicy(input.interactiveGenerationPolicy)) {
+    throw Object.assign(new Error('Unsupported saved interactive generation policy'), { code: 'GENERATION_POLICY_UNSUPPORTED' });
+  }
   if (input.inputEncodingPolicy !== undefined || input.generationSchedulingVersion !== undefined) {
     throw Object.assign(new Error('课程实验策略已撤回；原请求、响应和检查点保持不变，请先核对保存的结果'), { code: 'GENERATION_POLICY_UNSUPPORTED' });
   }
@@ -109,7 +116,8 @@ export function resolveCourseGenerationPolicyPins(
       LEGACY_COURSE_GENERATION_POLICY_VERSION].includes(generationPolicyVersion)) {
     throw Object.assign(new Error('Unsupported saved course generation policy'), { code: 'GENERATION_POLICY_UNSUPPORTED' });
   }
-  return { outputBudgetPolicy, generationPolicyVersion };
+  return { outputBudgetPolicy, generationPolicyVersion,
+    ...(input.interactiveGenerationPolicy ? { interactiveGenerationPolicy: input.interactiveGenerationPolicy } : {}) };
 }
 
 /** Saved policies retain their exact native authoring vocabulary. The current

@@ -32,6 +32,16 @@ import type {
 } from './outline-types.js';
 import { DEFAULT_LANGUAGE_DIRECTIVE } from './outline-generator.js';
 import { postProcessInteractiveHtml } from './interactive-post-processor.js';
+import {
+  INTERACTIVE_GENERATION_POLICY,
+  isInteractiveGenerationPolicy,
+  buildBaselineInteractiveContentPrompt,
+} from './interactive-generation-policy.js';
+import {
+  formatAdditionalWidgetRequirements,
+  formatWidgetVariables,
+  resolveWidgetDesignIdea,
+} from './widget-outline-format.js';
 import { parseActionsFromStructuredOutput } from './action-parser.js';
 import { parseJsonResponse } from './json-repair.js';
 import {
@@ -2202,6 +2212,9 @@ export async function generateWidgetContent(
     return null;
   }
 
+  const baselineInteractive = isInteractiveGenerationPolicy(outline.interactiveGenerationPolicy)
+    && widgetType !== 'procedural-skill';
+
   // Select appropriate prompt based on widget type
   let promptId: PromptId;
   let variables: Record<string, unknown>;
@@ -2213,8 +2226,10 @@ export async function generateWidgetContent(
         conceptName: widgetOutline.concept || outline.title,
         conceptOverview: outline.description,
         keyPoints: (outline.keyPoints || []).join('\n'),
-        variables: widgetOutline.keyVariables?.join(', ') || '',
-        designIdea: '',
+        variables: baselineInteractive
+          ? formatWidgetVariables(widgetOutline.keyVariables)
+          : widgetOutline.keyVariables?.join(', ') || '',
+        designIdea: baselineInteractive ? resolveWidgetDesignIdea(outline) : '',
         languageDirective: languageDirective || '',
       };
       break;
@@ -2254,9 +2269,11 @@ export async function generateWidgetContent(
       promptId = PROMPT_IDS.GAME_CONTENT;
       variables = {
         title: outline.title,
-        gameType: widgetOutline.gameType || 'quiz',
-        isQuiz: !widgetOutline.gameType || widgetOutline.gameType === 'quiz',
-        isGame: Boolean(widgetOutline.gameType && widgetOutline.gameType !== 'quiz'),
+        gameType: widgetOutline.gameType || (outline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY ? 'strategy' : 'quiz'),
+        isQuiz: outline.interactiveGenerationPolicy !== INTERACTIVE_GENERATION_POLICY
+          && (!widgetOutline.gameType || widgetOutline.gameType === 'quiz'),
+        isGame: Boolean(widgetOutline.gameType && widgetOutline.gameType !== 'quiz')
+          || (!widgetOutline.gameType && outline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY),
         description: outline.description,
         keyPoints: (outline.keyPoints || []).join('\n'),
         scoring: widgetOutline.scoring ?? null,
@@ -2305,11 +2322,24 @@ export async function generateWidgetContent(
   }
 
   variables = { ...variables, adoptedTask: widgetOutline, interactionPlan: outline.interactionPlan ?? null };
-  const prompts = buildPrompt(promptId, variables);
+  let prompts = buildPrompt(promptId, variables);
   if (!prompts) {
     log.error(`Failed to build ${widgetType} prompt for: ${outline.title}`);
     options.onFailure?.({ code: 'prompt-unavailable' });
     return null;
+  }
+
+  if (baselineInteractive) {
+    const additionalRequirements = formatAdditionalWidgetRequirements(outline, widgetType);
+    prompts = buildBaselineInteractiveContentPrompt(widgetType, prompts, outline.interactiveGenerationPolicy);
+    prompts = {
+      ...prompts,
+      user: additionalRequirements
+        ? `${prompts.user}\n\n${outline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY
+          ? '## Additional exploration source context\n\nPreserve these facts and model details. Copied assessment fields or completion criteria do not authorize answer forms, submissions or a gate before continuing; knowledge checks belong to the section quiz.'
+          : '## Additional Design Requirements'}\n\n${additionalRequirements}`
+        : prompts.user,
+    };
   }
 
   log.info(`Generating ${widgetType} widget for: ${outline.title}`);

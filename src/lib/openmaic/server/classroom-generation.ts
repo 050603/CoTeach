@@ -146,6 +146,7 @@ import {
   PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION,
   usesTeacherExplanationGuidancePolicy,
 } from '@openmaic/lib/generation/course-generation-policy';
+import { activeInteractiveGenerationPolicy, withInteractiveGenerationPolicy } from '../generation/interactive-generation-policy';
 import type {
   GeneratedInteractiveContent,
   GeneratedPBLContent,
@@ -1175,6 +1176,7 @@ async function generateClassroomInternal(
   backgroundAssets: Set<Promise<unknown>>,
 ): Promise<GenerateClassroomResult> {
   const { outputBudgetPolicy, generationPolicyVersion } = resolveCourseGenerationPolicyPins(input);
+  const interactiveGenerationPolicy = activeInteractiveGenerationPolicy(input);
   // Pin the new handoff semantics so historical paid context strings stay exact.
   const quizNarrationContextOptions = generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
     || generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
@@ -1415,6 +1417,7 @@ async function generateClassroomInternal(
   const isAnimationTeachingPage = (outline: SceneOutline) => usesFullPageTeachingAnimation(outline, input);
   const visualActionVersion = resolveManuscriptVisualActionVersion({ ...input, generationPolicyVersion });
   const requirements: UserRequirements = {
+    ...(interactiveGenerationPolicy ? { interactiveGenerationPolicy } : {}),
     ...(input.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: input.enableInteractiveWhiteboard } : {}),
     ...(input.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: input.whiteboardTeachingPolicy } : {}),
     ...(input.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: input.whiteboardDemonstrationPolicy } : {}),
@@ -1539,7 +1542,9 @@ async function generateClassroomInternal(
         ? confirmedOutlines
         : generatedOutlines,
     requirements,
-  ), requirements).map((outline) => input.enableInteractiveWhiteboard === false ? withoutInteractiveWhiteboard(outline) : outline);
+  ), requirements).map((outline) => withInteractiveGenerationPolicy(
+    input.enableInteractiveWhiteboard === false ? withoutInteractiveWhiteboard(outline) : outline,
+    interactiveGenerationPolicy));
   for (const outline of baseOutlines) for (const diagnostic of outline.qualityDiagnostics ?? []) recordQualityDiagnostic(`${outline.title}：${diagnostic}`);
   const courseLanguage = resolveCourseLanguagePolicy({
     explicitDirective: input.languageDirective,
@@ -2173,6 +2178,7 @@ async function generateClassroomInternal(
   // Retain historical paid page identities; actual lecture/scene contracts are fingerprinted below.
   const pageRequirements = { ...requirements };
   delete pageRequirements.generationPolicyVersion;
+  delete pageRequirements.interactiveGenerationPolicy;
   const pageFingerprint = (safeOutline: SceneOutline, actualTaughtContext = '', quizNarrationContext = '',
     progression = confirmedProgression,
     policies: PageAuthoringPolicies = currentPageAuthoringPolicies) => fingerprintGenerationValue({
@@ -2180,6 +2186,7 @@ async function generateClassroomInternal(
         courseLanguage,
         languageDirective,
         requirements: pageRequirements,
+        ...(safeOutline.type === 'interactive' && interactiveGenerationPolicy ? { interactiveGenerationPolicy } : {}),
         agents,
         progression: stableCourseProgression(progression),
         actualTaughtContext,

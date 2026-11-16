@@ -1,4 +1,5 @@
 import {
+  baselineInteractiveDesignGuidance,
   buildOutlinePrompt as buildOpenMaicOutlinePrompt,
   generateSceneOutlinesFromRequirements as generateOpenMaicSceneOutlines,
   generateSceneActions as generateOpenMaicSceneActions,
@@ -13,6 +14,7 @@ import {
   type TextMeasure,
   type SceneContentFailure,
 } from '@openmaic/generation';
+import { activeInteractiveGenerationPolicy, withInteractiveGenerationPolicy } from './interactive-generation-policy';
 import type { Action } from '@openmaic/lib/types/action';
 import type {
   GeneratedInteractiveContent,
@@ -91,6 +93,8 @@ function clean(value: string | undefined): string {
  */
 export function adaptOutlineToOpenMaicBaseline(outline: SceneOutline): OpenMaicSceneOutline {
   return {
+    ...(outline.type === 'interactive' && outline.interactiveGenerationPolicy
+      ? { interactiveGenerationPolicy: outline.interactiveGenerationPolicy } : {}),
     id: outline.id,
     type: outline.type,
     title: outline.title,
@@ -171,7 +175,7 @@ export function applyContinuousLectureOutlinePrompt(
   return { system: `${system}\n\n${policy}`, user };
 }
 
-function applyOutlineInteractionMode(
+function applyLegacyOutlineInteractionMode(
   requirements: UserRequirements,
   prompts: { system: string; user: string },
 ): { system: string; user: string } {
@@ -191,6 +195,14 @@ function applyOutlineInteractionMode(
       'Use simulation, diagram, code, game, or visualization3d according to the learning action. A static animation, a cosmetic button, or an ordinary answer-checking quiz does not meet this interaction goal. Keep mastery assessment in quiz scenes.',
     ].join('\n\n'),
   };
+}
+
+function applyOutlineInteractionMode(requirements: UserRequirements, prompts: { system: string; user: string }) {
+  const current = applyLegacyOutlineInteractionMode(requirements, prompts);
+  const policy = activeInteractiveGenerationPolicy(requirements);
+  return policy
+    ? { ...current, system: `${current.system}\n\n${baselineInteractiveDesignGuidance(policy)}` }
+    : current;
 }
 
 export type OpenMaicBaselineOutlineContext = {
@@ -277,7 +289,8 @@ export async function generateOpenMaicBaselineOutlines(
               },
             }
           : {}),
-      })) as SceneOutline[], requirements),
+      })) as SceneOutline[], requirements).map((outline) => withInteractiveGenerationPolicy(
+        outline, activeInteractiveGenerationPolicy(requirements))),
     },
   };
 }

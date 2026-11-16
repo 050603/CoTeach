@@ -40,6 +40,14 @@ export {
 export type { GenerationRetryEvent, GenerationRetryOptions } from './generation-retry.js';
 export { parseActionsFromStructuredOutput } from './action-parser.js';
 export { postProcessInteractiveHtml } from './interactive-post-processor.js';
+export {
+  INTERACTIVE_GENERATION_POLICY,
+  LEGACY_INTERACTIVE_GENERATION_POLICY,
+  isInteractiveGenerationPolicy,
+  INTERACTIVE_GENERATION_BASELINE_COMMIT,
+  baselineInteractiveDesignGuidance,
+} from './interactive-generation-policy.js';
+export type { InteractiveGenerationPolicy } from './interactive-generation-policy.js';
 export { generatePBLV2ProjectSingleCall } from './pbl/planner-single-call.js';
 export type { PlannerSingleCallFn } from './pbl/planner-single-call.js';
 export type { PBLPlannerV2Input, PriorQuizResult } from './pbl/types.js';
@@ -120,6 +128,7 @@ export type {
   VisualRepresentation,
   VisualResourceReference,
   WidgetOutline,
+  WidgetVariable,
   WidgetType,
 } from './outline-types.js';
 

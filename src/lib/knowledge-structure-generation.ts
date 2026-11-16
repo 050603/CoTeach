@@ -28,6 +28,7 @@ import { jsonrepair } from "jsonrepair";
 import { normalizeKnowledgeAuthoring, type KnowledgeAuthoring } from '@/lib/course-design/knowledge-authoring';
 
 import { upfrontInteractionPlanningPrompt, type teachingInteractionCapabilities } from '@/lib/openmaic/generation/interaction-mode-policy';
+import { INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, baselineInteractiveDesignGuidance, type InteractiveGenerationPolicy } from '@openmaic/generation';
 
 type ModelCall = typeof callLLM;
 
@@ -49,6 +50,7 @@ export const KNOWLEDGE_STRUCTURE_COMPATIBLE_POLICY_VERSIONS: readonly string[] =
 ];
 
 export type KnowledgeStructureGenerationContext = {
+  interactiveGenerationPolicy?: InteractiveGenerationPolicy;
   /** Fresh v70 requests opt in; absent on already paid planning requests. */
   learningEntryPolicy?: 'budgeted-concrete-learning-entry-v1';
   teachingCapabilities?: ReturnType<typeof teachingInteractionCapabilities>;
@@ -793,8 +795,15 @@ export async function generateKnowledgeStructureOnce(
   } = {},
 ): Promise<ReviewedKnowledgeStructure> {
   const prompt = buildKnowledgeGraphPrompt(input, context);
-  const planningMode = context.teachingCapabilities
+  const existingPlanningMode = context.teachingCapabilities
     ? upfrontInteractionPlanningPrompt({ generationMode: context.teachingCapabilities.mode }) : '';
+  const planningMode = context.teachingCapabilities?.mode === 'deep-interaction'
+    && isInteractiveGenerationPolicy(context.interactiveGenerationPolicy)
+    ? [existingPlanningMode, baselineInteractiveDesignGuidance(context.interactiveGenerationPolicy),
+      context.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY
+        ? '当前只规划知识范围和有直观探索价值的关系：互动通过操控变量、结构、代码或视角并即时观察与解释帮助理解。原始资料中的题目、独立判断和说明推理要求保留为章节小测的检测责任，不预先变成互动问答、填写记录、正确性或操作次数门槛；学习表现不等于互动必须收集答案。具体互动选题、形式、步骤、即时讲解与讲稿在后续同一次小节首稿中共同确定，不预定执行器；保留来源事实、确认目标、教学顺序、完整讲授及现有时间预算，不占学生机动时间。'
+        : '当前只规划知识范围和有探索价值的关系。具体互动选题、形式、步骤与讲稿在后续同一次小节首稿中共同确定，不预定执行器或把操作门槛写成必教知识。'].join('\n\n')
+    : existingPlanningMode;
   const messages = [
     { role: "system", content: `${planningMode ? `${planningMode}\n\n` : ''}${prompt.system}\n上游节点中的 teachingRole=core-concept 表示该父概念自身具有教学含义，必须作为基本含义、核心主张及其与下位知识关系的解释责任保留，不能降为分组标签。parentKnowledgePointId 指出的下位机制、原则或应用必须在上位概念建立之后或同页展开。纯目录不会带 core-concept 标记，不得为目录机械新增课程节点。masteryBoundary 表示学生完成本课后应达到的表现，不代表学生在课程开始前已经掌握。目录和学习目标可以预告后续概念名称，但前段讲解、例子、比较和练习不得把尚未讲授的概念当作已知；跨概念综合判断只能安排在相关概念均已建立之后。` },
     { role: "user", content: [prompt.user,

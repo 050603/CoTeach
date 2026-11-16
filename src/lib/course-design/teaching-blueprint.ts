@@ -17,7 +17,7 @@ import { loadSnippet } from "@/lib/openmaic/prompts";
 import type { PageLearningTask, SharedTeachingContext, TeacherReviewItem, TeachingBrief, TeachingDifficultyStrategy, TeachingLearningBoundary, TeachingResourceNeed, TeachingTaskConnection, TeachingUnderstandingCriteria } from "@/lib/course-quality-review/types";
 import { deriveTeachingLearningBoundaries, groupKnowledgePointsBySection } from "@/lib/course-design/learning-boundary";
 import type { MediaGenerationRequest } from "@/lib/openmaic/media/types";
-import { compileDiagramComponent, DIAGRAM_TOPOLOGIES, DIAGRAM_AUTHORING_CONTRACT, validateDiagramPlan, normalizeDiagramEdgeEndpoints, DiagramValidationError, resolveDiagramSequenceGroups, type DiagramPlan } from "@openmaic/generation";
+import { baselineInteractiveDesignGuidance, compileDiagramComponent, DIAGRAM_TOPOLOGIES, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, validateDiagramPlan, normalizeDiagramEdgeEndpoints, DiagramValidationError, resolveDiagramSequenceGroups, type DiagramPlan, type InteractiveGenerationPolicy } from "@openmaic/generation";
 import type { TextbookTeachingOrder } from "@/lib/textbook/teaching-order";
 import type { CourseEvidenceSnapshot, CourseEvidenceSource, CourseSourceSequenceContract } from "@/lib/textbook/course-evidence-types";
 import { findBlueprintFigureSequenceIssues } from "@/lib/textbook/course-visual-binding";
@@ -41,6 +41,7 @@ import { isLectureOnlyMode, projectInteractivePageToLecture, usesUpfrontInteract
 import { spokenBlueprintCoverageDiagnostics, spokenBlueprintIssues } from './teaching-section-authoring';
 import { PPT_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
 import { normalizePageDisplayGroups, projectPageDisplayGroups } from './page-display-groups';
+import { normalizeInteractiveWidgetContract, resolveInteractiveLearningTaskAlias } from '@/lib/openmaic/generation/interactive-widget-contract';
 import type {
   KnowledgeGraph,
   KnowledgePoint,
@@ -126,6 +127,8 @@ export type TeachingBlueprintInput = {
   speechTiming?: TeachingSpeechTiming;
   assessmentMode: AssessmentMode;
   generationMode: CourseGenerationMode;
+  /** Independent interaction design contract, pinned only for fresh interactive tasks. */
+  interactiveGenerationPolicy?: InteractiveGenerationPolicy;
   teacherBrief?: string;
   /** Generated organization guidance stays distinct from explicit teacher requirements. */
   teachingOrganizationReference?: string;
@@ -556,6 +559,8 @@ function blueprintFingerprint(
     ...(input.studentTimeReservePercent !== undefined ? { studentTimeReservePercent: input.studentTimeReservePercent } : {}),
     assessmentMode: input.assessmentMode,
     generationMode: input.generationMode,
+    ...(input.generationMode === 'deep-interaction' && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy)
+      ? { interactiveGenerationPolicy: input.interactiveGenerationPolicy } : {}),
     ...((!policy || policy === TEACHING_BLUEPRINT_POLICY_VERSION) && usesUpfrontInteractionPlanning(input)
       ? { teachingCapabilities: teachingInteractionCapabilities(input) } : {}),
     ...((input.generationPolicyVersion === "course-first-pass-v52-guided-thinking-and-case-context"
@@ -1426,6 +1431,9 @@ function normalizeEntryFactBasis(raw: unknown, context: ContributionContext): Te
 export function buildTeachingBlueprintPrompt(
   input: TeachingBlueprintInput,
 ): { system: string; user: string } {
+  const baselineInteraction = input.generationMode === 'deep-interaction'
+    && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy);
+  const exploratoryInteraction = baselineInteraction && input.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY;
   const lecturePlanning = usesUpfrontInteractionPlanning(input) && input.generationMode !== 'deep-interaction';
   const boundaryGroups = input.sectionPlans?.length
     ? input.sectionPlans
@@ -1684,9 +1692,9 @@ export function buildTeachingBlueprintPrompt(
             },
             ...(lecturePlanning ? {} : {
             "learningTask": {
-              "learnerAction": "仅 interactive 页有实际作答控件时填写",
+              "learnerAction": exploratoryInteraction ? "仅 interactive 页填写对变量、结构、代码或视角的探索操作，不要求作答" : "仅 interactive 页有实际作答控件时填写",
               "newContribution": "本页新增认识",
-              "reasoningFocus": "理由焦点",
+              "reasoningFocus": exploratoryInteraction ? "操作变化揭示的知识关系" : "理由焦点",
               "caseUse": "introduce|reuse|variant|independent",
               "changedConditions": [],
               "preservedConditions": []
@@ -1704,7 +1712,11 @@ export function buildTeachingBlueprintPrompt(
             ...(lecturePlanning ? {} : {
             "widgetType": "仅真实互动页使用 simulation|diagram|code|game|visualization3d|procedural-skill，slide省略此字段",
             "widgetOutline": {
-              "teachingGoal": "仅真实互动页填写具体目标、操作步骤与反馈规则，slide省略此字段"
+              "teachingGoal": "仅真实互动页填写具体目标、操作步骤与反馈规则，slide省略此字段",
+              ...(baselineInteraction ? {
+                "designIdea": "互动机制、学生操控与可观察变化如何帮助理解当前知识",
+                "keyVariables": [{ "name": "实际可改变的变量", "range": "有依据的可用范围", "unit": "适用单位" }],
+              } : {})
             }
             }),
             "reviewItems": []
@@ -1849,8 +1861,21 @@ ${JSON.stringify(returnExample, null, 2)}
 
 约束：每个知识点必须且只能进入一个 unit，并至少进入一个 page；每个 explanationNode 正文直接写在首次讲授的 page 内，并用 unitId 归属已声明单元；deepens 只引用此前实际讲授的节点。页面映射由系统计算，不输出 page.unitIds、introducesNodeIds、referencesNodeIds、page.knowledgePointIds 或 section.knowledgePointIds；estimatedTeachingWeight 是同层相对权重，不是秒数，并须包含该页承担的导入、解释或收束工作量；${lecturePlanning ? "讲授页的判断、步骤与案例示范在 example/concept 解释节点完整展开" : "learningTask 仅在具备实际作答控件的 interactive 页确有学习价值时提供；slide 页的判断示范在 example/concept 解释节点完整展开"}；presentationItems 只选学生需要查看的结论、判定依据和观察材料，不复制全部推理或每个节点；理解标准先于题目确定。输入时间仅作参考，解释清楚优先，必要超时允许；保留已确认的范围、严谨条件、名义时间分配与测验预留，不因参考时间漏讲或加速，也不因必要超时返回容量冲突。`;
   const capabilityPrompt = upfrontInteractionPlanningPrompt(input);
-  return capabilityPrompt ? { system: `${capabilityPrompt}\n\n${system}`, user: `教学能力：${JSON.stringify(teachingInteractionCapabilities(input))}\n${user}` }
+  const prompt = capabilityPrompt ? { system: `${capabilityPrompt}\n\n${system}`, user: `教学能力：${JSON.stringify(teachingInteractionCapabilities(input))}\n${user}` }
     : { system, user };
+  if (exploratoryInteraction) return {
+    system: `${prompt.system
+      .replace('只有明确提供作答操作的 type=interactive 页面才可规划课中作答。',
+        'type=interactive 用可操作的变量、结构、代码或视角和即时因果解释帮助直观理解，不布置知识作答；原始资料中的题目与说明推理要求归入已有章节检测责任。')
+      .replace('独立作答放在正式测验或可操作互动中。', '独立作答放在正式章节测验中。')}\n\n${baselineInteractiveDesignGuidance(input.interactiveGenerationPolicy)}\n在同一次首稿中先依据原始资料、已确认目标与理解难点选择真正帮助理解的互动机制，再共同编写对应的可见状态、读数、即时因果讲解与完整页面正文，不设互动比例或类型配额。互动页 learningTask 描述探索操作，expectedOutput 只指系统展示的结果，不是学生需要填写的答案；widgetOutline.designIdea 说明学生改变什么、观察什么及如何形成理解，完整声明变量范围与单位、控件、读数、反馈和重置。不默认 gameType=quiz，不强制问题、自己的话、记录、responseInputs 或正确性门槛；既有桥接记录真实操作事件，可附当前状态快照，不声称完整状态已入库。completion 是学生点击始终可用的中性“完成探索”控件自主继续，不在首次操作时自动完成，不检查知识掌握、固定次数或时长。来源中的题目、独立判断与说明依据要求归入现有章节检测，不在互动重复答题；保留知识内容和机制、全部来源事实、确认目标、教学顺序及完整PPT讲稿。操作与转换使用既有内容预算，不占学生机动时间，不增加调用。`,
+    user: `互动生成策略：${input.interactiveGenerationPolicy}\n${prompt.user.replace(
+      'learningTask 仅在具备实际作答控件的 interactive 页确有学习价值时提供；slide 页的判断示范在 example/concept 解释节点完整展开',
+      'learningTask 仅在实际探索有理解价值的 interactive 页提供，描述操控与可观察结果；不将 expectedOutput 变成学生作答；slide 页的判断示范在 example/concept 解释节点完整展开')}`,
+  };
+  return baselineInteraction ? {
+    system: `${prompt.system}\n\n${baselineInteractiveDesignGuidance(input.interactiveGenerationPolicy)}\n在同一次首稿内先依据已确认知识、原始资料与理解难点选择互动形式和机制，写清学生改变什么、观察什么以及反馈如何帮助理解，再编写对应页面和讲解。仅在操作有实际教学价值时采用 interactive，不设互动比例或类型配额；分类、结构探索和状态比较不一律改成选择题。互动页在 widgetOutline.designIdea 保留具体设计，并完整声明任务、控件、变量范围与单位、读数、反馈和完成条件。保留原有来源、教学顺序、完整PPT讲解与节末检测；预计操作和转换共同使用既有小节内容预算，不占学生机动时间，不增加生成调用。`,
+    user: `互动生成策略：${input.interactiveGenerationPolicy}\n${prompt.user}`,
+  } : prompt;
 }
 
 function normalizeRawBlueprint(
@@ -2236,15 +2261,26 @@ function normalizeRawBlueprint(
       const interactiveProjection = isLectureOnlyMode(input) ? projectInteractivePageToLecture(rawPage) : { page: rawPage };
       if ('diagnostic' in interactiveProjection && interactiveProjection.diagnostic) projectionDiagnostics.push(String(interactiveProjection.diagnostic));
       const requestedType = interactiveProjection.page.type === "interactive" ? "interactive" : "slide";
-      const widgetType = typeof rawPage.widgetType === "string" && WIDGET_TYPES.has(rawPage.widgetType as WidgetType)
+      const declaredWidget = requestedType === 'interactive' && input.generationMode === 'deep-interaction'
+        && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy)
+        ? normalizeInteractiveWidgetContract({ widgetType: rawPage.widgetType, widgetOutline: rawPage.widgetOutline,
+          pageId, interactiveGenerationPolicy: input.interactiveGenerationPolicy,
+          interactionDecision: rawSection.interactionDecision,
+          sectionInteractivePageCount: rawPages.filter((page) => page.type === 'interactive').length,
+          sourcePageIds: [rawPage.id, rawPage.pageId, `${sectionId}-page-${pageIndex + 1}`, `page-${pageIndex + 1}`] }) : undefined;
+      const widgetType = declaredWidget?.widgetType ?? (typeof rawPage.widgetType === "string" && WIDGET_TYPES.has(rawPage.widgetType as WidgetType)
         ? rawPage.widgetType as WidgetType
-        : undefined;
-      const widgetOutline = rawPage.widgetOutline && typeof rawPage.widgetOutline === "object" && !Array.isArray(rawPage.widgetOutline)
+        : undefined);
+      const widgetOutline = declaredWidget?.widgetOutline ?? (rawPage.widgetOutline && typeof rawPage.widgetOutline === "object" && !Array.isArray(rawPage.widgetOutline)
         ? rawPage.widgetOutline as WidgetOutline
-        : undefined;
+        : undefined);
       const type = requestedType === "interactive" && widgetType && widgetOutline ? "interactive" : "slide";
-      const rawTask = rawPage.learningTask && typeof rawPage.learningTask === "object" && !Array.isArray(rawPage.learningTask)
-        ? rawPage.learningTask as Record<string, unknown>
+      const adoptedTask = resolveInteractiveLearningTaskAlias({ learningTask: rawPage.learningTask,
+        widgetOutline: rawPage.widgetOutline,
+        ...(declaredWidget ? { interactiveGenerationPolicy: input.interactiveGenerationPolicy } : {}),
+      });
+      const rawTask = adoptedTask && typeof adoptedTask === "object" && !Array.isArray(adoptedTask)
+        ? adoptedTask as Record<string, unknown>
         : undefined;
       const requestedCaseUse = rawTask?.caseUse;
       const caseUse = requestedCaseUse === "introduce" || requestedCaseUse === "reuse"
@@ -2265,9 +2301,14 @@ function normalizeRawBlueprint(
         : undefined;
       // learningTask and interaction are optional. Incomplete optional
       // decorations are omitted locally instead of regenerating the course.
-      const learningTask = type === "interactive" && (candidateLearningTask?.caseUse !== "variant"
-        || candidateLearningTask.changedConditions.length > 0)
-        ? candidateLearningTask : undefined;
+      const learningTask = type === "interactive"
+        // The new source envelope may contain an explicit task string. Keep
+        // its exact words rather than inventing the historical task metadata.
+        ? rawPage.learningTask === undefined && typeof adoptedTask === 'string'
+          ? adoptedTask as unknown as PageLearningTask
+          : candidateLearningTask?.caseUse !== "variant" || candidateLearningTask.changedConditions.length > 0
+            ? candidateLearningTask : undefined
+        : undefined;
       const resourceNeeds: TeachingResourceNeed[] = records(rawPage.resourceNeeds).flatMap((rawNeed, resourceIndex) => {
         const kind = rawNeed.kind === "diagram" || rawNeed.kind === "image" || rawNeed.kind === "video"
           || rawNeed.kind === "interactive" || rawNeed.kind === "source-image" ? rawNeed.kind : undefined;
@@ -3016,6 +3057,8 @@ function normalizeRawBlueprint(
   const blueprint: TeachingBlueprint = {
     schemaVersion: TEACHING_BLUEPRINT_SCHEMA_VERSION,
     inputFingerprint: teachingBlueprintInputFingerprint(input),
+    ...(input.generationMode === 'deep-interaction' && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy)
+      ? { interactiveGenerationPolicy: input.interactiveGenerationPolicy } : {}),
     assessmentMode: input.assessmentMode,
     createdAt: new Date().toISOString(),
     budget: acceptedPlan ? { ...acceptedPlan.budget } : {
@@ -3829,7 +3872,10 @@ export function teachingBlueprintToOutlines(
         ...(sourceImageIds.length ? { suggestedImageIds: [...new Set(sourceImageIds)] } : {}),
         ...(mediaGenerations.length ? { mediaGenerations } : {}),
         courseLanguageDirective: languageDirective,
-        ...(page.type === "interactive" ? { widgetType: page.widgetType, widgetOutline: page.widgetOutline } : {}),
+        ...(page.type === "interactive" ? { widgetType: page.widgetType, widgetOutline: page.widgetOutline,
+          ...(isInteractiveGenerationPolicy(blueprint.interactiveGenerationPolicy)
+            ? { interactiveGenerationPolicy: blueprint.interactiveGenerationPolicy } : {}),
+        } : {}),
       });
     });
     const assessmentTargets = sectionAssessmentTargets(section);

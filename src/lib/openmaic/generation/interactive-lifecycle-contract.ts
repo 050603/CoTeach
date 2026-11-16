@@ -221,9 +221,40 @@ function directSignals(programs: unknown[]): Set<Signal> {
   for (const program of programs) visit(program, node(program) && program.sourceType === 'module' ? scope(root, true) : root);
   const realHost = (value: unknown): value is Node => host(value)
     && !resolve('window', locations.get(value));
+  const emptyFallback = (value: unknown): boolean => {
+    if (!node(value) || value.type !== 'ObjectExpression' || !Array.isArray(value.properties) || value.properties.length !== 3) return false;
+    const names = new Set<string>();
+    for (const entry of value.properties) {
+      if (!node(entry) || entry.type !== 'Property' || entry.kind !== 'init' || entry.computed === true || !node(entry.key)) return false;
+      const name = entry.key.type === 'Identifier' ? entry.key.name : entry.key.type === 'Literal' ? entry.key.value : undefined;
+      if (typeof name !== 'string' || !['ready', 'complete', 'reset'].includes(name) || names.has(name)) return false;
+      const fn = entry.value;
+      if (!node(fn) || fn.type !== 'FunctionExpression' || fn.async === true || fn.generator === true
+        || !Array.isArray(fn.params) || fn.params.length !== 0 || !node(fn.body)
+        || fn.body.type !== 'BlockStatement' || !Array.isArray(fn.body.body) || fn.body.body.length !== 0) return false;
+      names.add(name);
+    }
+    return names.size === 3;
+  };
+  const fallbackAssignment = (value: unknown): value is Node => node(value) && value.type === 'AssignmentExpression'
+    && value.operator === '=' && realHost(value.left) && emptyFallback(value.right);
+  const guardedFallbacks = new Set<Node>();
+  for (const value of nodes) {
+    // Only these exact default branches leave an injected, truthy host intact.
+    // Do not exempt their surrounding code or any other writes to the host.
+    if (value.type === 'LogicalExpression' && ['||', '??'].includes(String(value.operator))
+      && realHost(value.left) && fallbackAssignment(value.right)) guardedFallbacks.add(value.right);
+    if (value.type === 'IfStatement' && !value.alternate && node(value.test)
+      && value.test.type === 'UnaryExpression' && value.test.operator === '!' && realHost(value.test.argument)) {
+      let statement = value.consequent;
+      if (node(statement) && statement.type === 'BlockStatement' && Array.isArray(statement.body) && statement.body.length === 1) statement = statement.body[0];
+      if (node(statement) && statement.type === 'ExpressionStatement' && fallbackAssignment(statement.expression)) guardedFallbacks.add(statement.expression);
+    }
+  }
   const pureHostExpression = (value: unknown): boolean => realHost(value)
     || node(value) && value.type === 'LogicalExpression' && ['||', '??'].includes(String(value.operator))
-      && realHost(value.left) && node(value.right) && value.right.type === 'Literal' && value.right.value === null;
+      && realHost(value.left) && node(value.right)
+      && (value.right.type === 'Literal' && value.right.value === null || guardedFallbacks.has(value.right));
   let hostChanged = false, dynamicBindings = false;
   const markAssignment = (target: unknown) => {
     if (!node(target)) return;
@@ -247,10 +278,13 @@ function directSignals(programs: unknown[]): Set<Signal> {
     }
   };
   for (const value of nodes) {
-    if (value.type === 'AssignmentExpression' || value.type === 'UpdateExpression') markAssignment(value.left ?? value.argument);
+    if ((value.type === 'AssignmentExpression' || value.type === 'UpdateExpression') && !guardedFallbacks.has(value)) markAssignment(value.left ?? value.argument);
     if (['ForInStatement', 'ForOfStatement'].includes(value.type) && node(value.left) && value.left.type !== 'VariableDeclaration') markAssignment(value.left);
     if ((value.type === 'CallExpression' || value.type === 'NewExpression') && (identifier(value.callee, 'eval') || identifier(value.callee, 'Function'))) dynamicBindings = true;
   }
+  // Opaque execution cannot establish that these otherwise harmless writes
+  // still see the original host. Keep this exception stricter than direct calls.
+  if (dynamicBindings && guardedFallbacks.size) hostChanged = true;
   const hostBinding = (binding: Binding | undefined, seen = new Set<Binding>()): boolean => {
     if (!binding || binding.mutated || binding.initializers.length !== 1 || seen.has(binding)) return false;
     seen.add(binding);
