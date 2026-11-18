@@ -10,6 +10,8 @@ export type PdfHeadingCandidate = {
   /** One-based levels. The caller converts provider-specific zero-based depths. */
   providerLevel?: number;
   bookmarkLevel?: number;
+  /** null means a verified contents page defines the outline and has no match for this block. */
+  contentsLevel?: number | null;
   fontSize?: number;
   bodyFontSize?: number;
   bbox?: { x: number; y: number; width: number; height: number } | null;
@@ -28,7 +30,7 @@ export type ResolvedPdfHeading = {
   isHeading: boolean;
   level: number | null;
   parentKey: string | null;
-  source: 'manual' | 'bookmark' | 'document-title' | 'numbering' | 'typography' | 'provider' | 'context' | 'excluded';
+  source: 'manual' | 'contents' | 'bookmark' | 'document-title' | 'numbering' | 'typography' | 'provider' | 'context' | 'excluded';
   markerFamily?: PdfHeadingMarkerFamily;
   diagnostics: string[];
 };
@@ -142,7 +144,12 @@ export function resolvePdfHeadingHierarchy(candidates: readonly PdfHeadingCandid
       && stack.some(frame => frame.marker?.family === marker.family
         && marker.ordinal === frame.marker.ordinal + 1 && matchingLayout(candidate, frame.candidate));
     const largeFont = validSize(candidate.fontSize) && validSize(candidate.bodyFontSize) && candidate.fontSize >= candidate.bodyFontSize * 1.15 && looksLikeStandaloneTitle(candidate);
-    const recognized = manual?.isHeading ?? (!excluded && (candidate.isDocumentTitle || validLevel(candidate.bookmarkLevel) || hasParserHeading(candidate) || recoveredPeer || captionPeer || largeFont));
+    const inlineLabel = /^(?:[•●▪◦]|\\?-\s|[（(]?\s*\d{4}(?:\s*[-–—－]\s*\d{4})?\s*[）)]?$)/u.test(candidate.text.trim());
+    const providerHeading = hasParserHeading(candidate) && looksLikeStandaloneTitle(candidate) && !inlineLabel
+      && (Boolean(marker) || !validSize(candidate.fontSize) || !validSize(candidate.bodyFontSize) || largeFont);
+    const recognized = manual?.isHeading ?? (!excluded && (candidate.contentsLevel !== undefined
+      ? validLevel(candidate.contentsLevel)
+      : candidate.isDocumentTitle || validLevel(candidate.bookmarkLevel) || providerHeading || recoveredPeer || captionPeer || (largeFont && !inlineLabel)));
     if (!recognized) {
       results.push({ key: candidate.key, isHeading: false, level: null, parentKey: null, source: manual ? 'manual' : 'excluded', ...(marker ? { markerFamily: marker.family } : {}), diagnostics });
       continue;
@@ -152,6 +159,7 @@ export function resolvePdfHeadingHierarchy(candidates: readonly PdfHeadingCandid
     let numberedParentOverride: string | null | undefined;
     if (manual && validLevel(manual.level)) { level = manual.level; source = 'manual'; }
     else if (manual && manual.parentKey !== undefined && manual.parentKey !== null && byKey.has(manual.parentKey)) { level = byKey.get(manual.parentKey)!.resolved.level! + 1; source = 'manual'; }
+    else if (validLevel(candidate.contentsLevel)) { level = candidate.contentsLevel; source = 'contents'; }
     else if (validLevel(candidate.bookmarkLevel)) { level = candidate.bookmarkLevel; source = 'bookmark'; }
     else if (candidate.isDocumentTitle) { level = 1; source = 'document-title'; }
     else if (marker) {

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db/client";
@@ -184,7 +184,6 @@ export async function createTextbookRevision(input: { textbookId: string; baseRe
   if (input.corrections) document = correctTextbookDocument(document, input.corrections);
   const fingerprint = createHash("sha256").update(JSON.stringify(encodeTextbookDocument(document))).digest("hex");
   const previousJob = await prisma.generationJob.findFirst({ where: { targetId: base.id, targetType: "TEXTBOOK_REVISION", jobType: "TEXTBOOK_INGEST" }, orderBy: { createdAt: "desc" } });
-  const pdfCheckpoint = previousJob ? await prisma.generationCheckpoint.findUnique({ where: { jobId_step: { jobId: previousJob.id, step: "pdf" } } }) : null;
   return prisma.$transaction(async tx => {
     // Serialize all candidate creations on this textbook, including simultaneous tabs.
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Textbook" WHERE "id" = ${textbook.id} FOR UPDATE`);
@@ -205,11 +204,16 @@ export async function createTextbookRevision(input: { textbookId: string; baseRe
       request: json({ textbookId: textbook.id, requestedBy: input.userId, baseRevisionId: base.id }),
     } });
     await tx.generationCheckpoint.create({ data: { jobId: job.id, step: "corrected-document", state: json(encodeTextbookDocument(document)) } });
-    if (pdfCheckpoint) await tx.generationCheckpoint.create({ data: { jobId: job.id, step: "pdf", state: json({ ...record(pdfCheckpoint.state), forcedPagesApplied: !input.pages,
-      // v4 already retains physical fragments, reciprocal continuation links
-      // and the provider's merged content. Logical assembly needs no download
-      // or recognition rerun, including when adopted result URLs have expired.
-      ...(input.rebuildStructure ? { structureRefreshApplied: ["textbook-docx-pdf-v4", TEXTBOOK_PARSE_VERSION].includes(base.parseVersion) } : {}) }) } });
+    if (previousJob) {
+      // Copy the adopted artifacts in PostgreSQL. Passing the complete OCR
+      // payload through the client can expire the candidate transaction.
+      const flags = JSON.stringify({ forcedPagesApplied: !input.pages, ...(input.rebuildStructure ? {
+        structureRefreshApplied: ["textbook-docx-pdf-v4", "textbook-docx-pdf-markdown-v6", TEXTBOOK_PARSE_VERSION].includes(base.parseVersion),
+      } : {}) });
+      await tx.$executeRaw`INSERT INTO "GenerationCheckpoint" ("id", "jobId", "step", "state")
+        SELECT ${randomUUID()}, ${job.id}, 'pdf', "state" || ${flags}::jsonb
+        FROM "GenerationCheckpoint" WHERE "jobId" = ${previousJob.id} AND "step" = 'pdf'`;
+    }
     return { revisionId: revision.id, job: { id: job.id, status: "queued", revisionId: revision.id } };
   }, { timeout: 30_000 });
 }

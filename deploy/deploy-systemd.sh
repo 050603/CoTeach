@@ -68,7 +68,8 @@ pnpm build
 # A successful build must have prepared this exact immutable runtime, including
 # its browser dependencies, before any running service is interrupted.
 build_id=$(<.next-build/BUILD_ID)
-node scripts/lib/production-runtime-release.mjs "$project_path" "$build_id" >/dev/null
+runtime_server=$(node scripts/lib/production-runtime-release.mjs "$project_path" "$build_id")
+node scripts/lib/deployment-campus-entry.mjs "${runtime_server%/*}/.next-build"
 # The application service applies committed migrations before it starts.
 # Failed builds never restart the currently serving immutable release.
 show_stage 5 '切换并重启服务'

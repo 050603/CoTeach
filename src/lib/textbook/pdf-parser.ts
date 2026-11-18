@@ -7,6 +7,8 @@ import type { PDFParserConfig } from '@/lib/openmaic/pdf/types';
 import { parsedPdfToDocumentArtifact } from '@/lib/openmaic/document/pdf-compat';
 import { TextbookError } from './errors';
 import { resolvePdfHeadingHierarchy, type PdfHeadingCandidate } from './pdf-heading-hierarchy';
+import { pdfContentsTitle, readPdfContents, resolvePdfContents, type PdfContentsAnchor } from './pdf-contents';
+import { comparePdfSourceText, splitPdfTextRegions } from './pdf-source-text';
 import type { ParsedTextbookBlock, ParsedTextbookDocument, ParsedTextbookFigure, ParsedTextbookSection } from './types';
 
 export const TEXTBOOK_PDF_LIMITS = { bytes: 200_000_000, pages: 600 } as const;
@@ -42,6 +44,7 @@ export type TextbookPdfCheckpoint = {
   author: string;
   bookmarks: Array<{ title: string; level: number; pageNumber: number }>;
 };
+export type TextbookPdfCheckpointChange = { groupIndex: number } | 'pages';
 export type ParsedTextbookPdfDocument = ParsedTextbookDocument & {
   sourceFormat: 'PDF';
   pageCount: number;
@@ -54,7 +57,7 @@ export type ParseTextbookPdfOptions = {
   config?: PDFParserConfig;
   signal?: AbortSignal;
   checkpoint?: TextbookPdfCheckpoint | null;
-  onCheckpoint?: (checkpoint: TextbookPdfCheckpoint) => Promise<void> | void;
+  onCheckpoint?: (checkpoint: TextbookPdfCheckpoint, change?: TextbookPdfCheckpointChange) => Promise<void> | void;
   forceOcrPages?: number[];
   /** Limit resumed recognition to the pages requested by this revision. */
   onlyOcrPages?: number[];
@@ -200,7 +203,7 @@ function decodeDataUrl(value: string): { bytes: Uint8Array; mimeType: string } |
   return match ? { mimeType: match[1], bytes: Buffer.from(match[2], 'base64') } : null;
 }
 
-function rebuildHeadingHierarchy(blocks: ParsedTextbookBlock[], figures: ParsedTextbookFigure[], checkpoint: TextbookPdfCheckpoint): ParsedTextbookSection[] {
+function rebuildHeadingHierarchy(blocks: ParsedTextbookBlock[], figures: ParsedTextbookFigure[], checkpoint: TextbookPdfCheckpoint, anchors?: Map<string, PdfContentsAnchor>): ParsedTextbookSection[] {
   const normalize = (value: string) => value.normalize('NFKC').replace(/\s+/g, '');
   const sizes = checkpoint.pages.flatMap(page => page.localBlocks.map(block => block.fontSize)).filter(size => Number.isFinite(size) && size > 0).sort((a, b) => a - b);
   const bodyFontSize = sizes.length ? sizes[Math.floor(sizes.length / 2)] : undefined;
@@ -217,6 +220,7 @@ function rebuildHeadingHierarchy(blocks: ParsedTextbookBlock[], figures: ParsedT
     const providerLevel = typeof block.metadata.providerHeadingLevel === 'number' ? block.metadata.providerHeadingLevel : undefined;
     return { key: block.key, text: block.content, position: block.position, pageNumber, bbox: box, fontSize, bodyFontSize, bookmarkLevel,
       providerLevel, isHeading: providerLevel !== undefined || bookmarkLevel !== undefined,
+      contentsLevel: anchors ? anchors.get(block.key)?.level ?? null : undefined,
       isSourceCaption: Boolean(block.metadata.captionOf && block.metadata.pageProvenance),
       blockType: block.type === 'CAPTION' && block.metadata.captionOf ? 'PARAGRAPH' : ['HEADING', 'TITLE'].includes(block.type) ? 'PARAGRAPH' : block.type,
       isDirectory: block.metadata.isDirectory === true, isHeaderFooter: block.metadata.isHeaderFooter === true, reviewStatus: String(block.metadata.reviewStatus ?? 'accepted') };
@@ -233,9 +237,10 @@ function rebuildHeadingHierarchy(blocks: ParsedTextbookBlock[], figures: ParsedT
     const heading = resolved.get(block.key)!;
     if (heading.isHeading && heading.level !== null) {
       const parent = heading.parentKey ? byHeading.get(heading.parentKey) : undefined;
-      const basePath = parent ? `${parent.path} / ${block.content}` : block.content;
+      const title = anchors?.get(block.key)?.title ?? block.content;
+      const basePath = parent ? `${parent.path} / ${title}` : title;
       const path = paths.has(basePath) ? `${basePath} · ${block.position}` : basePath;
-      active = { key: `section-${block.key}`, parentKey: parent?.key ?? null, title: block.content, path, kind: heading.level <= 1 ? 'CHAPTER' : heading.level === 2 ? 'SECTION' : 'SUBSECTION', level: heading.level, position: block.position };
+      active = { key: `section-${block.key}`, parentKey: parent?.key ?? null, title, path, kind: heading.level <= 1 ? 'CHAPTER' : heading.level === 2 ? 'SECTION' : 'SUBSECTION', level: heading.level, position: block.position };
       sections.push(active); paths.add(path); byHeading.set(block.key, active);
       block.type = 'HEADING';
     } else if (block.type === 'HEADING' || block.type === 'TITLE') block.type = block.metadata.captionOf ? 'CAPTION' : 'PARAGRAPH';
@@ -271,8 +276,8 @@ function mapContinuation(value: unknown, group: TextbookPdfPageGroup): Record<st
 function buildDocument(checkpoint: TextbookPdfCheckpoint, waitingForConfiguration: boolean, fileName?: string): ParsedTextbookPdfDocument {
   const blocks: ParsedTextbookBlock[] = [];
   const figures: ParsedTextbookFigure[] = [];
-  const sections: ParsedTextbookSection[] = [];
   const warnings: string[] = [];
+  const contents = readPdfContents(checkpoint.pages);
   const structured = new Map<number, Array<{ block: DocumentBlock; artifact: DocumentArtifact; group: TextbookPdfPageGroup }>>();
   for (const group of checkpoint.groups) {
     if (!group.artifact) continue;
@@ -291,11 +296,8 @@ function buildDocument(checkpoint: TextbookPdfCheckpoint, waitingForConfiguratio
       const occurrences = repeated.get(key) ?? new Set(); occurrences.add(page.pageNumber); repeated.set(key, occurrences);
     }
   }
-  let active: ParsedTextbookSection | null = null;
-  const stack: ParsedTextbookSection[] = [];
-  const paths = new Set<string>();
   const pagePositions = new Map<number, number>();
-  const append = (content: string, type: ParsedTextbookBlock['type'], metadata: Record<string, unknown>, headingLevel?: number) => {
+  const append = (content: string, type: ParsedTextbookBlock['type'], metadata: Record<string, unknown>) => {
     const position = blocks.length;
     const pageNumber = typeof metadata.pageNumber === 'number' ? metadata.pageNumber : 0;
     const pagePosition = pagePositions.get(pageNumber) ?? 0;
@@ -306,43 +308,43 @@ function buildDocument(checkpoint: TextbookPdfCheckpoint, waitingForConfiguratio
     const box = metadata.bbox as DocumentBlock['bbox'];
     metadata.isHeaderFooter = metadata.isHeaderFooter === true || Boolean(box && (box.y < 0.08 || box.y > 0.92) && (repeated.get(headerKey)?.size ?? 0) >= Math.max(3, Math.ceil(checkpoint.pageCount * 0.4)));
     if (type !== 'IMAGE' && /^\s*\d+\s*$/.test(content) && box && (box.y < 0.07 || box.y > 0.92)) metadata.isHeaderFooter = true;
-    if (headingLevel !== undefined && metadata.reviewStatus !== 'needs_review' && metadata.isDirectory !== true && metadata.isHeaderFooter !== true) {
-      while (stack.length && stack[stack.length - 1].level >= headingLevel) stack.pop();
-      const parent = stack[stack.length - 1];
-      const basePath = parent ? `${parent.path} / ${content}` : content;
-      const path = paths.has(basePath) ? `${basePath} · ${position}` : basePath;
-      active = { key: `section-${stableKey}`, parentKey: parent?.key ?? null, title: content, path, kind: headingLevel <= 1 ? 'CHAPTER' : headingLevel === 2 ? 'SECTION' : 'SUBSECTION', level: headingLevel, position };
-      paths.add(path); sections.push(active); stack.push(active);
-    }
-    if (!active && metadata.isDirectory !== true) {
-      active = { key: 'section-front-matter', parentKey: null, title: '未归类内容', path: '未归类内容', kind: 'FRONT_MATTER', level: 0, position };
-      sections.push(active);
-    }
-    const block: ParsedTextbookBlock = { key: stableKey, sectionKey: metadata.isDirectory === true ? null : active?.key ?? null, type, position, content, metadata };
+    const block: ParsedTextbookBlock = { key: stableKey, sectionKey: null, type, position, content, metadata };
     blocks.push(block);
     return block;
   };
   for (const page of checkpoint.pages) {
     const rows = structured.get(page.pageNumber);
-    const directory = [...page.localBlocks.slice(0, 5), ...(rows?.slice(0, 5).map(({ block }) => ({ text: block.text ?? '' })) ?? [])].some((block) => /^(?:目\s*录|contents|table of contents)$/i.test(block.text.trim())) || page.localBlocks.filter((block) => /\.{3,}\s*\d+\s*$/.test(block.text)).length >= 3;
+    const directory = contents.pages.has(page.pageNumber)
+      || rows?.slice(0, 5).some(({ block }) => pdfContentsTitle(block.text ?? ''))
+      || page.localBlocks.filter(block => /\.{3,}\s*\d+\s*$/.test(block.text)).length >= 3;
     if (!rows?.length && checkpoint.groups.some((group) => group.artifact && group.pages.includes(page.pageNumber)) && page.status !== 'blank') {
       if (!page.diagnostics.includes('MISSING_RECOGNIZED_PAGE')) page.diagnostics.push('MISSING_RECOGNIZED_PAGE');
     }
     if (rows?.length) {
       let suspect = false;
+      const splitText = directory ? undefined : splitPdfTextRegions(page, rows.map(({ block }) => block));
       for (const { block, artifact, group } of rows) {
+        const restored = splitText?.get(block);
+        const verified = directory || restored ? {} : comparePdfSourceText(page, block);
         const diagnostics = Array.isArray(block.metadata?.diagnosticCodes) ? [...block.metadata.diagnosticCodes] : [];
+        const emptyDiagnostic = diagnostics.indexOf('EMPTY_RECOGNITION');
+        const restoredEmpty = Boolean(restored) && emptyDiagnostic >= 0;
+        if (restoredEmpty) diagnostics.splice(emptyDiagnostic, 1);
+        if (verified.diagnostic) diagnostics.push(verified.diagnostic);
         if (!block.bbox && !diagnostics.includes('MISSING_BBOX')) diagnostics.push('MISSING_BBOX');
         const level = typeof block.metadata?.headingLevel === 'number' ? Math.max(1, block.metadata.headingLevel + 1) : undefined;
         const type = block.type === 'table' ? 'TABLE' : block.type === 'formula' ? 'FORMULA' : block.type === 'image' ? 'IMAGE' : level !== undefined ? 'HEADING' : block.metadata?.captionOf || /^图\s*\d/u.test(block.text ?? '') ? 'CAPTION' : 'PARAGRAPH';
-        const reviewStatus = block.metadata?.reviewStatus === 'needs_review' || diagnostics.length ? 'needs_review' : 'accepted';
+        const reviewStatus = (!restoredEmpty && block.metadata?.reviewStatus === 'needs_review') || diagnostics.length ? 'needs_review' : 'accepted';
         if (reviewStatus === 'needs_review') suspect = true;
-        const parsed = append(block.text ?? '', type, { ...block.metadata, sourceType: 'PDF', pageNumber: page.pageNumber, printedPageLabel: page.printedPageLabel,
-          bbox: block.bbox ?? null, extractionMethod: 'MINERU', reviewStatus, diagnosticCodes: diagnostics, isDirectory: directory || block.metadata?.isDirectory === true,
+        const sourceText = restored ?? verified.content;
+        const content = sourceText ?? block.text ?? '';
+        const parsed = append(content, type, { ...block.metadata, sourceType: 'PDF', pageNumber: page.pageNumber, printedPageLabel: page.printedPageLabel,
+          bbox: block.bbox ?? null, extractionMethod: sourceText !== undefined ? 'PDF_TEXT' : 'MINERU', reviewStatus, diagnosticCodes: diagnostics, isDirectory: directory || block.metadata?.isDirectory === true,
           providerHeadingLevel: level ?? null, continuation: mapContinuation(block.metadata?.continuation, group) ?? null,
           ...(reviewStatus === 'needs_review' && !block.text?.trim() ? { originalPageRequired: true } : {}),
-          rawText: block.text ?? '', originalBlockId: block.id, previousPageNumber: page.pageNumber > 1 ? page.pageNumber - 1 : null, nextPageNumber: page.pageNumber < checkpoint.pageCount ? page.pageNumber + 1 : null, headingLevel: level ?? null, tableHtml: block.html ?? null,
-          sourceGroupId: group.id, readingOrder: blocks.length }, level);
+          rawText: content, ...(sourceText !== undefined && sourceText !== block.text ? { ocrText: block.text } : {}),
+          ...(verified.missingReferenceCodes ? { missingReferenceCodes: verified.missingReferenceCodes } : {}), originalBlockId: block.id, previousPageNumber: page.pageNumber > 1 ? page.pageNumber - 1 : null, nextPageNumber: page.pageNumber < checkpoint.pageCount ? page.pageNumber + 1 : null, headingLevel: level ?? null, tableHtml: block.html ?? null,
+          sourceGroupId: group.id, readingOrder: blocks.length });
         for (const asset of artifact.assets.filter((asset) => asset.metadata?.blockId === block.id && typeof asset.data === 'string')) {
           const decoded = decodeDataUrl(asset.data!);
           if (!decoded) { warnings.push(`第 ${page.pageNumber} 页图片无法解码。`); continue; }
@@ -361,13 +363,16 @@ function buildDocument(checkpoint: TextbookPdfCheckpoint, waitingForConfiguratio
         sourceType: 'PDF', pageNumber: page.pageNumber, printedPageLabel: page.printedPageLabel, bbox: block.bbox,
         extractionMethod: 'PDF_TEXT', reviewStatus: needsReview ? 'needs_review' : 'accepted', diagnosticCodes: needsReview ? page.diagnostics : [],
         isDirectory: directory, rawText: block.text, fontSize: block.fontSize, headingLevel: block.headingLevel ?? null, readingOrder: blocks.length,
-      }, block.headingLevel);
+      });
       if (needsReview && !page.localBlocks.length) append('', 'PARAGRAPH', { sourceType: 'PDF', pageNumber: page.pageNumber, printedPageLabel: page.printedPageLabel,
         bbox: null, extractionMethod: 'PDF_TEXT', reviewStatus: 'needs_review', diagnosticCodes: page.diagnostics, originalPageRequired: true, rawText: '' });
     }
     if (page.status === 'needs_review') warnings.push(`第 ${page.pageNumber} 页待核对：${page.diagnostics.join('、') || '识别结果缺少可靠定位或文字'}。`);
   }
-  sections.splice(0, sections.length, ...rebuildHeadingHierarchy(blocks, figures, checkpoint));
+  const outline = resolvePdfContents(contents, blocks);
+  const sections = rebuildHeadingHierarchy(blocks, figures, checkpoint, outline?.anchors);
+  if (outline?.unresolved) warnings.push(`原文目录有 ${outline.unresolved} 项未能与正文页对应，请对照原件。`);
+  else if (!outline && contents.entries.length >= 3) warnings.push('原文目录与正文页码未能可靠对应，章节需要核对。');
   if (waitingForConfiguration) warnings.push('部分页面需要精细识别，正在等待服务器配置 MinerU Cloud。');
   for (const group of checkpoint.groups) if (group.error) warnings.push(`第 ${group.pages[0]}–${group.pages[group.pages.length - 1]} 页识别失败：${group.error}`);
   return { title: checkpoint.title || fileName?.replace(/\.pdf$/i, '') || '未命名教材', author: checkpoint.author, blocks, sections, figures, warnings,
@@ -390,15 +395,19 @@ export async function parseTextbookPdf(bytes: Buffer, options: ParseTextbookPdfO
     checkpoint.groups = [...retained, ...groupTextbookPdfPages([...forced], checkpoint.pageCount)].sort((a, b) => a.pages[0] - b.pages[0]);
 
   }
-  const save = async () => { options.signal?.throwIfAborted(); await options.onCheckpoint?.(structuredClone(checkpoint)); };
-  await save();
+  const save = async (change?: TextbookPdfCheckpointChange) => {
+    options.signal?.throwIfAborted();
+    await options.onCheckpoint?.(structuredClone(checkpoint), change);
+  };
+  if (!options.checkpoint || options.refreshStructuredResults || options.forceOcrPages?.length) await save();
   if (checkpoint.pages.every((page) => page.status === 'blank')) throw new TextbookError('TEXTBOOK_PDF_EMPTY', 'PDF 教材全部为空白页，没有可入库的内容。', 422);
   const waitingForConfiguration = checkpoint.groups.some((group) => !group.artifact) && !options.config?.apiKey;
   if (!waitingForConfiguration && checkpoint.groups.some((group) => !group.artifact)) {
     const pdf = await PDFDocument.load(new Uint8Array(bytes), { updateMetadata: false });
-    for (const group of checkpoint.groups) {
+    for (const [groupIndex, group] of checkpoint.groups.entries()) {
       options.signal?.throwIfAborted();
       if (group.artifact || ((options.onlyOcrPages ?? options.forceOcrPages)?.length && !group.pages.some(page => (options.onlyOcrPages ?? options.forceOcrPages)!.includes(page)))) continue;
+      let checkpointWriteFailed = false;
       try {
         const segment = await PDFDocument.create();
         const pages = await segment.copyPages(pdf, group.sourcePages.map((page) => page - 1));
@@ -407,25 +416,29 @@ export async function parseTextbookPdf(bytes: Buffer, options: ParseTextbookPdfO
         const fileName = `textbook-${digest.slice(0, 16)}-${group.id}.pdf`;
         const parsed = await parseWithMinerUCloud(options.config!, segmentBytes, fileName, {
           signal: options.signal, checkpoint: group.external,
-          onCheckpoint: async (external) => { group.external = external; await save(); },
+          onCheckpoint: async (external) => {
+            group.external = external;
+            try { await save({ groupIndex }); }
+            catch (error) { checkpointWriteFailed = true; throw error; }
+          },
         });
         group.artifact = parsedPdfToDocumentArtifact(parsed, { buffer: segmentBytes, fileName, mimeType: 'application/pdf', config: options.config! });
         delete group.artifact.providerRaw;
         const located = group.artifact.blocks.filter((block) => block.pageNumber !== undefined && group.pages.includes(group.sourcePages[block.pageNumber - 1]) && block.text?.trim());
         if (!located.length && !group.artifact.assets.some((asset) => asset.pageNumber && group.pages.includes(group.sourcePages[asset.pageNumber - 1]))) throw new Error('识别结果为空或没有可定位的结构化内容');
         delete group.error;
-        await save();
       } catch (error) {
         options.signal?.throwIfAborted();
+        if (checkpointWriteFailed) throw error;
         delete group.artifact;
         group.error = error instanceof Error ? error.message : 'PDF 识别失败';
         // A definitive external failure needs a fresh batch on the next explicit retry.
         if (/parsing failed/i.test(group.error)) delete group.external;
-        await save();
       }
+      await save({ groupIndex });
     }
   }
   const document = buildDocument(checkpoint, waitingForConfiguration, options.fileName);
-  await save();
+  await save('pages');
   return document;
 }

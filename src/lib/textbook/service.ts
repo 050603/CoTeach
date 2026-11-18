@@ -12,7 +12,7 @@ import { parseTextbookMarkdown, TEXTBOOK_MARKDOWN_LIMITS } from "./markdown-pars
 import { chineseSearchTokens } from "./text";
 import type { TextbookEvidenceSearchHit, TextbookEvidenceSearchResult, TextbookJobSnapshot } from "./types";
 
-export const TEXTBOOK_PARSE_VERSION = "textbook-docx-pdf-markdown-v6";
+export const TEXTBOOK_PARSE_VERSION = "textbook-docx-pdf-markdown-v7";
 export const TEXTBOOK_EXTRACTION_VERSION = "deterministic-headings-v1";
 export const textbookDataDir = () => process.env.UPLOAD_DIR?.trim() || path.resolve(".openpbl-data", "uploads");
 

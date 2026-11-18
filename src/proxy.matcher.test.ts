@@ -36,12 +36,12 @@ describe("proxy matcher", () => {
     })).toBe(false);
   });
 
-  it("leaves large slide-image bodies to the authenticated route without broadening adjacent exclusions", () => {
+  it.each(["/api/openmaic/export/slide-image", "/api/textbooks"])("leaves large bodies on %s to the authenticated route", pathname => {
     for (const suffix of ["", "/", "?page=1"]) {
-      expect(unstable_doesMiddlewareMatch({ config, url: `http://localhost:3000/api/openmaic/export/slide-image${suffix}` })).toBe(false);
+      expect(unstable_doesMiddlewareMatch({ config, url: `http://localhost:3000${pathname}${suffix}` })).toBe(false);
     }
     for (const suffix of ["/extra", "-extra"]) {
-      expect(unstable_doesMiddlewareMatch({ config, url: `http://localhost:3000/api/openmaic/export/slide-image${suffix}` })).toBe(true);
+      expect(unstable_doesMiddlewareMatch({ config, url: `http://localhost:3000${pathname}${suffix}` })).toBe(true);
     }
   });
 

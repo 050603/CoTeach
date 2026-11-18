@@ -87,7 +87,7 @@ OPENPBL_PUBLIC_BASE_URL=https://coteach.example.com
 | 域名、站点入口、部署标识、供应商与网络配置 | 各机维护 `~/.config/openpbl/site.env`、忽略的 `.env.production.local`、`deploy/.deploy.env` 和已安装的 unit/drop-in |
 | 数据库、Redis、教材、课堂、上传文件、账号、备份及密钥 | 各机独立保存，不通过 Git 同步 |
 
-例如校园使用 `OPENPBL_PUBLIC_BASE_URL=https://campus.coteach.cn`、`OPENPBL_DEPLOYMENT_ID=campus`；公网使用自己的规范入口（如 `https://www.coteach.cn`）、`OPENPBL_DEPLOYMENT_ID=public`。JWT、Provider 加密密钥、数据库和存储继续独立，不能将校园配置直接复制到公网。公网首页的校园版入口、公告等也应作为共享组件提交，通过实例参数决定是否展示，不能长期留作公网源码补丁。`NEXT_PUBLIC_*` 是构建时配置，修改后须重新构建；仅写入 systemd 的运行环境不会改变已生成的前端页面。
+例如校园使用 `OPENPBL_PUBLIC_BASE_URL=https://campus.coteach.cn`、`OPENPBL_DEPLOYMENT_ID=campus`；公网使用自己的规范入口（如 `https://www.coteach.cn`）、`OPENPBL_DEPLOYMENT_ID=public`。JWT、Provider 加密密钥、数据库和存储继续独立，不能将校园配置直接复制到公网。公网首页的校园版入口和公告由共享组件渲染。
 
 ### 校园开发端
 
@@ -102,6 +102,15 @@ node scripts/update-from-github.mjs --configure --remote coteach
 ### 公网端一次性配置
 
 公网服务器使用独立的只读 GitHub Deploy Key；不要复制校园开发端的 GitHub 写入凭据。已有可拉取 `050603/CoTeach` 的只读 key 可以继续使用。
+
+在公网服务用户的 `~/.config/openpbl/site.env` 中配置公网部署标识和实际校园版地址。
+
+```dotenv
+OPENPBL_DEPLOYMENT_ID=public
+NEXT_PUBLIC_CAMPUS_ENTRY_URL=https://campus.coteach.cn
+```
+
+同一服务用户从任意工作树执行 `pnpm build` 时，构建都会从这个文件读取校园版地址，并优先于工作树 `.env*` 和终端里的同名变量。公网部署要求该地址为无凭据的 HTTPS URL；校园站点可省略此项。修改地址后须重新构建。
 
 先在公网项目目录审查 `git status --short`。若首页入口、公告等还有未提交改动，先将它们整理成共享源码变更并合入 GitHub；不要执行 `reset --hard`、`clean` 或用同名文件直接覆盖。待这些改动已同步、工作区干净且本地提交未分叉后，首次取得本更新工具：
 
@@ -125,7 +134,7 @@ pnpm sync:update
 # 非 3000 端口：pnpm sync:update --port 3100
 ```
 
-更新解析 GitHub 分支的完整 SHA，调用 `deploy/deploy-systemd.sh`。脚本保留本机配置，以干净 checkout 切换到该 SHA，安装锁定依赖并构建不可变 release。完整性检查成功后，分别写入 Web 和 worker 的 `90-openpbl-release.conf`，验证有效配置，再切换两服务。原有其他 drop-in、`site.env`、Nginx、证书、数据库和文件不被覆盖；旧的 `40-runtime-build.conf` 可以保留，专用新 pin 具有后续排序。若 `EnvironmentFile` 等仍强制其他 pin，脚本在重启前拒绝并恢复本次 pin 写入。
+更新解析 GitHub 分支的完整 SHA，调用 `deploy/deploy-systemd.sh`。脚本保留本机配置，以干净 checkout 切换到该 SHA，安装锁定依赖并构建不可变 release。配置了校园版地址时，构建准备和发布都会检查待运行版本的首页 HTML，确认存在文字为「校园版入口」、地址与配置一致的链接。缺少链接或目标地址不符会在写入运行版本配置、重启服务前终止。校验通过后，脚本分别写入 Web 和 worker 的 `90-openpbl-release.conf`，验证有效配置，再切换两服务。原有其他 drop-in、`site.env`、Nginx、证书、数据库和文件不被覆盖；旧的 `40-runtime-build.conf` 可以保留，专用新 pin 具有后续排序。若 `EnvironmentFile` 等仍强制其他 pin，脚本在重启前拒绝并恢复本次 pin 写入。
 
 必需服务为 Web 和课程生成 worker；只重启部署前已运行且属于本项目的辅助服务，避免将校园 NAT64 和本地模型要求强加给公网主机。相应活跃服务才参与辅助健康检查。首次安装辅助服务或依赖发生变化时，仍按[首次部署](#首次部署)安装，更新工具不替代环境安装。
 
@@ -217,6 +226,12 @@ AI 课堂右侧编辑接口 `/api/openmaic/agent/edit` 使用 SSE。所有 Nginx
 当前模型准入计数属于同一应用进程，运行时与后台执行器共享容量池。不要直接拆出第二个 AI 进程或并行启动多个生产应用实例来增加执行器；增加实例前须先实现跨进程统一准入。`/api/health/ready` 检查已启用的关键工作器，`/api/health/live` 只证明进程存活。审阅排队、租约接管、准备结果提交恢复、外部内存及各路由的操作延迟由受令牌保护的 `/api/metrics` 暴露；采样缺失保留未知状态。
 
 就绪响应中的 `dependencies.llm.okScope=configuration` 明确说明该项 `ok` 沿用供应商配置检查。独立的 `networkReachability` 为 `reachable`、`unreachable` 或 `unknown`；所有 HEAD 共用两秒预算，未配置探测地址或预算用尽时保留未知。HEAD 收到响应只证明网络可达，`modelExecution=not_checked` 表示没有执行模型；供应商调用是否成功仍应检查真实任务回执、错误指标和相关功能验收。
+
+### 全机进程 I/O 历史
+
+需要区分应用、PostgreSQL 和系统进程的读盘时，安装发行版 `sysstat` 包，然后运行 `sudo ./deploy/install-process-history.sh <日志读取用户>`。该入口安装独立的系统级 `openpbl-process-history.service`，每 30 秒记录所有进程的 CPU、RSS、缺页与物理读写速率；不依赖应用或 SSH 会话存活，不采集完整命令行和环境变量。用户级 `pidstat`/`atop` 无权读取其他账号的 `/proc/<pid>/io`，缺失数据不能按零读盘解释。
+
+日志写入 `/var/lib/openpbl-process-history/pidstat_*.log`，目录为 root 与指定用户主组所有、0750，文件为 0640；每轮最长一天，启动下一轮时清理超过七天的本服务日志。用 `systemctl status openpbl-process-history.service` 检查运行状态，等待首个 30 秒样本后核对 PostgreSQL 和 root PID 的 `kB_rd/s`、`kB_wr/s`；与 `sar -r -B -b -q`、云盘曲线使用同一时间窗口关联。采样间隔内退出的短进程可能遗漏，这些日志不能重建启用前的进程归因。
 
 ### 可选的课程只读线程
 
