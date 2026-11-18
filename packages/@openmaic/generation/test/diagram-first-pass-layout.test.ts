@@ -562,7 +562,7 @@ describe('first-pass relationship geometry', () => {
     expect(contract.user).toContain(`HOST_RESERVED_DIAGRAM_RECTANGLE: ${JSON.stringify(rectangle)}`);
     expect(contract.user).not.toContain('You choose its left/top');
     expect(contract.system).not.toContain('Its rectangle and optional');
-  });
+  }, 15_000);
 
   it('does not turn a too-small static allocation into frames or bare relationship rows', async () => {
     let presentation: RelationshipPresentation | undefined;

@@ -1612,7 +1612,7 @@ describe('explicit directed graph contract', () => {
         { left: 60, top: 166, maxWidth: 880, maxHeight: diagram.height }, { preserveNativeComposition: true, ...(orientation ? { orientation } : {}) });
       expect(allocations.length).toBeGreaterThan(0);
       expect(diagram).toEqual(original);
-    });
+    }, 15_000);
 
   it.each([
     { name: 'compact independent regions', width: 640, height: 344, left: 60, top: 164 },

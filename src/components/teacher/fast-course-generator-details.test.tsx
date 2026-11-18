@@ -110,7 +110,9 @@ describe("saved course outline and blueprint details", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "查看大纲与蓝图" })); });
     const dialog = screen.getByRole("dialog", { name: "查看课程大纲与教学蓝图" });
     expect(within(dialog).getByDisplayValue(outline.title)).toBeDisabled();
-    expect(within(dialog).getByRole("alert")).toHaveTextContent("暂时无法连接");
+    const alert = within(dialog).getByRole("alert");
+    expect(alert).toHaveTextContent("暂时无法读取课程生成状态。请联系管理员协助排查。");
+    expect(alert).not.toHaveTextContent("暂时无法连接");
   });
 
   it("preserves unsubmitted generation requirements and options when viewing a failed task", async () => {
