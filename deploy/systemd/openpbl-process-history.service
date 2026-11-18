@@ -1,0 +1,31 @@
+[Unit]
+Description=CoTeach host-wide process CPU, memory and physical disk I/O history
+After=local-fs.target
+
+[Service]
+Type=simple
+User=root
+Group=@READ_GROUP@
+StateDirectory=openpbl-process-history
+StateDirectoryMode=0750
+UMask=0027
+Environment=LC_ALL=C
+ExecStartPre=/usr/bin/find /var/lib/openpbl-process-history -maxdepth 1 -type f -name pidstat_*.log -mtime +7 -delete
+ExecStart=:/bin/sh -ec 'exec /usr/bin/pidstat -H -h -d -r -u -p ALL 30 2880 > "$STATE_DIRECTORY/pidstat_$(/usr/bin/date +%%Y%%m%%dT%%H%%M%%S).log"'
+Restart=always
+RestartSec=5s
+Nice=10
+CPUWeight=10
+IOSchedulingClass=idle
+MemoryMax=128M
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

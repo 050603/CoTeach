@@ -1,9 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import { PDFDocument, PDFName, PDFString, StandardFonts, degrees } from 'pdf-lib';
-import { groupTextbookPdfPages, parseTextbookPdf, validateTextbookPdf } from './pdf-parser';
+import { groupTextbookPdfPages, parseTextbookPdf, validateTextbookPdf, type TextbookPdfCheckpoint, type TextbookPdfPageReport } from './pdf-parser';
 import { parseWithMinerUCloud } from '@/lib/openmaic/pdf/mineru-cloud';
-import { extractMinerUResult } from '@/lib/openmaic/pdf/mineru-parser';
+import { extractMinerUArtifact, extractMinerUResult } from '@/lib/openmaic/pdf/mineru-parser';
+import { isTextbookBlockUsable } from './quality';
 
 vi.mock('@/lib/openmaic/pdf/mineru-cloud', () => ({ parseWithMinerUCloud: vi.fn() }));
 
@@ -33,7 +35,73 @@ async function fixture(options: { scan?: boolean; mixed?: boolean; columns?: boo
 
 beforeEach(() => vi.clearAllMocks());
 
+const sourceLine = (text: string, x: number, y: number, width = .26) => ({ text, fontSize: 12, bbox: { x, y, width, height: .02 } });
+const sourcePage = (pageNumber: number, localBlocks: TextbookPdfPageReport['localBlocks']): TextbookPdfPageReport =>
+  ({ pageNumber, localBlocks, printedPageLabel: null, width: 600, height: 800, rotation: 0, status: 'local', diagnostics: [] });
+const sourceCheckpoint = (bytes: Buffer, pages: TextbookPdfPageReport[]): TextbookPdfCheckpoint =>
+  ({ parserVersion: 'textbook-pdf-v1', sourceSha256: createHash('sha256').update(bytes).digest('hex'), pages, pageCount: pages.length, groups: [], title: '', author: '', bookmarks: [] });
+
 describe('textbook PDF local validation and evidence', () => {
+  it('maps traditional Chinese contents and continuation pages to their physical chapter and section anchors', async () => {
+    const bytes = await fixture();
+    const entries = (rows: [string, number, number][]) => rows.flatMap(([title, printedPage, indent], index) =>
+      [sourceLine(title, indent, .2 + index * .04), sourceLine(String(printedPage), .83, .2 + index * .04, .025)]);
+    const pages = [
+      sourcePage(1, [sourceLine('目 錄', .45, .1), ...entries([['第一章 基礎', 2, .1], ['1.1 原理', 2, .2], ['1.2 方法', 3, .2]])]),
+      sourcePage(2, entries([['第二章 應用', 4, .1], ['2.1 觀察', 4, .2], ['2.1.1 例子', 4, .3], ['參考資料', 5, .1]])),
+      sourcePage(3, [sourceLine('第一章', .4, .1), sourceLine('基礎', .4, .13), sourceLine('1.1 原理', .1, .2)]),
+      sourcePage(4, [sourceLine('1.2 方法', .1, .1), sourceLine('• 列表說明', .1, .14), sourceLine('方法的正文', .1, .25)]),
+      sourcePage(5, [sourceLine('第二章 應用', .4, .1), sourceLine('2.1 觀察', .1, .15), sourceLine('2.1.1 例子', .1, .23)]),
+      sourcePage(6, [sourceLine('參考資料', .1, .1)]),
+    ];
+    const document = await parseTextbookPdf(bytes, { checkpoint: sourceCheckpoint(bytes, pages) });
+    expect(document.sections.map(section => [section.title, section.level])).toEqual([
+      ['第一章 基礎', 1], ['1.1 原理', 2], ['1.2 方法', 2], ['第二章 應用', 1], ['2.1 觀察', 2], ['2.1.1 例子', 3], ['參考資料', 1],
+    ]);
+    const outlineSection = document.sections.find(section => section.title === '2.1.1 例子')!;
+    expect(outlineSection.path).toBe('第二章 應用 / 2.1 觀察 / 2.1.1 例子');
+    expect(document.blocks.filter(block => block.metadata.isDirectory).every(block => block.sectionKey === null)).toBe(true);
+    expect(document.blocks.find(block => block.content === '• 列表說明')).toMatchObject({ type: 'PARAGRAPH' });
+  });
+  it('adopts aligned original wording and holds an incomplete table region for review', async () => {
+    const bytes = await fixture();
+    const page = sourcePage(1, [
+      sourceLine('梁銶老師記錄温度為18度︒', .12, .18),
+      sourceLine('1AB1 觀察', .12, .40), sourceLine('1AB2 記錄', .12, .44), sourceLine('1AB3 比較', .12, .48),
+    ]);
+    const checkpoint = sourceCheckpoint(bytes, [page]);
+    const artifact = extractMinerUArtifact({ content_list: [
+      { type: 'text', text: '梁銖老師記錄温度為19度。', page_idx: 0, bbox: [100, 170, 450, 230] },
+      { type: 'table', table_body: '<table><tr><td>1AB1 觀察</td><td>1AB2 記錄</td></tr></table>', page_idx: 0, bbox: [100, 380, 800, 550] },
+    ] });
+    checkpoint.groups = [{ id: 'one-page', pages: [1], sourcePages: [1], artifact }];
+    const document = await parseTextbookPdf(bytes, { checkpoint });
+    expect(document.blocks[0]).toMatchObject({
+      content: '梁銶老師記錄温度為18度。', metadata: { extractionMethod: 'PDF_TEXT', ocrText: '梁銖老師記錄温度為19度。', reviewStatus: 'accepted' },
+    });
+    expect(document.blocks[1]).toMatchObject({
+      type: 'TABLE', metadata: { diagnosticCodes: ['PDF_TABLE_REFERENCE_CODE_MISMATCH'], missingReferenceCodes: ['1AB3'], reviewStatus: 'needs_review' },
+    });
+    expect(isTextbookBlockUsable(document.blocks[1].metadata)).toBe(false);
+  });
+  it('restores two diagram labels when OCR folds the right label into the left box', async () => {
+    const bytes = await fixture();
+    const checkpoint = sourceCheckpoint(bytes, [sourcePage(1, [
+      sourceLine('整理和分析', .21, .30, .1),
+      sourceLine('• 核對觀察結果', .44, .30, .22),
+      sourceLine('另一區域無對應內容', .44, .45, .22),
+    ])]);
+    const artifact = extractMinerUArtifact({ content_list: [
+      { type: 'text', text: '整理和分析- 核對觀察結果', page_idx: 0, bbox: [200, 300, 330, 342] },
+      { type: 'text', text: '', page_idx: 0, bbox: [430, 298, 688, 328] },
+      { type: 'text', text: '', page_idx: 0, bbox: [430, 446, 688, 474] },
+    ] });
+    checkpoint.groups = [{ id: 'one-page', pages: [1], sourcePages: [1], artifact }];
+    const document = await parseTextbookPdf(bytes, { checkpoint });
+    expect(document.blocks.map(block => [block.content, block.metadata.reviewStatus])).toEqual([
+      ['整理和分析', 'accepted'], ['• 核對觀察結果', 'accepted'], ['', 'needs_review'],
+    ]);
+  });
   it('rejects disguised and damaged PDFs with explicit errors', async () => {
     await expect(validateTextbookPdf(Buffer.from('not pdf'))).rejects.toMatchObject({ code: 'INVALID_TEXTBOOK_PDF' });
     await expect(validateTextbookPdf(Buffer.from('%PDF-1.7 broken'))).rejects.toMatchObject({ code: 'INVALID_TEXTBOOK_PDF' });
@@ -154,7 +222,7 @@ describe('textbook PDF local validation and evidence', () => {
   });
   it('imports only owned pages, persists remote progress, and reuses completed groups', async () => {
     const bytes = await fixture({ mixed: true });
-    const saves: unknown[] = [];
+    const onCheckpoint = vi.fn();
     vi.mocked(parseWithMinerUCloud).mockImplementation(async (_config, _bytes, name, options) => {
       await options!.onCheckpoint!({ batchId: 'batch-test', fileName: name!, phase: 'uploaded' });
       return extractMinerUResult({ content_list: [
@@ -162,14 +230,28 @@ describe('textbook PDF local validation and evidence', () => {
         { type: 'text', text: 'Recognized exact value 42', page_idx: 1, bbox: [50, 100, 700, 200] },
       ] });
     });
-    const first = await parseTextbookPdf(bytes, { config: { providerId: 'mineru-cloud', apiKey: 'test' }, onCheckpoint: async (value) => { saves.push(value); } });
+    const config = { providerId: 'mineru-cloud', apiKey: 'test' } as const;
+    const first = await parseTextbookPdf(bytes, { config, onCheckpoint });
     expect(first.blocks.filter((block) => block.content === 'Recognized exact value 42')).toHaveLength(1);
     expect(first.blocks.some((block) => block.content === 'Context must not be imported again')).toBe(false);
     expect(first.blocks.find((block) => block.content === 'Recognized exact value 42')!.metadata.pageNumber).toBe(2);
     expect(first.pdfCheckpoint.groups[0].external?.batchId).toBe('batch-test');
-    expect(saves.length).toBeGreaterThan(2);
-    await parseTextbookPdf(bytes, { checkpoint: first.pdfCheckpoint, config: { providerId: 'mineru-cloud', apiKey: 'test' } });
+    expect(onCheckpoint.mock.calls.map(([, change]) => change)).toEqual([undefined, { groupIndex: 0 }, { groupIndex: 0 }, 'pages']);
+    onCheckpoint.mockClear();
+    await parseTextbookPdf(bytes, { checkpoint: first.pdfCheckpoint, config, onCheckpoint });
     expect(vi.mocked(parseWithMinerUCloud)).toHaveBeenCalledTimes(1);
+    expect(onCheckpoint.mock.calls.map(([, change]) => change)).toEqual(['pages']);
+  });
+  it('propagates database checkpoint failures without recording them as OCR failures', async () => {
+    const bytes = await fixture({ scan: true });
+    const unavailable = new Error('checkpoint unavailable');
+    const onCheckpoint = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(unavailable);
+    vi.mocked(parseWithMinerUCloud).mockImplementation(async (_config, _bytes, name, options) => {
+      await options!.onCheckpoint!({ batchId: 'uploaded', fileName: name!, phase: 'uploaded' });
+      return extractMinerUResult({ content_list: [] });
+    });
+    await expect(parseTextbookPdf(bytes, { config: { providerId: 'mineru-cloud', apiKey: 'test' }, onCheckpoint })).rejects.toBe(unavailable);
+    expect(onCheckpoint).toHaveBeenCalledTimes(2);
   });
   it('retains tables, formulas, illustration captions and actual normalized geometry in textbook blocks', async () => {
     vi.mocked(parseWithMinerUCloud).mockResolvedValueOnce(extractMinerUResult({

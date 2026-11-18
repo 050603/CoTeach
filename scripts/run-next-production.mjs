@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { access, cp, mkdir, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { readDeploymentCampusEntry, verifyDeploymentCampusEntry } from "./lib/deployment-campus-entry.mjs";
 import { publishMonacoRuntime, verifyMonacoRuntimeArtifact } from "./monaco-static-runtime.mjs";
 import { HTTP_UPSTREAM_POLICY } from "./lib/http-upstream-policy.mjs";
 import { verifyCourseGenerationWorkerRuntime } from './lib/course-generation-worker-artifact.mjs';
@@ -28,6 +29,8 @@ const nextBin = require.resolve("next/dist/bin/next");
 const distDir = process.env.NEXT_DIST_DIR?.trim() || ".next-build";
 let executableArgs = [nextBin, ...args];
 const childEnv = { ...process.env, NEXT_DIST_DIR: distDir };
+const campusEntry = ["build", "prepare"].includes(args[0]) ? await readDeploymentCampusEntry() : null;
+if (args[0] === "build" && campusEntry) childEnv.NEXT_PUBLIC_CAMPUS_ENTRY_URL = campusEntry;
 
 let preparedForStart;
 if (args[0] === "start") {
@@ -107,6 +110,7 @@ if (args[0] === "prepare") {
   await verifyCourseReadWorkerRuntime(releaseDir, readWorkerManifest);
   await verifyCourseGenerationWorkerRuntime(releaseDir, generationWorkerManifest);
   await verifyMonacoRuntimeArtifact(path.join(releaseDir, distDir), monacoManifest);
+  if (campusEntry) await verifyDeploymentCampusEntry(path.join(releaseDir, distDir), campusEntry);
   // Publish readiness only after every dependency and copied byte is checked.
   // A failed prepare must never become a pin/fallback candidate.
   if (newlyPrepared) await writeReleaseReady(releaseDir, distDir);

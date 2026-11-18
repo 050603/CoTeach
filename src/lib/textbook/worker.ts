@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
-import { parseTextbookPdf, type TextbookPdfCheckpoint } from "./pdf-parser";
+import { parseTextbookPdf, type TextbookPdfCheckpoint, type TextbookPdfCheckpointChange } from "./pdf-parser";
 import { decodeTextbookDocument } from "./document-state";
 import { isTextbookBlockUsable } from "./quality";
 import { resolvePDFApiKey, resolvePDFBaseUrl, ensureServerProviderConfigInitialized } from "@/lib/openmaic/server/provider-config";
@@ -51,6 +51,30 @@ async function assertLease(tx: Prisma.TransactionClient, id: string, attempt: nu
 async function updateJob(id: string, data: Prisma.GenerationJobUpdateInput, attempt: number) {
   const updated = await prisma.generationJob.updateMany({ where: { id, status: "RUNNING", ...(attempt === undefined ? {} : { attempt }) }, data: { ...data, heartbeatAt: new Date() } });
   if (updated.count !== 1) throw new TextbookLeaseLostError("教材任务租约已失效。");
+}
+
+async function savePdfCheckpoint(jobId: string, attempt: number, checkpoint: TextbookPdfCheckpoint, change: TextbookPdfCheckpointChange | undefined, rebuildStructure: boolean) {
+  const lease = Prisma.sql`SELECT "id" FROM "GenerationJob"
+    WHERE "id" = ${jobId} AND "status" = 'RUNNING' AND "attempt" = ${attempt} FOR UPDATE`;
+  // Store a page group without sending accumulated OCR images back through Prisma.
+  // Lock the lease in the same statement and return only the affected row count.
+  let written: number;
+  if (change === undefined) {
+    const state = JSON.stringify({ ...checkpoint, forcedPagesApplied: true, ...(rebuildStructure ? { structureRefreshApplied: true } : {}) });
+    written = await prisma.$executeRaw`INSERT INTO "GenerationCheckpoint" ("id", "jobId", "step", "state")
+      SELECT ${randomUUID()}, "id", 'pdf', ${state}::jsonb FROM (${lease}) AS active_job
+      ON CONFLICT ("jobId", "step") DO UPDATE SET "state" = EXCLUDED."state"`;
+  } else {
+    const target = change === "pages" ? Prisma.sql`ARRAY['pages']` : Prisma.sql`ARRAY['groups', ${String(change.groupIndex)}]`;
+    const state = JSON.stringify(change === "pages" ? checkpoint.pages : checkpoint.groups[change.groupIndex]);
+    written = await prisma.$executeRaw`UPDATE "GenerationCheckpoint"
+      SET "state" = jsonb_set("state", ${target}, ${state}::jsonb, false)
+      WHERE "jobId" = (${lease}) AND "step" = 'pdf'`;
+  }
+  if (!written) {
+    await updateJob(jobId, {}, attempt);
+    throw new Error("教材解析检查点缺失。");
+  }
 }
 
 
@@ -298,12 +322,11 @@ export async function runTextbookIngestJob(revisionId: string): Promise<void> {
           onlyOcrPages: Array.isArray(metadata.reRecognizePages) ? metadata.reRecognizePages as number[] : undefined,
           signal: controller.signal,
           onProgress: async progress => { await updateJob(job.id, { step: "inspecting", result: json(progress) }, attempt); },
-          onCheckpoint: async checkpoint => {
+          onCheckpoint: async (checkpoint, change) => {
             controller.signal.throwIfAborted();
             const completedPages = checkpoint.pages.filter(page => page.status === "local" || page.status === "blank").length + checkpoint.groups.filter(group => group.artifact).reduce((total,group) => total + group.pages.length,0);
+            await savePdfCheckpoint(job.id, attempt, checkpoint, change, metadata.rebuildStructure === true);
             await updateJob(job.id, { step: "extracting", result: json({ pageCount: checkpoint.pageCount, processedPages: Math.min(checkpoint.pageCount, completedPages) }) }, attempt);
-            const state = json({ ...checkpoint, forcedPagesApplied: true, ...(metadata.rebuildStructure === true ? { structureRefreshApplied: true } : {}) });
-            await prisma.$transaction(async tx => { await assertLease(tx, job.id, attempt); await tx.generationCheckpoint.upsert({ where: { jobId_step: { jobId: job.id, step: "pdf" } }, create: { jobId: job.id, step: "pdf", state }, update: { state } }); });
           },
         });
         document = parsed;

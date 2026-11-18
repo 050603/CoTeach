@@ -3,11 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ParsedTextbookDocument } from "./types";
 
 const mocks = vi.hoisted(() => ({ textbook: vi.fn(), base: vi.fn(), document: vi.fn(), administrator: vi.fn(), transaction: vi.fn(),
-  previousJob: vi.fn(), pdfCheckpoint: vi.fn(),
+  previousJob: vi.fn(),
 }));
 vi.mock("@/lib/db/client", () => ({ prisma: {
   textbook: { findUnique: mocks.textbook }, textbookRevision: { findFirst: mocks.base, findUnique: mocks.document }, $transaction: mocks.transaction,
-  generationJob: { findFirst: mocks.previousJob }, generationCheckpoint: { findUnique: mocks.pdfCheckpoint },
+  generationJob: { findFirst: mocks.previousJob },
 } }));
 vi.mock("@/lib/platform/access", () => ({ isActiveAdministrator: mocks.administrator }));
 vi.mock("./service", () => ({ TEXTBOOK_PARSE_VERSION: "parse-v3", TEXTBOOK_EXTRACTION_VERSION: "extract-v1",
@@ -67,6 +67,7 @@ function headingBoundaryFixture(): ParsedTextbookDocument {
 describe("textbook immutable correction revisions", () => {
   let tx: {
     $queryRaw: ReturnType<typeof vi.fn>;
+    $executeRaw: ReturnType<typeof vi.fn>;
     textbookRevision: { findFirst: ReturnType<typeof vi.fn>; create: ReturnType<typeof vi.fn> };
     generationJob: { findFirst: ReturnType<typeof vi.fn>; create: ReturnType<typeof vi.fn> };
     generationCheckpoint: { create: ReturnType<typeof vi.fn> };
@@ -78,7 +79,6 @@ describe("textbook immutable correction revisions", () => {
     mocks.textbook.mockResolvedValue({ id: ids.book, title: "教材", maintainerId: "owner", currentRevisionId: ids.base, revisions: [base] });
     mocks.base.mockResolvedValue(base);
     mocks.previousJob.mockResolvedValue(null);
-    mocks.pdfCheckpoint.mockResolvedValue(null);
     mocks.administrator.mockResolvedValue(false);
     mocks.document.mockResolvedValue({ ...base, textbook: { title: "教材", author: "作者" },
       sections: document.sections.map(section => ({ id: section.key, parentId: section.parentKey, ...section })),
@@ -90,7 +90,7 @@ describe("textbook immutable correction revisions", () => {
         metadata: { relationshipId: figure.relationshipId, archivePath: figure.archivePath } })),
     });
     let latest = base;
-    tx = { $queryRaw: vi.fn().mockResolvedValue([{ id: ids.book }]),
+    tx = { $queryRaw: vi.fn().mockResolvedValue([{ id: ids.book }]), $executeRaw: vi.fn().mockResolvedValue(1),
       textbookRevision: { findFirst: vi.fn().mockImplementation(async () => latest), create: vi.fn().mockImplementation(async ({ data }) => {
         latest = { ...base, ...data, id: ids.candidate };
         return latest;
@@ -246,7 +246,7 @@ describe("textbook immutable correction revisions", () => {
     expect(await mocks.document()).toEqual(before);
     expect(tx.$queryRaw).toHaveBeenCalledOnce();
     expect(tx.generationCheckpoint.create).toHaveBeenCalledOnce();
-    expect(mocks.pdfCheckpoint).not.toHaveBeenCalled();
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
   });
 
   it("inherits the original PDF task checkpoint and selects only the newly requested pages", async () => {
@@ -254,25 +254,18 @@ describe("textbook immutable correction revisions", () => {
     mocks.base.mockResolvedValue({ ...base, metadata: { ...base.metadata,
       reRecognizePages: [6, 7], correction: { by: "previous-editor", changes: { changes: [] } },
     } });
-    const checkpoint = { schemaVersion: 1, pageCount: 10,
-      pages: [{ pageNumber: 1, status: "recognized" }, { pageNumber: 2, status: "needs_review" }],
-      groups: [{ id: "original-group", pages: [1, 2, 3, 4], taskId: "original-external-task",
-        artifact: { pages: [{ pageNumber: 1, blocks: [{ id: "original-block", text: "原识别结果" }] }] } }],
-    };
-    const before = structuredClone(checkpoint);
     mocks.previousJob.mockResolvedValue({ id: "base-job" });
-    mocks.pdfCheckpoint.mockResolvedValue({ state: checkpoint });
     await createTextbookRevision({ textbookId: ids.book, baseRevisionId: ids.base, userId: "owner", pages: [2, 4, 2] });
     expect(mocks.previousJob).toHaveBeenCalledWith({ where: { targetId: ids.base,
       targetType: "TEXTBOOK_REVISION", jobType: "TEXTBOOK_INGEST" }, orderBy: { createdAt: "desc" } });
-    expect(mocks.pdfCheckpoint).toHaveBeenCalledWith({ where: { jobId_step: { jobId: "base-job", step: "pdf" } } });
     expect(tx.textbookRevision.create.mock.calls[0]![0].data.metadata).toMatchObject({
       reRecognizePages: [2, 4], correction: null, baseRevisionId: ids.base,
     });
     const writes = tx.generationCheckpoint.create.mock.calls.map(([input]) => input.data);
-    expect(writes.map(write => write.step)).toEqual(["corrected-document", "pdf"]);
-    expect(writes[1]).toEqual({ jobId: "job-new", step: "pdf", state: { ...checkpoint, forcedPagesApplied: false } });
-    expect(checkpoint).toEqual(before);
+    expect(writes.map(write => write.step)).toEqual(["corrected-document"]);
+    const [sql, , candidateJobId, flags, previousJobId] = tx.$executeRaw.mock.calls[0]!;
+    expect(sql.join("")).toContain('"state" ||');
+    expect([candidateJobId, JSON.parse(flags), previousJobId]).toEqual(["job-new", { forcedPagesApplied: false }, "base-job"]);
     expect(writes[0].state.blocks.find((block: { key: string }) => block.key === "text").content).toBe("旧识别正文");
   });
 
@@ -281,12 +274,7 @@ describe("textbook immutable correction revisions", () => {
     mocks.base.mockResolvedValue({ ...base, metadata: { ...base.metadata, reRecognizePages: [1, 3],
       correction: { by: "old-editor", at: "old-version" },
     } });
-    const checkpoint = { schemaVersion: 1, pageCount: 10, pages: [],
-      groups: [{ id: "recognized-pages", pages: [1, 2, 3], taskId: "retained-task", artifact: { pages: [] } }],
-    };
-    const before = structuredClone(checkpoint);
     mocks.previousJob.mockResolvedValue({ id: "base-job" });
-    mocks.pdfCheckpoint.mockResolvedValue({ state: checkpoint });
     const changes = corrections([{ blockId: ids.text, content: "人工确认的正文", reviewStatus: "corrected" }]);
     await createTextbookRevision({ textbookId: ids.book, baseRevisionId: ids.base, userId: "owner", corrections: changes });
     const metadata = tx.textbookRevision.create.mock.calls[0]![0].data.metadata;
@@ -294,36 +282,27 @@ describe("textbook immutable correction revisions", () => {
     expect(metadata.correction).toMatchObject({ by: "owner", changes });
     expect(metadata.correction.at).not.toBe("old-version");
     const writes = tx.generationCheckpoint.create.mock.calls.map(([input]) => input.data);
-    expect(writes.find(write => write.step === "pdf")?.state).toEqual({ ...checkpoint, forcedPagesApplied: true });
-    expect(checkpoint).toEqual(before);
+    expect(JSON.parse(tx.$executeRaw.mock.calls[0]![3])).toEqual({ forcedPagesApplied: true });
     expect(writes.find(write => write.step === "corrected-document")?.state.blocks
       .find((block: { key: string }) => block.key === "text")).toMatchObject({ content: "人工确认的正文",
       metadata: { reviewStatus: "corrected", evidenceEligible: true } });
   });
   it("creates an immutable structure upgrade that reuses the source and completed OCR tasks", async () => {
-    const checkpoint = { pageCount: 10, groups: [{ id: 'pages', external: { batchId: 'adopted-task', phase: 'done', resultUrl: 'https://example.test/result.zip' } }] };
-    mocks.previousJob.mockResolvedValue({ id: 'base-job' });
-    mocks.pdfCheckpoint.mockResolvedValue({ state: checkpoint });
+    mocks.previousJob.mockResolvedValue({ id: "base-job" });
     await createTextbookRevision({ textbookId: ids.book, baseRevisionId: ids.base, userId: 'owner', rebuildStructure: true });
     expect(tx.textbookRevision.create).toHaveBeenCalledWith({ data: expect.objectContaining({ fileAssetId: 'original-pdf', metadata: expect.objectContaining({
       rebuildStructure: true, reRecognizePages: [], expectedCurrentRevisionId: ids.base,
     }) }) });
     const writes = tx.generationCheckpoint.create.mock.calls.map(([input]) => input.data);
-    expect(writes.find(write => write.step === 'pdf').state).toMatchObject({ ...checkpoint, structureRefreshApplied: false, forcedPagesApplied: true });
+    expect(JSON.parse(tx.$executeRaw.mock.calls[0]![3])).toEqual({ structureRefreshApplied: false, forcedPagesApplied: true });
     expect(writes.find(write => write.step === 'corrected-document')).toBeDefined();
-    expect(checkpoint).not.toHaveProperty('structureRefreshApplied');
   });
 
-  it("rebuilds logical units from adopted v4 artifacts without downloading expired results", async () => {
-    mocks.base.mockResolvedValue({ ...await mocks.base(), parseVersion: "textbook-docx-pdf-v4" });
-    const checkpoint = { pageCount: 2, groups: [{ id: "adopted", artifact: { blocks: [{ text: "保存的原文" }] },
-      external: { batchId: "completed", phase: "done", resultUrl: "https://example.test/expired.zip" } }] };
+  it.each(["textbook-docx-pdf-v4", "textbook-docx-pdf-markdown-v6"])("reuses adopted artifacts from %s without downloading old result URLs", async parseVersion => {
+    mocks.base.mockResolvedValue({ ...await mocks.base(), parseVersion });
     mocks.previousJob.mockResolvedValue({ id: "base-job" });
-    mocks.pdfCheckpoint.mockResolvedValue({ state: checkpoint });
     await createTextbookRevision({ textbookId: ids.book, baseRevisionId: ids.base, userId: "owner", rebuildStructure: true });
-    const writes = tx.generationCheckpoint.create.mock.calls.map(([input]) => input.data);
-    expect(writes.find(write => write.step === "pdf").state).toEqual({ ...checkpoint, structureRefreshApplied: true, forcedPagesApplied: true });
-    expect(checkpoint).not.toHaveProperty("structureRefreshApplied");
+    expect(JSON.parse(tx.$executeRaw.mock.calls[0]![3])).toEqual({ structureRefreshApplied: true, forcedPagesApplied: true });
   });
 
   it("allows the maintainer or an active administrator and rejects other teachers", async () => {

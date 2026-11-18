@@ -1,14 +1,17 @@
 """Exercise deployment failure boundaries without touching services or a remote host."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'deploy/deploy-systemd.sh'
+CAMPUS_CHECK = SCRIPT.parents[1] / 'scripts/lib/deployment-campus-entry.mjs'
 SHA = 'a' * 40
 BUILD_ID = 'fixture-build'
+CAMPUS_URL = 'https://campus.example.invalid/'
 
 
 class DeploymentTest(unittest.TestCase):
@@ -17,6 +20,7 @@ class DeploymentTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.log = self.root / 'commands.log'
+        self.home = self.root / 'service-home'
         self.config = self.root / 'user-config'
         self.config.mkdir()
         bin_dir = self.root / 'bin'
@@ -71,7 +75,10 @@ case "$name:$1" in
       printf 'fixture-build\\n' > .next-build/BUILD_ID
     fi
     exit "${TEST_BUILD_EXIT:-0}" ;;
-  node:scripts/lib/production-runtime-release.mjs) exit "${TEST_PREPARED_EXIT:-0}" ;;
+  node:scripts/lib/production-runtime-release.mjs)
+    printf '%s/.openpbl-runtime/releases/%s/server.js\n' "$2" "$3"
+    exit "${TEST_PREPARED_EXIT:-0}" ;;
+  node:scripts/lib/deployment-campus-entry.mjs) exec "$TEST_REAL_NODE" "$TEST_CAMPUS_CHECK" "$2" ;;
   python3:scripts/setup-survey-nlp.py) exit "${TEST_NLP_EXIT:-0}" ;;
   python3:scripts/setup-speech-alignment.py) exit "${TEST_ALIGNMENT_EXIT:-0}" ;;
   python3:-) exec "$TEST_REAL_PYTHON" "$@" ;;
@@ -99,7 +106,8 @@ esac
             p.write_text(fake)
             p.chmod(0o755)
         self.env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}',
-                    'XDG_CONFIG_HOME': str(self.config),
+                    'HOME': str(self.home), 'XDG_CONFIG_HOME': str(self.config),
+                    'TEST_REAL_NODE': shutil.which('node'), 'TEST_CAMPUS_CHECK': str(CAMPUS_CHECK),
                     'TEST_LOG': str(self.log), 'TEST_REAL_PYTHON': sys.executable}
 
     def pin_path(self, service='openpbl.service'):
@@ -115,6 +123,62 @@ esac
                                 env={**self.env, **env}, text=True, capture_output=True)
         calls = self.log.read_text() if self.log.exists() else ''
         return result, calls
+
+    def campus_fixture(self, address=CAMPUS_URL, html=None, deployment='public'):
+        site = self.home / '.config/openpbl/site.env'
+        site.parent.mkdir(parents=True, exist_ok=True)
+        site.write_text(f'OPENPBL_DEPLOYMENT_ID={deployment}\nNEXT_PUBLIC_CAMPUS_ENTRY_URL="{address}"\n')
+        if html is not None:
+            homepage = self.root / f'.openpbl-runtime/releases/{BUILD_ID}/.next-build/server/app/index.html'
+            homepage.parent.mkdir(parents=True, exist_ok=True)
+            homepage.write_text(html)
+
+    def test_public_release_with_host_config_and_homepage_link_is_deployed(self):
+        self.campus_fixture(address=CAMPUS_URL.rstrip('/'), html=(
+            f'<main><a href="{CAMPUS_URL}"><span>校园版入口<small>需连接校园网</small></span></a></main>'
+        ))
+        result, calls = self.run_deploy(NEXT_PUBLIC_CAMPUS_ENTRY_URL='https://override.invalid/')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('生产版本首页校园版入口校验通过', result.stdout)
+        check = 'node scripts/lib/deployment-campus-entry.mjs'
+        self.assertLess(calls.index(check), calls.index('systemctl --user daemon-reload'))
+        self.assertLess(calls.index(check), calls.index('systemctl --user restart'))
+
+    def test_public_release_without_matching_homepage_link_preserves_pins(self):
+        previous = '[Service]\nEnvironment=OPENPBL_RUNTIME_BUILD_ID=previous\n'
+        self.pin_path().parent.mkdir(parents=True)
+        self.pin_path().write_text(previous)
+        for html, diagnostic in [
+            (None, '生产版本缺少首页 HTML'),
+            (f'<main><script>const entry = "{CAMPUS_URL} 校园版入口";</script></main>', '首页缺少'),
+            (f'<main><a href="{CAMPUS_URL}">其他链接</a><span>校园版入口</span></main>', '首页缺少'),
+            ('<main><a href="https://wrong.invalid/">校园版入口</a></main>', '首页缺少'),
+        ]:
+            with self.subTest(html=html):
+                self.campus_fixture(html=html)
+                result, calls = self.run_deploy()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertNotIn('systemctl --user daemon-reload', calls)
+                self.assertNotIn('systemctl --user restart', calls)
+                self.assertEqual(self.pin_path().read_text(), previous)
+                self.assertFalse(self.pin_path('openpbl-course-generation.service').exists())
+
+    def test_public_release_rejects_missing_or_invalid_host_address(self):
+        for address in ['', 'http://campus.example.invalid/', 'https://user:password@campus.example.invalid/']:
+            with self.subTest(address=address):
+                self.campus_fixture(address=address)
+                result, calls = self.run_deploy(NEXT_PUBLIC_CAMPUS_ENTRY_URL=CAMPUS_URL)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('NEXT_PUBLIC_CAMPUS_ENTRY_URL', result.stderr)
+                self.assertNotIn('password', result.stderr)
+                self.assertNotIn('systemctl --user restart', calls)
+
+    def test_campus_release_does_not_require_campus_link(self):
+        self.campus_fixture(address='', deployment='campus')
+        result, _calls = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('校园版入口校验', result.stdout)
 
     def test_verified_revision_becomes_healthy(self):
         result, calls = self.run_deploy()

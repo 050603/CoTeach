@@ -141,6 +141,8 @@ export function TextbookPdfPreview({ url, pageNumber, block, zoom = 1 }: { url: 
 }
 
 const diagnosticLabels: Record<string, string> = {
+  PDF_TEXT_LAYER_CONFLICT: "PDF 原有文字与识别结果不一致，请对照原页核对。",
+  PDF_TABLE_REFERENCE_CODE_MISMATCH: "此区域有编号未被识别，请核对表格及相邻图示。",
   EMPTY_RECOGNITION: "识别服务没有返回此区域的可用文字。", MISSING_IMAGE_ASSET: "未取得此区域对应的独立图片，仍可查看原页。",
   BLANK_PAGE: "此页为空白页", FORMULA_CONTENT: "此页包含公式，需要核对识别结果", GARBLED_TEXT: "文字层可能存在乱码", IMAGE_CONTENT: "此页含有图片文字", MISSING_BBOX: "缺少可靠区域定位，请对照整页核对", MISSING_RECOGNIZED_PAGE: "此页尚未取得完整识别内容", MULTICOLUMN_OR_TABLE: "此页有多栏或表格，需要核对阅读顺序", ROTATED_CONTENT: "此页包含旋转内容", SCANNED_OR_OUTLINED_TEXT: "此页需要进行图片文字识别", VECTOR_DIAGRAM_OR_TABLE: "此页有图示或表格，需要核对结构",
 };

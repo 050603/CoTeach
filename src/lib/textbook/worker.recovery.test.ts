@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => {
     jobFind: vi.fn(), jobUpdate: vi.fn(), sectionCount: vi.fn(), readSource: vi.fn(), pdf: vi.fn(),
     docx: vi.fn(), markdown: vi.fn(), profile: vi.fn(), apiKey: vi.fn(), transaction: vi.fn(), leaseRows: vi.fn(),
     txJobUpdate: vi.fn(), txJobFind: vi.fn(), txRevisionUpdate: vi.fn(), txRevisionFind: vi.fn(), txActivationFind: vi.fn(), txBookUpdate: vi.fn(), txBookUpdateMany: vi.fn(),
-    checkpointFind: vi.fn(), checkpointUpsert: vi.fn(), bindingCount: vi.fn(), profileUpsert: vi.fn(),
+    checkpointFind: vi.fn(), checkpointUpsert: vi.fn(), writeCheckpoint: vi.fn(), bindingCount: vi.fn(), profileUpsert: vi.fn(),
     models: { textbookRetrievalItem: model(), textbookConceptRelation: model(), textbookConceptEvidence: model(),
       textbookConceptFigure: model(), textbookConceptExample: model(), textbookFigure: model(),
       textbookExample: model(), textbookConcept: model(), textbookSourceBlock: model(), textbookSection: model() },
@@ -20,7 +20,7 @@ vi.mock("@/lib/db/client", () => ({ prisma: {
   generationJob: { findFirst: mocks.jobFind, updateMany: mocks.jobUpdate },
   textbookSection: { count: mocks.sectionCount }, generationCheckpoint: { findUnique: mocks.checkpointFind },
   textbookRetrievalItem: mocks.models.textbookRetrievalItem, textbookSourceBlock: mocks.models.textbookSourceBlock,
-  embeddingProfile: { upsert: mocks.profileUpsert }, $transaction: mocks.transaction,
+  embeddingProfile: { upsert: mocks.profileUpsert }, $transaction: mocks.transaction, $executeRaw: mocks.writeCheckpoint,
 } }));
 vi.mock("./pdf-parser", () => ({ parseTextbookPdf: mocks.pdf }));
 vi.mock("./docx-parser", () => ({ parseTextbookDocx: mocks.docx }));
@@ -60,6 +60,7 @@ describe("textbook ingest recovery and lease fencing", () => {
       return { count: where.status === "RUNNING" && where.attempt === activeAttempt ? 1 : 0 };
     });
     mocks.leaseRows.mockImplementation(async () => [{ status: "RUNNING", attempt: activeAttempt }]);
+    mocks.writeCheckpoint.mockImplementation(async () => activeAttempt === 1 ? 1 : 0);
     mocks.sectionCount.mockResolvedValue(0);
     mocks.readSource.mockResolvedValue({ bytes: Buffer.from("%PDF"), revision: {
       id: "revision", textbookId: "book", fileAssetId: "source", status: "PENDING", metadata: { format: "PDF", pageCount: 2 },
@@ -145,13 +146,30 @@ describe("textbook ingest recovery and lease fencing", () => {
     expect(mocks.pdf).toHaveBeenCalledWith(expect.any(Buffer), expect.objectContaining({ checkpoint: saved,
       forceOcrPages: forcedPagesApplied ? undefined : [2], onlyOcrPages: [2],
     }));
-    const checkpointWrites = mocks.checkpointUpsert.mock.calls.filter(([input]) => input.where.jobId_step.step === "pdf");
-    expect(checkpointWrites).toHaveLength(1);
-    expect(checkpointWrites[0]![0]).toMatchObject({
-      create: { state: { forcedPagesApplied: true, groups: [{ taskId: "retained-external-task", pages: [2] }] } },
-      update: { state: { forcedPagesApplied: true, groups: [{ taskId: "retained-external-task", pages: [2] }] } },
-    });
+    expect(mocks.writeCheckpoint).toHaveBeenCalledOnce();
+    expect(mocks.writeCheckpoint.mock.calls[0][2]).toBe(JSON.stringify({ ...saved, forcedPagesApplied: true }));
     expect(saved).toEqual(before);
+  });
+
+  it("writes only the changed OCR group and final page reports when resuming a large saved checkpoint", async () => {
+    const finishedGroup = { pages: [1], artifact: { assets: [{ data: "large-previous-image" }] } };
+    const pendingGroup = { pages: [2], external: { batchId: "resumed-batch" } };
+    const saved = { pageCount: 2, forcedPagesApplied: true, pages: [{ status: "recognized" }, { status: "needs_ocr" }], groups: [finishedGroup, pendingGroup] };
+    mocks.checkpointFind.mockImplementation(async ({ where }) => where.jobId_step.step === "pdf" ? { state: saved } : null);
+    mocks.pdf.mockImplementation(async (_bytes, options) => {
+      await options.onCheckpoint(saved, { groupIndex: 1 });
+      await options.onCheckpoint(saved, "pages");
+      return parsedFixture();
+    });
+    await runTextbookIngestJob("revision");
+    expect(mocks.writeCheckpoint).toHaveBeenCalledTimes(2);
+    for (const [index, expected] of [pendingGroup, saved.pages].entries()) {
+      const [sql, , value, lease] = mocks.writeCheckpoint.mock.calls[index];
+      expect(sql.join("")).toContain("jsonb_set");
+      expect(value).toBe(JSON.stringify(expected));
+      expect(lease.sql).toContain("FOR UPDATE");
+      expect(lease.values).toEqual(["job", 1]);
+    }
   });
 
   it("does not call a textbook ready when all recognized body blocks still require review", async () => {
@@ -241,6 +259,7 @@ describe("textbook ingest recovery and lease fencing", () => {
       return parsedFixture();
     });
     await runTextbookIngestJob("revision");
+    expect(mocks.writeCheckpoint).toHaveBeenCalledOnce();
     expect(mocks.checkpointUpsert).not.toHaveBeenCalled();
     expect(mocks.models.textbookSourceBlock.deleteMany).not.toHaveBeenCalled();
     expect(mocks.txJobUpdate).not.toHaveBeenCalled();
