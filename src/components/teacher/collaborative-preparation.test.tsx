@@ -191,7 +191,7 @@ describe("CollaborativePreparation", () => {
     expect(input.onConfirmed).not.toHaveBeenCalled();
 
     await act(async () => { finishConfirmation(Response.json({ error: "确认保存失败，请稍后重试" }, { status: 503 })); });
-    expect(await screen.findByText("确认保存失败，请稍后重试")).toBeVisible();
+    expect(await screen.findByText(/暂时无法保存备课信息。请联系管理员/)).toBeVisible();
     expect(fullCourse).toBeEnabled();
     expect(testLesson).toBeEnabled();
     expect(testLesson).toBeChecked();

@@ -296,6 +296,7 @@ export async function generateOpenMaicBaselineOutlines(
 }
 
 export interface BaselineContentOptions {
+  bindManuscriptToNativeTargets?: boolean;
   /** Explicit request pin: absence retains the published native7 contract. */
   adoptedDisplayText?: import('@/lib/course-design/page-display-groups').AdoptedDisplayTextPolicy;
   /** Pin the published reference prompt when resuming a saved course. */

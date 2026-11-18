@@ -38,10 +38,12 @@ import type {
 } from "@/lib/session/types";
 import type { Scene } from "@/lib/openmaic/types/stage";
 import { courseDetailHref, courseEditorHref } from "@/lib/courses/preparation-navigation";
+import { GENERATION_SUPPORT_MESSAGE, savedGenerationFailure } from "@/lib/course-generation/teacher-generation-feedback";
+import { CourseGenerationFailureNotice } from "@/components/teacher/course-generation-failure-notice";
 import { cn } from "@/lib/utils";
 import { teacherSettingsHref } from "@/lib/navigation/teacher-return";
 import { getNewSystemCourseReadiness } from "@/lib/classroom/new-system-course";
-import { hasCourseAudioPublicationIdentity, hasCourseWordingPublicationIdentity, isAdvisoryCourseReadinessCheck, isTechnicalCourseResourceIssue } from "@/lib/course-quality-review/teacher-review";
+import { hasCourseAudioPublicationIdentity, hasCourseWordingPublicationIdentity, hasFirstPassCourseDelivery, isAdvisoryCourseReadinessCheck, isTechnicalCourseResourceIssue } from "@/lib/course-quality-review/teacher-review";
 import {
   CourseQualityReview,
   type CourseQualityReviewSummary,
@@ -129,7 +131,7 @@ export default function PreviewCoursePage() {
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [compactNavigation, setCompactNavigation] = useState(false);
   const unknownMediaAuthorization = useRef<{ courseId: string; requestId: string } | null>(null);
-  const { refreshKey: previewRefreshKey, previewClassroomId: livePreviewClassroomId } = useCourseGenerationPreviewSync({
+  const { refreshKey: previewRefreshKey, previewClassroomId: livePreviewClassroomId, generationStatus } = useCourseGenerationPreviewSync({
     courseId: course?.id,
     courseVersion: course?.version,
     classroomId: course?.aiLearningClassroomId || course?.content._openmaicClassroomId,
@@ -164,6 +166,7 @@ export default function PreviewCoursePage() {
   const [pdfProgress, setPdfProgress] = useState<PptxExportProgress | null>(null);
   const [continuingFullCourse, setContinuingFullCourse] = useState(false);
   const [publicationState, setPublicationState] = useState<PublicationState | null>(null);
+  const [generationFailure, setGenerationFailure] = useState<{ courseId: string; message?: string }>();
   const [generationInput, setGenerationInput] = useState<CourseGenerationInputSummary | null>();
   const [generationInputError, setGenerationInputError] = useState("");
   const [reviewSummary, setReviewSummary] = useState<CourseQualityReviewSummary | null>(null);
@@ -190,17 +193,19 @@ export default function PreviewCoursePage() {
     void fetch(`/api/courses/${params.id}/design-workspace`, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error("补充资料暂时无法读取，请刷新后重试。");
-        return response.json() as Promise<{ publication?: PublicationState; generationInput?: CourseGenerationInputSummary | null }>;
+        return response.json() as Promise<{ publication?: PublicationState; generationInput?: CourseGenerationInputSummary | null;
+          jobs?: Parameters<typeof savedGenerationFailure>[0] }>;
       })
       .then((payload) => {
         if (controller.signal.aborted) return;
         if (payload.publication) setPublicationState(payload.publication);
+        setGenerationFailure({ courseId: params.id, message: savedGenerationFailure(payload.jobs) });
         setGenerationInput(payload.generationInput ?? null);
         setGenerationInputError("");
       })
       .catch(() => { if (!controller.signal.aborted) setGenerationInputError("补充资料暂时无法读取，请刷新后重试。"); });
     return () => controller.abort();
-  }, [params?.id, course?.version]);
+  }, [params?.id, course?.version, generationStatus]);
 
   const resourceSync = useVisibilityPolling({
     scopeKey: `${params?.id}:${course?.version ?? ""}:${resourceRepairVersion}:resource-repair`, enabled: Boolean(params?.id), paused: repairSubmissions > 0,
@@ -224,13 +229,13 @@ export default function PreviewCoursePage() {
       setSpeechSyncStatus(speech);
       setAnimationRepair(animation);
       if (resourceRepairStatus.status === "running" && ['completed', 'failed'].includes(repair.status)) {
-        if (repair.status === "failed") toast.error("资源重试失败", { description: repair.error || "请稍后重试" });
+        if (repair.status === "failed") toast.error("课程资源暂未补齐", { description: GENERATION_SUPPORT_MESSAGE });
         else if (!issues.length) toast.success("缺失资源已经补齐");
         else toast.warning("部分资源仍未生成", { description: `还剩 ${issues.length} 项，可稍后再次重试。` });
         setResourceRepairVersion(value => value + 1);
       }
       if (speechSyncStatus.status === "running" && ['completed', 'failed'].includes(speech.status)) {
-        if (speech.status === "failed") toast.error("朗读与动作同步修复失败", { description: speech.error || "请检查本机对齐服务后重试" });
+        if (speech.status === "failed") toast.error("朗读与动作暂未同步", { description: GENERATION_SUPPORT_MESSAGE });
         else if ((speech.failed ?? 0) > 0) toast.warning("部分讲稿仍待同步", { description: `${speech.failed} 段对齐失败，可稍后再次修复。` });
         else toast.success("朗读、字幕与指示动作已经同步");
         setResourceRepairVersion(value => value + 1);
@@ -295,7 +300,8 @@ export default function PreviewCoursePage() {
     && (branch.id === searchParams.get("adaptiveBranchId")
       || branch.preparedResource?.classroomId === searchParams.get("classroomId")));
   const publishChecks = buildPublishChecks(course);
-  const reviewRequired = course.content.qualityReviewRequired === true || Number(course.content.resourcePackage?.schemaVersion ?? 0) >= 2 || Number(course.content.stagePlan?.schemaVersion ?? 0) >= 2;
+  const reviewRequired = !hasFirstPassCourseDelivery(course) && (course.content.qualityReviewRequired === true
+    || Number(course.content.resourcePackage?.schemaVersion ?? 0) >= 2 || Number(course.content.stagePlan?.schemaVersion ?? 0) >= 2);
   const prerequisiteChecks = getNewSystemCourseReadiness(course).filter((check) => check.id !== "teacher-review");
   const prerequisitePublishChecks = publishChecks.filter((check) => check.id !== "teacher-review");
   const requiredChecks = prerequisiteChecks.filter((check) => !isAdvisoryCourseReadinessCheck(check.id));
@@ -434,7 +440,7 @@ export default function PreviewCoursePage() {
         toast.warning("请求结果暂未确认", { description: "正在同步后台状态；已保存内容与本次请求身份保留。" });
       } else {
         setResourceRepairStatus(current => ({ ...current, status: "failed", error: message, ...(code ? { errorCode: code } : {}) }));
-        toast.error("资源重试失败", { description: message });
+        toast.error("课程资源暂未补齐", { description: GENERATION_SUPPORT_MESSAGE });
       }
     } finally { resourceRepairInFlight.current = false; setRepairSubmissions(value => value - 1); }
   }
@@ -630,6 +636,8 @@ export default function PreviewCoursePage() {
           </div>
         </header>
 
+        {generationFailure?.courseId === course.id && generationFailure.message
+          ? <CourseGenerationFailureNotice courseId={course.id} message={generationFailure.message} /> : null}
         <div className={styles.detailWorkspace}>
           <aside className={styles.sidebar} aria-label="课程导航">
             <nav className={styles.tabs} aria-label="课程详情" onKeyDown={(event) => {
@@ -855,14 +863,14 @@ function PublicationStatusRail({
           <StatusBadge tone={auditError || repairStatus.status === "failed" ? "danger" : "warning"}>{auditError ? "读取失败" : repairStatus.status === "failed" ? "补齐失败" : repairStatus.status === "running" ? "补齐中" : requiredResourceIssues.length ? `${requiredResourceIssues.length} 项未就绪` : "不阻断发布"}</StatusBadge>
         </summary>
         {auditError ? <p className="mt-2 text-xs leading-5 text-rose-800">{auditError}</p> : <>
-          {repairStatus.status === "failed" ? <p className="mt-2 text-xs leading-5 text-rose-800">{repairStatus.error || "上次资源补齐失败，请重试。"}</p> : null}
+          {repairStatus.status === "failed" ? <p className="mt-2 text-xs leading-5 text-rose-800">课程资源暂未补齐。{GENERATION_SUPPORT_MESSAGE}</p> : null}
           {missingResourceIssues.length ? <ul className="mt-3 space-y-2 text-xs leading-5 text-stone-700">{missingResourceIssues.map((issue) => <li key={issue.id}><strong className="text-stone-950">{issue.title}</strong>：{issue.detail}
             {issue.recoveryAction === 'repair-teaching-animation' && issue.outlineId ? <Button className="mt-1 min-h-11 w-full" variant="outline"
               disabled={!Number.isInteger(animationRepair.version) || ['queued', 'running', 'cancelling'].includes(animationRepair.status)}
               onClick={() => onRepairAnimation(issue.outlineId!)}>修复此页动画</Button> : null}</li>)}</ul> : null}
         </>}
         {['queued', 'running', 'cancelling'].includes(animationRepair.status) ? <p className="mt-2 text-xs leading-5 text-stone-700" role="status">动画局部修复{animationRepair.status === 'queued' ? '已排队' : '正在执行'}，原课堂保持可用。</p> : null}
-        {animationRepair.status === 'failed' && animationRepair.error ? <p className="mt-2 text-xs leading-5 text-rose-800" role="alert">{animationRepair.error}</p> : null}
+        {animationRepair.status === 'failed' ? <p className="mt-2 text-xs leading-5 text-rose-800" role="alert">教学动画暂未生成。{GENERATION_SUPPORT_MESSAGE}</p> : null}
         {animationRepair.candidateId ? <Link className="mt-2 inline-flex min-h-11 w-full items-center justify-center text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={courseEditorHref(course.id, 'design', { section: 'classroom', returnTo })}>预览并确认动画修复候选</Link> : null}
         {auditError ? <Button className="mt-3 min-h-11 w-full" onClick={onRetryAudit} variant="outline"><RotateCcw size={14} />重新读取</Button> : <>
           <Button className="mt-3 min-h-11 w-full" disabled={ttsBudgetExhausted} loading={repairStatus.status === "running"} onClick={onRepairResources} variant="outline"><RotateCcw size={14} />{ttsRequestChanged ? "核对配置后继续补齐" : ttsDownloadIncomplete ? "继续下载并补齐语音" : "重试缺失资源"}</Button>
@@ -882,7 +890,7 @@ function PublicationStatusRail({
           <StatusBadge tone={speechStatus.status === "failed" ? "danger" : "warning"}>{!hasClassroom ? "待生成" : speechStatus.status === "running" ? `${speechStatus.completed ?? 0}/${speechStatus.total || "…"}` : speechStatus.status === "failed" ? "修复失败" : `${speechSyncIssues.length} 项待处理`}</StatusBadge>
         </div>
         {!hasClassroom ? <p className="mt-2 text-xs leading-5 text-stone-600">生成 AI 课堂后可以核对字幕和指示动作时间线。</p>
-          : speechStatus.status === "failed" ? <p className="mt-2 text-xs leading-5 text-rose-800">{speechStatus.error || "同步修复未完成，请稍后重试。"}</p>
+          : speechStatus.status === "failed" ? <p className="mt-2 text-xs leading-5 text-rose-800">朗读与动作暂未同步。{GENERATION_SUPPORT_MESSAGE}</p>
             : <ul className="mt-3 space-y-2 text-xs leading-5 text-stone-700">{speechSyncIssues.map((issue) => <li key={issue.id}><strong className="text-stone-950">{issue.title}</strong>：{issue.detail}</li>)}</ul>}
         {hasClassroom ? <Button className="mt-3 min-h-11 w-full" loading={speechStatus.status === "running"} onClick={onRepairSpeech} variant="outline"><RotateCcw size={14} />修复朗读与动作同步</Button> : null}
       </section> : <StatusSummaryRow label="朗读与动作同步" status={speechStatus.status === "running" ? `${speechStatus.completed ?? 0}/${speechStatus.total || "…"}` : "已同步"} tone={speechStatus.status === "running" ? "neutral" : "success"} />}

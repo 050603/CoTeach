@@ -6,7 +6,7 @@ import type { Course, KnowledgePoint, OpenMaicSceneOutlineSnapshot, TeachingOutl
 import { allocateLectureBudget, isKnowledgeLectureBudgetInRange, knowledgeLectureContentBudget, recalculateKnowledgeLectureContentBudget } from "./knowledge-lecture-budget";
 import { getEnabledResourcePackageStages, isConfigurableResourcePackageStagePlan, resourcePackageStageTimingIssues, type CourseStagePlan } from "@/lib/resource-package/types";
 import { hasPendingCourseDesignUpdates } from "@/lib/course-design/workspace";
-import { hasCourseAudioPublicationIdentity, hasCourseWordingPublicationIdentity } from "@/lib/course-quality-review/teacher-review";
+import { hasCourseAudioPublicationIdentity, hasCourseWordingPublicationIdentity, hasFirstPassCourseDelivery } from "@/lib/course-quality-review/teacher-review";
 import { resourcesForStage } from "./stage-resources";
 
 export const NEW_SYSTEM_AI_TIMING_POLICY_VERSION = "shared-knowledge-cluster-budget-v3-learning-boundary";
@@ -361,7 +361,8 @@ export function getNewSystemCourseReadiness(
         ? "当前是正式链路生成的单节测试样本；确认效果后，请返回生成完整课程再发布。"
         : "完整课程仍在生成，请等待全部课堂页面保存完成。",
     }] : []),
-    ...((hasAiTeaching && (course.content.qualityReviewRequired || Number(course.content.resourcePackage?.schemaVersion ?? 0) >= 2 || Number(course.content.stagePlan?.schemaVersion ?? 0) >= 2)) ? [{
+    ...((hasAiTeaching && !hasFirstPassCourseDelivery(course)
+      && (course.content.qualityReviewRequired || Number(course.content.resourcePackage?.schemaVersion ?? 0) >= 2 || Number(course.content.stagePlan?.schemaVersion ?? 0) >= 2)) ? [{
       id: "teacher-review",
       label: "教师终审",
       ok: Boolean(course.content.teacherReview?.signature

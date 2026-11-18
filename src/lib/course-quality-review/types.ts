@@ -208,7 +208,7 @@ export type TeachingBrief = {
   /** Actual adopted provenance, independent of slide text and canonical speech. */
   sourceBindings?: import('@/lib/course-design/knowledge-authoring').AuthoringSourceBinding[];
   /** References into canonical blueprint speech; never a second writable body. */
-  manuscript?: { sectionId: string; segmentIds: string[] };
+  manuscript?: { sectionId: string; segmentIds: string[]; pptCues?: ManuscriptPptCue[] };
   guidedTeachingPolicy?: "guided-case-v1" | "guided-case-v2";
   schemaVersion: 1;
   designVersion?: string;
@@ -282,4 +282,12 @@ export type TeachingBrief = {
   difficultyStrategies?: TeachingDifficultyStrategy[];
   /** Aggregated after generation and shown only in the teacher review flow. */
   reviewItems?: TeacherReviewItem[];
+};
+
+/** Authored with the manuscript, resolved against actual rendered text before playback. */
+export type ManuscriptPptCue = {
+  segmentId: string;
+  displayQuote: string;
+  speechQuote: string;
+  endSpeechQuote?: string;
 };

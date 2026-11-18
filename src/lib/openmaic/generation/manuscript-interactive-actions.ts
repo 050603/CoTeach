@@ -17,7 +17,9 @@ export function compileManuscriptInteractiveActions(input: {
     id: segment.id, type: 'speech', text: segment.text,
   }));
   const targets = [...new Set([...plan.initialVisibleTargetIds, ...plan.stages.flatMap(stage => stage.targetIds)])];
-  const issues = findInteractiveRuntimeContractIssues(content.html, { requiredTargetIds: targets, requireReady: true });
+  const issues = findInteractiveRuntimeContractIssues(content.html, {
+    requiredTargetIds: targets, requireReady: true, activityLifecycle: content.activityLifecycle,
+  });
   const segmentIds = new Set(narration.segments.map(segment => segment.id));
   for (const stage of plan.stages) for (const id of stage.segmentIds) {
     if (!segmentIds.has(id)) issues.push(`unknown interactive narration segment: ${id}`);

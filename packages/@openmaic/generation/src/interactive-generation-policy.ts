@@ -101,6 +101,24 @@ evidence and completion condition without adding another exercise.`,
     return { system: `${system}\n\n${loadSnippet(CONTENT_SNIPPETS[widgetType])}`, user };
   }
 
+  if (widgetType === 'diagram') {
+    // Keep the example, the action bridge and the authored target IDs under
+    // one convention. Historical contracts keep their original templates.
+    system = system
+      .replaceAll('id="node-n1"', 'id="n1"')
+      .replaceAll('id="node-{id}"', 'id="{id}"')
+      .replace("document.getElementById('node-' + key) || document.querySelector('[data-node=\"' + key + '\"]')",
+        'document.getElementById(key)')
+      .replace('### Element Naming Convention\n\nSo highlight/annotate/reveal can target nodes, give each node a stable id:',
+        `### Element Naming Convention
+
+Use each supplied teaching target ID verbatim as the unique id of the actual control, readout or SVG group. Use the same ID in the markup, render code and action listener. Declare the elements for initialVisibleTargetIds directly in the HTML or SVG markup. When data or viewport size changes, update their attributes and children without replacing the target elements. Render the real controls and content before signaling ready; every initial target must be visible and usable then.
+
+Use stable IDs for other diagram elements too:`)
+      .replace('- Edge labels: `id="edge-{from}-{to}"` if they need to be targeted.',
+        '- Use `id="edge-{from}-{to}"` only for edge labels without a supplied teaching target ID.');
+  }
+
   // The new role replaces the old response/evidence contract rather than
   // leaving an assessment prompt above a contradictory exploration addendum.
   system = system.replace(/^(# [^\n]+\n\n)[\s\S]*?(?=\n## )/,

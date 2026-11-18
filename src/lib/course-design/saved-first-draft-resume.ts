@@ -23,6 +23,7 @@ import type { QuickDesignRequest } from "./job-runner";
 import { activeCourseResourcePackage, hasCurrentPreparationSource, preparationIdentity } from './preparation-source';
 import { buildSpokenSectionRequest, compileSpokenSection,
   generateSpokenTeachingBlueprint, savedSpokenSectionPolicy } from "./teaching-section-authoring";
+import { invalidGeneratedOutput, isInvalidGeneratedOutput } from '@/lib/openmaic/generation/generated-output-retry';
 import { compatibleSpokenSectionRequestFingerprints } from './spoken-section-request-identity';
 
 export type SavedCourseDesignReplayGuard = {
@@ -316,7 +317,12 @@ export async function resumeSavedCourseDesignFirstDraft(
         partialSpokenSections = [];
         for (let index = 0; index < spokenSectionCount; index++) {
           const sectionRequest = buildSpokenSectionRequest(spokenInput, index, partialSpokenSections, authoringPolicy);
-          partialSpokenSections.push(compileSpokenSection(readResponse(sectionRequest, index), spokenInput, index, sectionRequest));
+          const response = readResponse(sectionRequest, index);
+          try {
+            partialSpokenSections.push(compileSpokenSection(response, spokenInput, index, sectionRequest));
+          } catch (error) {
+            throw invalidGeneratedOutput(error, `${spokenInput.sectionPlans![index]!.title}：小节口播无法编译`);
+          }
         }
       } else {
         blueprint = await generateSpokenTeachingBlueprint(spokenInput, inputFingerprint,
@@ -373,7 +379,8 @@ export async function resumeSavedCourseDesignFirstDraft(
       issues: [error instanceof Error ? error.message : String(error)],
       ...(error instanceof TeachingPagePreflightError ? { outlines: error.outlines, assessments: error.assessments } : {}) });
     if (error instanceof SavedCourseDesignFirstDraftResumeError) throw error;
-    throw Object.assign(new SavedCourseDesignFirstDraftResumeError("SAVED_FIRST_DRAFT_QUALITY_FAILED",
+    const code = spokenReplay && isInvalidGeneratedOutput(error) ? 'SAVED_FIRST_DRAFT_INVALID' : 'SAVED_FIRST_DRAFT_QUALITY_FAILED';
+    throw Object.assign(new SavedCourseDesignFirstDraftResumeError(code,
       error instanceof Error ? error.message : String(error), 422), { cause: error });
   }
   // Reads and receipt writes stay outside the content-validation catch:

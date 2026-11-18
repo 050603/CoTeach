@@ -82,6 +82,34 @@ export type CourseGenerationPolicyPins = {
   generationSchedulingVersion?: 'dependency-ready-v1';
 };
 
+const PLAYER_MANAGED_HOST_MICROCOURSE_POLICY = 'single-inquiry-v5';
+const FIRST_PASS_HOST_MICROCOURSE_POLICY = 'single-inquiry-v6';
+const ASSEMBLED_HOST_MICROCOURSE_POLICY = 'single-inquiry-v7';
+export const INTERACTIVE_HOST_MICROCOURSE_POLICY = 'single-inquiry-v8';
+export type HostMicrocoursePolicy = 'single-inquiry-v1' | 'single-inquiry-v2' | 'single-inquiry-v3' | 'single-inquiry-v4'
+  | typeof PLAYER_MANAGED_HOST_MICROCOURSE_POLICY | typeof FIRST_PASS_HOST_MICROCOURSE_POLICY
+  | typeof ASSEMBLED_HOST_MICROCOURSE_POLICY | typeof INTERACTIVE_HOST_MICROCOURSE_POLICY;
+
+export function usesMicrocourseManuscriptAssembly(policy?: HostMicrocoursePolicy): boolean {
+  return policy === ASSEMBLED_HOST_MICROCOURSE_POLICY || policy === INTERACTIVE_HOST_MICROCOURSE_POLICY;
+}
+
+export function usesFirstPassInteractiveMicrocourse(policy?: HostMicrocoursePolicy): boolean {
+  return policy === FIRST_PASS_HOST_MICROCOURSE_POLICY || usesMicrocourseManuscriptAssembly(policy);
+}
+
+export function usesPlayerManagedInteractiveMicrocourse(policy?: HostMicrocoursePolicy): boolean {
+  return policy === PLAYER_MANAGED_HOST_MICROCOURSE_POLICY || usesFirstPassInteractiveMicrocourse(policy);
+}
+
+export function usesParallelInteractiveMicrocourse(policy?: HostMicrocoursePolicy): boolean {
+  return policy === 'single-inquiry-v4' || usesPlayerManagedInteractiveMicrocourse(policy);
+}
+
+export function usesConfirmedMicrocourseBudget(policy?: HostMicrocoursePolicy): boolean {
+  return policy === 'single-inquiry-v2' || policy === 'single-inquiry-v3' || usesParallelInteractiveMicrocourse(policy);
+}
+
 /** New requests use the established full-input and stage-order contract.
  * Clear copied experimental pins explicitly; omitting keys here would preserve
  * client/previous-job values after object spread. Saved requests are resolved

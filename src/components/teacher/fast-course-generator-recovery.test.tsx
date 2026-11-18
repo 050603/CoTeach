@@ -9,8 +9,8 @@ vi.mock("@/components/teacher/collaborative-preparation", () => ({ Collaborative
 vi.mock("@/components/teacher/course-textbook-selector", () => ({ CourseTextbookSelector: () => null }));
 vi.mock("@/components/teacher/quick-generation-stage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./quick-generation-stage")>();
-  return { ...actual, QuickGenerationStage: ({ failed, message, onRetry, recoveryAvailable, recoveryAction, configurationHref, onConfirmSource, onInspectRecovery }: Parameters<typeof actual.QuickGenerationStage>[0]) => (
-    <div><p>{message}</p>{failed && <><actual.GenerationRecoveryAction action={recoveryAction} configurationHref={configurationHref!} onConfirmSource={onConfirmSource!} onInspect={onInspectRecovery!} /><button disabled={!recoveryAvailable} onClick={onRetry}>从已完成页面继续</button></>}</div>
+  return { ...actual, QuickGenerationStage: ({ failed, failureMessage, message, onRetry, recoveryAvailable, recoveryAction, configurationHref, onConfirmSource, onInspectRecovery, onReturnToPreparation }: Parameters<typeof actual.QuickGenerationStage>[0]) => (
+    <div><p>{message}</p>{failed && <><p role="alert">{failureMessage}</p><actual.GenerationRecoveryAction action={recoveryAction} configurationHref={configurationHref!} onConfirmSource={onConfirmSource!} onInspect={onInspectRecovery!} /><button disabled={!recoveryAvailable} onClick={onRetry}>从已完成页面继续</button>{onReturnToPreparation && <button onClick={onReturnToPreparation}>返回备课</button>}</>}</div>
   ) };
 });
 import { FastCourseGenerator } from "./fast-course-generator";
@@ -41,6 +41,16 @@ describe("explicit failed-stage regeneration", () => {
     const props = { course: { id: "course-1", content: { knowledgePoints: [], preparationSource: mode } } as unknown as Course, onOpenDetailed: vi.fn(), simplified: true };
     let mounted = render(<FastCourseGenerator {...props} />);
     await settleInitialStatus(100);
+    expect(screen.getByRole("alert")).toHaveTextContent("请联系管理员协助排查");
+    expect(screen.queryByText("请先处理服务条件")).toBeNull();
+    if (phase === "content") {
+      fireEvent.click(screen.getByRole("button", { name: "返回备课" }));
+      expect(screen.getByRole("alert")).toHaveTextContent("请联系管理员协助排查");
+      expect(screen.getByRole("button", { name: "恢复生成" })).toBeDisabled();
+      mounted.unmount();
+      mounted = render(<FastCourseGenerator {...props} />);
+      await settleInitialStatus(100);
+    }
     const link = screen.getByRole("link", { name: "检查 AI 服务配置" });
     expect(link).toHaveAttribute("href", "/teacher/settings?returnTo=%2Fteacher%2Fprepare%2Fcourse-1%2Fverify&section=ai&tab=llm");
     expect(screen.getByRole("button", { name: phase === "design" ? "恢复生成" : "从已完成页面继续" })).toBeDisabled();
@@ -49,6 +59,7 @@ describe("explicit failed-stage regeneration", () => {
     mounted = render(<FastCourseGenerator {...props} />);
     await settleInitialStatus(100);
     fireEvent.click(screen.getByRole("button", { name: "核对并确认来源" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("请核对并确认最新资料后继续");
     if (mode === "resource-package") {
       expect(screen.getByRole("region", { name: "来源资料核对" })).toBeVisible();
       expect(screen.getByRole("textbox", { name: "可编辑的课程来源" })).toBeEnabled();
@@ -61,7 +72,7 @@ describe("explicit failed-stage regeneration", () => {
     mounted.unmount(); action = "inspect";
     mounted = render(<FastCourseGenerator {...props} />);
     await settleInitialStatus(100);
-    fireEvent.click(screen.getByRole("button", { name: "查看已保存内容与诊断" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看已保存内容" }));
     expect(navigation.push).toHaveBeenCalledWith("/teacher/prepare/course-1/preview?view=overview");
     expect(mutations).toEqual([]);
   });

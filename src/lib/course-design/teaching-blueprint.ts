@@ -33,7 +33,7 @@ import { authoringSourceContainsText, normalizeAuthoringSourceBindings, resolveA
   type AuthoringLearningTask, type AuthoringQuoteRef, type KnowledgeAuthoring } from './knowledge-authoring';
 import { normalizeTeachingExamplePlans, teachingExampleDiagnostics, pageAuthoringContext,
   normalizeTeachingClaimRefs, normalizeTeachingQuoteDuties, normalizeUnderstandingBasis } from './teaching-example-authoring';
-import { buildTeachingSpeechBudget, type TeachingSpeechTiming } from './teaching-speech-budget';
+import { buildTeachingSpeechBudget, type TeacherSpeechPart, type TeacherSpeechTarget, type TeachingSpeechTiming } from './teaching-speech-budget';
 import type { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
 import { REFERENCE_LECTURE_TYPOGRAPHY } from '@/lib/openmaic/generation/slide-presentation-typography';
 import { formatLecturePresentationReference } from '@/lib/openmaic/generation/lecture-presentation-reference';
@@ -95,6 +95,11 @@ function plannedAssessmentDurationSec(
 }
 
 export type TeachingBlueprintInput = {
+  manuscriptPptCues?: true | 'native-targets-v1';
+  firstPassMicrocourse?: {
+    speechTarget?: TeacherSpeechTarget;
+    manuscriptAssembly?: { parts: TeacherSpeechPart[]; preferTargetLength?: true };
+  };
   generationPolicyVersion?: import("@/lib/openmaic/generation/course-generation-policy").CourseGenerationPolicyVersion;
   enableInteractiveWhiteboard?: boolean;
   /** New task board policy, preserved through saved manuscript replay. */
@@ -539,6 +544,8 @@ function blueprintFingerprint(
     ...(input.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: input.whiteboardTeachingPolicy } : {}),
     ...(input.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: input.whiteboardDemonstrationPolicy } : {}),
     ...(input.teachingAnimationPolicy ? { teachingAnimationPolicy: input.teachingAnimationPolicy } : {}),
+    ...(input.manuscriptPptCues ? { manuscriptPptCues: input.manuscriptPptCues } : {}),
+    ...(input.firstPassMicrocourse ? { firstPassMicrocourse: input.firstPassMicrocourse } : {}),
     budgetPolicy: {
       assessmentMaxRatio: MAX_ASSESSMENT_RATIO,
       assessmentCoveragePolicy: 3,
@@ -3350,7 +3357,8 @@ function sectionTeachingBrief(
           .filter((node) => segmentIds.includes(node.id)).flatMap((node) => node.sourceBindings ?? [])
           .map((binding) => [JSON.stringify(binding), binding])).values()],
       } : {}),
-      manuscript: { sectionId: section.id, segmentIds },
+      manuscript: { sectionId: section.id, segmentIds,
+        ...(page?.manuscriptPptCues?.length ? { pptCues: page.manuscriptPptCues } : {}) },
       ...(section.referenceSourceIds ? { referenceSourceIds: section.referenceSourceIds } : {}),
       ...(learningBoundary ? { learningBoundary } : {}),
       ...(page?.learningTask ? { pageTask: page.learningTask } : {}),

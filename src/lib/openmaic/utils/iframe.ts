@@ -198,6 +198,9 @@ const PYODIDE_LOADER_SHIM = `<script data-iframe-pyodide-loader>
  * `{ __maicErrorReplayRequest: true }` message once its listener is ready. The
  * parent dedups, so the live + replayed copies collapse to one.
  */
+// Browser layout notifications do not signal a failed script or an exception.
+const RESIZE_OBSERVER_NOTICE = '/^ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)[.]?$/u';
+
 const errorCaptureShim = (documentRevision?: string) => `<script data-iframe-error-shim>
 (function () {
   var buffer = [];
@@ -221,6 +224,7 @@ const errorCaptureShim = (documentRevision?: string) => `<script data-iframe-err
     }
   });
   window.addEventListener('error', function (e) {
+    if (!e.error && ${RESIZE_OBSERVER_NOTICE}.test(e.message || '')) return;
     if (e && e.message) {
       post('error', e.message + (e.filename ? ' (' + e.filename + ':' + (e.lineno || 0) + ')' : ''));
     } else if (e && e.target && (e.target.src || e.target.href)) {
@@ -270,13 +274,16 @@ const errorCaptureShim = (documentRevision?: string) => `<script data-iframe-err
  * The script is sandbox-safe: only touches `window.*` and `document.*`, never
  * the parent DOM.
  */
-const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, initialVisibleTargetIds: readonly string[], documentRevision?: string, learnerPaced = false) => `<script data-iframe-interaction-sync>
+const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, initialVisibleTargetIds: readonly string[], documentRevision?: string, learnerPaced = false, playerManaged = false) => `<script data-iframe-interaction-sync>
 (function () {
   var lastApplied = '';
   var declarativeComplete = ${!explicitComplete};
   var declarativeReset = ${!explicitReset};
   var ready = false;
   var learnerPaced = ${learnerPaced};
+  var playerManaged = ${playerManaged};
+  var loaded = false;
+  var runtimeFailures = 0;
   var initialTargets = ${JSON.stringify(initialVisibleTargetIds).replace(/</g, '\\u003c')};
   function viewportOverlay(el) {
     for (var item = el; item; item = item.parentElement) {
@@ -332,10 +339,7 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
     if (payload && payload.responses && typeof payload.responses === 'object' && !Array.isArray(payload.responses)) message.responses = payload.responses;
     try { window.parent.postMessage(message, '*'); } catch (e) {}
   }
-  // Stable API for generated pages. A page must call complete only after the
-  // learner has produced the intended evidence, not after an arbitrary click.
-  window.__maicActivity = {
-    ready: function () {
+  function reportActivityReady() {
       for (var i = 0; i < initialTargets.length; i++) {
         var el = document.getElementById(initialTargets[i]);
         var visible = !!el;
@@ -353,10 +357,38 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
       }
       ready = true;
       postActivity('activity-ready');
-    },
-    complete: function (payload) { postActivity('activity-complete', payload); },
-    reset: function () { postActivity('activity-reset'); }
-  };
+  }
+  function checkPlayerReady() {
+    if (loaded && !ready && !runtimeFailures && window.innerWidth > 1 && window.innerHeight > 1) reportActivityReady();
+  }
+  if (playerManaged) {
+    // Previously authored standalone fallbacks may read or reassign the API.
+    // The player retains event ownership and tolerates those no-op fallbacks.
+    var ignoreActivityCall = function () {};
+    var activityCompatibility = Object.freeze({ ready: ignoreActivityCall, complete: ignoreActivityCall, reset: ignoreActivityCall });
+    Object.defineProperty(window, '__maicActivity', {
+      get: function () { return activityCompatibility; }, set: ignoreActivityCall
+    });
+    window.addEventListener('error', function (event) {
+      if (!event.error && ${RESIZE_OBSERVER_NOTICE}.test(event.message || '')) return;
+      if (event.message || (event.target && event.target.tagName === 'SCRIPT')) runtimeFailures++;
+    }, true);
+    window.addEventListener('unhandledrejection', function () { runtimeFailures++; });
+    function afterLoad() {
+      loaded = true;
+      window.requestAnimationFrame(function () { window.requestAnimationFrame(checkPlayerReady); });
+    }
+    if (document.readyState === 'complete') afterLoad();
+    else window.addEventListener('load', afterLoad, { once: true });
+    window.addEventListener('resize', checkPlayerReady);
+  } else {
+    // Legacy activities own their meaning and may submit learner evidence.
+    window.__maicActivity = {
+      ready: reportActivityReady,
+      complete: function (payload) { postActivity('activity-complete', payload); },
+      reset: function () { postActivity('activity-reset'); }
+    };
+  }
   function collectState() {
     var state = {};
     var nodes = document.querySelectorAll('[data-sync], [data-sync-region] [name], [data-sync-region] input, [data-sync-region] select, [data-sync-region] textarea');
@@ -409,6 +441,19 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
     var t = e.target;
     if (t && t.closest && t.closest('[data-sync],[data-sync-region]')) scheduleBroadcast();
     if (!t || !t.closest) return;
+    if (playerManaged) {
+      var control = t.closest('button[data-activity-reset],button[data-activity-complete]');
+      if (!e.isTrusted || !ready || !control || control.disabled || control.type !== 'button') return;
+      var kind = control.hasAttribute('data-activity-reset') ? 'activity-reset' : 'activity-complete';
+      var failuresBeforeClick = runtimeFailures;
+      // Run after the authored click handlers and their state updates.
+      setTimeout(function () {
+        if (e.defaultPrevented || runtimeFailures !== failuresBeforeClick) return;
+        scheduleBroadcast();
+        postActivity(kind);
+      }, 0);
+      return;
+    }
     if (t.closest('[data-activity-reset],button[type="reset"],input[type="reset"],#reset-btn')) {
       if (declarativeReset) setTimeout(function () { if (!e.defaultPrevented) window.__maicActivity.reset(); }, 0);
       return;
@@ -440,6 +485,7 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
       }
     }
     if (d && d.__maicActivityStatusRequest === true) {
+      if (playerManaged && !ready && e.source === window.parent) { checkPlayerReady(); return; }
       if (ready) postActivity('activity-ready');
       return;
     }
@@ -494,6 +540,7 @@ export function patchHtmlForIframe(html: string, options: {
   initialVisibleTargetIds?: readonly string[];
   documentRevision?: string;
   executionPolicy?: 'learner-paced-v1';
+  activityLifecycle?: import('../types/stage').InteractiveActivityLifecycle;
 } = {}): string {
   const runtimePatchedHtml = rewriteInteractiveRuntimeUrls(html);
   const iframeCss = `<style data-iframe-patch>
@@ -517,6 +564,7 @@ export function patchHtmlForIframe(html: string, options: {
     options.initialVisibleTargetIds ?? [],
     options.documentRevision,
     options.executionPolicy === 'learner-paced-v1',
+    options.activityLifecycle === 'player-managed-v1' && options.executionPolicy === 'learner-paced-v1',
   );
   const injection = '\n' + errorCaptureShim(options.documentRevision) + '\n' + STORAGE_SHIM + '\n' + syncShim + pyodideLoader + '\n' + iframeCss;
 

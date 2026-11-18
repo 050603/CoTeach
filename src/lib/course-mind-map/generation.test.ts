@@ -146,6 +146,21 @@ describe('mind map validation and local recovery', () => {
     badEvidence.nodes[2]!.evidenceItemIds = ['fabricated'];
     expect(() => validateCourseMindMap(badEvidence, course, scenes())).toThrow('教材证据');
   });
+  it('authors a map from speech when no textbook evidence is adopted without treating speech IDs as evidence', async () => {
+    const noTextbook = structuredClone(course);
+    delete noTextbook.content.courseEvidence;
+    const response = candidate();
+    response.nodes[2]!.evidenceItemIds = ['speech-1'];
+    const aiCall = vi.fn<(system: string) => Promise<string>>(async () => JSON.stringify(response));
+    const result = await generateCourseMindMap({ course: noTextbook, scenes: scenes(), aiCall, omitEmptyTextbookEvidence: true });
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(aiCall.mock.calls[0]![0]).not.toContain('"evidenceItemIds"');
+    expect(result.nodes.map(node => node.id)).toEqual(response.nodes.map(node => node.id));
+    expect(result.nodes.every(node => node.evidenceItemIds === undefined)).toBe(true);
+    expect(result.bindings[0]?.cues).toHaveLength(2);
+    await expect(generateCourseMindMap({ course, scenes: scenes(), aiCall, omitEmptyTextbookEvidence: true }))
+      .rejects.toThrow('教材证据');
+  });
   it('diagnoses flat structures, compound sentences, missing coverage and reversed real steps', () => {
     const map = candidate();
     map.nodes[2]!.order = 2;

@@ -61,6 +61,18 @@ async function preparedEntry() {
   return prepared.input;
 }
 
+it('uses the explicitly confirmed inquiry as the real spoken section without mutating grouped knowledge', async () => {
+  const { course, content, request } = entryFixture();
+  content.knowledgePoints.push({ ...content.knowledgePoints[0]!, id: 'kp2', groupId: 'read', groupName: '读取与边界' });
+  const grouped = structuredClone(content.knowledgePoints);
+  const first = await prepareTeachingBlueprintInput(course, content, { ...request, hostMicrocoursePolicy: 'single-inquiry-v1' }, 10, 'same-model');
+  const next = await prepareTeachingBlueprintInput(course, content, { ...request, hostMicrocoursePolicy: 'single-inquiry-v2' }, 10, 'same-model');
+  expect(first.input.sectionPlans).toHaveLength(2);
+  expect(next.input.sectionPlans).toEqual([{ title: course.name, knowledgePointIds: ['kp', 'kp2'], teachingBudgetSec: expect.any(Number) }]);
+  expect(content.knowledgePoints).toEqual(grouped);
+  expect(next.input.knowledgePoints).toEqual(first.input.knowledgePoints);
+});
+
 function firstResponse(input: TeachingBlueprintInput) {
   return { authoringContract: 'blueprint-v5', sections: [{
     id: 'section', title: input.sectionPlans![0]!.title,

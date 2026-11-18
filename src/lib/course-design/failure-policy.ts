@@ -91,8 +91,8 @@ export function createManagedRecoveryRequest<T extends RecoverableRequest>(
 ): T | null {
   // Kept as a compatibility export for older callers and persisted tasks.
   // Completed course artifacts are never fed back into an automatic whole-job
-  // rewrite. Invalid output stays available for local validation and explicit
-  // teacher replacement; no authoring stage repairs its own first draft.
+  // rewrite. An unusable response can only be repaired through recovery for
+  // its exact saved artifact and immutable request.
   void request;
   void error;
   return null;

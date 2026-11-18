@@ -285,6 +285,7 @@ export function createCourseGenerationAiCall(options: {
       // always carry their non-public account identity from getModel().
       return identity ? withScheduledProviderCall({ ...identity, kind: 'llm', llmClass, signal: options.signal,
         estimatedTokens: modelProviderTokenReservation(identity, maxOutputTokens),
+        pacingInputTokens: contextBudget.estimatedInputTokens,
         outcomeIsKnown: () => !providerCallStarted || undefined,
         wasProviderInvoked: () => providerCallStarted,
         ...generationProviderQuotaLedger({ source: options.source, requestFingerprint: context.requestFingerprint }),

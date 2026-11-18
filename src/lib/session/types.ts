@@ -1017,6 +1017,7 @@ export type TeachingBlueprintPage = {
   id: string;
   /** Entire-page animation uses its final frame as the static/exported slide. */
   teachingSurface?: "ppt" | "animation" | "mixed";
+  manuscriptPptCues?: import("@/lib/course-quality-review/types").ManuscriptPptCue[];
   /** Stable confirmed source pages when measured section planning redistributes units. */
   sourcePageIds?: string[];
   sectionPlanVersion?: string;
@@ -1685,6 +1686,7 @@ export type CourseContent = {
     status: "pending" | "completed";
     generatedOutlineIds: string[];
     fullOutlineCount: number;
+    firstPassDelivery?: import("@/lib/course-quality-review/teacher-review").FirstPassCourseDelivery;
     testLesson?: import("@/lib/course-generation/generation-scope").TestLessonGenerationTarget;
     /** Explicit false keeps adaptive branches from creating whiteboards. */
     enableInteractiveWhiteboard?: boolean;

@@ -6,7 +6,7 @@ vi.mock('./worker-scheduler',()=>({courseWorkerScheduler:{setLimit:runtime.setLi
 vi.mock('@/lib/redis/client',()=>({getRedisClient:runtime.redis}));
 vi.mock('./shared-provider-quota',()=>({readSharedProviderQuotaSnapshots:runtime.providerSnapshots}));
 import { createGenerationSchedulingController, readContainerGenerationResources, initializeGenerationScheduling,
-  stopGenerationScheduling, readGenerationCapacitySnapshots, generationCapacitySnapshot } from './scheduling-controller';
+  stopGenerationScheduling, readGenerationCapacitySnapshots, generationCapacitySnapshot, readHostAvailableMemory } from './scheduling-controller';
 import { defaultGenerationSchedulingConfig, generationSchedulingConstraints, generationSchedulingConfigSchema,
   GENERATION_PRESSURE_SAMPLING_MS, GENERATION_SETTINGS_REFRESH_MS, schedulingDeploymentCaps,
   validateGenerationSchedulingConfig } from './scheduling-config';
@@ -21,6 +21,9 @@ beforeEach(()=>{
 afterEach(async()=>{await stopGenerationScheduling();vi.useRealTimers();vi.unstubAllEnvs();});
 
 describe('generation adaptive capacity', () => {
+  it('includes reclaimable host page cache in measured available memory', () => {
+    expect(readHostAvailableMemory(() => 'MemFree: 4096 kB\nMemAvailable: 1048576 kB\n')).toBe(1024 ** 3);
+  });
   it('reports effective deployment constraints and their actual environment or default source without exposing environment contents', () => {
     const env = { COURSE_GENERATION_LLM_VERIFIED_MAX_CONCURRENCY: '24', COURSE_GENERATION_BROWSER_VERIFIED_MAX_CONCURRENCY: '100',
       COURSE_GENERATION_IMAGE_VERIFIED_MAX_CONCURRENCY: 'invalid', COURSE_GENERATION_VIDEO_VERIFIED_MAX_CONCURRENCY: '0',

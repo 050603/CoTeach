@@ -1,20 +1,50 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const filename = fileURLToPath(import.meta.url);
-const lockFile = path.join(root, '.openpbl-runtime/production-task.lock');
+// Linked worktrees share a host and its RAM even though their staging differs.
+export function productionLockFile(directory) {
+  try {
+    const git = args => execFileSync('git', ['-C', directory, 'rev-parse', '--path-format=absolute', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    if (git(['--show-toplevel']) === path.resolve(directory)) return path.join(git(['--git-common-dir']), 'openpbl-production-task.lock');
+  } catch { /* Exported source archives have no Git metadata. */ }
+  return path.join(directory, '.openpbl-runtime/production-task.lock');
+}
+const lockFile = productionLockFile(root);
 export const hasProductionLock = () => process.env.OPENPBL_PRODUCTION_TASK_LOCK === lockFile;
 
-export async function runCommand(command, args, capture = false) {
+export function buildMemoryBudget(meminfo, nodeOptions = '') {
+  const available = /^MemAvailable:\s+(\d+)\s+kB\s*$/m.exec(meminfo)?.[1];
+  if (!available) throw new Error('Cannot determine available host RAM; refusing an unbounded production build.');
+  const availableMiB = Math.floor(Number(available) / 1024);
+  // Reserve 2 GiB beyond the current serving workload. The cgroup includes
+  // compiler children, native allocations and page cache, not only V8's heap.
+  const memoryMiB = Math.min(8192, Math.floor((availableMiB - 2048) / 256) * 256);
+  if (memoryMiB < 6144) throw new Error('Production build needs at least 8 GiB available RAM including its 2 GiB host reserve; retry after load falls or build on a separate host.');
+  const heapMiB = Math.min(6144, memoryMiB - 1536);
+  const explicit = [...nodeOptions.matchAll(/(?:^|[\s"'])--max[-_]old[-_]space[-_]size(?:=|\s+)(\d+)/gu)];
+  if (explicit.some(match => Number(match[1]) > heapMiB)) throw new Error(`Explicit Node heap exceeds this build's ${heapMiB} MiB allowance; remove the override or wait for more available RAM.`);
+  return { memoryMiB, heapMiB, nodeOptions: explicit.length ? nodeOptions : `${nodeOptions} --max-old-space-size=${heapMiB}`.trim() };
+}
+
+export async function runCommand(command, args, capture = false, scopeUnit) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: root, env: process.env, detached: true, stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit' });
     let stdout = '';
     if (capture) child.stdout.on('data', data => { stdout += data; });
     const forward = signal => {
+      if (scopeUnit) {
+        // Scope membership survives setsid()/detached compiler descendants.
+        try { execFileSync('systemctl', ['--user', 'kill', '--kill-whom=all', `--signal=${signal}`, scopeUnit], { stdio: 'ignore' }); }
+        catch { /* The scope may not have started, or may already be gone. */ }
+      }
       // Stop descendant compilers as well: an orphan worker must not keep
       // writing staging after its parent releases the production lock.
       try { process.kill(-child.pid, signal); }
@@ -39,9 +69,28 @@ export async function runProductionTask(args, capture = false) {
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args[0] !== '--held') return (await runProductionTask(args)).code;
+  if (args[0] !== '--held' && args[0] !== '--scoped') return (await runProductionTask(args)).code;
   process.env.OPENPBL_PRODUCTION_TASK_LOCK = lockFile;
   const [task, ...extra] = args.slice(1);
+  const heavy = task === 'build' || task === 'typecheck' || task === 'next' && extra[0] === 'build';
+  const userConfig = process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config');
+  const isServingHost = existsSync(path.join(userConfig, 'systemd/user/openpbl.service'));
+  if (args[0] === '--held' && heavy && process.platform === 'linux' && isServingHost) {
+    let systemd = false;
+    try { execFileSync('systemctl', ['--user', 'show-environment'], { stdio: 'ignore' }); systemd = true; }
+    catch { /* CI/container builds may have no systemd user manager. */ }
+    if (systemd) {
+      const budget = buildMemoryBudget(readFileSync('/proc/meminfo', 'utf8'), process.env.NODE_OPTIONS);
+      process.env.NODE_OPTIONS = budget.nodeOptions;
+      const unit = `openpbl-build-${randomUUID()}.scope`;
+      console.error(`Isolated ${task}: total memory ${budget.memoryMiB} MiB, Node heap allowance ${budget.heapMiB} MiB; host reserve 2048 MiB.`);
+      return (await runCommand('systemd-run', ['--user', '--scope', '--quiet', `--unit=${unit}`,
+        `--property=MemoryMax=${budget.memoryMiB}M`, '--property=MemorySwapMax=0', '--property=OOMPolicy=kill',
+        '--property=CPUWeight=10', '--property=IOWeight=10',
+        process.execPath, filename, '--scoped', task, ...extra], false, unit)).code;
+    }
+    throw new Error('Production host has no usable systemd user manager; refusing to build without resource isolation.');
+  }
   // The full Next.js type-check worker can exceed Node's default 4 GiB heap.
   // This applies only to build children; explicit operator limits still win.
   if (task === 'build' && !/(?:^|[\s"'])--max[-_]old[-_]space[-_]size(?:=|\s)/u.test(process.env.NODE_OPTIONS ?? '')) {

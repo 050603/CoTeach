@@ -4,7 +4,7 @@ import type { TeachingBlueprintInput, TeachingBlueprintSectionPlan } from './tea
 import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
 import { assertRetainedTeachingPrefix } from './test-lesson-planning';
 import { parseJsonResponse } from '@/lib/openmaic/generation/json-repair';
-import { buildTeachingSpeechBudget } from './teaching-speech-budget';
+import { buildTeachingSpeechBudget, type TeacherSpeechTarget } from './teaching-speech-budget';
 import { compileSectionAssessmentPlan } from '@/lib/openmaic/generation/terminal-mastery-assessment-policy';
 import { PBL_ASSESSMENT_WORKLOAD } from '@/lib/pbl-time-estimation';
 import { deriveTeachingLearningBoundaries } from './learning-boundary';
@@ -25,7 +25,10 @@ import { projectInteractivePageToLecture, teachingInteractionCapabilities, upfro
 import { recoverPageDisplayGroups, projectPageDisplayGroups } from './page-display-groups';
 import { projectSelectionLearnerConstraints, projectTeachingSelectionSources } from './teaching-material-selection';
 import { normalizePageTeachingMaterials } from './page-teaching-materials';
+import { INVALID_SPOKEN_SECTION_STRUCTURE, InvalidSpokenSectionStructure, isSpokenSectionRecord,
+  spokenSectionPagesIssue } from './spoken-section-response';
 import { adoptedSourceSvgResources, projectReferencedSourceSvgFigures } from './source-svg-resource';
+import { findSpeechCueAnchorRange } from '@/lib/openmaic/generation/speech-cue-boundaries';
 import type { InteractiveTeachingPlan } from '@openmaic/generation';
 
 export const LEGACY_SPOKEN_SECTION_POLICY = 'source-spoken-section-v1';
@@ -103,8 +106,8 @@ export type SpokenSectionPolicy = typeof SPOKEN_SECTION_POLICY | typeof PREVIOUS
   | typeof PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY | typeof PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SCOPED_SPOKEN_SECTION_POLICY;
 type RecordValue = Record<string, unknown>;
 const object = (value: unknown): RecordValue => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('小节创作需要 JSON 对象');
-  return value as RecordValue;
+  if (!isSpokenSectionRecord(value)) throw new Error('小节创作需要 JSON 对象');
+  return value;
 };
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 const list = (value: unknown): string[] => Array.isArray(value) ? value.map(text).filter(Boolean) : [];
@@ -820,6 +823,7 @@ const MANUSCRIPT_FIRST_ENDING_GUIDANCE = '- Jointly plan the section teaching re
 export type SpokenSectionRequest = { sectionId: string; system: string; prompt: string;
   sourceBlocks: ReturnType<typeof spokenSectionSources>; authoringPolicy: SpokenSectionPolicy; fingerprint: string;
   interactiveGenerationPolicy?: TeachingBlueprintInput['interactiveGenerationPolicy'];
+  manuscriptPptCues?: true;
   budgetReference?: { system: string; prompt: string } };
 
 // First-draft teaching duties belong in authoring, before speech, page ownership
@@ -1028,9 +1032,115 @@ const EXPLORATORY_INTERACTIVE_PAGE_SCHEMA = [
         completion: '学生可随时点击始终可用的完成探索控件自主继续课程' }], estimatedOperationSec: 60 } })}`,
 ].join('\n');
 
+const TEACHING_PAGE_TRANSITION_SEC = 5;
+
+function applyTeacherSpeechTarget(input: TeachingBlueprintInput, index: number, request: SpokenSectionRequest) {
+  const target = input.firstPassMicrocourse?.speechTarget;
+  if (!target || input.sectionPlans?.length !== 1) return { system: request.system, prompt: request.prompt };
+  const assembly = input.firstPassMicrocourse?.manuscriptAssembly;
+  const total = sectionBudget(input, index).total;
+  const voiceBudget = buildTeachingSpeechBudget({ ...input.speechTiming, targetDurationSec: total });
+  const unitsPerSecond = voiceBudget.targetUnits / Math.max(1, total);
+  const narrationSec = target.durationSec
+    ? Math.round((target.durationSec.min + target.durationSec.max) / 2)
+    : Math.round(target.hanCharacters!.target / unitsPerSecond);
+  const payload = JSON.parse(request.prompt) as RecordValue;
+  payload.speechBudget = {
+    sectionTotalDurationSec: total,
+    allocation: 'teacher-narration-first',
+    narrationSec,
+    ...target,
+    ...(target.hanCharacters ? {} : { targetUnitsPerNarrationSecond: unitsPerSecond, unit: voiceBudget.unit }),
+    naturalSpeed: voiceBudget.naturalSpeed,
+    profile: voiceBudget.profile,
+    ...(assembly?.parts.length ? { parts: assembly.parts } : {}),
+    ...(assembly && target.hanCharacters ? { optionalElaborationField: 'budgetExtension' } : {}),
+    ...(assembly?.preferTargetLength ? { preferTargetLength: true } : {}),
+    otherActivitiesAtTargetSec: total - narrationSec,
+    ...(target.durationSec ? { maxOtherActivitiesSec: total - target.durationSec.min } : {}),
+    teachingPageTransitionSec: TEACHING_PAGE_TRANSITION_SEC,
+    assessmentMode: input.assessmentMode,
+    assessmentWorkload: PBL_ASSESSMENT_WORKLOAD,
+    guidance: '先为本次教师确认的连续口播留出 narrationSec，包含讲授与互动交接引导。教案阶段的概略分钟数用于参考教学安排，实际口播使用本次确认的目标。以该秒数和 hanCharacters.target 为本次原速首稿目标；教师已给汉字目标时直接按实际段落写作，不再按默认速度换算另一字数。教师分段目标为写作配额参考。只统计真正播放的 segments.text，标题、屏显、等待、转换和小测另计。优先用实质的条件、依据、比较和纠错讲充分，避免重复、空白、变速或缩略。\n' +
+      '用 otherActivitiesAtTargetSec 共同安排探索、讲授页转换与节末小测。小测秒数为 assessmentWorkload 的准备、逐题作答、引导和本页转换之和；探索只统计必要学生动作，讲授页转换按每页固定秒数。选择适合已确认知识和检测目标、能在剩余时间实际完成的操作步骤及题型组合。教师指定的题型、证据、操作、检测责任和实质推理完整保留；若任务确实无法并存，保留必要内容与真实操作估时。',
+  };
+  if (payload.pagePlanningContext) payload.pagePlanningContext = { ...object(payload.pagePlanningContext),
+    allocation: 'use-teacher-narration-first-speechBudget',
+    ...(!assembly ? { suggestedPageRange: archivedPageRange(narrationSec, input.knowledgePoints).suggestedPageRange } : {}),
+  };
+  let system = request.system
+    .replace('时长仅供参考，不删必要内容、不加速、不重复凑时长。',
+      '教师确认的实际口播时长先进入全节分配，不删必要内容、不加速、不重复凑时长。')
+    .replace('按 speechBudget.assessmentWorkload 计算全部学生作答、简短引导与转换需求，再从本节总预算扣除这项需求、真实操作时间与每页转换，剩余才是讲稿时间；不能把原固定比例或剩余零头当作测验时间。',
+      '执行 speechBudget 的教师口播优先分配；先预留指定口播，再用其余时间按实际题型和操作需求共同制定可完成的小测和探索。')
+    .replace('先依实际检测任务保留 assessmentPlan 需求，再保留真实操作与页面转换，余下用于讲授。',
+      '先保留已确认的口播目标，在其余时间分配真实操作、页面转换和完整测验。')
+    .replace('按 speechBudget 扣除操作与每页转换后安排完整讲授和章节检测',
+      '与章节检测及每页转换共同使用预留口播后的其他时间');
+  if (assembly) {
+    system = [system.replace(
+      '先在预算内选择完整的理解路径：先从 sectionTotalDurationSec 扣除实际检测、操作和转换，再依据学习起点选择足以达成目标的解释、主例与必要对比。',
+      '先按本次确认的 speechBudget.narrationSec 安排一条完整解释路径，再在剩余时间安排真实操作与检测。保留由实际课堂确立的条件、证据和推理。'),
+    '保留教师指定的讲授部分及其可见职责。按 speechBudget.parts 的顺序和各自字数写足不同的解释内容；每部分实际需要看的独立对比、观察或操作有自己的可见落点，避免靠合并页面省略证据。完成普通页的可见教学后安排探索交接。操作、小测、转换用完必要时间后，剩余时间留给学生思考及查看反馈，不自动增加口播时长。',
+    ...(target.hanCharacters ? [
+      '首稿连续讲词正文用每页 segments.text 写满所有必教内容及各部分的讲词目标。同一次返回时，为已有可进一步解释的各部分各写一条 budgetExtension，放在适合接续它的完整段落字段内，约 50–90 个汉字。继续解释本段同一已采用的证据、条件或容易混淆的推理。保持口语与连贯，不复述、不新造事实、不引入另一个任务或必要教学材料。每段最多一条，有无都能自然衔接后文。不把任何必教事实、原文唯一依据、术语定义、互动指令或 PPT 提示短语放在可选补充里。正文目标不计这些补充。系统组装本次首份讲稿时可以采用合适的补充。',
+    ] : [])].join('\n\n');
+  }
+  return { system, prompt: JSON.stringify(payload) };
+}
+
+function assembleSpokenSegments(segments: unknown[], target: NonNullable<TeacherSpeechTarget['hanCharacters']>, preferTargetLength: boolean) {
+  const hanCount = (value: string) => value.match(/\p{Script=Han}/gu)?.length ?? 0;
+  const baseSegments = segments.map(object);
+  const baseCount = baseSegments.reduce((sum, segment) => sum + hanCount(text(segment.text)), 0);
+  if (baseCount >= target.target) return segments;
+  const { min, max } = target.recommended ?? { min: target.target, max: target.target };
+  const options = new Map<number, number[]>([[baseCount, []]]);
+  for (const [index, segment] of baseSegments.entries()) {
+    const length = hanCount(text(segment.budgetExtension));
+    if (!text(segment.text) || !length) continue;
+    for (const [current, selected] of [...options]) {
+      const lengthWithExtension = current + length;
+      if (lengthWithExtension <= max && !options.has(lengthWithExtension)) {
+        options.set(lengthWithExtension, [...selected, index]);
+      }
+    }
+  }
+  const preferredMin = preferTargetLength ? target.target : min;
+  const distance = (count: number) => Math.abs(count - target.target) + (count < preferredMin ? max : 0);
+  let bestCount = baseCount;
+  for (const count of options.keys()) {
+    if (distance(count) < distance(bestCount)) bestCount = count;
+  }
+  const selected = new Set(options.get(bestCount));
+  return segments.map((segment, index) => selected.has(index)
+    ? { ...baseSegments[index], text: `${text(baseSegments[index]!.text)}\n${text(baseSegments[index]!.budgetExtension)}` }
+    : segment);
+}
+
 export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: number,
   previousSections: readonly TeachingBlueprintSection[] = [],
   authoringPolicy: SpokenSectionPolicy = SPOKEN_SECTION_POLICY): SpokenSectionRequest {
+  if (input.manuscriptPptCues && authoringPolicy === SPOKEN_SECTION_POLICY) {
+    const original = buildSpokenSectionRequest({ ...input, manuscriptPptCues: undefined }, index, previousSections, authoringPolicy);
+    const firstDraft = applyTeacherSpeechTarget(input, index, original);
+    const system = `${firstDraft.system}\n\n${[
+      '普通静态页在定稿时同时编写 pptCues:[{segmentId,displayQuote,speechQuote,endSpeechQuote?}]。segmentId 指本页实际段落，displayQuote 逐字取自本页实际可见材料的区别性正文或表格行（不要用标题），speechQuote 逐字取自本段真正开始解释这个目标的短语，两个短语可以不同，各自在目标范围内应无歧义。跨句持续时 endSpeechQuote 取同段真实结束短语。',
+      '每个需要引导的事物、条件或证据切换时才标记；同段可以有多个指示。表格逐行解释对照时为实际讲解的行分别绑定，不能用表头。犹豫或无确切画面目标可以留空。动作标记不写进讲词，不改变既有讲稿、可见材料和小测责任。',
+      input.generationMode === 'deep-interaction'
+        ? '非互动讲授页填 teachingSurface:"ppt"。给主要可见证据和对照结果分别写清晰、可原样保留的短标签作为 displayQuote。遵循现有互动决策与讲稿预算，讲清学生会看到什么、控制了什么和为什么能得出结论。计入教师讲解和互动引导的实际讲词，留足操作与小测时段。'
+        : '遵守教师指定的讲授介质。若某页全部由动画承担，填 teachingSurface:"animation"，安排一份完整讲稿自然引导真实对象、过程、比较和条件性结论；动画以可读的推演结果收束，最后画面直接成为静态预览。用静态页完整保留必须展示的原始图片和证据材料。',
+      ...(input.manuscriptPptCues === 'native-targets-v1' ? [
+        '每个 displayQuote 用讲授对象所在的可见证据短语，尽量在4至16个字内，逐字保留在实际可见材料。表格若讲解多个不同指标（例如观察到的快慢和听到的高低），按实际讲稿为各个实质性结果行分别选短标签与对应原话。同一段可绑定多个真实教学焦点。只标出已有讲解的证据，不为指示新增事实、句子或表格行。',
+        '教师明确给出实际口播的字数或原速时长时，按该要求安排完整讲授与互动引导，默认时长参考不能缩短教师确认的讲稿。汉字目标只统计实际 segments.text 中的汉字，不含标点、标题、页面文字、操作等待和小测语音。逐部分核对讲词，保留可观察的条件、预测、比较依据、推理、纠错和迁移，不以复述、空白或减慢语速凑量。最终能听到的实际语音才用于核验时长，metadata 中的秒数不能代替讲词。',
+      ] : []),
+      ...(input.firstPassMicrocourse && input.generationMode === 'deep-interaction' ? [
+        '先明确哪些现象由讲授页对照或示范，哪些由学生在互动页亲自触发。对每项采用的学生操作，同时写明 widgetOutline.controls 的真实可操作控件和稳定 id、interactionPlan.stages 的 operation/targetIds、触发后的状态变化和即时 feedback。互动讲稿引用实际可做的操作；讲授里的现象或自由文字反馈说明不能单独成为互动操作。无需人为触发的自动变化注明发生条件，和控件触发的反馈分开。按所采用的原文及教师要求决定是否安排具体操作，不从其他课件借用控件。',
+      ] : []),
+    ].join('\n')}`;
+    return { ...original, system, prompt: firstDraft.prompt, manuscriptPptCues: true,
+      fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt: firstDraft.prompt }, input.generationModelFingerprint) };
+  }
   if (authoringPolicy === SPOKEN_SECTION_POLICY && input.generationMode === 'deep-interaction'
     && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy)) {
     // The independent interaction pin must not alter the paid request contract
@@ -1765,11 +1875,16 @@ function normalizePageOwnedSpokenSegments(raw: RecordValue, policy: SpokenSectio
   const pages = raw.pages.map(object);
   if (!pages.some((page) => Object.hasOwn(page, 'segments'))) return raw;
   const segments: unknown[] = [];
-  const normalizedPages = pages.map((page) => {
+  const normalizedPages = pages.map((page, index) => {
     if (!Array.isArray(page.segments) || !page.segments.length) {
-      throw new Error('页内讲稿模式要求每页提供非空 segments 数组，不能混用缺失的页内讲稿');
+      throw new InvalidSpokenSectionStructure(`页内讲稿模式要求每页提供非空 segments 数组，pages[${index}] 缺少页内讲稿`);
     }
-    const segmentIds = page.segments.map((segment) => text(object(segment).id));
+    const segmentIds = page.segments.map((segment, segmentIndex) => {
+      if (!isSpokenSectionRecord(segment)) {
+        throw new InvalidSpokenSectionStructure(`pages[${index}].segments[${segmentIndex}] 必须是 JSON 对象`);
+      }
+      return text(segment.id);
+    });
     if (page.segmentIds !== undefined && (!Array.isArray(page.segmentIds)
       || fingerprintGenerationValue(page.segmentIds) !== fingerprintGenerationValue(segmentIds))) {
       throw new Error('页内讲稿与页面 segmentIds 的归属或顺序冲突');
@@ -1786,9 +1901,32 @@ function normalizePageOwnedSpokenSegments(raw: RecordValue, policy: SpokenSectio
   return { ...raw, segments, pages: normalizedPages };
 }
 
+function compileManuscriptPptCues(value: unknown, pageNodes: readonly TeachingExplanationNode[],
+  idMap: ReadonlyMap<string, string>, visibleContent: readonly string[]): NonNullable<TeachingBlueprintPage['manuscriptPptCues']> {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const cue = object(entry);
+    const node = pageNodes.find(item => item.id === idMap.get(text(cue.segmentId)));
+    const displayQuote = text(cue.displayQuote), speechQuote = text(cue.speechQuote);
+    const endSpeechQuote = text(cue.endSpeechQuote);
+    if (!node || !displayQuote || !speechQuote
+      || visibleContent.filter(line => line.includes(displayQuote)).length !== 1) return [];
+    const start = findSpeechCueAnchorRange(node.content, { quote: speechQuote });
+    if (!start || node.content.indexOf(speechQuote) !== node.content.lastIndexOf(speechQuote)) return [];
+    if (endSpeechQuote) {
+      const end = findSpeechCueAnchorRange(node.content, { quote: endSpeechQuote });
+      if (!end || end.end < start.end || node.content.indexOf(endSpeechQuote) !== node.content.lastIndexOf(endSpeechQuote)) return [];
+    }
+    return [{ segmentId: node.id, displayQuote, speechQuote, ...(endSpeechQuote ? { endSpeechQuote } : {}) }];
+  });
+}
+
 export function compileSpokenSection(response: string, input: TeachingBlueprintInput, index: number,
   request: ReturnType<typeof buildSpokenSectionRequest>): TeachingBlueprintSection {
-  let raw = object(parseJsonResponse(response));
+  const parsed = parseJsonResponse(response);
+  const pagesIssue = spokenSectionPagesIssue(parsed);
+  if (pagesIssue) throw new InvalidSpokenSectionStructure(pagesIssue);
+  let raw = object(parsed);
   const plan = input.sectionPlans![index]!;
   const native = request.authoringPolicy !== LEGACY_SPOKEN_SECTION_POLICY;
   const allowed = new Set(plan.knowledgePointIds);
@@ -1869,12 +2007,19 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     return bindings;
   };
   if (!Array.isArray(raw.segments) || !raw.segments.length || !Array.isArray(raw.pages) || !raw.pages.length) {
-    throw new Error('小节首稿没有可执行的口播段落或页面');
+    throw new InvalidSpokenSectionStructure('小节首稿没有可执行的口播段落或页面');
   }
+  const sentSpeechBudget = object(sent.speechBudget);
+  const teacherPlannedSpeech = input.firstPassMicrocourse?.manuscriptAssembly
+    && sentSpeechBudget.allocation === 'teacher-narration-first' && typeof sentSpeechBudget.narrationSec === 'number'
+    ? sentSpeechBudget.narrationSec : undefined;
+  const hanTarget = input.firstPassMicrocourse?.speechTarget?.hanCharacters;
+  const segments = teacherPlannedSpeech !== undefined && hanTarget
+    ? assembleSpokenSegments(raw.segments, hanTarget, sentSpeechBudget.preferTargetLength === true) : raw.segments;
   // A section can introduce a concept and refer back to it later. Derive that
   // boundary from actual playback order, never from the raw segment array or
   // the complete section scope (which would authorize forward references).
-  const segmentById = new Map(raw.segments.map(value => [text(object(value).id), object(value)]));
+  const segmentById = new Map(segments.map(value => [text(object(value).id), object(value)]));
   const introduced = new Set<string>();
   const earlierKnowledgeBySegment = new Map<string, Set<string>>();
   for (const value of raw.pages) for (const id of list(object(value).segmentIds)) {
@@ -1885,7 +2030,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     }
   }
   const idMap = new Map<string, string>();
-  const nodes: TeachingExplanationNode[] = raw.segments.map((value) => {
+  const nodes: TeachingExplanationNode[] = segments.map((value) => {
     const segment = object(value), id = text(segment.id), content = text(segment.text);
     if (!id || !content || idMap.has(id)) throw new Error('小节口播段落必须有唯一 ID 与非空正文');
     const stableId = `${request.sectionId}:${id}`;
@@ -2047,7 +2192,10 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     const resources = native ? nativePageResources(page, input, sourceDiagnostics, request)
       : { ...(page.resourceNeeds ? { resourceNeeds: pageResources(page.resourceNeeds, input) } : {}),
         ...(page.caseObservation ? { caseObservation: page.caseObservation as TeachingBlueprintPage['caseObservation'] } : {}) };
+    const manuscriptPptCues = request.manuscriptPptCues && type === 'slide' && page.teachingSurface === 'ppt'
+      ? compileManuscriptPptCues(page.pptCues, nodes.filter(node => ids.includes(node.id)), idMap, keyPoints) : [];
     return { id: `${request.sectionId}-page-${pageIndex + 1}`, type, title,
+      ...(manuscriptPptCues.length ? { manuscriptPptCues } : {}),
       ...(usesVisibleTeachingMaterials(request.authoringPolicy) && Array.isArray(page.teachingMaterialDisplayGroups)
         ? { teachingMaterialDisplayGroups: page.teachingMaterialDisplayGroups as NonNullable<TeachingBlueprintPage['displayGroups']> } : {}),
       unitIds: [unitId], knowledgePointIds: [...new Set(nodes.filter((node) => ids.includes(node.id)).flatMap((node) => node.knowledgePointIds ?? []))],
@@ -2134,21 +2282,26 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   const assessment = isWorkloadFirstSpokenPolicy(request.authoringPolicy)
     ? compileSectionAssessmentPlan(raw.assessmentPlan, input.assessmentMode, plan.knowledgePointIds.length >= 3 ? 3 : 2) : undefined;
   for (const diagnostic of assessment?.diagnostics ?? []) sourceDiagnostics.add(`${plan.title}：${diagnostic}`);
-  const assessmentDurationSec = assessment ? Math.min(assessment.plan.totalDurationSec, Math.max(0, duration - pages.length)) : budget.assessment;
+  let assessmentDurationSec = assessment ? Math.min(assessment.plan.totalDurationSec, Math.max(0, duration - pages.length)) : budget.assessment;
   if (assessment && assessmentDurationSec < assessment.plan.totalDurationSec) sourceDiagnostics.add(
     `${plan.title}：测验完整任务、引导与转换预计 ${assessment.plan.totalDurationSec} 秒，当前仅分配 ${assessmentDurationSec} 秒；保留完整题型计划与讲稿，不声明时间适配`);
   const separateOperation = isOperationSpokenPolicy(request.authoringPolicy);
   const available = Math.max(0, duration - assessmentDurationSec - pages.length);
-  const transitionDurationSec = separateOperation ? Math.min(pages.length * 5, available) : 0;
+  const transitionDurationSec = separateOperation ? Math.min(pages.length * TEACHING_PAGE_TRANSITION_SEC, available) : 0;
   const requestedOperationSec = pages.reduce((sum, page) => sum + (page.interactionPlan?.estimatedOperationSec ?? 0), 0);
   const learnerActivityDurationSec = separateOperation
     ? Math.min(requestedOperationSec, Math.max(0, available - transitionDurationSec))
     : Math.max(0, Math.min(available, pages.length * 5));
   if (separateOperation && learnerActivityDurationSec < requestedOperationSec) sourceDiagnostics.add(
     `${plan.title}：任务预计操作 ${requestedOperationSec} 秒，内容预算内仅分配 ${learnerActivityDurationSec} 秒；保留完整任务与讲稿，操作仍等待实际完成，不声明时间适配`);
-  const teachingDurationSec = isGuidedSpokenPolicy(request.authoringPolicy)
+  const narrationRemainder = isGuidedSpokenPolicy(request.authoringPolicy)
     ? Math.max(pages.length, duration - assessmentDurationSec - learnerActivityDurationSec - transitionDurationSec)
     : duration - assessmentDurationSec - learnerActivityDurationSec - transitionDurationSec;
+  // Extra time on the self-paced quiz page is available for thinking and feedback.
+  const studentBufferSec = teacherPlannedSpeech !== undefined
+    ? Math.max(0, narrationRemainder - Math.max(pages.length, teacherPlannedSpeech)) : 0;
+  const teachingDurationSec = narrationRemainder - studentBufferSec;
+  assessmentDurationSec += studentBufferSec;
   const executableDurationSec = teachingDurationSec + assessmentDurationSec + learnerActivityDurationSec + transitionDurationSec;
   if (executableDurationSec > duration) sourceDiagnostics.add(
     `${plan.title}：名义预算${duration}秒不足以容纳已规划的完整讲授、检测、操作与转换；实际可执行预算为${executableDurationSec}秒，保留完整首稿并记录超时，不声明时间适配`);
@@ -2249,7 +2402,12 @@ export async function generateSpokenTeachingBlueprint(input: TeachingBlueprintIn
     try {
       sections.push(compileSpokenSection(response, input, index, request));
     } catch (error) {
-      throw invalidGeneratedOutput(error, `${input.sectionPlans[index]!.title}：小节口播无法编译`);
+      const failure = invalidGeneratedOutput(error, `${input.sectionPlans[index]!.title}：小节口播无法编译`);
+      if (error instanceof InvalidSpokenSectionStructure) {
+        Object.assign(failure, { code: INVALID_SPOKEN_SECTION_STRUCTURE, stage: 'teaching-narration',
+          artifactId: `spoken-section:${index + 1}`, responseFingerprint: fingerprintGenerationValue(response) });
+      }
+      throw failure;
     }
     await onSectionCompiled?.(sections[index]!, request, index, response);
   }

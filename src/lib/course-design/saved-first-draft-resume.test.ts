@@ -838,6 +838,18 @@ describe("saved complete spoken sections local resume", () => {
       data: { request: { authoringRequestId: state.request.authoringRequestId } } });
   });
 
+  it('identifies a complete but unexecutable spoken response for targeted recovery', async () => {
+    const { saved, spokenSections } = await spokenDraft();
+    const final = spokenSections.find((row) => row.step === 'design-authoring:spoken-section:2')!;
+    final.state.rawResponse = '{"pages":[]}';
+    const before = structuredClone(saved);
+    await expect(resumeSavedCourseDesignFirstDraft('course-1')).rejects.toMatchObject({ code: 'SAVED_FIRST_DRAFT_INVALID', status: 422 });
+    expect(mocks.save.mock.calls[0][2]).toMatchObject({ status: 'rejected', authorCalls: 0, providerCalls: 0 });
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.provider).not.toHaveBeenCalled();
+    expect(saved).toEqual(before);
+  });
+
   it.each(['missing', 'incomplete', 'empty'] as const)('rejects a %s final section instead of commissioning its draft', async (reason) => {
     const { spokenSections } = await spokenDraft();
     const final = spokenSections.find((row) => row.step === 'design-authoring:spoken-section:2')!;

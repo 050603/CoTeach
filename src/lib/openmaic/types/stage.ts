@@ -60,6 +60,8 @@ export type { SceneContent as SceneContentBase } from '@openmaic/dsl';
 // callers (e.g. read-only renderers) that want the feature-free skeleton.
 export type { Scene as SceneShape } from '@openmaic/dsl';
 
+export type InteractiveActivityLifecycle = 'player-managed-v1';
+
 /**
  * Interactive content - Interactive web page (iframe).
  *
@@ -69,6 +71,7 @@ export type { Scene as SceneShape } from '@openmaic/dsl';
 export interface InteractiveContent {
   initialVisibleTargetIds?: string[];
   executionPolicy?: 'learner-paced-v1';
+  activityLifecycle?: InteractiveActivityLifecycle;
   type: 'interactive';
   url: string; // URL of the interactive page
   // Optional: embedded HTML content

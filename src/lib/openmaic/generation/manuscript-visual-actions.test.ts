@@ -3,7 +3,7 @@ import type { PPTElement } from '@openmaic/dsl';
 import type { GeneratedSlideContent, SceneOutline } from '../types/generation';
 import type { NarrationModuleOutput } from './action-binding-types';
 import type { WbDrawTextAction } from '../types/action';
-import { compileManuscriptVisualActions, generateManuscriptVisualActions,
+import { compileConfirmedSlideActions, compileManuscriptVisualActions, generateManuscriptVisualActions,
   TEACHER_EXPLANATION_GUIDANCE_VERSION } from './manuscript-visual-actions';
 import { calibrateGeneratedVisualCues } from './semantic-visual-cues';
 import { auditWhiteboardLayout } from '../whiteboard/layout';
@@ -29,6 +29,131 @@ function narration(text: string): NarrationModuleOutput {
 function compile(text: string, cues: unknown[]) {
   return compileManuscriptVisualActions({ outline, content, narration: narration(text), output: { pageId: outline.id, cues } });
 }
+
+it('compiles a static spotlight only from unambiguous visible words in the saved narration', () => {
+  const planned = { ...outline, teachingBrief: { teachingPlan: { teachingSurface: 'ppt' } } } as SceneOutline;
+  const text = '用同一个起点进行测量';
+  const caption = { ...content.elements[0]!, content: `<p>测量：${text}</p>` } as PPTElement;
+  const draft = { outline: planned, content: { elements: [caption] }, narration: narration(`每次${text}。`) };
+  const compiled = compileConfirmedSlideActions(draft);
+  expect(compiled?.issues).toEqual([]);
+  expect(compiled?.actions).toEqual([
+    expect.objectContaining({ type: 'spotlight', elementId: caption.id, speechId: 'saved-id', speechAnchor: { quote: text, occurrence: 0 } }),
+    { id: 'saved-id', type: 'speech', text: `每次${text}。` },
+  ]);
+  expect(compileConfirmedSlideActions({ ...draft, narration: narration(`${text}。${text}。`) })).toBeUndefined();
+  expect(compileConfirmedSlideActions({ ...draft, content: { elements: [caption, content.elements.at(-1)!] } })).toBeUndefined();
+});
+
+it('uses rendered table rows only when two distinct comparison examples have exact spoken anchors', () => {
+  const planned = { ...outline, teachingBrief: { teachingPlan: { teachingSurface: 'ppt' } } } as SceneOutline;
+  const first = '只改变车驶过的表面';
+  const second = '用同一个起点进行测量';
+  const table = { ...content.elements.at(-1)!, data: [['条件'], [first], [second]].map((row, rowIndex) =>
+    row.map(text => ({ id: `r-${rowIndex}`, colspan: 1, rowspan: 1, text }))) } as PPTElement;
+  const base = narration(`${first}。`);
+  const draft = { outline: planned, content: { elements: [table] }, narration: { ...base, segments: [
+    ...base.segments, { ...base.segments[0]!, id: 'second', text: `${second}。` },
+  ] } };
+  const result = compileConfirmedSlideActions(draft, { allowStaticComparison: true });
+  expect(result?.actions.filter(action => action.type === 'spotlight')).toEqual([
+    expect.objectContaining({ selector: { rowIndex: 1 }, speechId: 'saved-id' }),
+    expect.objectContaining({ selector: { rowIndex: 2 }, speechId: 'second' }),
+  ]);
+  expect(compileConfirmedSlideActions({ ...draft, narration: base }, { allowStaticComparison: true })).toBeUndefined();
+});
+
+it('binds a column comparison to its full real row only when the saved speech explains both values', () => {
+  const table = { ...content.elements.at(-1)!, data: [['比较项目', '较长', '较短'], ['声音高低', '声音较低', '声音较高']]
+    .map((row, i) => row.map((text, j) => ({ id: `cell-${i}-${j}`, colspan: 1, rowspan: 1, text }))) } as PPTElement;
+  const pptCues = [{ segmentId: 'saved-id', displayQuote: '声音较低', speechQuote: '听到声音较低' }];
+  const planned = { ...outline, teachingBrief: { manuscript: { sectionId: 'section', segmentIds: ['saved-id'], pptCues } } } as SceneOutline;
+  const text = '保持拨动幅度相近，较长时听到声音较低，较短时声音较高。';
+  const draft = { outline: planned, enableInteractiveWhiteboard: false, narration: narration(text), content: {
+    elements: [table], manuscriptCueTargets: [{ cueIndex: 0, elementId: table.id, rowIndex: 1, columnIndex: 1, visibleQuote: '声音较低' }],
+  } };
+  const options = { allowStaticComparison: true, useManuscriptCues: true, bindToNativeTargets: true };
+  const result = compileConfirmedSlideActions(draft, options);
+  expect(result?.issues).toEqual([]);
+  expect(result?.actions.filter(action => action.type === 'spotlight')).toEqual([
+    expect.objectContaining({ elementId: table.id, selector: { rowIndex: 1 }, speechAnchor: { quote: '听到声音较低', occurrence: 0 } }),
+  ]);
+  expect(result?.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+  expect(compileConfirmedSlideActions({ ...draft, narration: narration('较长时听到声音较低。') }, options)).toBeUndefined();
+});
+
+it('preserves a complete table when the confirmed focus is an adjacent native evidence block', () => {
+  const text = '摆动幅度较大，通常听起来更响。';
+  const evidence = { ...content.elements[0]!, content: '<p>摆动幅度较大，通常更响</p>' } as PPTElement;
+  const slide = { elements: [evidence, content.elements.at(-1)!] };
+  const before = structuredClone(slide);
+  const planned = { ...outline, teachingBrief: { teachingPlan: { teachingSurface: 'ppt' }, manuscript: {
+    sectionId: 'section', segmentIds: ['saved-id'],
+    pptCues: [{ segmentId: 'saved-id', displayQuote: '摆动幅度较大', speechQuote: '摆动幅度较大' }],
+  } } } as SceneOutline;
+  const draft = { outline: planned, content: slide, narration: narration(text), enableInteractiveWhiteboard: false };
+  const result = compileConfirmedSlideActions(draft, { allowStaticComparison: true, useManuscriptCues: true, bindToNativeTargets: true });
+  expect(result?.issues).toEqual([]);
+  expect(result?.actions.filter(action => action.type === 'spotlight')).toMatchObject([{ elementId: evidence.id }]);
+  expect(result?.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+  expect(slide).toEqual(before);
+  expect(compileConfirmedSlideActions(draft, { allowStaticComparison: true, useManuscriptCues: true })).toBeUndefined();
+});
+
+it('adopts authored row transitions with independently worded speech and falls back after a conflicting edit', () => {
+  const spoken = '先看同一篇报道的来源。再比较分别采访。看看它们能不能相互核对。';
+  const pptCues = [
+    { segmentId: 'saved-id', displayQuote: '同一篇报道', speechQuote: '先看同一篇报道' },
+    { segmentId: 'saved-id', displayQuote: '独立来源', speechQuote: '再比较分别采访', endSpeechQuote: '相互核对' },
+  ];
+  const planned = { ...outline, teachingBrief: {
+    teachingPlan: { teachingSurface: 'ppt' }, manuscript: { sectionId: 'section', segmentIds: ['saved-id'], pptCues },
+  } } as SceneOutline;
+  const draft = { outline: planned, content: { elements: [content.elements.at(-1)!] }, narration: narration(spoken) };
+  const options = { allowStaticComparison: true, useManuscriptCues: true };
+  const result = compileConfirmedSlideActions(draft, options);
+  expect(result?.issues).toEqual([]);
+  expect(result?.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text: spoken }]);
+  expect(result?.actions.filter(action => action.type === 'spotlight')).toEqual([
+    expect.objectContaining({ selector: { rowIndex: 1 }, speechId: 'saved-id' }),
+    expect.objectContaining({ selector: { rowIndex: 2 }, speechId: 'saved-id', endSpeechAnchor: { quote: '相互核对', occurrence: 0 } }),
+  ]);
+  expect(compileConfirmedSlideActions({ ...draft, narration: narration(spoken.replace('分别采访', '两次独立采访')) }, options)).toBeUndefined();
+  expect(compileConfirmedSlideActions({ ...draft, narration: narration(spoken.repeat(2)) }, options)).toBeUndefined();
+});
+
+it('binds the saved speech to an actual text element and two native table targets on a PPT-only page', () => {
+  const spoken = '先看同一把塑料尺的实验条件。再看同一篇报道。然后看独立来源。';
+  const pptCues = [
+    { segmentId: 'saved-id', displayQuote: '同一把塑料尺的固定实验条件', speechQuote: '先看同一把塑料尺' },
+    { segmentId: 'saved-id', displayQuote: '同一篇报道的转载', speechQuote: '再看同一篇报道' },
+    { segmentId: 'saved-id', displayQuote: '独立来源', speechQuote: '然后看独立来源' },
+  ];
+  const planned = { ...outline, teachingBrief: { manuscript: { sectionId: 'section', segmentIds: ['saved-id'], pptCues } } } as SceneOutline;
+  const evidence = { ...content.elements[0]!, content: '<p>同一把塑料尺，位置和支撑固定</p>' } as PPTElement;
+  const draft = { outline: planned, enableInteractiveWhiteboard: false, narration: narration(spoken), content: {
+    elements: [evidence, content.elements.at(-1)!],
+    manuscriptCueTargets: [
+      { cueIndex: 0, elementId: evidence.id, visibleQuote: '同一把塑料尺' },
+      { cueIndex: 1, elementId: 'cases', rowIndex: 1, visibleQuote: '同一篇报道' },
+      { cueIndex: 2, elementId: 'cases', rowIndex: 2, columnIndex: 1, visibleQuote: '独立来源' },
+    ],
+  } };
+  const options = { allowStaticComparison: true, useManuscriptCues: true, bindToNativeTargets: true };
+  const result = compileConfirmedSlideActions(draft, options);
+  expect(result?.issues).toEqual([]);
+  expect(result?.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text: spoken }]);
+  expect(result?.actions.filter(action => action.type === 'spotlight')).toEqual([
+    expect.objectContaining({ elementId: evidence.id, speechId: 'saved-id' }),
+    expect.objectContaining({ elementId: 'cases', selector: { rowIndex: 1 } }),
+    expect.objectContaining({ elementId: 'cases', selector: { cellId: 'cell-2-1' } }),
+  ]);
+  expect(compileConfirmedSlideActions({ ...draft, enableInteractiveWhiteboard: true }, options)).toBeUndefined();
+  expect(compileConfirmedSlideActions({ ...draft, content: { ...draft.content,
+    manuscriptCueTargets: [{ cueIndex: 0, elementId: 'cases', rowIndex: 2, visibleQuote: '同一把塑料尺' },
+      ...draft.content.manuscriptCueTargets.slice(1)],
+  } }, options)).toBeUndefined();
+});
 
 const focus = (quote: string, rowIndex: number, extra = {}) => ({ speechId: 'saved-id', type: 'spotlight',
   target: { elementId: 'cases', selector: { rowIndex } }, speechAnchor: { quote, occurrence: 0 }, ...extra });

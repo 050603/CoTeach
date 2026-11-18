@@ -57,6 +57,7 @@ interface MountInput {
   readonly html?: string;
   readonly initialVisibleTargetIds?: readonly string[];
   readonly executionPolicy?: 'learner-paced-v1';
+  readonly activityLifecycle?: import('../types/stage').InteractiveActivityLifecycle;
   readonly documentRevision?: string;
   readonly srcDoc?: string;
   readonly src?: string;
@@ -112,7 +113,7 @@ export const useInteractiveIframePool = create<InteractiveIframePoolState>((set)
       const tick = state.tick + 1;
       const existing = state.entries[sceneId];
       const sourceIdentity = input.html === undefined ? undefined
-        : JSON.stringify([input.html, input.initialVisibleTargetIds ?? [], input.executionPolicy]);
+        : JSON.stringify([input.html, input.initialVisibleTargetIds ?? [], input.executionPolicy, input.activityLifecycle]);
       // Same content already loaded: just refresh recency. Crucially we keep the
       // existing srcDoc/src reference so the host never re-sets it (which would
       // reload the iframe). String `===` is by value, so a remount that produces
@@ -130,7 +131,7 @@ export const useInteractiveIframePool = create<InteractiveIframePoolState>((set)
         : globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
       const srcDoc = input.html === undefined ? input.srcDoc
         : patchHtmlForIframe(input.html, { initialVisibleTargetIds: input.initialVisibleTargetIds, documentRevision,
-          executionPolicy: input.executionPolicy });
+          executionPolicy: input.executionPolicy, activityLifecycle: input.activityLifecycle });
       // Invalidate readiness at the same boundary as content identity, before a
       // stale message from the previous document can arrive at the host.
       useSceneRuntimeErrors.getState().clearScene(sceneId);

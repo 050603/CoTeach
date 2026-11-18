@@ -130,6 +130,41 @@ describe("V2 generation job persistence", () => {
     expect(decoded.tokenUsage).toBe(1_240);
     expect(decoded.tokenUsageCalls).toBe(1);
   });
+  it('renews a design lease without fetching or returning saved course payloads', async () => {
+    const existing = { ...row(), status: 'RUNNING', trace: { schemaVersion: 1,
+      entries: [{ stage: 'saved-stage' }], state: { executionId: 'execution-1', version: 4,
+        currentCall: { status: 'reasoning' }, preparedOutlines: [{ id: 'saved-page' }] } } };
+    mocks.find.mockImplementation(async ({ omit }) => {
+      expect(omit).toEqual({ request: true, result: true, qualityReport: true });
+      return [Object.fromEntries(Object.entries(existing)
+        .filter(([key]) => !['request', 'result', 'qualityReport'].includes(key)))];
+    });
+    mocks.update.mockResolvedValue({ id: existing.id });
+    await expect(designGenerationJobs.updateMany({
+      where: { id: 'job', status: 'running', executionId: 'execution-1' },
+      data: { lastHeartbeatAt: now, leaseExpiresAt: now, version: { increment: 1 } },
+    })).resolves.toEqual({ count: 1 });
+    const update = mocks.update.mock.calls[0][0];
+    expect(update.select).toEqual({ id: true });
+    for (const field of ['request', 'result', 'qualityReport']) expect(update.data).not.toHaveProperty(field);
+    expect(update.data.trace).toMatchObject({ entries: existing.trace.entries, state: {
+      executionId: 'execution-1', version: 5, currentCall: { status: 'reasoning' },
+      preparedOutlines: [{ id: 'saved-page' }],
+    } });
+  });
+  it('keeps nested payload filters and explicit payload updates authoritative', async () => {
+    mocks.find.mockResolvedValue([{ ...row(), request: 'adopted', result: 'saved', qualityReport: 'diagnostic' }]);
+    await expect(designGenerationJobs.updateMany({
+      where: { id: 'job', OR: [{ AND: [{ request: 'adopted' }, { result: 'saved' }] }] },
+      data: { qualityReport: { reviewed: true } },
+    })).resolves.toEqual({ count: 1 });
+    expect(mocks.find.mock.calls[0][0].omit).toEqual({ request: false, result: false, qualityReport: false });
+    expect(mocks.update.mock.calls[0][0].data.qualityReport).toEqual({ reviewed: true });
+    await expect(designGenerationJobs.updateMany({
+      where: { id: 'job', OR: [{ AND: [{ request: 'different' }] }] }, data: { status: 'running' },
+    })).resolves.toEqual({ count: 0 });
+    expect(mocks.update).toHaveBeenCalledOnce();
+  });
   it.each([true, false, null, undefined])('projects and preserves usage completeness %s through progress writes', async (tokenUsageIncomplete) => {
     const existing = { ...row(), trace: { state: { tokenUsage: 100, tokenUsageCalls: 2, tokenUsageIncomplete } } };
     expect(projectGenerationJob(existing).tokenUsageIncomplete).toBe(tokenUsageIncomplete ?? null);

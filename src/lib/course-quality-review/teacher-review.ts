@@ -36,6 +36,23 @@ export type CourseTeacherReview = {
   seal: string;
 };
 
+/** Server-issued identity of the executable first draft delivered by generation. */
+export type FirstPassCourseDelivery = {
+  courseId: string;
+  classroomId: string;
+  signature: string;
+  seal: string;
+};
+
+export function hasFirstPassCourseDelivery(course: Pick<Course, 'content' | 'aiLearningClassroomId'>): boolean {
+  const run = course.content.classroomGenerationRun;
+  const delivery = run?.firstPassDelivery;
+  const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
+  return Boolean(run?.scope === 'full-course' && run.status === 'completed' && delivery
+    && classroomId && delivery.classroomId === classroomId
+    && /^[a-f0-9]{64}$/u.test(delivery.signature) && /^[a-f0-9]{64}$/u.test(delivery.seal));
+}
+
 /** Presentation hint only; the server verifies the receipt's HMAC, snapshot and classroom before opening a session. */
 export function hasCourseAudioPublicationIdentity(course: Pick<Course, 'id' | 'content' | 'aiLearningClassroomId' | 'platformContext'>): boolean {
   const publication = course.content.teachingRevisionState?.audioPublication;

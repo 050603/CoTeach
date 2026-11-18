@@ -37,12 +37,13 @@ export function InteractiveRenderer({ content, sceneId }: InteractiveRendererPro
       html: content.html || undefined,
       initialVisibleTargetIds: content.initialVisibleTargetIds,
       executionPolicy: content.executionPolicy,
+      activityLifecycle: content.activityLifecycle,
       src: content.html ? undefined : content.url,
     });
     setActive(sceneId);
     claim(sceneId, owner);
     return () => release(sceneId, owner);
-  }, [sceneId, owner, content.html, content.initialVisibleTargetIds, content.executionPolicy, content.url, mount, setActive, claim, release]);
+  }, [sceneId, owner, content.html, content.initialVisibleTargetIds, content.executionPolicy, content.activityLifecycle, content.url, mount, setActive, claim, release]);
 
   // Track this slot's screen rect for the host. rAF loop mirrors useTrackedRect:
   // one getBoundingClientRect read resolves canvas scale, viewport offset and

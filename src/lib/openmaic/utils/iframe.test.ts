@@ -20,7 +20,8 @@ describe('patchHtmlForIframe activity bridge', () => {
     for (const script of frameDocument.querySelectorAll('script:not([src])')) {
       new Function('window', 'document', script.textContent ?? '')(frameWindow, frameDocument);
     }
-    return { document: frameDocument, learnerAction: listeners.mock.calls.find(([type, listener]) => type === 'change' && typeof listener === 'function' && listener.name === 'retainLearnerAction')?.[1] as EventListener, signals: () => post.mock.calls
+    return { document: frameDocument, activityClick: listeners.mock.calls.find(([type, listener]) => type === 'click' && typeof listener === 'function' && listener.name !== 'retainLearnerAction')?.[1] as EventListener,
+      learnerAction: listeners.mock.calls.find(([type, listener]) => type === 'change' && typeof listener === 'function' && listener.name === 'retainLearnerAction')?.[1] as EventListener, signals: () => post.mock.calls
       .map(([message]) => message)
       .filter((message) => message?.kind === 'activity-complete' || message?.kind === 'activity-reset') };
   }
@@ -50,6 +51,57 @@ describe('patchHtmlForIframe activity bridge', () => {
     expect(patched.indexOf('window.__maicActivity')).toBeLessThan(
       patched.indexOf('window.generatedPageLoaded'),
     );
+  });
+
+  it('does not publish player-owned navigation from authored API calls or synthetic clicks', () => {
+    const page = runPage(`<button type="button" data-activity-reset>重置</button>
+      <button type="button" data-activity-complete>完成探索</button>
+      <script>
+      const original = window.__maicActivity;
+      window.__maicActivity = window.__maicActivity || {};
+      original.ready(); original.reset(); original.complete({responses:{score:1}});
+      document.querySelector('[data-activity-complete]').click();
+      </script>`, { activityLifecycle: 'player-managed-v1', executionPolicy: 'learner-paced-v1' });
+    vi.runAllTimers();
+    expect(page.signals()).toEqual([]);
+  });
+
+  it('keeps player-managed navigation available during a native resize notification', () => {
+    const page = runPage('<button type="button" data-activity-reset>重置</button>',
+      { activityLifecycle: 'player-managed-v1', executionPolicy: 'learner-paced-v1' });
+    const frameWindow = page.document.defaultView!;
+    const reset = page.document.querySelector('button')!;
+    const resize = () => frameWindow.dispatchEvent(new ErrorEvent('error', {
+      message: 'ResizeObserver loop completed with undelivered notifications.',
+    }));
+    resize();
+    frameWindow.dispatchEvent(new Event('load'));
+    frameWindow.dispatchEvent(new Event('resize'));
+    vi.runAllTimers();
+    const click = () => page.activityClick({ isTrusted: true, target: reset, defaultPrevented: false } as unknown as Event);
+    click();
+    resize();
+    vi.runAllTimers();
+    expect(page.signals().map(message => message.kind)).toEqual(['activity-reset']);
+
+    click();
+    frameWindow.dispatchEvent(new ErrorEvent('error', { message: 'Reset failed', error: new Error('Reset failed') }));
+    vi.runAllTimers();
+    expect(page.signals()).toHaveLength(1);
+  });
+
+  it('dispatches real host events through generated standalone defaults', () => {
+    const page = runPage(`<script>
+      window.__maicActivity = window.__maicActivity || {};
+      if (typeof window.__maicActivity.ready !== 'function') { window.__maicActivity.ready = function(){}; }
+      if (typeof window.__maicActivity.complete !== 'function') { window.__maicActivity.complete = function(){}; }
+      if (typeof window.__maicActivity.reset !== 'function') { window.__maicActivity.reset = function(){}; }
+      window.__maicActivity.ready();
+      window.__maicActivity.complete({responses: {reason: '实际学生解释'}});
+      window.__maicActivity.reset();
+    </script>`, { documentRevision: 'standalone-defaults', executionPolicy: 'learner-paced-v1' });
+    expect(page.signals().map(message => message.kind)).toEqual(['activity-complete', 'activity-reset']);
+    expect(page.signals()[0]).toMatchObject({ documentRevision: 'standalone-defaults', responses: { reason: '实际学生解释' } });
   });
 
   it('keeps fresh authored alias handlers in charge of completion and reset', () => {

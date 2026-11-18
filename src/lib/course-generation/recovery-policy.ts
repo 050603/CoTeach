@@ -1,6 +1,9 @@
 import type { CourseGenerationJob } from './job-storage';
 import type { loadGenerationCheckpoints } from './checkpoint-storage';
-import { fingerprintGenerationValue } from './page-checkpoints';
+import { fingerprintGenerationValue, type SceneGenerationCheckpointStage } from './page-checkpoints';
+import { fingerprintStageAuthoringInput } from './authoring-checkpoints';
+import { INVALID_SPOKEN_SECTION_STRUCTURE, spokenSectionPagesIssue } from '@/lib/course-design/spoken-section-response';
+import type { SceneOutline } from '@/lib/openmaic/types/generation';
 
 export type RecoveryStrategy = 'recompile' | 'targeted-repair' | 'alternate-generation' | 'resume';
 export type GenerationFailureCategory = 'configuration' | 'source-conflict' | 'diagram' | 'capacity'
@@ -19,6 +22,7 @@ export type GenerationRecoveryState = {
   current?: {
     cycleId: string; requestId: string; strategy: RecoveryStrategy; artifactId: string; stage: string;
     originalJobVersion: number; failureDetail: string; automatic: boolean;
+    trigger?: 'invalid-spoken-section-structure';
     /** Animation-only deterministic replay reads this already paid strategy. */
     replayStrategy?: 'targeted-repair' | 'alternate-generation';
   };
@@ -66,6 +70,7 @@ function failureCategoryFromCode(code: unknown): GenerationFailureCategory | und
   if (/^diagram-(?:allocation|geometry)$/u.test(code)) return 'capacity';
   if (/^diagram-(?:topology|node-identity|edge-endpoint|edge-identity|group-membership|contract)$/u.test(code)) return 'diagram';
   if (code === 'COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID') return 'interactive';
+  if (code === INVALID_SPOKEN_SECTION_STRUCTURE) return 'invalid-output';
   if (/^(?:LLM_STREAM_(?:INCOMPLETE|TRUNCATED)|INVALID_GENERATED_CONTENT|INVALID_CONTENT)$/u.test(code)) return 'invalid-output';
   if (/^(?:LLM_RETRY_BUDGET_EXHAUSTED|GENERATION_RECOVERY_BUDGET_EXHAUSTED|REVIEW_AUTHORING_RESULT_UNKNOWN)$/u.test(code)) return 'unknown-result';
   if (/^(?:SERVICE_BUSY|SERVICE_UNAVAILABLE|COURSE_GENERATION_PROMPT_UNAVAILABLE|LLM_(?:STREAM_IDLE_TIMEOUT|REQUEST_TIMEOUT|EXECUTION_BUDGET_EXCEEDED)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|P1001|P1002|P2024)$/u.test(code)) return 'infrastructure';
@@ -143,11 +148,37 @@ function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCh
     && stage.modelFingerprint === row.modelFingerprint && stage.inputFingerprint === row.inputFingerprint
     && recoveryRecord(recoveryRecord(stage.payload).teachingAnimationGeneration).stage !== 'first-draft'));
   const responses = (saved.authoringResponses ?? []).map(recoveryRecord);
+  const requestedOutlines = recoveryRecord(job.request).sceneOutlines;
+  const outlines = [...(Array.isArray(requestedOutlines) ? requestedOutlines : []),
+    ...(Array.isArray(saved.preparedOutlines) ? saved.preparedOutlines : [])].map(recoveryRecord);
+  const outline = outlines.findLast((row) => row.id === failed?.pageKey);
+  // A stage receipt identifies compilation input. Its paid response also
+  // fingerprints the authoring protocol; comparing the two hashes directly
+  // loses complete drafts and incorrectly opens a replacement model request.
+  const authoringInput = failed && typeof failed.inputFingerprint === 'string' && outline
+    && ['slide', 'interactive', 'quiz', 'pbl'].includes(String(outline.type))
+    && ['content', 'reviewed-content', 'narration', 'actions'].includes(String(failed.stage))
+    ? fingerprintStageAuthoringInput(outline as Pick<SceneOutline, 'type'>,
+      failed.stage as SceneGenerationCheckpointStage, failed.inputFingerprint) : undefined;
   const response = failed ? responses.findLast((row) => row.pageKey === failed.pageKey && row.stage === failed.stage
-    && row.inputFingerprint === failed.inputFingerprint) ?? {} : {};
+    && row.outlineFingerprint === failed.outlineFingerprint && row.modelFingerprint === failed.modelFingerprint
+    && (row.inputFingerprint === failed.inputFingerprint || authoringInput !== undefined
+      && row.inputFingerprint === authoringInput)) ?? {} : {};
   return { artifactId: typeof failed?.pageKey === 'string' ? failed.pageKey : 'course-finalization',
     stage: typeof failed?.stage === 'string' ? failed.stage : 'finalization', response,
     started: Boolean(failed) };
+}
+
+function cannotRecompileSpokenSection(response: Record<string, unknown>, metadata: Record<string, unknown>,
+  artifactId: string, error: string | null): boolean {
+  if (typeof response.rawResponse !== 'string') return false;
+  if (metadata.code === INVALID_SPOKEN_SECTION_STRUCTURE && metadata.artifactId === artifactId
+    && metadata.responseFingerprint === fingerprintGenerationValue(response.rawResponse)) return true;
+  // Older jobs report this shape failure without a machine code. Only skip
+  // replay when the saved JSON itself proves the page structure is unusable.
+  if (!error?.includes('小节口播无法编译: 小节创作需要 JSON 对象')) return false;
+  try { return Boolean(spokenSectionPagesIssue(JSON.parse(response.rawResponse))); }
+  catch { return false; }
 }
 
 export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGenerationJob,
@@ -204,7 +235,10 @@ export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGe
     || typeof target.response.rawResponse === 'string');
   const requestState = complete ? 'complete' : target.response.complete === false ? 'incomplete'
     : target.started ? 'unknown' : 'not-started';
-  const canRecompile = complete && !attempts.some((attempt) => attempt.strategy === 'recompile');
+  const unexecutableSpokenSection = kind === 'design' && category === 'invalid-output'
+    && target.stage === 'teaching-narration' && complete
+    && cannotRecompileSpokenSection(target.response, metadata, target.artifactId, job.error);
+  const canRecompile = complete && !unexecutableSpokenSection && !attempts.some((attempt) => attempt.strategy === 'recompile');
   const strategy: RecoveryStrategy = canRecompile ? 'recompile' : !target.started && !complete
     && (category === 'finalization' || category === 'infrastructure')
     ? 'resume' : spent === 0 ? 'targeted-repair' : 'alternate-generation';

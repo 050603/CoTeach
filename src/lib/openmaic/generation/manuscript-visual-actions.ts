@@ -9,7 +9,7 @@ import type { AICallFn } from './pipeline-types';
 import { compileActionBindings, type ActionCompilationResult, type VisualActionCue } from './action-bindings';
 import { actualSlideForNarration, TEACHING_VISUAL_CUE_RULES } from './teaching-narration';
 import { findSpeechCueAnchorRange } from './speech-cue-boundaries';
-import { diagnoseMissingProcessGuidance, hasValidProcessLaserConnections, processGuidanceRegions, isValidSlideVisualTarget, isValidSpotlightTargetElementIds, type SlideVisualTarget } from './semantic-visual-cues';
+import { buildSlideTargetInventory, diagnoseMissingProcessGuidance, hasValidProcessLaserConnections, processGuidanceRegions, isValidSlideVisualTarget, isValidSpotlightTargetElementIds, type SlideVisualTarget } from './semantic-visual-cues';
 import { parseJsonResponse } from './json-repair';
 import { invalidGeneratedOutput, isInvalidGeneratedOutput } from './generated-output-retry';
 import { findWhiteboardPlanIssues, teachingAnimationMatchesPlan, teachingAnimationPlanningDecision, withoutInteractiveWhiteboard } from './teaching-tool-plan';
@@ -143,6 +143,148 @@ function withTeacherExplanationGuidance(system: string, input: { teacherExplanat
 function actualVisualSlide(content: GeneratedSlideContent) {
   return { ...actualSlideForNarration(content),
     ...(content.relationshipPresentation ? { relationshipPresentation: content.relationshipPresentation } : {}) };
+}
+
+const normalizeFocus = (text: string) => text.normalize('NFKC').replace(/\s+/gu, '');
+
+function nativePptFocusTargets(content: GeneratedSlideContent, title: string, cues: readonly { displayQuote: string }[]) {
+  const inventory = buildSlideTargetInventory(content.elements);
+  type FocusTarget = { target: SlideVisualTarget; rowIndex?: number; columnIndex?: number; text: string };
+  const targets = inventory.flatMap<FocusTarget>(({ elementId, table, type, visibleText }) => {
+    if (table) return table.rows.filter(row => row.rowIndex > 0).flatMap(row => {
+      const rowTarget = { target: { elementId, selector: { rowIndex: row.rowIndex } }, rowIndex: row.rowIndex,
+        text: normalizeFocus(row.cells.map(cell => cell.text).join(' ')) };
+      const cells = row.cells.map(cell => ({ target: { elementId, selector: { cellId: cell.cellId } },
+        rowIndex: row.rowIndex, columnIndex: cell.columnIndex, text: normalizeFocus(cell.text) }));
+      return [rowTarget, ...cells];
+    });
+    const text = normalizeFocus(visibleText ?? '');
+    return (type === 'text' || type === 'shape') && text && text !== normalizeFocus(title)
+      ? [{ target: { elementId }, text }] : [];
+  });
+  return cues.map(({ displayQuote }, cueIndex): SlideVisualTarget | undefined => {
+    const adopted = normalizeFocus(displayQuote);
+    if (!adopted) return;
+    const explicit = content.manuscriptCueTargets?.filter(entry => entry.cueIndex === cueIndex) ?? [];
+    const [entry] = explicit;
+    if (explicit.length === 1 && entry) {
+      const quote = normalizeFocus(entry.visibleQuote);
+      const matches = targets.filter(candidate => candidate.target.elementId === entry.elementId
+        && candidate.rowIndex === entry.rowIndex && candidate.columnIndex === entry.columnIndex
+        && candidate.text.includes(quote));
+      if (quote && (quote === adopted || quote.length >= 4 && adopted.includes(quote)) && matches.length === 1) {
+        return matches[0]!.target;
+      }
+    }
+    const matchingTargets = targets.filter(candidate => candidate.text.includes(adopted));
+    const rowsOrElements = matchingTargets.filter(candidate => candidate.columnIndex === undefined);
+    // Prefer a native row or evidence block when it is the unique exact match.
+    if (rowsOrElements.length === 1) return rowsOrElements[0]!.target;
+    return matchingTargets.length === 1 ? matchingTargets[0]!.target : undefined;
+  });
+}
+
+/** Compile static guidance only where the actual slide and saved speech agree. */
+export function compileConfirmedSlideActions(
+  input: Omit<Parameters<typeof compileManuscriptVisualActions>[0], 'output'>,
+  options: { allowStaticComparison?: boolean; useManuscriptCues?: boolean; bindToNativeTargets?: boolean } = {},
+): ActionCompilationResult | undefined {
+  const { outline, content, narration } = input;
+  const surface = outline.teachingBrief?.teachingPlan?.teachingSurface;
+  const implicitPpt = options.bindToNativeTargets && outline.type === 'slide' && input.enableInteractiveWhiteboard === false && !surface;
+  const unsafeNativeDraft = content.qualityDiagnostics?.some(diagnostic => !options.bindToNativeTargets
+    || !diagnostic.includes('完整可见事实无法在所引原文逐句核对'));
+  if ((!implicitPpt && surface !== 'ppt')
+    || outline.visualIntent?.diagram || outline.teachingToolPlan?.length
+    || content.relationshipPresentation || content.continuationPages?.length || unsafeNativeDraft
+    || content.elements.some((element) => ['chart', 'image', 'video', 'latex'].includes(element.type)
+      || element.type === 'table' && !options.allowStaticComparison
+      || element.type === 'line' && (!options.allowStaticComparison || element.start[1] !== element.end[1]
+        || element.points?.some(Boolean) || element.broken || element.broken2 || element.curve || element.cubic))) return;
+
+  type VisibleTarget = { target: SlideVisualTarget; text: string };
+  const visible: VisibleTarget[] = options.bindToNativeTargets && options.useManuscriptCues ? [] : options.allowStaticComparison
+    ? buildSlideTargetInventory(content.elements).flatMap<VisibleTarget>((element) => {
+      if (element.table) return element.table.rows.slice(1).map((row) => ({
+        target: { elementId: element.elementId, selector: { rowIndex: row.rowIndex } },
+        text: row.cells.map(cell => cell.text).join('\n'),
+      }));
+      return element.visibleText ? [{ target: { elementId: element.elementId }, text: element.visibleText }] : [];
+    }) : actualSlideForNarration(content).elements.flatMap((element) => {
+      const text = element.content || element.text;
+      return text ? [{ target: { elementId: element.id }, text }] : [];
+    });
+  if (options.allowStaticComparison) visible.sort((a, b) => Number(Boolean(b.target.selector)) - Number(Boolean(a.target.selector)));
+  const cues: ManuscriptVisualActionOutput['cues'] = [];
+  if (options.useManuscriptCues) {
+    const authored = outline.teachingBrief?.manuscript?.pptCues;
+    if (!authored?.length) return;
+    const nativeTargets = options.bindToNativeTargets ? nativePptFocusTargets(content, outline.title, authored) : undefined;
+    const nativeTables = options.bindToNativeTargets ? buildSlideTargetInventory(content.elements).filter(item => item.table) : [];
+    const spokenComparisonRows = new Set<string>();
+    for (const [index, cue] of authored.entries()) {
+      const matches = nativeTargets ? [] : visible.filter(item => item.text !== outline.title && item.text.includes(cue.displayQuote));
+      let target = nativeTargets ? nativeTargets[index] : matches.length === 1 ? matches[0]?.target : undefined;
+      const segment = narration.segments.find(item => item.id === cue.segmentId);
+      if (!target || !segment || !cue.displayQuote || !cue.speechQuote
+        || segment.text.indexOf(cue.speechQuote) !== segment.text.lastIndexOf(cue.speechQuote)) return;
+      const start = findSpeechCueAnchorRange(segment.text, { quote: cue.speechQuote });
+      if (!start) return;
+      if (cue.endSpeechQuote) {
+        const end = findSpeechCueAnchorRange(segment.text, { quote: cue.endSpeechQuote });
+        if (!end || end.end < start.end || segment.text.indexOf(cue.endSpeechQuote) !== segment.text.lastIndexOf(cue.endSpeechQuote)) return;
+      }
+      const selector = target.selector;
+      const targetElementId = target.elementId;
+      const table = nativeTables.find(item => item.elementId === targetElementId)?.table;
+      const comparison = table?.rows.find(row => selector && ('rowIndex' in selector
+        ? row.rowIndex === selector.rowIndex
+        : 'cellId' in selector && row.cells.some(cell => cell.cellId === selector.cellId)));
+      // Some tables put both conditions in columns of the same evidence row.
+      // Retain the whole comparison only when the saved speech names both
+      // distinct values in that exact rendered row.
+      const values = comparison?.cells.slice(1).map(cell => cell.text.trim()) ?? [];
+      if (comparison && values.length >= 2 && new Set(values).size === values.length
+        && values.every(value => value.length >= 4 && segment.text.includes(value))) {
+        target = { elementId: target.elementId, selector: { rowIndex: comparison.rowIndex } };
+        spokenComparisonRows.add(target.elementId);
+      }
+      cues.push({ speechId: segment.id, type: 'spotlight', target,
+        speechAnchor: { quote: cue.speechQuote }, necessity: 'helpful',
+        ...(cue.endSpeechQuote ? { endSpeechAnchor: { quote: cue.endSpeechQuote } } : {}) });
+    }
+    // A confirmed manuscript can focus an adjacent evidence block instead of
+    // the table. Require row coverage for tables its native cues actually use.
+    if (content.elements.some(element => element.type === 'table' && !spokenComparisonRows.has(element.id)
+      && (!options.bindToNativeTargets || cues.some(cue => cue.target.elementId === element.id))
+      && new Set(cues.filter(cue => cue.target.elementId === element.id)
+        .flatMap(({ target: { selector } }) => selector && 'rowIndex' in selector ? [`row:${selector.rowIndex}`]
+          : options.bindToNativeTargets && selector && 'cellId' in selector ? [`cell:${selector.cellId}`] : [])).size < 2)) return;
+    const compiled = compileManuscriptVisualActions({ ...input, output: { pageId: outline.id, cues } });
+    const realized = compiled.actions.filter(action => action.type === 'spotlight');
+    return compiled.issues.length || realized.length !== cues.length ? undefined : compiled;
+  }
+  const usedSpeechIds = new Set<string>();
+  for (const item of visible) {
+    if (item.text === outline.title || item.text.length < 8) continue;
+    const phrases = item.text.split(/[\s：:，,。；;！？、]+/u)
+      .filter(phrase => phrase.length >= 8).sort((a, b) => b.length - a.length);
+    for (const phrase of phrases) {
+      if (visible.some(other => other !== item && other.text.includes(phrase))) continue;
+      const matching = narration.segments.filter(segment => segment.text.includes(phrase));
+      if (matching.length !== 1) continue;
+      const { id, text } = matching[0];
+      if (usedSpeechIds.has(id) || text.indexOf(phrase) !== text.lastIndexOf(phrase)) continue;
+      cues.push({ speechId: id, type: 'spotlight', target: item.target,
+        speechAnchor: { quote: phrase, occurrence: 0 }, necessity: 'helpful' });
+      usedSpeechIds.add(id);
+      break;
+    }
+  }
+  if (!cues.length || content.elements.some(element => element.type === 'table'
+    && cues.filter(cue => cue.target.elementId === element.id && cue.target.selector).length < 2)) return;
+  const compiled = compileManuscriptVisualActions({ ...input, output: { pageId: outline.id, cues } });
+  return compiled.issues.length || !compiled.actions.some(action => action.type === 'spotlight') ? undefined : compiled;
 }
 
 /** Append only missing PPT guidance. Existing cues, boards, animations and the
@@ -375,6 +517,7 @@ export async function generateManuscriptVisualActions(input: {
   teacherExplanationGuidance?: boolean;
   teachingAnimationPolicy?: TeachingAnimationAuthoringPolicy;
   teachingAnimationAuthoringVersion?: TeachingAnimationAuthoringVersion;
+  compactFullPageAnimation?: boolean;
   /** Persist the COMPLETE author response before parsing, compilation or audit.
    * Production aiCall also stores this in its durable request ledger. */
   onAuthoringResponse?: (response: string) => Promise<void>;
@@ -758,9 +901,12 @@ async function generateIndependentTeachingAnimations(input: Parameters<typeof ge
     : htmlPolicy ? TEACHING_HTML_ANIMATION_AUTHORING_RULES : TEACHING_ANIMATION_AUTHORING_RULES).concat(resilient && !singlePass && !planned ? [TEACHING_ANIMATION_PASSIVE_CAPABILITY_PROMPT,
       TEACHING_ANIMATION_CONTAINER_GEOMETRY_PROMPT,
       'RESILIENT_TEACHING_ANIMATION_V5: Keep useful PPT cues as fallbacks; the host suppresses their display only while this resource actually plays. Return complete source-grounded resources with the same visual evidence and authored actions as v4.'] : []).join('\n\n');
-  const system = withTeacherExplanationGuidance(animationOnly
+  const surfaceSystem = animationOnly
     ? `${baseSystem}\n\nANIMATION_ONLY_TEACHING_PAGE: This page has explicitly chosen the animation as its entire teaching surface. No ordinary PPT has been or will be authored; actualSlide is an empty authoring context, never missing adopted source evidence. Create one complete source-grounded animation for the full immutable page narration, conditions, reasoning and example. Do not fall back to PPT or omit the scene because no slide elements exist. Return cues:[] and visualDesign.pptComplements:[]; no slide element IDs or replacement narration. Bind the opening to the first teaching phrase, cover the explanation progressively, and conclude with a meaningful, readable final composition. That actual final frame becomes the static slide for review and PPT export; do not make a second slide, reveal every past hidden object, or invent facts to fill it. References elsewhere to PPT fallbacks, PPT complements or a return to an ordinary PPT apply only to mixed pages, not this page.`
-    : `${baseSystem}\n\n${PROCESS_GUIDANCE_RULES}`, input);
+    : `${baseSystem}\n\n${PROCESS_GUIDANCE_RULES}`;
+  const system = withTeacherExplanationGuidance(animationOnly && input.compactFullPageAnimation
+    ? `${surfaceSystem}\n\nCOMPACT_FULL_PAGE_SCENE: Build one continuous scene, using shared HTML and CSS for repeated geometry and a small passive SVG for each necessary illustration or track. Reuse the same subject across events by changing its state; do not duplicate whole scene trees, draw decorative effects, or author parallel layouts. Use ordinary HTML for readable labels, keep independent control nodes as siblings when possible, and use move/visibility/highlight over decorative ink-drawing. Keep each necessary opening condition, state change, comparison and inference at the point where it is actually explained. End with the original teaching objects, comparable references, and the justified result visible together. When illustrating an experiment without recorded measurements, show a clearly labelled schematic and conditional inference, with no invented measurements or preordained outcome. Reply with the final structured resource only.`
+    : surfaceSystem, input);
   const request = independentTeachingAnimationAuthoringRequest(input);
   const evidenceStrings = (value: unknown): string[] => {
     if (typeof value === 'string') {

@@ -21,6 +21,7 @@ import {
   findUnresolvedClassroomMedia,
   replaceMediaPlaceholders,
   type ClassroomMediaItemProgress,
+  type ClassroomSpeechScene,
   type ServerTtsTimingSelection,
 } from '@openmaic/lib/server/classroom-media-generation';
 import { runIndependentClassroomAssetTasks } from '@openmaic/lib/server/classroom-asset-tasks';
@@ -321,7 +322,7 @@ type PageAssetInput = {
 const imageWarmupFingerprint = (outline: SceneOutline, classroomId: string) => fingerprintGenerationValue({
   classroomId, outlineId: outline.id, requests: outline.mediaGenerations?.filter(request => request.type === 'image') ?? [],
 });
-const speechWarmupFingerprint = (input: Pick<PageAssetInput, 'scene' | 'classroomId' | 'ttsTimingSelection'>,
+const speechWarmupFingerprint = (input: Pick<PageAssetInput, 'classroomId' | 'ttsTimingSelection'> & { scene: ClassroomSpeechScene },
   speechIds: readonly string[]) => fingerprintGenerationValue({ classroomId: input.classroomId, sceneId: input.scene.id,
   timing: input.scene.timingPlan ?? input.ttsTimingSelection,
   speech: speechIds.map(id => input.scene.actions?.find(action => action.id === id && action.type === 'speech'))
@@ -331,9 +332,9 @@ const speechWarmupFingerprint = (input: Pick<PageAssetInput, 'scene' | 'classroo
 /** Only warm immutable, unsplit speech. GLM long-text splitting depends on
  * the animation/cue anchors which do not exist yet; those segments wait for
  * final assembly. No temporary scene or its audio URLs is ever persisted. */
-export function prewarmClassroomPageAssets(input: Omit<PageAssetInput, 'scene'> & {
-  kind: 'image' | 'tts'; scene?: Scene;
-}): ClassroomPageAssetWarmup | undefined {
+export function prewarmClassroomPageAssets(input: Omit<PageAssetInput, 'scene'> & (
+  { kind: 'image'; scene?: Scene } | { kind: 'tts'; scene: ClassroomSpeechScene }
+)): ClassroomPageAssetWarmup | undefined {
   throwIfAborted(input.signal);
   let fingerprint: string;
   let speechIds: string[] | undefined;

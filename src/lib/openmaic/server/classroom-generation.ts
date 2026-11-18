@@ -10,9 +10,10 @@ import { withGeneratedQuizQuestionCounts } from '@openmaic/lib/quiz/quality';
 import { nanoid } from 'nanoid';
 import { reusePersistedSceneAssets } from './classroom-asset-recovery';
 import { prepareClassroomPageAssets, prewarmClassroomPageAssets, type ClassroomPageAssetWarmup } from './classroom-asset-generation';
+import type { ClassroomSpeechScene } from './classroom-media-generation';
 import { TTS_MAX_TEXT_LENGTH } from '../audio/tts-utils';
 import { TTS_PROVIDERS } from '../audio/constants';
-import { markGenerationMilestone, measureGenerationPhase } from '@/lib/course-generation/performance';
+import { markGenerationMilestone, measureGenerationPhase, recordGenerationTiming } from '@/lib/course-generation/performance';
 import { calibrateGeneratedVisualCues } from '../generation/semantic-visual-cues';
 import { auditSlideLayout } from '../generation/slide-layout-audit';
 import { bindRelationshipPresentationToSpeech } from '../relationship-presentation';
@@ -63,6 +64,7 @@ import {
   restoreTeachingSemanticElementIds,
 } from '@openmaic/lib/generation/teaching-narration';
 import { generateManuscriptVisualActions, MANUSCRIPT_VISUAL_ACTION_VERSION, PPT_ONLY_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION, DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION, TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_RESILIENT_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_SINGLE_PASS_ANIMATION_VISUAL_ACTION_VERSION, TEACHER_EXPLANATION_GUIDANCE_VERSION } from '../generation/manuscript-visual-actions';
+import { compileConfirmedSlideActions } from '../generation/manuscript-visual-actions';
 import { auditTeachingAnimationInBrowser } from '../teaching-animation/browser-audit';
 import { restoreTeachingAnimationResources, teachingAnimationFirstPassBudgetReference } from '../generation/manuscript-teaching-animations';
 import { planTeachingAnimations } from '../teaching-animation/timeline';
@@ -142,6 +144,11 @@ import {
   usesEditableEvidenceSubmissionPolicy,
   usesSemanticInteractivePresentationPolicy,
   type CourseGenerationPolicyPins,
+  type HostMicrocoursePolicy,
+  INTERACTIVE_HOST_MICROCOURSE_POLICY,
+  usesFirstPassInteractiveMicrocourse,
+  usesParallelInteractiveMicrocourse,
+  usesPlayerManagedInteractiveMicrocourse,
   MAX_COURSE_STAGE_MODEL_REQUESTS,
   PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION,
   usesTeacherExplanationGuidancePolicy,
@@ -203,6 +210,7 @@ type GeneratedSceneContent = GeneratedSlideContent
 export function contentRetryBudget(_type: SceneOutline['type']): number { return 0; }
 
 export interface GenerateClassroomInput extends CourseGenerationPolicyPins {
+  hostMicrocoursePolicy?: HostMicrocoursePolicy;
   /** New submissions inspect actual pictures; saved jobs retain their action request. */
   imageGuidanceVersion?: ImageGuidanceVersion;
   /** A trial authors the first section; later design appends to its accepted plan. */
@@ -626,6 +634,8 @@ export interface GenerateClassroomOptions extends AuxiliaryAuthoringHooks {
     modelFingerprint: string,
     inputFingerprint: string,
   ) => Promise<void> | void;
+  /** Teaching scenes are durable. Assessment entries contain only source identity for the map. */
+  onMindMapSourceReady?: (scenes: Scene[]) => void;
   /** Restore a validated partial page without repeating successful model work. */
   loadSceneStageCheckpoint?: (
     outline: SceneOutline,
@@ -1415,7 +1425,17 @@ async function generateClassroomInternal(
   const reasoningPolicy = input.whiteboardTeachingPolicy === 'reasoning-board-v1';
   const teachingAnimationPolicy = isTeachingAnimationPolicy(input.teachingAnimationPolicy);
   const isAnimationTeachingPage = (outline: SceneOutline) => usesFullPageTeachingAnimation(outline, input);
-  const visualActionVersion = resolveManuscriptVisualActionVersion({ ...input, generationPolicyVersion });
+  const originalVisualActionVersion = resolveManuscriptVisualActionVersion({ ...input, generationPolicyVersion });
+  const visualActionVersion = input.hostMicrocoursePolicy
+    ? `${originalVisualActionVersion}:confirmed-slide-cues-${input.hostMicrocoursePolicy.split('-').at(-1)}`
+    : originalVisualActionVersion;
+  const playerManagedExploration = usesPlayerManagedInteractiveMicrocourse(input.hostMicrocoursePolicy);
+  const usePlannedInteractiveOperations = usesFirstPassInteractiveMicrocourse(input.hostMicrocoursePolicy);
+  const stableCanvasLayout = input.hostMicrocoursePolicy === INTERACTIVE_HOST_MICROCOURSE_POLICY;
+  const bindManuscriptToNativeTargets = (outline: SceneOutline) => playerManagedExploration
+    && input.enableInteractiveWhiteboard === false && outline.type === 'slide'
+    && !outline.visualIntent?.diagram && !outline.teachingToolPlan?.length
+    && Boolean(outline.teachingBrief?.manuscript?.pptCues?.length);
   const requirements: UserRequirements = {
     ...(interactiveGenerationPolicy ? { interactiveGenerationPolicy } : {}),
     ...(input.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: input.enableInteractiveWhiteboard } : {}),
@@ -1717,6 +1737,7 @@ async function generateClassroomInternal(
   }
 
   const stageId = options.resourceClassroomId ?? nanoid(10);
+  const durablePageId = (outlineId: string) => `page-${fingerprintGenerationValue(outlineId).slice(0, 20)}`;
   const stage: Stage = {
     id: stageId,
     name: courseTitle || outlines[0]?.title || requirement.slice(0, 50),
@@ -1752,6 +1773,13 @@ async function generateClassroomInternal(
   let generatedSceneDrafts = 0;
   const corePreparedSceneIds = new Set<string>();
   const pageAssetWarmups = new Map<string, ClassroomPageAssetWarmup[]>();
+  const mapSourceScenes = new Map<string, Scene>();
+  let mapSourceEmitted = false;
+  const recordMindMapSource = (outline: SceneOutline, scene: Scene) => {
+    if (!playerManagedExploration || !options.onMindMapSourceReady) return;
+    mapSourceScenes.set(outline.id, structuredClone(scene));
+    publishMindMapSource();
+  };
   const teachingEvidenceById = new Map<string, CompletedTeachingEvidence & { projected: boolean }>();
   const projectedTeachingUsedByQuizzes = new Set<string>();
   const recordTeachingEvidence = (outline: SceneOutline, speech: readonly { text: string }[], projected = false) => {
@@ -1769,6 +1797,16 @@ async function generateClassroomInternal(
     teachingEvidenceById.set(outline.id, { outline, speech: actualSpeech, projected });
     startReadyQuizzes();
   };
+  const recordProjectedTeachingEvidence = (outline: SceneOutline, speech: readonly { text: string }[]) => {
+    const providerId = String((outline.timingPlan ?? ttsTimingSelection).providerId ?? '');
+    const maxLength = TTS_MAX_TEXT_LENGTH[providerId as keyof typeof TTS_MAX_TEXT_LENGTH];
+    const speechStaysUnsplit = !input.enableTTS || outline.ttsPolicy === 'none'
+      || Boolean(providerId && providerId !== 'default' && Object.hasOwn(TTS_PROVIDERS, providerId)
+        && (!maxLength || speech.every(segment => segment.text.length <= maxLength)));
+    // Provider splitting can change assessment input boundaries. Such pages
+    // wait for actual asset binding. Final speech identity is always checked.
+    if (speechStaysUnsplit) recordTeachingEvidence(outline, speech, true);
+  };
   const quizAuthoringOutlineBeforeFinalization = (outline: SceneOutline): SceneOutline | undefined => {
     const config = outline.type === 'quiz' ? outline.quizConfig : undefined;
     if (!config || !Number.isInteger(config.generatedQuestionCount)
@@ -1779,11 +1817,12 @@ async function generateClassroomInternal(
     const { generatedQuestionCount: _generated, allocatedPoints: _allocated, ...quizConfig } = config;
     return { ...outline, quizConfig };
   };
-  const startPageAssetWarmup = (outline: SceneOutline, kind: 'image' | 'tts', scene?: Scene) => {
+  const startPageAssetWarmup = (outline: SceneOutline,
+    target: { kind: 'image'; scene?: Scene } | { kind: 'tts'; scene: ClassroomSpeechScene }) => {
     if (!options.resourceClassroomId || input.resourcePipelineVersion !== 'section-resource-pipeline-v1') return;
     const current = pageAssetWarmups.get(outline.id) ?? [];
-    if (current.some(warmup => warmup.kind === kind)) return;
-    const warmup = prewarmClassroomPageAssets({ kind, outline, ...(scene ? { scene } : {}), classroomId: stageId,
+    if (current.some(warmup => warmup.kind === target.kind)) return;
+    const warmup = prewarmClassroomPageAssets({ ...target, outline, classroomId: stageId,
       enableImageGeneration: Boolean(input.enableImageGeneration), enableTTS: Boolean(input.enableTTS),
       ttsTimingSelection, signal: options.signal });
     if (!warmup) return;
@@ -2197,6 +2236,12 @@ async function generateClassroomInternal(
         narrationPolicy: safeOutline.generationPurpose === 'knowledge-teaching' ? generationPolicyVersion : null,
         ...(safeOutline.type === 'interactive' && usesSemanticInteractivePresentationPolicy(generationPolicyVersion)
           ? { interactivePresentationPolicy: 'semantic-fields-v1' } : {}),
+        ...(safeOutline.type === 'interactive' && playerManagedExploration
+          ? { interactiveActivityLifecycle: 'player-managed-v1' } : {}),
+        ...(safeOutline.type === 'interactive' && usePlannedInteractiveOperations
+          ? { usePlannedInteractiveOperations: true } : {}),
+        ...(safeOutline.type === 'interactive' && stableCanvasLayout ? { stableCanvasLayout: true } : {}),
+        ...(bindManuscriptToNativeTargets(safeOutline) ? { manuscriptCueTargets: 'native-v1' } : {}),
         pipeline: 'adaptive-course-page-v4',
         ...(safeOutline.teachingBrief?.teachingPlan?.presentationTypography
           ? { presentationPolicy: 'independent-lecture-core-presentation-v2' } : {}),
@@ -2271,6 +2316,7 @@ async function generateClassroomInternal(
     /** Specialized native pages retain their existing complete scene contract. */
     restoreCompletedScene?: boolean;
     quizNarrationContext?: string;
+    quizContextBeforeNextOpening?: string;
     completedTrialQuizContext?: string;
   };
   // Ordinary teaching slides are prepared in two phases below: all visuals in
@@ -2291,6 +2337,7 @@ async function generateClassroomInternal(
       if (acceptedScene) {
         const scene = { ...structuredClone(acceptedScene), stageId, order: index };
         await options.onSceneCompleted?.(safeOutline, scene, index, generationModelFingerprint, pageFingerprint(safeOutline));
+        recordMindMapSource(safeOutline, scene);
         completePageStage(index, 'content');
         if (narrationPageNumbers.has(index + 1)) completePageStage(index, 'narration');
         completePageStage(index, 'actions');
@@ -2321,6 +2368,14 @@ async function generateClassroomInternal(
         : pageInputFingerprint;
       const compatiblePageContexts = [{ progression: canMigratePreparedProgression ? canonicalOutlines : confirmedProgression,
         quizContext: prepared.quizNarrationContext },
+        // Completing a later failed page adds only its opening to an earlier
+        // quiz's bridge. Reconstruct the exact prior context so an already
+        // accepted quiz survives; actual assessed teaching remains unchanged.
+        ...(prepared.quizContextBeforeNextOpening ? [
+          { progression: confirmedProgression, quizContext: prepared.quizContextBeforeNextOpening },
+          ...(canMigratePreparedProgression
+            ? [{ progression: canonicalOutlines, quizContext: prepared.quizContextBeforeNextOpening }] : []),
+        ] : []),
         ...(completedTrialOutlines.has(safeOutline.id) && trial?.progression?.length
           && (safeOutline.type !== 'quiz' || trialQuizOutline)
           ? [{ progression: [...trial.progression], quizContext: prepared.quizNarrationContext }] : []),
@@ -2429,6 +2484,7 @@ async function generateClassroomInternal(
           }
           recordTeachingEvidence(restoredOutline, (checkpoint.actions ?? []).flatMap(action =>
             action.type === 'speech' ? [{ text: action.text }] : []));
+          recordMindMapSource(restoredOutline, checkpoint);
           return { outline: restoredOutline, content: checkpoint.content as GeneratedSceneContent, scene: checkpoint, index };
         } else {
           log.warn(`Ignoring malformed checkpoint "${safeOutline.title}"`);
@@ -2519,6 +2575,21 @@ async function generateClassroomInternal(
       const generateNarrationDraft = async () => {
         if (safeOutline.type !== 'quiz' && safeOutline.teachingBrief?.manuscript && !prepared.contentOnly) {
           const narration = bindTeachingManuscript(safeOutline, options.teachingManuscripts ?? []);
+          // The interactive author receives this same immutable manuscript.
+          // Quiz authoring can overlap HTML generation once the ordinary page
+          // structure is frozen. Map authoring still waits for actual HTML.
+          if (playerManagedExploration && safeOutline.type === 'interactive') {
+            recordProjectedTeachingEvidence(safeOutline, narration.segments.map(segment => ({ text: segment.text })));
+            if (!identityCheckpoint && ttsTimingSelection.providerId === 'qwen-tts' && !animationTeachingPage) {
+              // The player-managed interactive compiler uses these exact
+              // speech IDs and text. HTML generation only supplies targets.
+              const { stageKey, stageLabel, audience, generationPurpose, timingPlan, ttsPolicy } = safeOutline;
+              startPageAssetWarmup(safeOutline, { kind: 'tts', scene: {
+                id: durablePageId(safeOutline.id), stageKey, stageLabel, audience, generationPurpose, timingPlan, ttsPolicy,
+                actions: narration.segments.map(segment => ({ id: segment.id, type: 'speech', text: segment.text })),
+              } });
+            }
+          }
           completePageStage(index, 'narration');
           return narration;
         }
@@ -2681,6 +2752,10 @@ async function generateClassroomInternal(
                     ? { interactiveSubmissionPolicy: 'editable-resubmission-v1' as const } : {}),
                   ...(usesSemanticInteractivePresentationPolicy(generationPolicyVersion)
                     ? { interactivePresentationPolicy: 'semantic-fields-v1' as const } : {}),
+                  ...(playerManagedExploration ? { interactiveActivityLifecycle: 'player-managed-v1' as const } : {}),
+                  ...(usePlannedInteractiveOperations ? { usePlannedInteractiveOperations: true } : {}),
+                  ...(stableCanvasLayout ? { stableCanvasLayout: true } : {}),
+                  ...(bindManuscriptToNativeTargets(safeOutline) ? { bindManuscriptToNativeTargets: true } : {}),
                   singlePassQuiz: true, quizNarrationContext: prepared.quizNarrationContext,
                   sourceEvidence: options.sourceEvidence, sourceKnowledgePoints: options.sourceKnowledgePoints,
                   teachingAuthoringKnowledge: options.teachingAuthoringKnowledge,
@@ -2845,7 +2920,7 @@ async function generateClassroomInternal(
       };
       if (!animationTeachingPage && options.resourceClassroomId && input.resourcePipelineVersion === 'section-resource-pipeline-v1'
         && 'elements' in content && !content.continuationPages?.length) {
-        startPageAssetWarmup(safeOutline, 'image', assembleWarmupScene([]));
+        startPageAssetWarmup(safeOutline, { kind: 'image', scene: assembleWarmupScene([]) });
       }
       if (prepared.contentOnly) return { outline: safeOutline, content, index };
       throwIfAborted(options.signal);
@@ -2858,9 +2933,9 @@ async function generateClassroomInternal(
           const temporary = assembleWarmupScene(teachingNarration.segments.map(segment => ({
             id: segment.id, type: 'speech' as const, text: segment.text,
           })));
-          if (temporary) startPageAssetWarmup(safeOutline, 'tts', identityCheckpoint
+          if (temporary) startPageAssetWarmup(safeOutline, { kind: 'tts', scene: identityCheckpoint
             ? reusePersistedSceneAssets({ ...temporary, id: finalSceneId }, identityCheckpoint)
-            : { ...temporary, id: finalSceneId });
+            : { ...temporary, id: finalSceneId } });
         }
       }
       const actionAiCall = await getSceneActionsAiCall();
@@ -2966,27 +3041,34 @@ async function generateClassroomInternal(
       let adoptedToolPlan = actions && restoredActionsPayload && typeof restoredActionsPayload === 'object'
         ? (restoredActionsPayload as { teachingToolPlan?: SceneOutline['teachingToolPlan'] }).teachingToolPlan
         : undefined;
-      if (manuscriptVisualActions && teachingNarration && 'elements' in content && !content.continuationPages?.length) {
+      const canProjectManuscript = manuscriptVisualActions && 'elements' in content && !content.continuationPages?.length
+        || playerManagedExploration && safeOutline.type === 'interactive' && 'html' in content;
+      if (canProjectManuscript && teachingNarration) {
         // Visual authors return guidance only. An existing action checkpoint
         // supplies its actual speech; fresh authors use the already bound and
         // normalized immutable manuscript. Slide assembly adds empty pauses.
         const speech = actions ? actions.flatMap(action => action.type === 'speech' ? [{ text: action.text }] : [])
           : teachingNarration.segments.map(segment => ({ text: segment.text }));
-        const providerId = String((safeOutline.timingPlan ?? ttsTimingSelection).providerId ?? '');
-        const maxLength = TTS_MAX_TEXT_LENGTH[providerId as keyof typeof TTS_MAX_TEXT_LENGTH];
-        const speechStaysUnsplit = !input.enableTTS || safeOutline.ttsPolicy === 'none'
-          || Boolean(providerId && providerId !== 'default' && Object.hasOwn(TTS_PROVIDERS, providerId)
-            && (!maxLength || speech.every(segment => segment.text.length <= maxLength)));
-        // Long GLM speech is split around animation anchors at asset binding.
-        // Unknown/default providers and specialized pages wait for real output.
-        if (speechStaysUnsplit) recordTeachingEvidence(safeOutline, speech, true);
+        recordProjectedTeachingEvidence(safeOutline, speech);
       }
       if (!actions && safeOutline.type !== 'quiz' && (safeOutline.teachingBrief?.manuscript || teachingAnimationPolicy && independentNarration) && teachingNarration) {
         // Speech is already authored and teacher-editable. Even resource pages
         // execute that exact body; an action model must not rewrite it.
         if ('elements' in content) {
           const slideContent = content;
-          const compiled = manuscriptVisualActions
+          const guidanceStarted = performance.now();
+          const staticGuidance = input.hostMicrocoursePolicy && manuscriptVisualActions && !animationTeachingPage
+            ? compileConfirmedSlideActions({ outline: safeOutline, content: slideContent, narration: teachingNarration,
+              enableInteractiveWhiteboard: input.enableInteractiveWhiteboard,
+              teachingAnimationPolicy: input.teachingAnimationPolicy,
+              teachingAnimationAuthoringVersion: input.teachingAnimationAuthoringVersion }, {
+                allowStaticComparison: input.hostMicrocoursePolicy !== 'single-inquiry-v1',
+                useManuscriptCues: input.hostMicrocoursePolicy === 'single-inquiry-v3'
+                  || usesParallelInteractiveMicrocourse(input.hostMicrocoursePolicy),
+                bindToNativeTargets: bindManuscriptToNativeTargets(safeOutline),
+              }) : undefined;
+          if (staticGuidance) recordGenerationTiming('static-guidance', performance.now() - guidanceStarted);
+          const compiled = staticGuidance ?? (manuscriptVisualActions
             ? await validateAuthoringResponse(safeOutline, 'actions', actionInputFingerprint,
                 () => generateManuscriptVisualActions({ outline: safeOutline, content: slideContent, narration: teachingNarration,
                   ...(input.imageGuidanceVersion ? { imageGuidanceVersion: input.imageGuidanceVersion } : {}),
@@ -2999,6 +3081,7 @@ async function generateClassroomInternal(
                   demonstrationPolicy: input.whiteboardDemonstrationPolicy === 'demonstration-board-v1',
                   teachingAnimationPolicy: input.teachingAnimationPolicy,
                   teachingAnimationAuthoringVersion: input.teachingAnimationAuthoringVersion,
+                  compactFullPageAnimation: animationTeachingPage && input.hostMicrocoursePolicy === 'single-inquiry-v3',
                   ...(['teaching-animation-v5', 'teaching-animation-v6'].includes(input.teachingAnimationPolicy ?? '') ? {
                     auditAnimation: (resource: TeachingAnimationResource) => auditTeachingAnimationInBrowser(resource, {
                       signal: options.signal,
@@ -3012,7 +3095,7 @@ async function generateClassroomInternal(
                       teachingAnimationGeneration: draft.teachingAnimationGeneration, visualActionRevision: visualActionVersion,
                       ...(draft.teachingToolPlan ? { teachingToolPlan: draft.teachingToolPlan } : {}) }, actionInputFingerprint);
                   } }))
-            : compileTeachingNarrationActions({ outline: safeOutline, content, narration: teachingNarration });
+            : compileTeachingNarrationActions({ outline: safeOutline, content, narration: teachingNarration }));
           actions = compiled.actions;
           adoptedToolPlan = compiled.teachingToolPlan;
           adoptedAnimations = compiled.teachingAnimations;
@@ -3175,7 +3258,7 @@ async function generateClassroomInternal(
       }
       if (!identityCheckpoint && options.resourceClassroomId
         && input.resourcePipelineVersion === 'section-resource-pipeline-v1') {
-        scene = { ...scene, id: `page-${fingerprintGenerationValue(safeOutline.id).slice(0, 20)}` };
+        scene = { ...scene, id: durablePageId(safeOutline.id) };
       }
       if (input.enableInteractiveWhiteboard === false) scene = withoutInteractiveWhiteboard(scene);
       for (const plan of executionOutline.teachingToolPlan ?? []) {
@@ -3199,6 +3282,7 @@ async function generateClassroomInternal(
         generationModelFingerprint,
         pageInputFingerprint,
       );
+      recordMindMapSource(safeOutline, scene);
       if (options.resourceClassroomId && input.resourcePipelineVersion === 'section-resource-pipeline-v1') {
         // The immutable body is durable before any paid assets start. Final
         // assembly reuses this same namespace, speech IDs and provider receipts.
@@ -3648,6 +3732,8 @@ async function generateClassroomInternal(
       index,
       buildAssessmentContext(outline, completedTeaching),
       { quizNarrationContext: quizNarrationContextFor(outline, completedTeaching, outlineContext),
+        quizContextBeforeNextOpening: quizNarrationContextFor(outline,
+          completedTeaching.filter((page) => page.outline.order < outline.order), outlineContext),
         // A completed trial could describe the next page before its narration
         // existed. Adding that later opening is a bridge change, not new quiz
         // teaching. Keep the exact actual assessment boundary and reconstruct
@@ -3663,6 +3749,25 @@ async function generateClassroomInternal(
   // Page expansion and continuous narration must be durable before this gate
   // opens. Only resource execution is overlapped; teaching inputs stay exact.
   let quizInputsFrozen = false;
+  const publishMindMapSource = () => {
+    if (mapSourceEmitted || !quizInputsFrozen || !options.onMindMapSourceReady || !streaming || !options.resourceClassroomId
+      || ttsTimingSelection.providerId !== 'qwen-tts' || options.signal?.aborted
+      || firstLocalFailure !== undefined || readyFailure !== undefined
+      || indexed.some(({ outline }) => outline.type !== 'quiz' && !mapSourceScenes.has(outline.id))) return;
+    const mapScenes = indexed.map(({ outline, index }): Scene => {
+      if (outline.type !== 'quiz') return { ...structuredClone(mapSourceScenes.get(outline.id)!), order: index };
+      const safe = applyOutlineFallbacks(outline, true, { allowProceduralSkill: vocationalActive,
+        personalProject: requirements.pblProfile?.projectMode === 'personal' });
+      return { id: durablePageId(safe.id), stageId, order: index, type: 'quiz', title: safe.title,
+        knowledgePointIds: safe.knowledgePointIds, audience: safe.audience,
+        content: { type: 'quiz', questions: [] }, createdAt: 0, updatedAt: 0 };
+    });
+    // The content source excludes audio and alignment. Freeze only after the
+    // page structure and canonical speech have been durably fixed. Alignment
+    // binding and the final source fingerprint still use the completed scenes.
+    mapSourceEmitted = true;
+    options.onMindMapSourceReady(mapScenes);
+  };
   let quizDraftsTask: Promise<Array<SceneDraft | undefined>> | undefined;
   const startReadyQuizzes = () => {
     if (!streaming || !quizInputsFrozen || quizDraftsTask || readyFailure !== undefined
@@ -3688,6 +3793,11 @@ async function generateClassroomInternal(
   let teachingDrafts: Array<SceneDraft | undefined>;
   let pipelineFailure: unknown;
   try {
+    if (usesParallelInteractiveMicrocourse(input.hostMicrocoursePolicy)) {
+      for (const { outline, index } of indexed) {
+        if (outline.type === 'interactive' && outline.teachingBrief?.manuscript) startReadyDraft(outline, index);
+      }
+    }
     preparedContentDrafts = await mapWithConcurrencySettledOnError(contentPages, sceneConcurrency,
       async ({ outline, index }) => {
         const draft = await locally(outline, () => generateSceneDraft(outline, index, '', { contentOnly: true,
@@ -3791,6 +3901,7 @@ async function generateClassroomInternal(
     }
     await authorNarrationSections(sectionGroups);
     quizInputsFrozen = true;
+    if (playerManagedExploration) publishMindMapSource();
     startReadyQuizzes();
     teachingDrafts = await mapWithConcurrencySettledOnError(
       indexed.filter(({ outline }) => outline.type !== 'quiz'), sceneConcurrency,
@@ -3802,6 +3913,8 @@ async function generateClassroomInternal(
       }),
       { shouldContinue: () => !options.signal?.aborted && readyFailure === undefined },
     );
+    for (const draft of teachingDrafts) if (draft?.scene) mapSourceScenes.set(draft.outline.id, draft.scene);
+    if (teachingDrafts.every(draft => draft?.scene)) publishMindMapSource();
     await drainReadyDrafts();
   } catch (error) {
     pipelineFailure = error;

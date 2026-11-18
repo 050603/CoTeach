@@ -19,6 +19,21 @@ function semanticFieldFixture(widgetType: 'game' | 'simulation' | 'code' | 'diag
 const semanticFieldHtml = '<!doctype html><html><body><p>条件 A|B，代码 <code>a || b</code> 保持原义。</p><input id="reason-input"><button id="submit-btn">提交</button><button id="reset-btn">清空全部记录</button><script>document.addEventListener("DOMContentLoaded",function(){document.getElementById("submit-btn").addEventListener("click",function(){window.__maicActivity.complete({responses:{reason:document.getElementById("reason-input").value}});});document.getElementById("reset-btn").addEventListener("click",function(){window.__maicActivity.reset();});window.__maicActivity.ready();});</script></body></html>';
 
 describe('interactive author/executor contract', () => {
+  it('uses one target ID for initial SVG markup and action messages in concept diagrams', async () => {
+    const outline = { ...semanticFieldFixture('diagram'), interactiveGenerationPolicy: 'baseline-interactive-v2' } as const;
+    const html = semanticFieldHtml.replace('<input id="reason-input">', '<svg><g id="reason-input"><text>读数</text></g></svg>');
+    const call = vi.fn().mockResolvedValue(html);
+    const result = await generateAppSceneContent(outline, call, { interactiveExecutionPolicy: 'learner-paced-v1' });
+    const [system] = call.mock.calls[0] as [string, string];
+    expect(call).toHaveBeenCalledOnce();
+    expect(system).toContain('<g id="n1"');
+    expect(system).toContain('Declare the elements for initialVisibleTargetIds directly in the HTML or SVG markup.');
+    expect(system).toContain('document.getElementById(key)');
+    expect(system).toContain('only for edge labels without a supplied teaching target ID');
+    expect(system).not.toMatch(/id="node-|getElementById\('node-/);
+    expect(result).toMatchObject({ initialVisibleTargetIds: ['reason-input'] });
+  });
+
   it.each([
     { widgetType: 'game', sha256: 'e3683474ae006775e11790679a2c11208b33c194553bbe407efa8c1a45e81de6' },
     { widgetType: 'simulation', sha256: 'fec4a0f4132c14863804c058b41d5be388da0982832993865a01108936ad3494' },

@@ -221,6 +221,9 @@ function directSignals(programs: unknown[]): Set<Signal> {
   for (const program of programs) visit(program, node(program) && program.sourceType === 'module' ? scope(root, true) : root);
   const realHost = (value: unknown): value is Node => host(value)
     && !resolve('window', locations.get(value));
+  const emptyFunction = (fn: unknown): boolean => node(fn) && fn.type === 'FunctionExpression'
+    && fn.async !== true && fn.generator !== true && Array.isArray(fn.params) && fn.params.length === 0
+    && node(fn.body) && fn.body.type === 'BlockStatement' && Array.isArray(fn.body.body) && fn.body.body.length === 0;
   const emptyFallback = (value: unknown): boolean => {
     if (!node(value) || value.type !== 'ObjectExpression' || !Array.isArray(value.properties) || value.properties.length !== 3) return false;
     const names = new Set<string>();
@@ -228,10 +231,7 @@ function directSignals(programs: unknown[]): Set<Signal> {
       if (!node(entry) || entry.type !== 'Property' || entry.kind !== 'init' || entry.computed === true || !node(entry.key)) return false;
       const name = entry.key.type === 'Identifier' ? entry.key.name : entry.key.type === 'Literal' ? entry.key.value : undefined;
       if (typeof name !== 'string' || !['ready', 'complete', 'reset'].includes(name) || names.has(name)) return false;
-      const fn = entry.value;
-      if (!node(fn) || fn.type !== 'FunctionExpression' || fn.async === true || fn.generator === true
-        || !Array.isArray(fn.params) || fn.params.length !== 0 || !node(fn.body)
-        || fn.body.type !== 'BlockStatement' || !Array.isArray(fn.body.body) || fn.body.body.length !== 0) return false;
+      if (!emptyFunction(entry.value)) return false;
       names.add(name);
     }
     return names.size === 3;
@@ -239,11 +239,40 @@ function directSignals(programs: unknown[]): Set<Signal> {
   const fallbackAssignment = (value: unknown): value is Node => node(value) && value.type === 'AssignmentExpression'
     && value.operator === '=' && realHost(value.left) && emptyFallback(value.right);
   const guardedFallbacks = new Set<Node>();
+  const hostPreservingAssignments = new Set<Node>();
+  const hostMethod = (value: unknown): value is Node => node(value) && value.type === 'MemberExpression'
+    && realHost(value.object) && ['ready', 'complete', 'reset'].includes(String(property(value)));
+  const singleExpression = (value: unknown): Node | undefined => {
+    if (node(value) && value.type === 'BlockStatement' && Array.isArray(value.body) && value.body.length === 1) value = value.body[0];
+    return node(value) && value.type === 'ExpressionStatement' && node(value.expression) ? value.expression : undefined;
+  };
+  const guardedMethodDefault = (value: Node, methodName: (value: unknown) => string | undefined): Node | undefined => {
+    if (value.type !== 'IfStatement' || value.alternate || !node(value.test)
+      || value.test.type !== 'BinaryExpression' || value.test.operator !== '!=='
+      || !node(value.test.left) || value.test.left.type !== 'UnaryExpression' || value.test.left.operator !== 'typeof'
+      || !node(value.test.right) || value.test.right.type !== 'Literal' || value.test.right.value !== 'function') return;
+    const name = methodName(value.test.left.argument);
+    const assignment = singleExpression(value.consequent);
+    if (name && assignment?.type === 'AssignmentExpression' && assignment.operator === '='
+      && methodName(assignment.left) === name && emptyFunction(assignment.right)) return assignment;
+  };
   for (const value of nodes) {
     // Only these exact default branches leave an injected, truthy host intact.
     // Do not exempt their surrounding code or any other writes to the host.
     if (value.type === 'LogicalExpression' && ['||', '??'].includes(String(value.operator))
       && realHost(value.left) && fallbackAssignment(value.right)) guardedFallbacks.add(value.right);
+    // patchHtmlForIframe injects a complete API before authored scripts run.
+    // These standalone defaults preserve that same object and all its methods;
+    // they are not evidence of signals on their own. Keep rejecting real writes.
+    if (value.type === 'AssignmentExpression' && value.operator === '=' && realHost(value.left)
+      && node(value.right) && value.right.type === 'LogicalExpression' && ['||', '??'].includes(String(value.right.operator))
+      && realHost(value.right.left) && node(value.right.right) && value.right.right.type === 'ObjectExpression'
+      && Array.isArray(value.right.right.properties) && value.right.right.properties.length === 0) {
+      guardedFallbacks.add(value);
+      hostPreservingAssignments.add(value);
+    }
+    const methodDefault = guardedMethodDefault(value, target => hostMethod(target) ? String(property(target)) : undefined);
+    if (methodDefault) guardedFallbacks.add(methodDefault);
     if (value.type === 'IfStatement' && !value.alternate && node(value.test)
       && value.test.type === 'UnaryExpression' && value.test.operator === '!' && realHost(value.test.argument)) {
       let statement = value.consequent;
@@ -252,9 +281,44 @@ function directSignals(programs: unknown[]): Set<Signal> {
     }
   }
   const pureHostExpression = (value: unknown): boolean => realHost(value)
-    || node(value) && value.type === 'LogicalExpression' && ['||', '??'].includes(String(value.operator))
+    || node(value) && (hostPreservingAssignments.has(value)
+      || value.type === 'LogicalExpression' && ['||', '??'].includes(String(value.operator))
       && realHost(value.left) && node(value.right)
-      && (value.right.type === 'Literal' && value.right.value === null || guardedFallbacks.has(value.right));
+      && (value.right.type === 'Literal' && value.right.value === null || guardedFallbacks.has(value.right)));
+  // A standalone page can fill missing methods on its host alias by iterating
+  // over the three literal signal names. The player supplies all methods, so
+  // that exact guarded empty fallback leaves its injected API intact.
+  const hostAliases = new Set<Binding>();
+  for (const value of nodes) {
+    if (value.type !== 'CallExpression' || value.optional === true
+      || !node(value.callee) || value.callee.type !== 'MemberExpression' || value.callee.optional === true
+      || property(value.callee) !== 'forEach' || !node(value.callee.object) || value.callee.object.type !== 'ArrayExpression'
+      || !Array.isArray(value.callee.object.elements) || value.callee.object.elements.length !== 3
+      || !Array.isArray(value.arguments) || value.arguments.length !== 1) continue;
+    const names = new Set(value.callee.object.elements.map(entry => node(entry) && entry.type === 'Literal' ? entry.value : undefined));
+    if (!names.has('ready') || !names.has('complete') || !names.has('reset')) continue;
+    const callback = value.arguments[0];
+    if (!node(callback) || !['FunctionExpression', 'ArrowFunctionExpression'].includes(callback.type)
+      || callback.async === true || callback.generator === true || !Array.isArray(callback.params)
+      || callback.params.length !== 1 || !node(callback.params[0]) || !identifier(callback.params[0])
+      || !node(callback.body) || callback.body.type !== 'BlockStatement'
+      || !Array.isArray(callback.body.body) || callback.body.body.length !== 1 || !node(callback.body.body[0])) continue;
+    const key = String(callback.params[0].name);
+    let alias: Binding | undefined;
+    const assignment = guardedMethodDefault(callback.body.body[0], target => {
+      if (!node(target) || target.type !== 'MemberExpression' || !target.computed
+        || !identifier(target.property, key) || !node(target.object) || !identifier(target.object)) return;
+      const binding = resolve(String(target.object.name), locations.get(target));
+      if (!binding || binding.initializers.length !== 1 || !pureHostExpression(binding.initializers[0])
+        || alias && alias !== binding) return;
+      alias = binding;
+      return key;
+    });
+    if (assignment && alias) {
+      guardedFallbacks.add(assignment);
+      hostAliases.add(alias);
+    }
+  }
   let hostChanged = false, dynamicBindings = false;
   const markAssignment = (target: unknown) => {
     if (!node(target)) return;
@@ -267,7 +331,10 @@ function directSignals(programs: unknown[]): Set<Signal> {
       }
       if (identifier(owner)) {
         const binding = resolve(String(owner.name), current);
-        if (binding) binding.mutated = true;
+        if (binding) {
+          binding.mutated = true;
+          if (hostAliases.has(binding)) hostChanged = true;
+        }
       }
     } else {
       for (const name of bindingNames(target)) {
@@ -279,6 +346,7 @@ function directSignals(programs: unknown[]): Set<Signal> {
   };
   for (const value of nodes) {
     if ((value.type === 'AssignmentExpression' || value.type === 'UpdateExpression') && !guardedFallbacks.has(value)) markAssignment(value.left ?? value.argument);
+    if (value.type === 'UnaryExpression' && value.operator === 'delete') markAssignment(value.argument);
     if (['ForInStatement', 'ForOfStatement'].includes(value.type) && node(value.left) && value.left.type !== 'VariableDeclaration') markAssignment(value.left);
     if ((value.type === 'CallExpression' || value.type === 'NewExpression') && (identifier(value.callee, 'eval') || identifier(value.callee, 'Function'))) dynamicBindings = true;
   }

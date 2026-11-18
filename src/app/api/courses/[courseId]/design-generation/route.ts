@@ -26,7 +26,7 @@ import {
 import { authorizeTemplateRequest } from "@/lib/platform/template-access";
 import { loadPblTemplateCourse } from "@/lib/platform/pbl-template-repository";
 import { isSameCourseDesignRequest } from "@/lib/course-design/resume-policy";
-import { formatFatalCourseDesignError } from "@/lib/course-design/failure-policy";
+import { teacherGenerationFailureMessage } from "@/lib/course-generation/teacher-generation-feedback";
 import type {
   KnowledgeGraph,
   KnowledgePoint,
@@ -60,12 +60,14 @@ export const dynamic = "force-dynamic";
 
 async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.findUnique>>) {
   if (!job) return null;
+  const recovery = await courseGenerationRecoveryCapability("design", job);
+  const error = job.status === "failed" ? teacherGenerationFailureMessage(recovery) : null;
   const request = job.request as unknown as Partial<QuickDesignRequest>;
   const packageDocumentIds = new Set(Object.values(request.resourcePackage?.documents ?? {}).map((document) => document.id));
   return {
     id: job.id,
     version: job.version,
-    recovery: await courseGenerationRecoveryCapability("design", job),
+    recovery: error && recovery ? { ...recovery, reason: error } : recovery,
     status: job.status,
     step: job.step,
     reviewStatus: job.reviewStatus,
@@ -79,7 +81,7 @@ async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.f
     reviewAvailableUntil: job.reviewAvailableUntil?.toISOString() ?? null,
     stepIndex: job.stepIndex,
     progress: job.progress,
-    message: job.message,
+    message: error ? "课程生成未完成" : job.message,
     estimatedRemainingSeconds: job.estimatedRemainingSeconds,
     tokenUsage: {
       totalTokens: job.tokenUsage,
@@ -92,9 +94,7 @@ async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.f
     qualityReport: job.qualityReport,
     // Failed first drafts remain available until the teacher explicitly
     // replaces them. Polling never opens another authoring request.
-    error: job.status === "failed" && job.error
-      ? formatFatalCourseDesignError(new Error(job.error))
-      : null,
+    error,
     startedAt: job.startedAt?.toISOString() ?? null,
     lastHeartbeatAt: job.lastHeartbeatAt?.toISOString() ?? null,
     completedAt: job.completedAt?.toISOString() ?? null,
@@ -322,6 +322,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       throw error;
     }
     const quickRequest: QuickDesignRequest = {
+      ...(previousRequest?.hostMicrocoursePolicy ? { hostMicrocoursePolicy: previousRequest.hostMicrocoursePolicy } : {}),
       ...(previousRequest?.learningEntryPolicy ? { learningEntryPolicy: previousRequest.learningEntryPolicy }
         : !previousRequest ? { learningEntryPolicy: 'budgeted-concrete-learning-entry-v1' as const } : {}),
       ...(previousRequest?.imageGuidanceVersion ? { imageGuidanceVersion: previousRequest.imageGuidanceVersion }
@@ -398,6 +399,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       Object.assign(quickRequest, newInteractiveGenerationPins(quickRequest));
       quickRequest.learningEntryPolicy = 'budgeted-concrete-learning-entry-v1';
       quickRequest.imageGuidanceVersion = IMAGE_GUIDANCE_VERSION;
+      delete quickRequest.hostMicrocoursePolicy;
     }
     // An identical retry resumes its saved manuscript and board policy. Only
     // a fresh authoring request adopts the new default.

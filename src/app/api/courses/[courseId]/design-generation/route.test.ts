@@ -180,6 +180,19 @@ describe("saved course design details", () => {
     });
   });
 
+  it("returns teacher feedback without revealing stored failure or recovery diagnostics", async () => {
+    const failed = { ...storedJob({ courseId: "course-1" }, "failed"), error: "JSON parse error at byte 42" };
+    mocks.find.mockResolvedValue(failed);
+    mocks.recover.mockResolvedValue(failed);
+    mocks.recoveryCapability.mockResolvedValue({ available: true, action: 'recover', strategy: 'recompile',
+      reason: '优先复用完整首稿并重新编译；必要时只修复失败部分。', category: 'invalid-output', remainingContentCalls: 2 });
+    const response = await GET(new NextRequest("http://localhost/api/courses/course-1/design-generation"), context);
+    const body = await response.json();
+    expect(body.job.error).toContain("请联系管理员协助排查");
+    expect(body.job.recovery).toMatchObject({ available: true, action: 'recover', reason: body.job.error });
+    expect(JSON.stringify(body.job)).not.toMatch(/JSON parse error|重新编译/);
+  });
+
   it("returns saved details alongside the job resumed by the existing recovery flow", async () => {
     mocks.find.mockResolvedValue(storedJob({ courseId: "course-1" }, "failed"));
     mocks.recover.mockResolvedValue(storedJob({ courseId: "course-1" }, "queued"));

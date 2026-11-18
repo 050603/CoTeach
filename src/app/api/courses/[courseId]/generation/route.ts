@@ -16,7 +16,7 @@ import {
   runQueuedCourseGenerationToCompletion,
   type PersistedCourseGenerationRequest,
 } from "@/lib/course-generation/job-runner";
-import { formatPersistedCourseGenerationErrorForTeacher } from "@/lib/course-generation/failure-policy";
+import { teacherGenerationFailureMessage } from "@/lib/course-generation/teacher-generation-feedback";
 import { courseGenerationPreviewClassroomId } from "@/lib/course-generation/generation-preview";
 import { authorizeTemplateRequest } from "@/lib/platform/template-access";
 import { loadPblTemplateCourse } from "@/lib/platform/pbl-template-repository";
@@ -52,6 +52,8 @@ function teachingInputFingerprint(input: PersistedCourseGenerationRequest): stri
 
 async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.findUnique>>) {
   if (!job) return null;
+  const recovery = await courseGenerationRecoveryCapability("content", job);
+  const error = job.status === "failed" ? teacherGenerationFailureMessage(recovery) : null;
   const persistedRequest = job.request as unknown as Partial<PersistedCourseGenerationRequest>;
   const testOutlineIds = persistedRequest.generationScope === "test-lesson"
     ? new Set(persistedRequest.testLesson?.sceneOutlineIds ?? [])
@@ -62,11 +64,11 @@ async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.
   return {
     id: job.id,
     version: job.version,
-    recovery: await courseGenerationRecoveryCapability("content", job),
+    recovery: error && recovery ? { ...recovery, reason: error } : recovery,
     status: job.status,
     step: job.step,
     progress: job.progress,
-    message: job.message,
+    message: error ? "课程生成未完成" : job.message,
     scenesGenerated: job.scenesGenerated,
     totalScenes: job.totalScenes,
     estimatedRemainingSeconds: job.estimatedRemainingSeconds,
@@ -92,9 +94,7 @@ async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.
           scenesCount: job.scenesGenerated,
         }
       : null,
-    error: job.status === "failed" && job.error
-      ? formatPersistedCourseGenerationErrorForTeacher(job.error)
-      : null,
+    error,
     startedAt: job.startedAt?.toISOString() ?? null,
     lastHeartbeatAt: job.lastHeartbeatAt?.toISOString() ?? null,
     completedAt: job.completedAt?.toISOString() ?? null,

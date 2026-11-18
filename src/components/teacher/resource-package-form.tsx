@@ -5,6 +5,7 @@ import { browserRandomUUID } from "@/lib/browser/random-uuid";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { Check, CheckCircle2, CircleAlert, Clock3, FileArchive, FileCheck2, LoaderCircle, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { readJsonResponse } from "@/lib/http/read-json-response";
+import { GENERATION_SUPPORT_MESSAGE, teacherCourseRequestError } from "@/lib/course-generation/teacher-generation-feedback";
 import {
   RESOURCE_PACKAGE_STAGE_LABELS,
   inferResourcePackageShowcasePlan,
@@ -168,7 +169,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
     request: async (signal) => {
       const response = await fetch(endpoint, { cache: "no-store", signal });
       const payload = await readJsonResponse<PackageResponse>(response, "无法读取资源包，请重试。");
-      if (!response.ok) throw new Error(payload.detail || payload.message || payload.error || "无法读取资源包");
+      if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail || payload.message, "暂时无法读取资源包"));
       return payload;
     },
     onData: (payload) => applySnapshot(payload.job),
@@ -214,7 +215,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
     try {
       const response = await fetch(endpoint, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const payload = await readJsonResponse<PackageResponse>(response, "资源包保存失败，请重试。");
-      if (!response.ok) throw new Error(payload.detail || payload.message || payload.error || "资源包保存失败");
+      if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail || payload.message, "暂时无法保存资源包"));
       try { window.sessionStorage.removeItem(storageKey); } catch { /* Optional storage. */ }
       sync.invalidate();
       applySnapshot(payload.job, true);
@@ -242,10 +243,10 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
       form.append("purpose", "course-resource-package");
       const uploadResponse = await fetch("/api/uploads", { method: "POST", body: form });
       const uploaded = await readJsonResponse<{ id?: string; error?: string; message?: string }>(uploadResponse, "资源包上传失败，请重试。");
-      if (!uploadResponse.ok || !uploaded.id) throw new Error(uploaded.message || uploaded.error || "资源包上传失败");
+      if (!uploadResponse.ok || !uploaded.id) throw new Error(teacherCourseRequestError(uploadResponse.status, uploaded.message, "暂时无法上传资源包"));
       const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uploadId: uploaded.id }) });
       const payload = await readJsonResponse<PackageResponse>(response, "资源包解析未启动，请重试。");
-      if (!response.ok) throw new Error(payload.detail || payload.message || payload.error || "资源包解析未启动");
+      if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail || payload.message, "暂时无法处理资源包"));
       try { window.sessionStorage.removeItem(storageKey); } catch { /* Optional storage. */ }
       sync.invalidate();
       applySnapshot(payload.job, true);
@@ -280,18 +281,18 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
     {snapshot ? <div aria-live="polite" className="space-y-3 border-l-2 border-stone-300 pl-4 text-sm text-stone-600">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="break-all font-medium text-stone-900">{snapshot.package?.source.fileName ?? "资源包已上传"}</p>
-        <span className="text-xs text-stone-500">{processing ? `解析 ${snapshot.progress}%` : snapshot.status === "ready" ? "解析完成" : snapshot.status === "blocked" ? "等待处理冲突" : "等待核对"}</span>
+        <span className="text-xs text-stone-500">{processing ? `解析 ${snapshot.progress}%` : snapshot.status === "ready" ? "解析完成" : snapshot.status === "blocked" ? "等待处理冲突" : snapshot.status === "failed" ? "处理未完成" : "等待核对"}</span>
       </div>
-      <p>{snapshot.message || (processing ? "正在解析资源包…" : "请确认识别结果")}</p>
+      {snapshot.status !== "failed" ? <p>{snapshot.message || (processing ? "正在解析资源包…" : "请确认识别结果")}</p> : null}
       {processing ? <progress aria-label="资源包解析进度" className="h-2 w-full accent-stone-700" max={100} value={snapshot.progress} /> : null}
       {processing ? <p className="text-xs text-stone-500">当前步骤：{snapshot.step === "convert" ? "转换启动课件" : "识别资料并提取字段"}。刷新页面不会中断处理。</p> : null}
     </div> : null}
     {sync.error ? <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-stone-600" role="status">
-      <p>资源包状态暂时无法同步，已读取的资料保留。</p>
+      <p>暂时无法同步资源包状态。如果仍无法同步，{GENERATION_SUPPORT_MESSAGE}</p>
       <button className={BUTTON} disabled={sync.syncing || busy} onClick={() => void sync.refresh()} type="button">重新同步状态</button>
     </div> : null}
     {error || snapshot?.status === "failed" ? <div className="space-y-2 rounded-[10px] bg-red-50 p-3 text-sm text-red-800" role="alert">
-      <p>{error || snapshot?.error || snapshot?.message || "解析未完成，请重试。"}</p>
+      <p>{error || `资源包暂未处理完成。${GENERATION_SUPPORT_MESSAGE}`}</p>
       <button className={BUTTON} disabled={disabled || busy || processing} onClick={() => void (snapshot?.status === "failed" ? update({ action: "retry", selections }) : sync.refresh())} type="button"><RefreshCw aria-hidden className="size-4" />{snapshot?.status === "failed" ? "重试解析与课件转换" : "重新读取状态"}</button>
     </div> : null}
     <div hidden={displayStep === "upload"} className="space-y-5">

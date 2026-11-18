@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promis
 import path from 'node:path';
 import { setTimeout as waitForRetry } from 'node:timers/promises';
 import { Agent, fetch as undiciFetch } from 'undici';
+import { measureGenerationPhase } from '@/lib/course-generation/performance';
 
 export const SPEECH_ALIGNMENT_MODEL = 'Qwen/Qwen3-ForcedAligner-0.6B';
 export const SPEECH_ALIGNMENT_MODEL_REVISION = 'c7cbfc2048c462b0d63a45797104fc9db3ad62b7';
@@ -333,7 +334,7 @@ async function requestAlignment(
   }
   // Waiting behind other pages is admission time, not this clip's execution
   // time. Web/worker contention can still return SERVICE_BUSY after admission.
-  return withAlignmentLane(serviceUrl.origin, input.signal, async () => {
+  return withAlignmentLane(serviceUrl.origin, input.signal, () => measureGenerationPhase('alignment', async () => {
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
 
@@ -404,7 +405,7 @@ async function requestAlignment(
         }
       }
     }
-  });
+  }));
 }
 
 /**

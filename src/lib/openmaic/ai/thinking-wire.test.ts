@@ -127,17 +127,17 @@ describe('OpenAI reasoning request compatibility', () => {
 });
 
 describe('streamed Alibaba thinking request', () => {
-  it('carries each concurrent request preference through the SDK to the HTTP body', async () => {
+  it.each(['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017'])('carries concurrent %s request preferences through the SDK to the HTTP body', async (modelId) => {
     const bodies: Record<string, unknown>[] = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
       bodies.push(JSON.parse(String(init.body)));
-      const chunk = { id: 'test', object: 'chat.completion.chunk', created: 1, model: 'deepseek-v4.1-flash',
+      const chunk = { id: 'test', object: 'chat.completion.chunk', created: 1, model: modelId,
         choices: [{ index: 0, delta: { content: '{}' }, finish_reason: 'stop' }] };
       return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
         headers: { 'content-type': 'text/event-stream' },
       });
     }));
-    const { model } = getModel({ providerId: 'deepseek', modelId: 'deepseek-v4.1-flash',
+    const { model } = getModel({ providerId: 'deepseek', modelId,
       apiKey: 'test-key', baseUrl: 'https://deployment.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' });
     await Promise.all((['none', 'low', 'high', 'baseline'] as const).map(async (preset) => {
       const result = streamLLM({ model, prompt: preset, maxOutputTokens: 24000, maxRetries: 0 },

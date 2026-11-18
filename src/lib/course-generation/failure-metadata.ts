@@ -8,7 +8,7 @@ export async function saveGenerationFailureMetadata(jobId: string, executionId: 
   const metadata: Record<string, unknown> = { schemaVersion: 1, at: new Date().toISOString() };
   while (current && !seen.has(current)) {
     seen.add(current); const value = recoveryRecord(current);
-    for (const key of ['code', 'artifactId', 'pageId', 'stage', 'status', 'statusCode', 'generationFailureKind']) {
+    for (const key of ['code', 'artifactId', 'pageId', 'stage', 'status', 'statusCode', 'generationFailureKind', 'responseFingerprint']) {
       if (typeof value[key] === 'string' || typeof value[key] === 'number') metadata[key] = value[key];
     }
     current = value.cause;

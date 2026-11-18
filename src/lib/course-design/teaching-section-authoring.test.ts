@@ -10,6 +10,9 @@ import { PPT_PAGE_PLANNING_CONTRACT, PPT_PAGE_PLANNING_VERSION, VISUAL_PAGE_PLAN
 import { mergeSourceSequenceUses, scopeSourceSequenceContracts } from '@/lib/textbook/source-sequence-use';
 import { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
 import { indexGenerationReferenceDocument } from './reference-source-context';
+import { readTeacherSpeechParts, readTeacherSpeechTarget } from './teaching-speech-budget';
+import { INVALID_SPOKEN_SECTION_STRUCTURE } from './spoken-section-response';
+import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
 
 function semanticRequest(request: ReturnType<typeof buildSpokenSectionRequest>) {
   const sent = JSON.parse(request.prompt);
@@ -43,6 +46,25 @@ function input(): TeachingBlueprintInput {
         completeSourceBlocks: [{ sourceBlockId: 'b1', content: '训练集用于学习模型参数。' }, { sourceBlockId: 'b2', content: '教材中完整的对应案例。' }] }] } };
 }
 
+it('marks a completed response with page fragments for recovery from the failed section', async () => {
+  const source = input();
+  const raw = JSON.parse(response(1));
+  raw.pages.push('title”:', '用简化链条解释并守住模型边界');
+  const malformed = JSON.stringify(raw);
+  const author = vi.fn(async (_request: unknown, index: number) => index === 0 ? response(0) : malformed);
+  const compiled = vi.fn();
+  await expect(generateSpokenTeachingBlueprint(source, 'test-fingerprint', author, compiled)).rejects.toMatchObject({
+    code: INVALID_SPOKEN_SECTION_STRUCTURE,
+    artifactId: 'spoken-section:2',
+    stage: 'teaching-narration',
+    responseFingerprint: fingerprintGenerationValue(malformed),
+    message: expect.stringContaining('pages[1] 必须是 JSON 对象'),
+  });
+  expect(author).toHaveBeenCalledTimes(2);
+  expect(compiled).toHaveBeenCalledOnce();
+  expect(compiled.mock.calls[0]?.[2]).toBe(0);
+});
+
 function response(index: number) {
   return JSON.stringify({ learningObjective: index === 0 ? '解释训练用途' : '解释检验用途',
     assessmentPlan: { questionTypes: ['single', 'multiple'] },
@@ -62,6 +84,107 @@ function legacyResponse(index: number) {
     presentationItems: [{ text: '旧显示要点', nodeIds: ['s1'], role: 'key-point' }], resourceNeeds: [] }];
   return JSON.stringify(raw);
 }
+
+it('binds ordinary page focus at manuscript finalization without changing the source or speech', () => {
+  const source = { ...input(), manuscriptPptCues: true as const, teachingAnimationPolicy: 'teaching-animation-v5' as const };
+  const request = buildSpokenSectionRequest(source, 0);
+  const previous = buildSpokenSectionRequest({ ...source, manuscriptPptCues: undefined }, 0);
+  expect(request.prompt).toBe(previous.prompt);
+  expect(request.fingerprint).not.toBe(previous.fingerprint);
+  const raw = JSON.parse(response(0));
+  const page = raw.pages[0]!;
+  const speech = raw.segments[0].text;
+  page.teachingSurface = 'ppt';
+  page.displayGroups = [{ kind: 'statement', text: '阅读可见的例子。' }];
+  page.pptCues = [
+    { segmentId: 's1', displayQuote: '可见的例子', speechQuote: '真实完整口播' },
+    { segmentId: 's1', displayQuote: '不可见', speechQuote: '真实完整口播' },
+    { segmentId: 's2', displayQuote: '可见的例子', speechQuote: '真实完整口播' },
+    { segmentId: 's1', displayQuote: '可见的例子', speechQuote: '真实完整口播', endSpeechQuote: '这是小节' },
+  ];
+  const actual = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+  const matchingNode = actual.units.flatMap(unit => unit.explanationNodes ?? []).find(node => node.content === speech)!;
+  expect(actual.pages[0]?.manuscriptPptCues).toEqual([
+    { segmentId: matchingNode.id, displayQuote: '可见的例子', speechQuote: '真实完整口播' },
+  ]);
+  expect(compileSpokenSection(JSON.stringify(raw), source, 0, previous).pages[0]).not.toHaveProperty('manuscriptPptCues');
+});
+
+it('keeps explicit teacher narration length in native-target manuscript authoring with exact source and speech budgets', () => {
+  const source = { ...input(), manuscriptPptCues: 'native-targets-v1' as const,
+    teacherBrief: '讲授与互动引导合计约5分20秒至5分45秒，实际讲词约1400个汉字，保持自然原速。' };
+  const request = buildSpokenSectionRequest(source, 0);
+  const baseline = buildSpokenSectionRequest({ ...source, manuscriptPptCues: undefined }, 0);
+  expect(request.prompt).toBe(baseline.prompt);
+  expect(request.sourceBlocks).toEqual(baseline.sourceBlocks);
+  expect(request.system).toContain('默认时长参考不能缩短教师确认的讲稿');
+  expect(request.system).toContain('只统计实际 segments.text 中的汉字');
+  expect(request.system).toContain('最终能听到的实际语音才用于核验时长');
+  expect(request.fingerprint).not.toBe(baseline.fingerprint);
+});
+
+it('reserves the adopted oral target before choosing the first draft’s quiz and interaction workload', () => {
+  const teacherBrief = '小学四年级。10分钟涵盖讲授、探索和节末小测。学生可听的讲授和互动引导合计约5分20秒至5分45秒，按当前原速语音，成文目标约1400个汉字（建议1350至1470，不计算小测语音）。第1部分约350字。';
+  const speechTarget = readTeacherSpeechTarget(teacherBrief);
+  expect(speechTarget).toEqual({ durationSec: { min: 320, max: 345 },
+    hanCharacters: { target: 1400, recommended: { min: 1350, max: 1470 } } });
+  const source: TeachingBlueprintInput = { ...input(), teacherBrief, generationMode: 'deep-interaction',
+    interactiveGenerationPolicy: 'baseline-interactive-v2', manuscriptPptCues: 'native-targets-v1',
+    sectionPlans: [{ title: '训练与检验', knowledgePointIds: ['k1', 'k2'], teachingBudgetSec: 480 }],
+    firstPassMicrocourse: { speechTarget } };
+  const request = buildSpokenSectionRequest(source, 0);
+  const payload = JSON.parse(request.prompt);
+  expect(payload.speechBudget).toMatchObject({ ...speechTarget, narrationSec: 333, naturalSpeed: 1,
+    sectionTotalDurationSec: 600, otherActivitiesAtTargetSec: 267, maxOtherActivitiesSec: 280, teachingPageTransitionSec: 5 });
+  expect(payload.speechBudget).not.toHaveProperty('targetUnitsPerNarrationSecond');
+  expect(request.system).not.toContain('剩余才是讲稿时间');
+  expect(request.system).not.toContain('余下用于讲授');
+  expect(request.system).toContain('触发后的状态变化和即时 feedback');
+  expect(request.system).toContain('无需人为触发的自动变化注明发生条件');
+  const old = buildSpokenSectionRequest({ ...source, firstPassMicrocourse: undefined }, 0);
+  expect(JSON.parse(old.prompt).speechBudget.allocation).toBe('assessment-and-operation-before-narration');
+  expect(old.fingerprint).not.toBe(request.fingerprint);
+  expect(old.sourceBlocks).toEqual(request.sourceBlocks);
+});
+
+it('reads explicit speech ranges without treating course length, quiz time or per-part counts as whole speech targets', () => {
+  expect(readTeacherSpeechTarget('整课10分钟，小测320–345秒。第一段约350字。')).toBeUndefined();
+  expect(readTeacherSpeechTarget('实际口播时长320–345秒。')).toEqual({ durationSec: { min: 320, max: 345 } });
+  expect(readTeacherSpeechTarget('讲稿时长约5:20到5:45。')).toEqual({ durationSec: { min: 320, max: 345 } });
+});
+
+it('assembles only first-call elaborations and keeps short quiz workload from inflating the oral assignment', async () => {
+  const teacherBrief = '讲授与互动引导合计约5分20秒至5分45秒，成文约1400个汉字（建议1350至1470）。第1部分约700字，说明实验条件。第2部分约700字，解释观察证据。';
+  const parts = readTeacherSpeechParts(teacherBrief);
+  const source: TeachingBlueprintInput = { ...input(), teacherBrief, manuscriptPptCues: 'native-targets-v1',
+    sectionPlans: [{ title: '训练', knowledgePointIds: ['k1'], teachingBudgetSec: 480 }],
+    firstPassMicrocourse: { speechTarget: readTeacherSpeechTarget(teacherBrief), manuscriptAssembly: { parts } } };
+  const raw = JSON.parse(response(0));
+  const requiredFirst = '甲'.repeat(650) + '。';
+  const requiredSecond = '乙'.repeat(640) + '。';
+  const extension = '丙'.repeat(110) + '。';
+  raw.segments[0].text = requiredFirst;
+  raw.segments[0].budgetExtension = extension;
+  raw.segments[1].text = requiredSecond;
+  raw.segments[1].budgetExtension = '丁'.repeat(200);
+  raw.pages[0].segments = raw.segments;
+  delete raw.segments;
+  const author = vi.fn<(request: ReturnType<typeof buildSpokenSectionRequest>) => Promise<string>>(async () => JSON.stringify(raw));
+  const blueprint = await generateSpokenTeachingBlueprint(source, 'microcourse-first-pass', author);
+  const [request] = author.mock.calls[0]!;
+  expect(author).toHaveBeenCalledOnce();
+  expect(parts.map(part => part.targetHanCharacters)).toEqual([700, 700]);
+  expect(JSON.parse(request.prompt).speechBudget.parts).toEqual(parts);
+  expect(request.system).not.toContain('先从 sectionTotalDurationSec 扣除实际检测');
+  const section = blueprint.sections[0]!;
+  expect(section.units[0]!.explanationNodes?.map(node => node.content)).toEqual([`${requiredFirst}\n${extension}`, requiredSecond]);
+  expect(section.teachingDurationSec).toBe(333);
+  expect(section.assessmentPlan?.totalDurationSec).toBe(147);
+  expect(section.assessmentDurationSec).toBe(262);
+  expect(blueprint.budget.totalDurationSec).toBe(600);
+  const outlines = teachingBlueprintToOutlines(blueprint, '用简体中文授课');
+  expect(validateTeachingBlueprintBudget(blueprint, outlines)).toEqual([]);
+});
 
 it('freezes the source40 paid authoring request bytes', () => {
   const request = buildSpokenSectionRequest(input(), 0, [], PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY);

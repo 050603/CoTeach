@@ -7,19 +7,79 @@ import { createCourseOutputBudget, resolveCourseExecutionBudgetOptions } from '@
 import { resolveLlmRequestTimeoutMs } from '@/lib/llm/request-policy';
 import { generateCourseMindMap, type CourseMindMapCheckpoint } from './generation';
 import { computeCourseMindMapSourceFingerprint, isCourseMindMapSourceFingerprintCurrent } from './source';
+import { resolveCourseMindMapBindings } from './bindings';
 import type { CourseMindMap } from './types';
+import type { Course } from '@/lib/session/types';
+import type { Scene } from '@/lib/openmaic/types/stage';
+import type { ThinkingConfig } from '@/lib/openmaic/types/provider';
 
-/** Runs after saved pages and audio, without replacing any completed course stage. */
-export async function generateAndSaveCourseMindMap(input: {
-  courseId: string;
-  classroomId: string;
+type MindMapAuthoringOptions = {
   modelString?: string;
+  thinking?: ThinkingConfig;
+  omitEmptyTextbookEvidence?: boolean;
   signal?: AbortSignal;
   checkpoint?: CourseMindMapCheckpoint;
   saveCheckpoint: (checkpoint: CourseMindMapCheckpoint) => Promise<void>;
   assertExecution: () => Promise<void>;
   /** A missing supplementary map must not fail an already saved classroom. */
   onUnavailable?: (error: unknown) => Promise<void> | void;
+};
+
+export type CourseMindMapDraft = { sourceFingerprint: string; map?: CourseMindMap };
+
+export async function prepareCourseMindMap(input: MindMapAuthoringOptions & {
+  course: Course;
+  scenes: Scene[];
+}): Promise<CourseMindMapDraft> {
+  await input.assertExecution();
+  const { course, scenes } = input;
+  const sourceFingerprint = computeCourseMindMapSourceFingerprint(course, scenes);
+  await initializeServerProviderConfig();
+  const model = await resolveModel({ modelString: input.modelString });
+  const configuredThinking = resolveServerThinkingConfig(model.providerId, 'generate-classroom') ?? model.thinkingConfig;
+  const thinking = input.thinking ?? configuredThinking;
+  const configuredBudget = createCourseOutputBudget({ resource: 'planning', modelOutputWindow: model.modelInfo?.outputWindow, thinking: configuredThinking });
+  const selectedBudget = createCourseOutputBudget({ resource: 'planning', modelOutputWindow: model.modelInfo?.outputWindow, thinking });
+  const outputBudget = Object.assign((system: string, prompt: string) => Math.max(
+    configuredBudget(system, prompt), selectedBudget(system, prompt),
+  ), { policyVersion: configuredBudget.policyVersion });
+  const aiCall = createCourseGenerationAiCall({
+    model: model.model, modelContextWindow: model.modelInfo?.contextWindow, vision: false, source: 'course-mind-map', thinking, signal: input.signal,
+    outputBudget,
+    executionBudget: resolveCourseExecutionBudgetOptions(),
+    timeoutMs: resolveLlmRequestTimeoutMs('long-generation'), maxRetries: 1,
+    streamResponse: true, responseFormat: 'json',
+  });
+  const existing = course.content.courseMindMap;
+  const checkpoint = input.checkpoint ?? (existing && isCourseMindMapSourceFingerprintCurrent(existing.sourceFingerprint, course, scenes)
+    ? { schemaVersion: 1 as const, sourceFingerprint: existing.sourceFingerprint, attempts: 1, bestCandidate: existing,
+      bestIssues: existing.diagnostics, complete: true } : undefined);
+  let checkpointFailure: unknown;
+  let checkpointFailed = false;
+  try {
+    const map = await generateCourseMindMap({ course, scenes, aiCall, checkpoint,
+      omitEmptyTextbookEvidence: input.omitEmptyTextbookEvidence,
+      saveCheckpoint: async (state) => {
+        try { await input.assertExecution(); await input.saveCheckpoint(state); }
+        catch (error) { checkpointFailure = error; checkpointFailed = true; throw error; }
+      } });
+    return { sourceFingerprint, map };
+  } catch (error) {
+    if (checkpointFailed) throw checkpointFailure;
+    if (input.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+    await input.assertExecution();
+    if (!input.onUnavailable) throw error;
+    await input.onUnavailable(error);
+    return { sourceFingerprint };
+  }
+}
+
+/** Publish only against the linked classroom, using the persisted speech audio. */
+export async function generateAndSaveCourseMindMap(input: MindMapAuthoringOptions & {
+  courseId: string;
+  classroomId: string;
+  draft?: CourseMindMapDraft;
+  waitForAudio?: () => Promise<unknown>;
 }): Promise<CourseMindMap | undefined> {
   await input.assertExecution();
   const course = await getCourse(input.courseId);
@@ -28,42 +88,17 @@ export async function generateAndSaveCourseMindMap(input: {
     throw new Error('思维导图来源课堂与当前课程不一致');
   }
   const sourceFingerprint = computeCourseMindMapSourceFingerprint(course, classroom.scenes);
-  await initializeServerProviderConfig();
-  const model = await resolveModel({ modelString: input.modelString });
-  const thinking = resolveServerThinkingConfig(model.providerId, 'generate-classroom') ?? model.thinkingConfig;
-  const aiCall = createCourseGenerationAiCall({
-    model: model.model, modelContextWindow: model.modelInfo?.contextWindow, vision: false, source: 'course-mind-map', thinking, signal: input.signal,
-    outputBudget: createCourseOutputBudget({ resource: 'planning', modelOutputWindow: model.modelInfo?.outputWindow, thinking }),
-    executionBudget: resolveCourseExecutionBudgetOptions(),
-    timeoutMs: resolveLlmRequestTimeoutMs('long-generation'), maxRetries: 1,
-    streamResponse: true, responseFormat: 'json',
-  });
-  const existing = course.content.courseMindMap;
-  const checkpoint = input.checkpoint ?? (existing && isCourseMindMapSourceFingerprintCurrent(existing.sourceFingerprint, course, classroom.scenes)
-    ? { schemaVersion: 1 as const, sourceFingerprint: existing.sourceFingerprint, attempts: 1, bestCandidate: existing,
-      bestIssues: existing.diagnostics, complete: true } : undefined);
-  let checkpointFailure: unknown;
-  let checkpointFailed = false;
-  let map: CourseMindMap;
-  try {
-    map = await generateCourseMindMap({ course, scenes: classroom.scenes, aiCall, checkpoint,
-      saveCheckpoint: async (state) => {
-        try { await input.assertExecution(); await input.saveCheckpoint(state); }
-        catch (error) { checkpointFailure = error; checkpointFailed = true; throw error; }
-      } });
-  } catch (error) {
-    if (checkpointFailed) throw checkpointFailure;
-    if (input.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
-    await input.assertExecution();
-    if (!input.onUnavailable) throw error;
-    await input.onUnavailable(error);
-    return undefined;
-  }
+  const reuseDraft = input.draft?.sourceFingerprint === sourceFingerprint;
+  const draft = reuseDraft ? input.draft! : await prepareCourseMindMap({ ...input, course, scenes: classroom.scenes });
+  let map = draft.map;
+  if (!map) return undefined;
+  await input.waitForAudio?.();
   await input.assertExecution();
   const currentClassroom = await readClassroom(input.classroomId);
   if (!currentClassroom || computeCourseMindMapSourceFingerprint(course, currentClassroom.scenes) !== sourceFingerprint) {
     throw new Error('思维导图生成期间课堂内容已改变，候选未被采用');
   }
+  if (reuseDraft || input.waitForAudio) map = resolveCourseMindMapBindings(map, currentClassroom.scenes);
   await updateCourse(input.courseId, (current) => {
     if ((current.aiLearningClassroomId || current.content._openmaicClassroomId) !== classroom.id
       || computeCourseMindMapSourceFingerprint(current, currentClassroom.scenes) !== sourceFingerprint) {

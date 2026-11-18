@@ -79,7 +79,12 @@ const PLAYABLE_CLASSROOM_AUDIO_FORMATS = new Set([
 const imageProviderQueue = new Map<ImageProviderId, Promise<void>>();
 const imageProviderLastStartedAt = new Map<ImageProviderId, number>();
 
-export function isStudentNarratedScene(scene: Scene): boolean {
+/** Fields required to synthesize and align immutable speech before media
+ * content exists. The assembler supplies the same fields on the real scene. */
+export type ClassroomSpeechScene = Pick<Scene, 'id' | 'actions' | 'timingPlan' | 'ttsPolicy' | 'audience'
+  | 'stageKey' | 'stageLabel' | 'generationPurpose' | 'teachingAnimations' | 'teachingAnimationDiagnostics'>;
+
+export function isStudentNarratedScene(scene: Pick<ClassroomSpeechScene, 'ttsPolicy' | 'audience' | 'generationPurpose' | 'stageKey'>): boolean {
   if (scene.ttsPolicy === 'none') return false;
   if (isStudentAiLearningScene(scene)) return true;
   return (
@@ -837,7 +842,7 @@ export function resolveServerTtsTimingSelection(options: {
 }
 
 export async function generateTTSForClassroom(
-  scenes: Scene[],
+  scenes: ClassroomSpeechScene[],
   classroomId: string,
   baseUrl: string,
   signal?: AbortSignal,
@@ -1109,7 +1114,7 @@ function classroomSpeechAudioPath(audioUrl: string): string | undefined {
 
 /** Align persisted narration without regenerating either its audio or wording. */
 export async function alignClassroomSpeechActions(input: {
-  scenes: Scene[];
+  scenes: Pick<ClassroomSpeechScene, 'id' | 'actions' | 'timingPlan'>[];
   classroomId: string;
   language?: string;
   /** Restrict work to newly generated clips; keys are JSON `[sceneId, actionId]` tuples. */

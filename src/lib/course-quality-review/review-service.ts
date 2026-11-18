@@ -10,7 +10,7 @@ import { hasAuthenticCourseAudioPublication } from './audio-publication';
 import { hasAuthenticCourseWordingPublication } from './wording-publication';
 import { collectCourseStructureIssues } from './semantic-review';
 import { COURSE_QUALITY_REVIEW_POLICY_VERSION, type CourseQualityIssue, type CourseQualityReport } from './types';
-import { COURSE_RENDER_REVIEW_POLICY_VERSION, isAdvisoryCourseReadinessCheck, isTechnicalCourseResourceIssue, unresolvedHardIssues, type CourseRenderPageReview, type CourseRenderReview, type CourseTeacherReview } from './teacher-review';
+import { COURSE_RENDER_REVIEW_POLICY_VERSION, hasFirstPassCourseDelivery, isAdvisoryCourseReadinessCheck, isTechnicalCourseResourceIssue, unresolvedHardIssues, type CourseRenderPageReview, type CourseRenderReview, type CourseTeacherReview, type FirstPassCourseDelivery } from './teacher-review';
 import { activeCourseResourcePackage } from '@/lib/course-design/preparation-source';
 import { resourcePackageDraftIssues } from '@/lib/resource-package/types';
 import { isActiveAdministrator } from '@/lib/platform/access';
@@ -19,12 +19,25 @@ export class CourseReviewError extends Error {
   constructor(public readonly code: string, message: string, public readonly status = 409) { super(message); }
 }
 
-export function requiresCourseTeacherReview(course: Pick<Course, 'content'>): boolean {
+export function requiresCourseTeacherReview(course: Pick<Course, 'content' | 'aiLearningClassroomId'>): boolean {
+  if (hasFirstPassCourseDelivery(course)) return false;
   if (course.content.stagePlan?.stageMode === 'explicit'
     && !course.content.stagePlan.stages.some((stage) => stage.key === 'ai-learning')) return false;
   return course.content.qualityReviewRequired === true
     || Number(activeCourseResourcePackage(course)?.schemaVersion ?? 0) >= 2
     || Number(course.content.stagePlan?.schemaVersion ?? 0) >= 2;
+}
+
+function firstPassDeliverySeal(delivery: Omit<FirstPassCourseDelivery, 'seal'>): string {
+  const secret = process.env.JWT_SECRET;
+  if (!secret || secret.length < 32) throw new CourseReviewError('DELIVERY_SIGNING_UNAVAILABLE', '首稿交付暂不可用，请检查服务认证配置。', 503);
+  return createHmac('sha256', secret).update(JSON.stringify(['course-first-pass-delivery-v1',
+    delivery.courseId, delivery.classroomId, delivery.signature])).digest('hex');
+}
+
+export function signFirstPassCourseDelivery(course: Course, classroom: PersistedClassroomData): FirstPassCourseDelivery {
+  const delivery = { courseId: course.id, classroomId: classroom.id, signature: computeCourseQualitySignature(course, classroom) };
+  return { ...delivery, seal: firstPassDeliverySeal(delivery) };
 }
 
 function confirmationSeal(review: Omit<CourseTeacherReview, 'seal'>): string {
@@ -159,6 +172,18 @@ export async function assertCourseTeacherReview(course: Course, teacherId?: stri
     }
     const readiness = getNewSystemCourseReadiness(course).filter((check) => !check.ok);
     if (readiness.length) throw new CourseReviewError('COURSE_NOT_READY', readiness.map((check) => check.message).join('\n'));
+    return;
+  }
+  if (hasFirstPassCourseDelivery(course)) {
+    const delivery = course.content.classroomGenerationRun!.firstPassDelivery!;
+    if (!timingSafeEqual(Buffer.from(delivery.seal, 'hex'), Buffer.from(firstPassDeliverySeal(delivery), 'hex'))) {
+      throw new CourseReviewError('COURSE_NOT_READY', '课程首稿交付记录无法验证。');
+    }
+    const classroom = await readClassroom(delivery.classroomId);
+    if (!classroom?.scenes.length || classroom.assetGeneration?.status === 'running'
+      || computeCourseQualitySignature({ ...course, id: delivery.courseId }, classroom) !== delivery.signature) {
+      throw new CourseReviewError('COURSE_NOT_READY', '已交付的课程或课堂资源发生变更。');
+    }
     return;
   }
   if (!requiresCourseTeacherReview(course)) return;
