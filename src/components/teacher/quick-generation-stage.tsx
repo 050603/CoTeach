@@ -23,6 +23,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CourseDesignGenerationArtifact } from "@/lib/session/types";
 import type { GenerationRecoveryCapability } from "@/lib/course-generation/recovery-policy";
+import { GENERATION_SUPPORT_MESSAGE, teacherGenerationFailureMessage } from "@/lib/course-generation/teacher-generation-feedback";
 import { cn } from "@/lib/utils";
 import { userFacingStageLabel } from "@/lib/user-facing-labels";
 
@@ -57,7 +58,7 @@ export function GenerationRecoveryAction({ action, configurationHref, onConfirmS
   const className = "inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--pbl-border)] bg-white px-3.5 text-xs font-semibold text-[var(--pbl-teacher)] hover:bg-[var(--pbl-teacher-soft)]";
   if (action === "configure") return <a className={className} href={configurationHref}>检查 AI 服务配置<ArrowRight className="size-3.5" /></a>;
   if (action === "confirm-source") return <button className={className} onClick={onConfirmSource} type="button">核对并确认来源<ArrowRight className="size-3.5" /></button>;
-  if (action === "inspect") return <button className={className} onClick={onInspect} type="button">查看已保存内容与诊断<Eye className="size-3.5" /></button>;
+  if (action === "inspect") return <button className={className} onClick={onInspect} type="button">查看已保存内容<Eye className="size-3.5" /></button>;
   return null;
 }
 
@@ -83,6 +84,8 @@ export function QuickGenerationStage({
   recovering = false,
   failed = false,
   failureMessage,
+  operationError,
+  onReturnToPreparation,
   retrying = false,
   recoveryAvailable = true,
   recoveryAction,
@@ -124,6 +127,8 @@ export function QuickGenerationStage({
   recovering?: boolean;
   failed?: boolean;
   failureMessage?: string;
+  operationError?: string;
+  onReturnToPreparation?: () => void;
   retrying?: boolean;
   recoveryAvailable?: boolean;
   recoveryAction?: GenerationRecoveryCapability["action"];
@@ -267,6 +272,7 @@ export function QuickGenerationStage({
             {onViewOutline ? <button className={controlClass} disabled={!outlineDetailsAvailable} onClick={onViewOutline} type="button"><BookOpenCheck className="size-4" />查看大纲与蓝图</button> : null}
             {(previewScenesCount > 0 || !completed && !failed) ? <button className={controlClass} disabled={previewScenesCount <= 0 || !onPreviewGenerated} onClick={onPreviewGenerated} type="button"><Eye className="size-4" />{previewScenesCount > 0 ? `预览已生成 ${previewScenesCount} 页` : "预览生成"}</button> : null}
             {failed ? <>
+              {onReturnToPreparation ? <button className={controlClass} onClick={onReturnToPreparation} type="button">返回备课</button> : null}
               <GenerationRecoveryAction action={recoveryAction} configurationHref={configurationHref} onConfirmSource={onConfirmSource ?? (() => undefined)} onInspect={onInspectRecovery ?? (() => undefined)} />
               <button className={primaryClass} disabled={retrying || !onRetry || !recoveryAvailable} onClick={onRetry} type="button"><RotateCcw className="size-4" />{retrying ? "正在恢复" : "恢复生成"}</button>
             </> : completed ? <button className={primaryClass} onClick={onOpenCourse} type="button">查看课程总览<ArrowRight className="size-4" /></button> : <button
@@ -283,9 +289,10 @@ export function QuickGenerationStage({
               <div className={cn("h-full origin-left rounded-full bg-[var(--pbl-teacher)]", (failed || recovering) && "bg-amber-600")} style={{ transform: `scaleX(${safeProgress / 100})` }} data-testid="quick-generation-progress-flow" />
             </div><span className="text-sm font-medium tabular-nums">{safeProgress}%</span></div>
             <div className="flex flex-wrap justify-between gap-2 text-sm leading-6 text-[var(--pbl-text-muted)]"><span>{recovering ? "正在重新连接后台生成任务" : paused ? "预计剩余时间将在继续后更新" : remainingLabel}</span><span>{completed ? "课程已保存，可进入课程总览继续准备。" : backgroundEnabled ? "离开页面不会中断生成，可从课程库继续查看。" : backgroundEnabled === false ? "当前环境请保持页面打开；任务和已完成内容已保存。" : "任务和已完成内容已保存，可从课程库重新进入查看进度。"}</span></div>
-            {syncError ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3" role="status"><div className="text-sm leading-6 text-amber-950"><p>进度连接暂时中断，后台任务状态以重新同步结果为准。</p><p>{syncError}{lastSyncedAt ? ` · 最后同步 ${new Date(lastSyncedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : ""}</p></div>{onRefreshSync ? <button className={controlClass} disabled={syncing} onClick={onRefreshSync} type="button">{syncing ? "正在同步" : "重新同步"}</button> : null}</div> : null}
+            {syncError ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3" role="status"><div className="text-sm leading-6 text-amber-950"><p>暂时无法同步生成进度，请重新同步。如果仍无法同步，{GENERATION_SUPPORT_MESSAGE}</p>{lastSyncedAt ? <p>最后同步 {new Date(lastSyncedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</p> : null}</div>{onRefreshSync ? <button className={controlClass} disabled={syncing} onClick={onRefreshSync} type="button">{syncing ? "正在同步" : "重新同步"}</button> : null}</div> : null}
             {recovering && !failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950" role="status">任务心跳暂时中断，系统正在重新连接后台生成任务。已完成内容已经保存。</p> : null}
-            {failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950" role="alert">{failureMessage || "已完成页面均已保留，可以从断点继续生成。"}</p> : null}
+            {failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950" role="alert">{failureMessage || teacherGenerationFailureMessage()}</p> : null}
+            {operationError ? <p className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm leading-6 text-red-950" role="alert">{operationError}</p> : null}
             {reviewAvailable ? <div className="flex flex-wrap items-center gap-3"><button className={primaryClass} onClick={firstSectionTest && activeReviewKind === "outline" && onViewOutline ? onViewOutline : onReview} type="button">{reviewButtonLabel}<ArrowRight className="size-4" /></button>{!paused && reviewCountdown !== null ? <span className="text-sm tabular-nums text-[var(--pbl-text-muted)]">{reviewCountdown > 0 ? `${reviewCountdown} 秒后自动继续` : "正在自动继续"}</span> : null}</div> : null}
           </section>
 

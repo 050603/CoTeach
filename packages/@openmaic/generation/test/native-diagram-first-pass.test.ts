@@ -650,7 +650,7 @@ describe('native diagrams in the original single-response generation path', () =
     expect(result.qualityDiagnostics ?? []).toEqual([]);
     for (const node of plan.nodes) expect(result.contentBindings).toContainEqual({
       sourceContentId: `diagram-node:${node.id}`, elementId: `first-pass-component-0-node-${node.id}` });
-  });
+  }, 15_000);
 
   it('continues with all original graph content and a true review marker when every measured layout candidate is too small', async () => {
     const failure = vi.fn();

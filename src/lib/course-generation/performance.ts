@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-export type GenerationTimingPhase = 'resource-queue' | 'model' | 'compile' | 'browser' | 'image' | 'video' | 'tts' | 'download' | 'persist';
+export type GenerationTimingPhase = 'resource-queue' | 'model' | 'compile' | 'browser' | 'image' | 'video' | 'tts' | 'alignment' | 'static-guidance' | 'download' | 'persist';
 export type GenerationPerformanceSnapshot = {
   schemaVersion: 1; executionId: string; queuedAt: number; startedAt: number; updatedAt: number;
   /** Sum of concurrent work is not course wall time. */

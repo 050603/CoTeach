@@ -27,7 +27,7 @@
 
 根 `pnpm test:ci` 只运行 `src` 测试，根 `pnpm typecheck` 检查应用并消费已构建的包类型；它们不等于全工作区源码验证。子包测试需显式执行。安装的 postinstall 会构建本地包，修改源码后的定向验证不能依赖旧 dist。
 
-生产构建通过共享任务锁串行执行。构建子进程默认使用 8 GiB Node 堆上限，避免完整 Next.js 类型检查超过默认堆限制；`NODE_OPTIONS` 中显式设置的 `--max-old-space-size` 优先，其他 Node 选项保留。该默认值只用于构建，不修改线上服务的运行内存配置。
+生产构建和类型检查使用同一仓库各工作树共享的任务锁。已安装应用用户服务的 Linux 宿主按当前可用内存为线上业务保留 2 GiB，构建和类型检查在 systemd scope 内运行。CI 和其他开发环境的构建子进程默认使用 8 GiB Node 堆上限，支持 `NODE_OPTIONS` 中的显式堆设置。具体资源边界见[部署说明](../deploy/README.md#更新流程)。
 
 幻灯片布局集成测试使用实际 Chromium 和 `/internal/slide-layout-audit` 页面。运行这些测试时需提供当前源码的页面服务，通过 `OPENPBL_LAYOUT_AUDIT_URL` 指定 loopback 地址（缺省本机 3000 端口）；纯浏览器文字测量通过不能代替渲染页面已就绪。共享 CI action 安装锁定版本的 Chromium，启动无数据库、独立端口和构建目录的页面服务，预热实际审计入口，并在测试步骤退出时终止自有服务；启动日志留在 `test-results`。
 

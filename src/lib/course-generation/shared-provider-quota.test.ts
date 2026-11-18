@@ -24,7 +24,8 @@ vi.mock('./provider-quota-bootstrap', () => ({
 }));
 import { ACQUIRE_PROVIDER_QUOTA_SCRIPT, RELEASE_PROVIDER_QUOTA_SCRIPT, BACKOFF_PROVIDER_QUOTA_SCRIPT,
   beginProviderQuotaBindingMigration, finishProviderQuotaBindingMigration, activatePersistedProviderQuotaBindingMigration, schedulingAccountBindingFingerprint,
-  publishCurrentProviderResult, readSharedProviderQuotaSnapshots, releaseProviderQuotaReceipt, withScheduledProviderCall, type ProviderQuotaLeaseReceipt } from './shared-provider-quota';
+  publishCurrentProviderResult, readSharedProviderQuotaSnapshots, recordCurrentProviderUsage, releaseProviderQuotaReceipt,
+  withScheduledProviderCall, type ProviderQuotaLeaseReceipt } from './shared-provider-quota';
 const hasRedis=spawnSync('redis-server',['--version'],{stdio:'ignore'}).status===0;
 const gate=()=>{let release!:()=>void;return{promise:new Promise<void>(done=>{release=done;}),release:()=>release()};};
 
@@ -40,7 +41,7 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     });
     client=createClient({socket:{path:socket,tls:false}});client.on('error',()=>{});await client.connect();mocks.client=client;
   });
-  afterEach(async()=>{mocks.client=client;await client.flushDb();});
+  afterEach(async()=>{vi.unstubAllEnvs();mocks.client=client;await client.flushDb();});
   afterAll(async()=>{await client?.quit();if(server){await new Promise<void>(resolve=>{server.once('exit',()=>resolve());server.kill('SIGTERM');});}if(directory)await rm(directory,{recursive:true,force:true});});
   const keys=(prefix:string,model:string)=>[`${prefix}:active`,`${prefix}:${model}:active`,`${prefix}:requests`,`${prefix}:tokens`,`${prefix}:${model}:requests`,`${prefix}:${model}:tokens`,`${prefix}:cooldown`,`${prefix}:capacity`,`${prefix}:completed`,`${prefix}:durations`];
   const acquire=(id:string,model:string,limit=4,subLimit=4,rpm=0,tpm=0,tokens=0)=>client.eval(ACQUIRE_PROVIDER_QUOTA_SCRIPT,{keys:keys('test:{account}',model),arguments:[id,String(limit),String(subLimit),String(rpm),String(tpm),'0','0',String(tokens)]});
@@ -401,6 +402,54 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
       active++;peak=Math.max(peak,active);await new Promise(resolve=>setTimeout(resolve,2));active--;finished.push(i);
     })));
     expect(finished).toHaveLength(20);expect(peak).toBe(4);
+  });
+  it('spaces speech starts across aliases sharing the same model and account', async () => {
+    vi.stubEnv('COURSE_GENERATION_PROVIDER_SHORT_WINDOWS', JSON.stringify([
+      { kind: 'tts', modelId: 'paced-voice', windowMs: 400, requests: 2 },
+    ]));
+    let received!: ProviderQuotaLeaseReceipt;
+    await Promise.all(['first', 'second', 'third'].map(alias => withScheduledProviderCall({
+      kind: 'tts', providerId: alias, accountKey: 'shared-voice-account', modelId: 'paced-voice', key: alias,
+      onLease: receipt => { received = receipt; },
+    }, async () => alias)));
+    const starts = await client.zRangeWithScores(
+      `openpbl:provider-quota:v1:{${received.account}}:${received.model}:requests`, 0, -1);
+    expect(starts).toHaveLength(3);
+    expect(starts[1]!.score - starts[0]!.score).toBeGreaterThanOrEqual(200);
+    expect(starts[2]!.score - starts[1]!.score).toBeGreaterThanOrEqual(200);
+  });
+  it('settles host estimates from the paid response without changing the minute reservation', async () => {
+    vi.stubEnv('COURSE_GENERATION_PROVIDER_SHORT_WINDOWS', JSON.stringify([
+      { kind: 'llm', modelId: 'paced-model', windowMs: 6000, tokens: 100, outputTokensPerSecond: 2 },
+    ]));
+    let receipt!: ProviderQuotaLeaseReceipt;
+    await withScheduledProviderCall({ kind: 'llm', providerId: 'paced', modelId: 'paced-model', estimatedTokens: 900,
+      pacingInputTokens: 60, onLease: value => { receipt = value; } }, async () => {
+      recordCurrentProviderUsage({ inputTokens: 47, outputTokens: 16 });
+    });
+    const prefix = `openpbl:provider-quota:v1:{${receipt.account}}:${receipt.model}`;
+    expect(await client.hGet(`${prefix}:tokens`, receipt.leaseId)).toBe('900');
+    expect(await client.hGet(`${prefix}:short-input`, receipt.leaseId)).toBe('47');
+    expect(await client.hGet(`${prefix}:short-output`, receipt.leaseId)).toBe('16');
+    const pending = vi.fn(async () => 'paced');
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 80);
+    try {
+      const blocked = withScheduledProviderCall({ kind: 'llm', providerId: 'paced', modelId: 'paced-model',
+        pacingInputTokens: 30, signal: abort.signal }, pending);
+      void blocked.catch(() => undefined);
+      await expect(withScheduledProviderCall({ kind: 'llm', providerId: 'paced', modelId: 'other-model' },
+        async () => 'different model')).resolves.toBe('different model');
+      await expect(blocked).rejects.toMatchObject({ name: 'AbortError' });
+    } finally { clearTimeout(timer); }
+    expect(pending).not.toHaveBeenCalled();
+  });
+  it('lets an oversized estimate start on a drained model without truncating the request', async () => {
+    vi.stubEnv('COURSE_GENERATION_PROVIDER_SHORT_WINDOWS', JSON.stringify([
+      { kind: 'llm', modelId: 'large-input', windowMs: 1000, tokens: 100, outputTokensPerSecond: 2 },
+    ]));
+    await expect(withScheduledProviderCall({ kind: 'llm', providerId: 'paced', modelId: 'large-input',
+      pacingInputTokens: 200 }, async () => 'complete response')).resolves.toBe('complete response');
   });
   it('does not claim the same account/model twice when wrappers and transport are nested',async()=>{
     const request={kind:'llm',providerId:'vendor',accountKey:'actual-account',modelId:'model'} as const;

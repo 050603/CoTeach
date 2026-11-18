@@ -10,6 +10,10 @@ const nextConfig: NextConfig = {
     webpackMemoryOptimizations: true,
   },
   webpack(config, { dev, nextRuntime }) {
+    // Hydrating multi-GiB filesystem packs can exhaust RAM before Webpack
+    // starts useful compilation on a serving host. Production is a cold build;
+    // development keeps Next's incremental cache.
+    if (!dev) config.cache = false;
     if (!dev && nextRuntime === "nodejs") {
       // Next 16 applies outputFileTracingExcludes after compilation. Its
       // entry trace must also avoid traversing mutable data and old releases.

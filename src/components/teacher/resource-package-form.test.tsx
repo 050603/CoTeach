@@ -302,7 +302,8 @@ describe("ResourcePackageForm", () => {
     }));
     const callback = vi.fn();
     render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={callback} />);
-    expect(await screen.findByText("启动 PPT 转换失败")).toBeTruthy();
+    expect(await screen.findByText(/资源包暂未处理完成。请联系管理员/)).toBeVisible();
+    expect(screen.queryByText("启动 PPT 转换失败")).toBeNull();
     expect(screen.getByText("教学资源包.zip")).toBeTruthy();
     expect(callback).toHaveBeenLastCalledWith(null);
     fireEvent.click(screen.getByRole("button", { name: "重试解析与课件转换" }));

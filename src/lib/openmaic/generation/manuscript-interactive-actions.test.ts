@@ -19,6 +19,25 @@ const content = { html: '<!doctype html><html><body><table id="comparison"></tab
   + 'function reset(){window.__maicActivity.reset();}</script></body></html>' };
 
 describe('saved interactive manuscript binding', () => {
+  it('binds a player-managed activity through its declarative controls and preserves target validation', () => {
+    const managed = { html: '<!doctype html><html><body><table id="comparison"></table><div id="choices"></div>'
+      + '<button type="button" data-activity-reset>重置</button><button type="button" data-activity-complete>完成</button>'
+      + '</body></html>', activityLifecycle: 'player-managed-v1' as const };
+    const actions = compileManuscriptInteractiveActions({ outline, content: managed, narration });
+    expect(actions.filter(action => action.type === 'speech')).toEqual(narration.segments.map(segment => ({
+      id: segment.id, type: 'speech', text: segment.text,
+    })));
+    expect(actions.filter(action => action.type === 'widget_highlight')).toMatchObject([
+      { target: '[id="comparison"]' }, { target: '[id="choices"]' },
+    ]);
+    expect(() => compileManuscriptInteractiveActions({ outline,
+      content: { ...managed, html: managed.html.replace('id="choices"', 'id="other"') }, narration,
+    })).toThrow('missing teaching target: choices');
+    expect(() => compileManuscriptInteractiveActions({ outline,
+      content: { ...managed, html: managed.html.replace('data-activity-reset', 'disabled data-activity-reset') }, narration,
+    })).toThrow('enabled native button');
+  });
+
   it('preserves exact speech order, points at actual objects, and waits without a second model call', () => {
     const actions = addPageTimingPauses(outline, compileManuscriptInteractiveActions({ outline, content, narration }));
     expect(actions.filter(action => action.type === 'speech' && action.text)).toEqual(narration.segments.map(segment => ({

@@ -11,7 +11,7 @@ import { withGenerationResource } from './scheduling-controller';
 import { reconcileKnownGenerationProviderQuota } from './provider-quota-ledger';
 import { runWithGenerationPerformance, markGenerationMilestone } from './performance';
 import { createGenerationProgressWriter } from './progress-persistence';
-import { generateAndSaveCourseMindMap } from '@/lib/course-mind-map/job';
+import { generateAndSaveCourseMindMap, prepareCourseMindMap, type CourseMindMapDraft } from '@/lib/course-mind-map/job';
 import type { CourseMindMapCheckpoint } from '@/lib/course-mind-map/generation';
 import { readFile } from "node:fs/promises";
 import { Prisma } from "@prisma/client";
@@ -40,9 +40,11 @@ import {
   type ClassroomAssetGenerationProgress,
 } from "@openmaic/lib/server/classroom-asset-generation";
 import { reusePersistedSceneAssets } from "@openmaic/lib/server/classroom-asset-recovery";
-import { nativePromptVersionForPolicy, resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { INTERACTIVE_HOST_MICROCOURSE_POLICY, nativePromptVersionForPolicy, resolveCourseGenerationPolicyPins, usesFirstPassInteractiveMicrocourse, usesParallelInteractiveMicrocourse, usesPlayerManagedInteractiveMicrocourse } from '@/lib/openmaic/generation/course-generation-policy';
 import { readClassroom } from "@openmaic/lib/server/classroom-storage";
+import { signFirstPassCourseDelivery } from '@/lib/course-quality-review/review-service';
 import { splitGeneratedClassroom } from "@/lib/openmaic-bridge/server-classroom-split";
+import { classifyScenes } from '@/lib/openmaic-bridge/scene-classifier';
 import { linkClassroomToCourse } from "@/lib/openmaic-bridge/course-linker";
 import {
   isAbortError,
@@ -101,6 +103,7 @@ import {
   COURSE_COVER_GENERATION_SPEC,
 } from "@/lib/course-cover";
 import { generateCourseCoverImageOnServer } from "@/lib/course-cover-server";
+import { buildCourseCoverPlanningInput } from '@/lib/course-cover-planner-server';
 import { TEMPLATE_COVER_MEDIA_PREFIX } from "@/lib/platform/classroom-cover";
 import {
   serializeCourseGenerationFailure,
@@ -1573,12 +1576,15 @@ async function generateAndPersistCourseCover(
   courseId: string,
   signal: AbortSignal,
   serializeWrite: <T>(work: () => Promise<T>) => Promise<T>,
+  reportPhase = true,
+  validateCourse?: (course: Course) => void,
 ): Promise<"ready" | "failed"> {
   const course = await getCourse(courseId);
   if (!course) return "failed";
   if (course.coverImageUrl) return "ready";
   await assertCourseGenerationExecution(job);
-  await serializeWrite(() => persistWorkerPhase(job, {
+  validateCourse?.(course);
+  if (reportPhase) await serializeWrite(() => persistWorkerPhase(job, {
     step: "generating_course_cover",
     progress: 99,
     message: `正在生成课程封面：${course.name}`,
@@ -1591,8 +1597,15 @@ async function generateAndPersistCourseCover(
       signal,
     );
     await assertCourseGenerationExecution(job);
-    await updateCourse(courseId, (current) => ({ ...current, coverImageUrl }));
-    await serializeWrite(() => persistWorkerPhase(job, {
+    await updateCourse(courseId, (current) => {
+      if (current.coverImageUrl) return current;
+      validateCourse?.(current);
+      if (validateCourse && buildCourseCoverPlanningInput(current) !== buildCourseCoverPlanningInput(course)) {
+        throw new Error('封面生成期间课程来源已改变，候选未被采用');
+      }
+      return { ...current, coverImageUrl };
+    });
+    if (reportPhase) await serializeWrite(() => persistWorkerPhase(job, {
       step: "course_cover_ready",
       progress: 99,
       message: `课程封面已生成并保存（${COURSE_COVER_GENERATION_SPEC.width}×${COURSE_COVER_GENERATION_SPEC.height}）`,
@@ -1602,7 +1615,7 @@ async function generateAndPersistCourseCover(
   } catch (coverError) {
     if (signal.aborted || isAbortError(coverError) || coverError instanceof CourseGenerationExecutionLostError) throw coverError;
     log.error("Automatic quick-course cover generation failed", coverError);
-    await serializeWrite(() => persistWorkerPhase(job, {
+    if (reportPhase) await serializeWrite(() => persistWorkerPhase(job, {
       step: "course_cover_failed",
       progress: 99,
       message: "课程封面生成未完成，可在课程设计稿中重新生成",
@@ -1989,6 +2002,8 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
   let scenePhaseStartedAt: number | null = null;
   let scenePhaseInitialGenerated = job.scenesGenerated;
   let workerWriteChain = Promise.resolve();
+  let earlyCover: Promise<'ready' | 'failed'> | undefined;
+  let earlyMindMap: Promise<CourseMindMapDraft> | undefined;
   const qualityDiagnostics: string[] = [];
   const recordQualityDiagnostic = (detail: string) => {
     if (!qualityDiagnostics.includes(detail)) qualityDiagnostics.push(detail);
@@ -2114,6 +2129,30 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       finalization: checkpointState.courseFinalization, completedTestLesson });
     const sourceCheckpointIdentities = new Map<string, Parameters<typeof restoreSourceContentCheckpoint>[1]>();
     const canonicalManuscripts = teachingManuscripts(course?.content.teachingBlueprint);
+    const earlyResources = usesParallelInteractiveMicrocourse(request.hostMicrocoursePolicy)
+      && request.resourcePipelineVersion === 'section-resource-pipeline-v1' && !isTestLesson && !request.updateTarget;
+    const mindMapOptions = {
+      modelString: generationInput.generationModelString,
+      ...(request.hostMicrocoursePolicy === INTERACTIVE_HOST_MICROCOURSE_POLICY ? { omitEmptyTextbookEvidence: true } : {}),
+      ...(usesPlayerManagedInteractiveMicrocourse(request.hostMicrocoursePolicy)
+        ? { thinking: { mode: 'enabled' as const, enabled: true, effort: 'low' as const } } : {}),
+      signal: controller.signal,
+      assertExecution: () => assertCourseGenerationExecution(job),
+      saveCheckpoint: (state: CourseMindMapCheckpoint) => saveGenerationCheckpoint(job.id, COURSE_MIND_MAP_STEP, state, { executionId }),
+      onUnavailable: (error: unknown) => {
+        log.warn('Supplementary mind map unavailable; saved classroom continues without another authoring call', error);
+        recordQualityDiagnostic('课程思维导图尚未生成，原响应和请求状态已保留，课程主体继续完成。');
+      },
+    };
+    const loadMindMapCheckpoint = async () => {
+      const saved = await loadGenerationCheckpoint(job.id, COURSE_MIND_MAP_STEP, { signal: controller.signal });
+      return saved && typeof saved === 'object' ? saved as unknown as CourseMindMapCheckpoint : undefined;
+    };
+    if (earlyResources) {
+      earlyCover = generateAndPersistCourseCover(job, courseId, controller.signal, serializeWorkerWrite, false,
+        current => assertCurrentPreparationSource(current, request.preparationIdentity));
+      void earlyCover.catch(() => undefined);
+    }
     const { inputFingerprint: finalizationFingerprint, sourceContextFingerprint: finalizationSourceFingerprint, restoredFinalization, generated,
       sourceContentIssues, qualityDiagnostics: sourceDiagnostics } = await restoreOrGenerateFinalizedClassroom({
       checkpoint: checkpointState.courseFinalization,
@@ -2277,6 +2316,17 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       },
       ...sceneStageAuthoringCheckpointCallbacks(job.id, executionId, checkpointState,
         { deferResponses: true, signal: controller.signal }),
+      ...(earlyResources && !request.enableImageGeneration && !request.enableVideoGeneration ? {
+        onMindMapSourceReady: (scenes: Scene[]) => {
+          if (earlyMindMap) return;
+          const { studentScenes } = classifyScenes(scenes, { pblMode: false });
+          if (!studentScenes.length || studentScenes.some(scene => scene.timingPlan?.providerId
+            && scene.timingPlan.providerId !== 'qwen-tts')) return;
+          earlyMindMap = (async () => prepareCourseMindMap({ ...mindMapOptions, course, scenes: studentScenes,
+            checkpoint: await loadMindMapCheckpoint() }))();
+          void earlyMindMap.catch(() => undefined);
+        },
+      } : {}),
       loadAuxiliaryAuthoringState: async ({ key }) => {
         controller.signal.throwIfAborted();
         const saved = checkpointState.auxiliaryAuthoringStates.get(key);
@@ -2633,7 +2683,24 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       };
       return await generateClassroomAssets(assetInput);
     })();
-    const background = await Promise.allSettled([adaptivePromise, assetPromise] as const);
+    const finishMindMap = async (waitForAudio?: () => Promise<unknown>) => {
+      const draft = await earlyMindMap;
+      const courseMindMap = await generateAndSaveCourseMindMap({
+        ...mindMapOptions, courseId, classroomId: split.studentClassroomId, draft, waitForAudio,
+        checkpoint: await loadMindMapCheckpoint(),
+      });
+      courseMindMap?.diagnostics.forEach((diagnostic) => recordQualityDiagnostic(`思维导图：${diagnostic}`));
+    };
+    const parallelResources = Boolean(request.hostMicrocoursePolicy);
+    const parallelMap = parallelResources && !request.enableImageGeneration && !request.enableVideoGeneration
+      && generated.assetContext.ttsTimingSelection.providerId === 'qwen-tts'
+      && split.studentScenes.every(scene => !scene.timingPlan?.providerId || scene.timingPlan.providerId === 'qwen-tts');
+    const background = await Promise.allSettled([
+      adaptivePromise,
+      assetPromise,
+      parallelMap ? finishMindMap(() => assetPromise) : undefined,
+      earlyCover ?? (parallelResources ? generateAndPersistCourseCover(job, courseId, controller.signal, serializeWorkerWrite, false) : undefined),
+    ] as const);
     const failedBackground = background.find((item): item is PromiseRejectedResult => item.status === 'rejected');
     if (failedBackground) throw failedBackground.reason;
     const teachingTimingAudit = background[1].status === 'fulfilled' ? background[1].value : undefined;
@@ -2654,25 +2721,15 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       assetsCompletedAt: new Date().toISOString(),
       teachingTimingAudit,
     } satisfies CourseFinalizationCheckpoint, { executionId });
-    await serializeWorkerWrite(() => persistWorkerPhase(job, {
-      step: 'generating_mind_map', progress: 99,
-      message: '正在组织课程概念层级并绑定讲解片段', estimatedRemainingSeconds: 120,
-    }));
-    const savedMindMap = await loadGenerationCheckpoint(job.id, COURSE_MIND_MAP_STEP, { signal: controller.signal });
-    const courseMindMap = await generateAndSaveCourseMindMap({
-      courseId, classroomId: split.studentClassroomId, modelString: generationInput.generationModelString,
-      signal: controller.signal,
-      checkpoint: savedMindMap && typeof savedMindMap === 'object'
-        ? savedMindMap as unknown as CourseMindMapCheckpoint : undefined,
-      assertExecution: () => assertCourseGenerationExecution(job),
-      saveCheckpoint: (state) => saveGenerationCheckpoint(job.id, COURSE_MIND_MAP_STEP, state, { executionId }),
-      onUnavailable: (error) => {
-        log.warn('Supplementary mind map unavailable; saved classroom continues without another authoring call', error);
-        recordQualityDiagnostic('课程思维导图尚未生成，原响应和请求状态已保留，课程主体继续完成。');
-      },
-    });
-    courseMindMap?.diagnostics.forEach((diagnostic) => recordQualityDiagnostic(`思维导图：${diagnostic}`));
-    const coverStatus = await generateAndPersistCourseCover(
+    if (!parallelMap) {
+      await serializeWorkerWrite(() => persistWorkerPhase(job, {
+        step: 'generating_mind_map', progress: 99,
+        message: '正在组织课程概念层级并绑定讲解片段', estimatedRemainingSeconds: 120,
+      }));
+      await finishMindMap();
+    }
+    const backgroundCover = background[3].status === 'fulfilled' ? background[3].value : undefined;
+    const coverStatus = backgroundCover ?? await generateAndPersistCourseCover(
       job,
       courseId,
       controller.signal,
@@ -2719,6 +2776,30 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
         enableImageGeneration: generationInput.enableImageGeneration !== false,
         enableVideoGeneration: generationInput.enableVideoGeneration === true,
         enableTTS: generationInput.enableTTS === true });
+      if (usesFirstPassInteractiveMicrocourse(request.hostMicrocoursePolicy) && !isTestLesson && !request.updateTarget) {
+        const classroom = await readClassroom(split.studentClassroomId);
+        if (!classroom?.scenes.length || classroom.assetGeneration?.status === 'running') {
+          throw new Error('课堂首稿尚未保存为可播放的版本。');
+        }
+        await assertCourseGenerationExecution(job);
+        await updateCourse(courseId, (current) => {
+          assertCurrentPreparationSource(current, request.preparationIdentity);
+          const resourcePackage = activeCourseResourcePackage(current);
+          const run = current.content.classroomGenerationRun;
+          if (!request.resourcePackageIdentity || resourcePackage?.id !== request.resourcePackageIdentity.id
+            || resourcePackage.revision !== request.resourcePackageIdentity.revision
+            || (current.aiLearningClassroomId || current.content._openmaicClassroomId) !== classroom.id
+            || run?.scope !== 'full-course' || run.status !== 'completed') {
+            throw new Error('课程生成后，当前来源或课堂版本已变更。');
+          }
+          return { ...current,
+            ...(current.status === 'draft' || current.status === 'preparing' ? { status: 'ready' as const } : {}),
+            content: { ...current.content, classroomGenerationRun: {
+              ...run, firstPassDelivery: signFirstPassCourseDelivery(current, classroom),
+            } },
+          };
+        });
+      }
       markGenerationMilestone('core-complete');
     }
     await serializeWorkerWrite(() => persistWorkerPhase(job, {
@@ -2777,6 +2858,11 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     markGenerationMilestone('all-complete');
 
   } catch (error) {
+    const interruptedByShutdown = stopping && (controller.signal.aborted || isAbortError(error));
+    if (earlyCover || earlyMindMap) {
+      controller.abort(error);
+      await Promise.allSettled([earlyCover, earlyMindMap]);
+    }
     await progressWriter.flush().catch(progressError => log.warn('Could not drain generation display progress', progressError));
     const currentStatus = await contentGenerationJobs.findUnique({ where: { id: job.id } });
     if (currentStatus?.status === "cancelling"
@@ -2809,7 +2895,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
         requestFingerprint: fingerprintGenerationValue(request),
       }, { executionId });
     }
-    if (stopping && (controller.signal.aborted || isAbortError(error))) {
+    if (interruptedByShutdown) {
       await contentGenerationJobs.updateMany({
         where: { id: job.id, status: "running", executionId },
         data: {

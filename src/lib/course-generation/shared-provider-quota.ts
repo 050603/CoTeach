@@ -6,6 +6,7 @@ import { boundedQuotaEval, ensureProviderQuotaEpoch, providerQuotaEpochMatches, 
 import type { ProviderResourceKind, ProviderQuotaGroup, GenerationSchedulingConfig } from './scheduling-config';
 import { currentGenerationSchedulingConfig, generationCapacitySnapshot, refreshGenerationScheduling,
   reportGenerationResourceCompletion, withGenerationResource } from './scheduling-controller';
+import { providerShortWindow } from './provider-short-windows';
 
 export type ProviderQuotaRequest = {
   kind: ProviderResourceKind; providerId: string; modelId?: string;
@@ -13,6 +14,9 @@ export type ProviderQuotaRequest = {
   llmClass?: 'core' | 'animation';
   /** Stable real account identity, e.g. base URL + API key. Hashed before storage. */
   accountKey?: string; maxConcurrency?: number; estimatedTokens?: number; signal?: AbortSignal; key?: string;
+  /** Final prepared input estimate for host pacing. Hard minute limits retain
+   * their independent full-context reservation. */
+  pacingInputTokens?: number;
   /** Persist this receipt before sending, alongside the provider request ledger. */
   /** Set only by the real PostgreSQL generation-checkpoint ledger. */
   durableLedger?: 'postgres';
@@ -142,14 +146,17 @@ local function kindOccupancy(index)
   return kindCounts[index]
 end
 local trimmed = {}
-local function trim(zset, counts)
+local function trim(zset, counts, pacingInputs)
   if trimmed[zset] then return end
   local expired = redis.call('ZRANGEBYSCORE', zset, '-inf', now - 60000)
-  for _, entry in ipairs(expired) do redis.call('HDEL', counts, entry) end
+  for _, entry in ipairs(expired) do
+    redis.call('HDEL', counts, entry)
+    if pacingInputs then redis.call('HDEL', pacingInputs, entry) end
+  end
   redis.call('ZREMRANGEBYSCORE', zset, '-inf', now - 60000)
   trimmed[zset] = true
 end
-trim(KEYS[3], KEYS[4]); trim(KEYS[5], KEYS[6])
+trim(KEYS[3], KEYS[4]); trim(KEYS[5], KEYS[6], KEYS[28])
 local requestCounts = {}; local tokenCounts = {}
 local function permitted(zset, counts, rpm, tpm, requestedTokens)
   if rpm > 0 then
@@ -178,6 +185,41 @@ end
 local function nonCoreLimit(limit, reserved)
   return limit - math.max(0, math.min(reserved, limit - 1))
 end
+local pacing = {}
+local function paced(candidate, modelActive)
+  if not candidate.windowMs or candidate.windowMs == 0 then return true end
+  local edge = '(' .. (now - candidate.windowMs)
+  local snapshot = pacing[candidate.requests]
+  if not snapshot then
+    local starts = redis.call('ZRANGEBYSCORE', candidate.requests, edge, '+inf', 'WITHSCORES')
+    snapshot = { starts = #starts / 2, latest = tonumber(starts[#starts] or '-1'), used = 0 }
+    if candidate.windowTokens > 0 then
+      for index = 1, #starts, 2 do
+        local input = redis.call('HGET', candidate.pacingInputs, starts[index])
+        if not input then
+          input = redis.call('HGET', candidate.tokens, starts[index])
+          if not input or tonumber(input) <= 0 then input = candidate.windowTokens end
+        end
+        snapshot.used = snapshot.used + tonumber(input)
+      end
+      local expired = redis.call('ZRANGEBYSCORE', candidate.pacingFinished, '-inf', now - candidate.windowMs)
+      for _, entry in ipairs(expired) do redis.call('HDEL', candidate.pacingOutputs, entry) end
+      redis.call('ZREMRANGEBYSCORE', candidate.pacingFinished, '-inf', now - candidate.windowMs)
+      for _, charge in ipairs(redis.call('HVALS', candidate.pacingOutputs)) do
+        snapshot.used = snapshot.used + tonumber(charge)
+      end
+    end
+    pacing[candidate.requests] = snapshot
+  end
+  if candidate.windowRequests > 0 and (snapshot.starts >= candidate.windowRequests
+    or (snapshot.latest >= 0 and now - snapshot.latest < math.ceil(candidate.windowMs / candidate.windowRequests))) then return false end
+  if candidate.windowTokens == 0 then return true end
+  local standalone = candidate.pacingInput + candidate.pacingOutput
+  -- A soft planning budget must not reject a valid large request. Send it
+  -- alone after ordinary traffic in this model's window has drained.
+  if standalone > candidate.windowTokens then return modelActive == 0 and snapshot.starts == 0 and snapshot.used == 0 end
+  return snapshot.used + standalone + modelActive * candidate.pacingOutput <= candidate.windowTokens
+end
 local function dispatchable(candidate)
   local accountActive = redis.call('ZCARD', KEYS[1])
   local modelActive = redis.call('ZCARD', candidate.model)
@@ -187,15 +229,19 @@ local function dispatchable(candidate)
     and accountActive - matchingCore(KEYS[1], KEYS[21]) >= nonCoreLimit(target, candidate.reserve) then return false end
   if candidate.class == 'animation' and candidate.reserve > 0
     and modelActive - matchingCore(candidate.model, candidate.modelCore) >= nonCoreLimit(candidate.modelLimit, candidate.reserve) then return false end
-  trim(candidate.requests, candidate.tokens)
+  trim(candidate.requests, candidate.tokens, candidate.pacingInputs)
   return permitted(KEYS[3], KEYS[4], candidate.accountRpm, candidate.accountTpm, candidate.estimatedTokens)
     and permitted(candidate.requests, candidate.tokens, candidate.modelRpm, candidate.modelTpm, candidate.estimatedTokens)
+    and paced(candidate, modelActive)
 end
 if fair then
   local candidate = {teacher=teacher, class=requestClass, reserve=coreReserved, model=KEYS[2], modelCore=KEYS[22],
     modelLimit=modelLimit, kind=ARGV[16], kindLimit=kindLimit, requests=KEYS[5], tokens=KEYS[6],
     accountRpm=tonumber(ARGV[4]), accountTpm=tonumber(ARGV[5]), modelRpm=tonumber(ARGV[6]), modelTpm=tonumber(ARGV[7]),
-    estimatedTokens=tokens, revision=revision}
+    estimatedTokens=tokens, revision=revision, windowMs=tonumber(ARGV[22] or '0'),
+    windowRequests=tonumber(ARGV[23] or '0'), windowTokens=tonumber(ARGV[24] or '0'),
+    pacingInput=tonumber(ARGV[25] or '0'), pacingOutput=tonumber(ARGV[26] or '0'),
+    pacingInputs=KEYS[28], pacingFinished=KEYS[29], pacingOutputs=KEYS[30]}
   redis.call('ZADD', KEYS[14], now, id)
   redis.call('ZADD', KEYS[24], 'NX', now, id)
   redis.call('HSET', KEYS[23], id, cjson.encode(candidate))
@@ -253,6 +299,10 @@ if fair and requestClass == 'core' then redis.call('ZADD', KEYS[21], now, id); r
 redis.call('ZADD', KEYS[3], now, id); redis.call('HSET', KEYS[4], id, tokens)
 redis.call('ZADD', KEYS[5], now, id); redis.call('HSET', KEYS[6], id, tokens)
 for i = 3, 6 do redis.call('PEXPIRE', KEYS[i], 120000) end
+if KEYS[28] and tonumber(ARGV[24] or '0') > 0 then
+  redis.call('HSET', KEYS[28], id, ARGV[25])
+  redis.call('PEXPIRE', KEYS[28], 120000)
+end
 return {1, 0}
 `;
 export const RELEASE_PROVIDER_QUOTA_SCRIPT = `
@@ -271,6 +321,29 @@ if #KEYS >= 4 and tonumber(ARGV[2] or '-1') >= 0 then
 end
 return 1
 `;
+const RELEASE_PACED_PROVIDER_QUOTA_SCRIPT = `
+local id = ARGV[1]
+if redis.call('ZSCORE', KEYS[2], id) then
+  local input = tonumber(ARGV[3])
+  local output = tonumber(ARGV[4])
+  local window = tonumber(ARGV[5])
+  local allowance = tonumber(ARGV[6])
+  local duration = tonumber(ARGV[7])
+  if input >= 0 and redis.call('HEXISTS', KEYS[17], id) == 1 then
+    redis.call('HSET', KEYS[17], id, input)
+  end
+  local charge = allowance
+  if output >= 0 then
+    charge = math.min(output, math.max(allowance, math.ceil(output * window / math.max(1, duration))))
+  end
+  if charge > 0 then
+    local clock = redis.call('TIME')
+    local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+    redis.call('ZADD', KEYS[18], now, id); redis.call('HSET', KEYS[19], id, charge)
+    redis.call('PEXPIRE', KEYS[18], 120000); redis.call('PEXPIRE', KEYS[19], 120000)
+  end
+end
+${RELEASE_PROVIDER_QUOTA_SCRIPT}`;
 export const BACKOFF_PROVIDER_QUOTA_SCRIPT = `
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
@@ -298,6 +371,10 @@ function priorityKeys(receipt: Pick<ProviderQuotaLeaseReceipt, 'account' | 'mode
   const prefix = `openpbl:provider-quota:v1:{${receipt.account}}`;
   return [`${prefix}:llm-core:active`, `${prefix}:${receipt.model}:llm-core:active`, `${prefix}:waiter-metadata`,
     `${prefix}:waiter-arrival`, `${prefix}:active-teachers`, `${prefix}:teacher-turn`, `${prefix}:dispatch-sequence`];
+}
+function pacingKeys(receipt: Pick<ProviderQuotaLeaseReceipt, 'account' | 'model'>) {
+  const prefix = `openpbl:provider-quota:v1:{${receipt.account}}:${receipt.model}`;
+  return [`${prefix}:short-input`, `${prefix}:short-finished`, `${prefix}:short-output`];
 }
 function releaseKeys(receipt: ProviderQuotaLeaseReceipt) {
   const priority = priorityKeys(receipt);
@@ -329,7 +406,12 @@ function resolveQuota(request: ProviderQuotaRequest) {
   // Unbound aliases may share one credential with LLM traffic. Only an
   // explicitly media-only account group can affirmatively waive its reserve.
   const coreReserved = group && !group.kinds.includes('llm') ? 0 : config.llmCoreReserved ?? 1;
-  return { account, accountQuota, modelQuota, kindConcurrency, coreReserved, revision: config.revision, tokens, group };
+  const window = providerShortWindow(request.kind, request.modelId);
+  const input = request.pacingInputTokens;
+  const pacingInput = Number.isSafeInteger(input) && input! > 0 ? input! : (window?.tokens ?? 0) + 1;
+  const pacingOutput = window ? Math.ceil((window.outputTokensPerSecond ?? 0) * window.windowMs / 1_000) : 0;
+  return { account, accountQuota, modelQuota, kindConcurrency, coreReserved, revision: config.revision, tokens, group,
+    window, pacingInput, pacingOutput };
 }
 let redisModule: Promise<typeof import("@/lib/redis/client")> | undefined;
 async function getClient(): Promise<RedisQuotaClient> {
@@ -371,12 +453,20 @@ ${RELEASE_PROVIDER_QUOTA_SCRIPT}` : RELEASE_PROVIDER_QUOTA_SCRIPT;
   arguments: [receipt.leaseId, '-1', ...(authority ? [authority.epoch, authority.bindingFingerprint] : [])] });
   if (Number(result) !== 1) throw new Error('Provider quota authority changed; no admission was released');
 }
-const held = new AsyncLocalStorage<{ identities: ReadonlySet<string>; request: ProviderQuotaRequest; publishResult: () => Promise<void> }>();
+type ProviderUsage = { inputTokens?: number; outputTokens?: number };
+const held = new AsyncLocalStorage<{ identities: ReadonlySet<string>; request: ProviderQuotaRequest;
+  publishResult: () => Promise<void>; recordUsage?: (usage: ProviderUsage) => void }>();
 /** A lower transport layer must inherit this exact account/model identity from
  * its authoring wrapper so wrapping both layers never double-claims a quota. */
 export function currentScheduledProviderRequest(): ProviderQuotaRequest | undefined { return held.getStore()?.request; }
 /** Call only after the immutable provider result has been durably recorded. */
 export async function publishCurrentProviderResult(): Promise<void> { await held.getStore()?.publishResult(); }
+/** A transport with an authoritative finish receipt can refine its host estimate. */
+export function recordCurrentProviderUsage(usage: ProviderUsage) { held.getStore()?.recordUsage?.(usage); }
+
+function settledPacingTokens(count?: number): string {
+  return Number.isSafeInteger(count) && count! >= 0 ? String(count) : '-1';
+}
 
 export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest, work: () => Promise<T>): Promise<T> {
   const queuedAt = performance.now(); let queueRecorded = false;
@@ -401,6 +491,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
     // Capture identity and its binding version together before queueing. A
     // refresh while queued cannot pair a new fingerprint with an old account.
     quota = resolveQuota(request); receipt.account = quota.account; identity = `${quota.account}:${model}:${request.kind}`;
+    const { window, pacingInput, pacingOutput } = quota;
     const dispatchBinding = schedulingAccountBindingFingerprint(currentGenerationSchedulingConfig());
     const dispatchRevision = quota.revision;
     waitingAccounts.add(receipt.account);
@@ -408,10 +499,11 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
       const client = await getClient();
       let values: unknown;
       try {
-        values = await boundedQuotaEval(client, ACQUIRE_PROVIDER_QUOTA_SCRIPT, { keys: [...keys(receipt), PROVIDER_QUOTA_EPOCH_KEY, PROVIDER_QUOTA_ACCOUNTS_KEY, `openpbl:provider-quota:v1:{${receipt.account}}:metadata`, `openpbl:provider-quota:v1:{${receipt.account}}:waiters`, BINDING_GATE_KEY, BINDING_VERSION_KEY, ...kindKeys(receipt.account), ...priorityKeys(receipt)], arguments: [receipt.leaseId,
+        values = await boundedQuotaEval(client, ACQUIRE_PROVIDER_QUOTA_SCRIPT, { keys: [...keys(receipt), PROVIDER_QUOTA_EPOCH_KEY, PROVIDER_QUOTA_ACCOUNTS_KEY, `openpbl:provider-quota:v1:{${receipt.account}}:metadata`, `openpbl:provider-quota:v1:{${receipt.account}}:waiters`, BINDING_GATE_KEY, BINDING_VERSION_KEY, ...kindKeys(receipt.account), ...priorityKeys(receipt), ...pacingKeys(receipt)], arguments: [receipt.leaseId,
           String(quota.accountQuota.concurrency), String(quota.modelQuota.concurrency),
           String(quota.accountQuota.requestsPerMinute ?? 0), String(quota.accountQuota.tokensPerMinute ?? 0),
-          String(quota.modelQuota.requestsPerMinute ?? 0), String(quota.modelQuota.tokensPerMinute ?? 0), String(quota.tokens), providerCanIncrease(quota.group) ? '1' : '0', epoch, receipt.account, request.providerId, quota.group?.id ?? '', request.kind, dispatchBinding, request.kind, String(quota.kindConcurrency), String(dispatchRevision), requestClass, String(quota.coreReserved), teacher] });
+          String(quota.modelQuota.requestsPerMinute ?? 0), String(quota.modelQuota.tokensPerMinute ?? 0), String(quota.tokens), providerCanIncrease(quota.group) ? '1' : '0', epoch, receipt.account, request.providerId, quota.group?.id ?? '', request.kind, dispatchBinding, request.kind, String(quota.kindConcurrency), String(dispatchRevision), requestClass, String(quota.coreReserved), teacher,
+          String(window?.windowMs ?? 0), String(window?.requests ?? 0), String(window?.tokens ?? 0), String(pacingInput), String(pacingOutput)] });
         if (!Array.isArray(values) || values.length < 2) throw new Error('Invalid shared quota response');
       } catch (error) {
         // An acquire response can be lost after Redis reserved a permit. No
@@ -444,6 +536,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
       if (Number(values[0]) !== 1) return { admitted: false, waitMs: Math.max(50, Math.min(1_000, Number(values[1]) || 250)) };
       let started = false;
       let startedAt = 0;
+      let pacedUsage: ProviderUsage | undefined;
       let outcome: 'response' | 'rejected' | 'unknown' | 'not-sent' = 'not-sent';
       let early = false;
       let signalResult!: () => void;
@@ -459,6 +552,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
         }
         recordQueue(); started = true; startedAt = performance.now();
         const pending = Promise.resolve(held.run({ identities: new Set([...(held.getStore()?.identities ?? []), identity]), request,
+          recordUsage: window?.tokens ? usage => { pacedUsage = usage; } : undefined,
           publishResult: () => { signalResult(); return released; } }, work));
         const settled = pending.then(value => ({ kind: 'value' as const, value }), error => ({ kind: 'error' as const, error }));
         const next = await Promise.race([settled, published.then(() => ({ kind: 'published' as const }))]);
@@ -479,7 +573,8 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
         }
         throw error;
       } finally {
-        if (started) recordGenerationTiming(request.kind === 'llm' ? 'model' : request.kind, Math.max(0, performance.now() - startedAt));
+        const elapsed = started ? Math.max(0, performance.now() - startedAt) : 0;
+        if (started) recordGenerationTiming(request.kind === 'llm' ? 'model' : request.kind, elapsed);
         // DB settlement precedes deletion. Bootstrap holds a row lock while
         // restoring reserved/unknown rows, so it cannot reinsert a completed
         // permit after this release.
@@ -487,7 +582,20 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
         try { await request.onSettled?.(receipt, outcome); }
         catch (error) { settlementSaved = false; console.error('[generation-quota] outcome persistence failed; retain request ledger and permit', error); }
         if (outcome !== 'unknown' && (request.durableLedger !== 'postgres' || settlementSaved)) {
-          try { await boundedQuotaEval(client, RELEASE_PROVIDER_QUOTA_SCRIPT, { keys: releaseKeys(receipt), arguments: [receipt.leaseId, outcome === 'response' ? String(Math.max(0, performance.now() - startedAt)) : '-1'] }); }
+          try {
+            const completion = outcome === 'response' ? String(elapsed) : '-1';
+            const argumentsForRelease = [receipt.leaseId, completion];
+            if (window?.tokens) {
+              const chargeOutput = outcome === 'response' ? pacingOutput : 0;
+              await boundedQuotaEval(client, RELEASE_PACED_PROVIDER_QUOTA_SCRIPT, {
+                keys: [...releaseKeys(receipt), ...pacingKeys(receipt)],
+                arguments: [...argumentsForRelease, settledPacingTokens(outcome === 'not-sent' ? 0 : pacedUsage?.inputTokens),
+                  settledPacingTokens(pacedUsage?.outputTokens), String(window.windowMs), String(chargeOutput), String(elapsed)],
+              });
+            } else {
+              await boundedQuotaEval(client, RELEASE_PROVIDER_QUOTA_SCRIPT, { keys: releaseKeys(receipt), arguments: argumentsForRelease });
+            }
+          }
           catch (error) {
             console.error('[generation-quota] release requires reconciliation', { receipt, message: error instanceof Error ? error.message : 'Redis unavailable' });
           }

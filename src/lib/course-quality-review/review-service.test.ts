@@ -8,7 +8,7 @@ vi.mock('@/lib/session/server-store', () => ({ getCourse: mocks.get, updateCours
 vi.mock('@/lib/openmaic/server/classroom-storage', () => ({ readClassroom: mocks.read, isValidClassroomId: (id: string) => /^[\w-]+$/.test(id) }));
 vi.mock('@/lib/classroom/new-system-course', () => ({ getNewSystemCourseReadiness: mocks.readiness }));
 vi.mock('@/lib/course-generation/resource-audit-server', () => ({ auditCourseGeneratedResources: mocks.audit }));
-import { assertCourseTeacherReview, confirmCourseTeacherReview, freshQualityReport, freshRenderReview, requiresCourseTeacherReview, saveCourseRenderPage, startCourseRenderReview } from './review-service';
+import { assertCourseTeacherReview, confirmCourseTeacherReview, freshQualityReport, freshRenderReview, requiresCourseTeacherReview, saveCourseRenderPage, signFirstPassCourseDelivery, startCourseRenderReview } from './review-service';
 import { computeCourseQualitySignature } from './signature';
 import { audioPublicationSnapshotFingerprint, hashJson, signCourseAudioPublication } from './audio-publication';
 import { COURSE_QUALITY_REVIEW_POLICY_VERSION } from './types';
@@ -57,6 +57,22 @@ beforeEach(() => {
   mocks.save.mockImplementation(async (_id: string, updater: (current: Course) => Course) => { course = updater(course); return course; });
 });
 describe('teacher confirmation of an exact teaching draft', () => {
+  it('opens the exact generated first draft with no teacher review or new resource audit', async () => {
+    const delivery = signFirstPassCourseDelivery(course, classroom);
+    course.content.classroomGenerationRun = { scope: 'full-course', status: 'completed', generatedOutlineIds: ['page'],
+      fullOutlineCount: 1, firstPassDelivery: delivery };
+    expect(requiresCourseTeacherReview(course)).toBe(false);
+    await expect(assertCourseTeacherReview(course, 'teacher')).resolves.toBeUndefined();
+    expect(course.content.teacherReview).toBeUndefined();
+    expect(mocks.audit).not.toHaveBeenCalled();
+
+    course.content.classroomGenerationRun.firstPassDelivery = { ...delivery, seal: '0'.repeat(64) };
+    await expect(assertCourseTeacherReview(course, 'teacher')).rejects.toMatchObject({ code: 'COURSE_NOT_READY' });
+    course.content.classroomGenerationRun.firstPassDelivery = delivery;
+    classroom.scenes = [];
+    await expect(assertCourseTeacherReview(course, 'teacher')).rejects.toMatchObject({ code: 'COURSE_NOT_READY' });
+  });
+
   it('preserves administrator reviewer identity and allows the owning teacher to use that valid review', async () => {
     await confirmCourseTeacherReview('course', 'admin', computeCourseQualitySignature(course, classroom), []);
     expect(course.content.teacherReview?.teacherId).toBe('admin');

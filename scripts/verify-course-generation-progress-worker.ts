@@ -24,6 +24,10 @@ async function main() {
   // Validate the runner's marker before application imports can create a pool.
   assert.equal((await observer.$queryRaw<Array<{ marker: string }>>`
     SELECT marker FROM "_OpenpblVerification" WHERE marker = ${marker}`).length, 1);
+  const queries: string[] = [];
+  const application = new PrismaClient({ datasourceUrl: databaseUrl, log: [{ level: 'query', emit: 'event' }] });
+  application.$on('query', event => queries.push(event.query));
+  globalThis.__openPblPrisma = application;
   const { prisma } = await import('../src/lib/db/client');
   const { contentGenerationJobs } = await import('../src/lib/course-generation/job-storage');
   const results: Array<Record<string, unknown>> = [];
@@ -100,6 +104,25 @@ async function main() {
     assert.deepEqual(first.trace.entries, [{ saved: 'history' }]);
     assert.equal(first.trace.state.tokenUsage, 100);
     pass('large durable payload unchanged and excluded from returned display', { adoptedRequestBytes: before[0].bytes });
+
+    queries.length = 0;
+    const lease = await contentGenerationJobs.updateMany({
+      where: { id, status: 'running', executionId },
+      data: { lastHeartbeatAt: new Date(), leaseExpiresAt: new Date(Date.now() + 60_000) },
+    });
+    assert.deepEqual(lease, { count: 1 });
+    assert.deepEqual(await durable(), before);
+    assert.ok(queries.some(query => /SELECT .*"GenerationJob"/s.test(query)), 'Exercise the real lease read');
+    assert.ok(queries.some(query => /UPDATE .*"GenerationJob"/s.test(query)), 'Exercise the real lease write');
+    for (const query of queries) {
+      assert.doesNotMatch(query, /"(?:request|result|qualityReport)"/, 'Heartbeat must neither select nor return saved payloads');
+    }
+    assert.equal((await read()).trace.state.executionId, executionId);
+    assert.deepEqual(await contentGenerationJobs.updateMany({
+      where: { id, status: 'running', executionId: 'stale-execution' }, data: { status: 'cancelled' },
+    }), { count: 0 });
+    assert.equal((await read()).status, 'RUNNING');
+    pass('lease read and UPDATE RETURNING omit durable payloads while preserving execution guards');
 
     await seed();
     const values = await Promise.all(Array.from({ length: 24 }, (_, index) => writeProgress(20 + index)));

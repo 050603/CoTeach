@@ -192,6 +192,13 @@ export function readContainerGenerationResources(read: (path: string) => string 
   const memoryUsed = memoryRaw !== undefined && Number.isFinite(Number(memoryRaw)) ? Number(memoryRaw) : undefined;
   return { cpuCores, cpuUsageMicros, memoryLimit, memoryUsed };
 }
+export function readHostAvailableMemory(read: () => string = () => readFileSync('/proc/meminfo', 'utf8')): number {
+  try {
+    const available = read().match(/^MemAvailable:\s+(\d+)\s+kB\s*$/m)?.[1];
+    if (available !== undefined) return Number(available) * 1024;
+  } catch { /* /proc is unavailable on non-Linux hosts. */ }
+  return freemem();
+}
 function readPressure(): PressureSample {
   const aggregate = cpus().reduce((value, cpu) => ({ idle: value.idle + cpu.times.idle,
     total: value.total + Object.values(cpu.times).reduce((sum, count) => sum + count, 0) }), { idle: 0, total: 0 });
@@ -205,9 +212,10 @@ function readPressure(): PressureSample {
       ? Math.max(0, (container.cpuUsageMicros - previousContainerCpu.usageMicros) / ((sampledAt - previousContainerCpu.at) * 1_000 * container.cpuCores)) : Number.NaN;
   }
   previousContainerCpu = container.cpuUsageMicros === undefined ? undefined : { usageMicros: container.cpuUsageMicros, at: sampledAt };
+  const hostMemoryAvailable = readHostAvailableMemory() / totalmem();
   const memoryAvailable = container.memoryLimit !== undefined && container.memoryLimit < totalmem()
     ? container.memoryUsed === undefined ? Number.NaN : Math.max(0, 1 - container.memoryUsed / container.memoryLimit)
-    : freemem() / totalmem();
+    : hostMemoryAvailable;
   const delay = eventLoop && eventLoop.count > 0 ? eventLoop.percentile(95) / 1e6 : Number.NaN;
   eventLoop?.reset();
   const waits = databaseWaits.splice(0);

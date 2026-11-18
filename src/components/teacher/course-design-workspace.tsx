@@ -52,6 +52,8 @@ import type { CourseStagePlan, ResourcePackageStage } from "@/lib/resource-packa
 import { COURSE_DESIGN_WORKSPACE_SECTIONS } from "@/lib/course-design/workspace";
 import { PPT_PAGE_PLANNING_VERSION } from "@/lib/course-design/ppt-page-planning-contract";
 import { cn } from "@/lib/utils";
+import { savedGenerationFailure } from "@/lib/course-generation/teacher-generation-feedback";
+import { CourseGenerationFailureNotice } from "./course-generation-failure-notice";
 
 type WorkspaceJob = { status: string; step: string; message: string; progress: number; error: string | null } | null;
 type WorkspacePayload = {
@@ -373,6 +375,7 @@ export function CourseDesignWorkspace() {
 
   const current = COURSE_DESIGN_WORKSPACE_SECTIONS.find((item) => item.key === active)!;
   const currentPending = payload.pendingUpdates.filter((item) => item.target === active);
+  const generationFailure = savedGenerationFailure(payload.jobs);
 
   return (
     <PreparationShell backHref={returnHref} backLabel="返回课程详情" onNavigate={navigateToHref} role="teacher" userName={user.name} variant="bare">
@@ -396,6 +399,7 @@ export function CourseDesignWorkspace() {
           </div>
         </header>
 
+        {generationFailure ? <CourseGenerationFailureNotice courseId={draft.id} message={generationFailure} /> : null}
         <section aria-label="课程设计环节" className="mb-3 overflow-hidden rounded-[10px] border border-stone-200 bg-white">
           <label className="block p-3 text-sm font-semibold text-stone-700 lg:hidden">
             当前设计环节
@@ -870,7 +874,7 @@ function ClassroomEditorPanel({ course, returnHref, job, selectedSections, setSe
     <div className="space-y-6 p-5 sm:p-7">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric icon={<Layers3 size={17} />} label="知识小节" value={`${sections.length}`} /><Metric icon={<FileStack size={17} />} label="课堂页面" value={`${course.content._openmaicScenesCount ?? outlines.length} / ${outlines.length}`} /><Metric icon={<Clock3 size={17} />} label="规划时长" value={`${Math.round(outlines.reduce((sum, item) => sum + (item.targetDurationSec ?? item.estimatedDuration ?? 0), 0) / 60)} 分钟`} /><Metric icon={<BookOpenCheck size={17} />} label="音频与讲稿" value={audioStatus} /></div>
       <div className="grid gap-px overflow-hidden rounded-[10px] border border-stone-200 bg-stone-200 sm:grid-cols-2 lg:grid-cols-4"><ResourceStatus label="课件 / 讲授页" value={`${outlines.filter((item) => item.type === "slide").length} 页`} ready /><ResourceStatus label="互动资源" value={`${outlines.filter((item) => item.type === "interactive").length} 页`} ready /><ResourceStatus label="小测" value={`${outlines.filter((item) => item.type === "quiz").length} 页`} ready /><ResourceStatus label="资源核验" value={timingAudit?.complete ? "已完成" : "待处理"} ready={timingAudit?.complete === true} /></div>
-      {job ? <div className={cn("rounded-[10px] border p-4", job.status === "failed" ? "border-red-200 bg-red-50" : active ? "border-blue-200 bg-blue-50" : "border-stone-200 bg-stone-50")}><div className="flex items-center justify-between gap-3"><div><p className="text-sm font-bold text-stone-900">{job.message}</p><p className="mt-1 text-xs text-stone-600">{job.step} · {job.progress}%</p></div>{active ? <LoaderCircle className="animate-spin text-blue-700" size={20} /> : null}</div>{active ? <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-blue-100"><div className="h-full bg-blue-600 transition-all" style={{ width: `${job.progress}%` }} /></div> : null}</div> : null}
+      {job && job.status !== "failed" ? <div className={cn("rounded-[10px] border p-4", active ? "border-blue-200 bg-blue-50" : "border-stone-200 bg-stone-50")}><div className="flex items-center justify-between gap-3"><div><p className="text-sm font-bold text-stone-900">{job.message}</p><p className="mt-1 text-xs text-stone-600">{job.step} · {job.progress}%</p></div>{active ? <LoaderCircle className="animate-spin text-blue-700" size={20} /> : null}</div>{active ? <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-blue-100"><div className="h-full bg-blue-600 transition-all" style={{ width: `${job.progress}%` }} /></div> : null}</div> : null}
       {candidates.map((candidate) => <div className="rounded-[10px] border border-emerald-300 bg-emerald-50 p-4" key={candidate.id}><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-sm font-black text-emerald-950">局部更新候选已就绪</p><p className="mt-1 text-sm text-emerald-900">覆盖 {candidate.affectedSectionIds.length} 个小节、{candidate.affectedOutlineIds.length} 个页面。原课堂尚未改变。</p></div><div className="flex gap-2"><button className="min-h-10 rounded-[8px] border border-emerald-400 bg-white px-3 text-xs font-bold text-emerald-900" disabled={working} onClick={() => onDecideCandidate(candidate.id, false)} type="button"><Trash2 className="mr-1 inline" size={14} />丢弃</button><button className="min-h-10 rounded-[8px] bg-emerald-700 px-3 text-xs font-bold text-white" disabled={working} onClick={() => onDecideCandidate(candidate.id, true)} type="button"><Check className="mr-1 inline" size={14} />确认采用</button></div></div><details className="mt-3" onToggle={(event) => setPreviewCandidateId(event.currentTarget.open ? candidate.id : undefined)}><summary className="min-h-11 cursor-pointer py-2 text-xs font-bold text-emerald-950">预览候选</summary>{previewCandidateId === candidate.id ? <OpenMaicResourcePlayer classroomId={candidate.classroomId} experience="projected-readonly" className="h-[min(70vh,720px)] min-h-80 w-full" /> : null}</details></div>)}
       <div>
         <div className="flex flex-wrap items-end justify-between gap-3"><div><h3 className="text-sm font-black text-stone-900">按知识小节更新课堂</h3><p className="mt-1 text-xs text-stone-500">只生成选中小节的候选；未选中的页面和教师手工修改保持原样。</p></div><button className="inline-flex min-h-11 items-center gap-2 rounded-[8px] bg-[var(--pbl-teacher)] px-4 text-sm font-bold text-white disabled:opacity-50" disabled={!selectedSections.length || Boolean(active) || working} onClick={onGenerate} type="button"><RefreshCw size={16} />生成局部候选</button></div>

@@ -472,6 +472,15 @@ export interface SceneOutline {
 import type { PPTElement, SlideBackground, SlideTheme, SlidePresentationProjection } from '@openmaic/dsl';
 import type { QuizQuestion } from './stage';
 
+/** Optional native response coordinates, verified against the adopted canvas before binding speech. */
+export type ManuscriptPptCueTarget = {
+  cueIndex: number;
+  elementId: string;
+  visibleQuote: string;
+  rowIndex?: number;
+  columnIndex?: number;
+};
+
 /**
  * AI-generated slide content
  */
@@ -479,6 +488,7 @@ export interface GeneratedSlideContent {
   relationshipPresentation?: import('@openmaic/dsl').RelationshipPresentation;
   displayItems?: import('@openmaic/dsl').SlidePresentationItem[];
   contentBindings?: import('@openmaic/dsl').SlideContentBinding[];
+  manuscriptCueTargets?: ManuscriptPptCueTarget[];
   presentationProjection?: SlidePresentationProjection;
   /** Teacher-private quality findings; usable slide elements remain renderable. */
   qualityDiagnostics?: string[];
@@ -552,6 +562,7 @@ export interface ScientificModel {
 export interface GeneratedInteractiveContent {
   html: string;
   executionPolicy?: 'learner-paced-v1';
+  activityLifecycle?: import('./stage').InteractiveActivityLifecycle;
   /** Guided-operation objects that must be visible when the iframe reports ready. */
   initialVisibleTargetIds?: string[];
   scientificModel?: ScientificModel;

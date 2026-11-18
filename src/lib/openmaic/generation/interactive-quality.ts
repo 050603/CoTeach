@@ -1,5 +1,5 @@
 import type { WidgetType } from '@openmaic/lib/types/widgets';
-import { inspectInteractiveLifecycle } from './interactive-lifecycle-contract';
+import { inspectInteractiveDocument, inspectInteractiveLifecycle } from './interactive-lifecycle-contract';
 
 export interface InteractiveQualityAudit {
   passed: boolean;
@@ -77,12 +77,27 @@ function attachedRendererTargets(programs: unknown[], existingIds: Set<string>):
 export function findInteractiveRuntimeContractIssues(html: string, options: {
   requiredTargetIds?: string[];
   requireReady?: boolean;
+  activityLifecycle?: import('../types/stage').InteractiveActivityLifecycle;
 } = {}): string[] {
-  const document = inspectInteractiveLifecycle(html);
+  const playerManaged = options.activityLifecycle === 'player-managed-v1';
+  const lifecycle = playerManaged ? undefined : inspectInteractiveLifecycle(html);
+  const document = lifecycle ?? inspectInteractiveDocument(html);
   const reasons = [...document.issues];
-  if (!document.signals.has('complete')) reasons.push('missing activity completion signal');
-  if (!document.signals.has('reset')) reasons.push('missing activity reset signal');
-  if (options.requireReady && !document.signals.has('ready')) reasons.push('missing activity ready signal');
+  if (playerManaged) {
+    for (const action of ['reset', 'complete']) {
+      const controls = document.elements.filter(element => element.attrs.some(attribute => attribute.name === `data-activity-${action}`));
+      const [control] = controls;
+      if (controls.length !== 1 || control?.tagName !== 'button'
+        || !control.attrs.some(attribute => attribute.name === 'type' && attribute.value.toLowerCase() === 'button')
+        || control.attrs.some(attribute => ['disabled', 'hidden', 'inert', 'data-activity-' + (action === 'reset' ? 'complete' : 'reset')].includes(attribute.name))) {
+        reasons.push(`expected one enabled native button with data-activity-${action} and type="button"`);
+      }
+    }
+  } else if (lifecycle) {
+    if (!lifecycle.signals.has('complete')) reasons.push('missing activity completion signal');
+    if (!lifecycle.signals.has('reset')) reasons.push('missing activity reset signal');
+    if (options.requireReady && !lifecycle.signals.has('ready')) reasons.push('missing activity ready signal');
+  }
   const ids = new Set(document.elements.flatMap(element => element.attrs
     .filter(attribute => attribute.name === 'id').map(attribute => attribute.value)));
   for (const id of attachedRendererTargets(document.programs, ids)) ids.add(id);

@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
+import { buildMemoryBudget } from './run-production-task.mjs';
 
 test('concurrent production commands fail before mutating build files and the OS releases the lock afterwards', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'production-task-lock-'));
@@ -84,8 +85,8 @@ test('build children receive enough heap while preserving explicit operator limi
     process.exit(2);
   `);
   for (const [input, expected] of [
-    ['', '--max-old-space-size=8192'],
-    ['--trace-warnings', '--trace-warnings --max-old-space-size=8192'],
+    ['', null],
+    ['--trace-warnings', null],
     ['--max-old-space-size=2048', '--max-old-space-size=2048'],
     ['--max_old_space_size=2048', '--max_old_space_size=2048'],
     ['"--max-old-space-size=2048"', '"--max-old-space-size=2048"'],
@@ -94,6 +95,68 @@ test('build children receive enough heap while preserving explicit operator limi
       cwd: root, encoding: 'utf8', timeout: 3000, env: { ...process.env, NODE_OPTIONS: input },
     });
     assert.equal(result.status, 2, result.stderr);
-    assert.equal(await readFile(path.join(root, 'child-options'), 'utf8'), expected);
+    const actual = await readFile(path.join(root, 'child-options'), 'utf8');
+    if (expected) assert.equal(actual, expected);
+    else {
+      assert.match(actual, /--max-old-space-size=\d+/);
+      if (input) assert.ok(actual.startsWith(input));
+      const heap = Number(/--max-old-space-size=(\d+)/.exec(actual)[1]);
+      assert.ok(heap >= 2560 && heap <= 8192);
+    }
   }
+});
+
+test('host reserve and native allocations bound build heaps before a compiler starts', () => {
+  const memory = mib => `MemTotal: 16777216 kB\nMemAvailable: ${mib * 1024} kB\n`;
+  assert.deepEqual(buildMemoryBudget(memory(10240)), {
+    memoryMiB: 8192, heapMiB: 6144, nodeOptions: '--max-old-space-size=6144',
+  });
+  assert.deepEqual(buildMemoryBudget(memory(8192), '--trace-warnings'), {
+    memoryMiB: 6144, heapMiB: 4608, nodeOptions: '--trace-warnings --max-old-space-size=4608',
+  });
+  assert.throws(() => buildMemoryBudget(memory(8191)), /at least 8 GiB available/);
+  assert.throws(() => buildMemoryBudget('MemFree: 123456 kB'), /Cannot determine/);
+  for (const options of ['--max-old-space-size=8192', '"--max_old_space_size=8192"', '--max-old-space-size=2048 --max-old-space-size=8192']) {
+    assert.throws(() => buildMemoryBudget(memory(10240), options), /Explicit Node heap exceeds/);
+  }
+  assert.equal(buildMemoryBudget(memory(10240), '--max-old-space-size=4096').nodeOptions, '--max-old-space-size=4096');
+});
+
+test('linked worktrees cannot run independent production builds at the same time', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'production-worktrees-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const primary = path.join(directory, 'primary'), linked = path.join(directory, 'linked');
+  await mkdir(path.join(primary, 'scripts'), { recursive: true });
+  const git = args => {
+    const result = spawnSync('git', args, { cwd: primary, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git(['init', '-q']);
+  await copyFile(new URL('./run-production-task.mjs', import.meta.url), path.join(primary, 'scripts/run-production-task.mjs'));
+  await writeFile(path.join(primary, 'scripts/run-next-production.mjs'), `
+    import { existsSync, writeFileSync } from 'node:fs';
+    writeFileSync('entered', 'yes');
+    while (!existsSync('release')) await new Promise(resolve => setTimeout(resolve, 10));
+  `);
+  git(['add', 'scripts']);
+  git(['-c', 'user.name=Build test', '-c', 'user.email=build-test@example.invalid', 'commit', '-qm', 'fixture']);
+  git(['worktree', 'add', '--detach', linked, 'HEAD']);
+  const args = ['scripts/run-production-task.mjs', 'next', 'typegen'];
+  const first = spawn(process.execPath, args, { cwd: primary, stdio: 'pipe' });
+  t.after(() => { if (first.exitCode === null) first.kill('SIGTERM'); });
+  const done = new Promise(resolve => first.once('exit', resolve));
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try { await readFile(path.join(primary, 'entered')); break; }
+    catch (error) { if (error.code !== 'ENOENT' || Date.now() > deadline) throw error; }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const busy = spawnSync(process.execPath, args, { cwd: linked, encoding: 'utf8', timeout: 3000 });
+  assert.equal(busy.status, 75, busy.stderr);
+  await assert.rejects(readFile(path.join(linked, 'entered')), { code: 'ENOENT' });
+  await writeFile(path.join(primary, 'release'), 'yes');
+  assert.equal(await done, 0);
+  await writeFile(path.join(linked, 'release'), 'yes');
+  const next = spawnSync(process.execPath, args, { cwd: linked, encoding: 'utf8', timeout: 3000 });
+  assert.equal(next.status, 0, next.stderr);
 });

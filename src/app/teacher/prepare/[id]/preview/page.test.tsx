@@ -120,6 +120,15 @@ function setConfigurableCourse() {
 }
 
 describe('course publication readiness', () => {
+  it('shows saved generation failures in the course overview with a route back to progress', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(url.endsWith('/design-workspace')
+      ? { jobs: { design: { status: 'completed' }, classroom: { status: 'failed', error: '课程生成遇到问题。请联系管理员协助排查。' } } }
+      : { issues: [], repair: { status: 'idle' }, syncRepair: { status: 'idle' } })));
+    render(<PreviewCoursePage />);
+    expect(await screen.findByText('课程生成遇到问题。请联系管理员协助排查。')).toBeVisible();
+    expect(screen.getByRole('link', { name: '查看生成状态' })).toHaveAttribute('href', '/teacher/prepare/course/verify');
+  });
+
   it('rereads terminal resource diagnostics when the course version changes without a focus event', async () => {
     vi.useFakeTimers();
     mocks.search = 'view=checks';
@@ -323,7 +332,8 @@ describe('course publication readiness', () => {
     mocks.search = 'view=checks'; mocks.resources = [{ id: 'tts:page-one:speech', type: 'tts', title: '课堂讲解', detail: '状态未知' }];
     mocks.repair = { status: 'failed', error: 'CLASSROOM_TTS_RESULT_UNKNOWN' };
     render(<PreviewCoursePage />);
-    await screen.findByText('CLASSROOM_TTS_RESULT_UNKNOWN');
+    await screen.findByText(/课程资源暂未补齐。请联系管理员/);
+    expect(screen.queryByText('CLASSROOM_TTS_RESULT_UNKNOWN')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '恢复未知状态的语音' })).not.toBeInTheDocument();
   });
 
@@ -336,7 +346,8 @@ describe('course publication readiness', () => {
     });
     const first = render(<PreviewCoursePage />);
     fireEvent.click(await screen.findByRole('button', { name: '恢复未知状态的语音' }));
-    await waitFor(() => expect(screen.getByText('连接在确认前中断')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/课程资源暂未补齐。请联系管理员/)).toBeInTheDocument());
+    expect(screen.queryByText('连接在确认前中断')).not.toBeInTheDocument();
     first.unmount(); render(<PreviewCoursePage />);
     const again = await screen.findByRole('button', { name: '恢复未知状态的语音' });
     fireEvent.click(again); fireEvent.click(again);

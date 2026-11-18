@@ -1,6 +1,20 @@
 import type { LanguageModel } from 'ai';
-import { withScheduledProviderCall } from '@/lib/course-generation/shared-provider-quota';
+import { recordCurrentProviderUsage, withScheduledProviderCall } from '@/lib/course-generation/shared-provider-quota';
+import { estimateProviderPacingInput, providerShortWindow } from '@/lib/course-generation/provider-short-windows';
 import { modelProviderIdentity, modelProviderTokenReservation } from './model-provider-identity';
+
+function recordUsage(receipt: unknown) {
+  if (!receipt || typeof receipt !== 'object' || !('usage' in receipt)
+    || !receipt.usage || typeof receipt.usage !== 'object') return;
+  const { inputTokens, outputTokens } = receipt.usage as Record<string, unknown>;
+  const total = (value: unknown) => value && typeof value === 'object' && 'total' in value ? value.total : value;
+  const input = total(inputTokens);
+  const output = total(outputTokens);
+  recordCurrentProviderUsage({
+    inputTokens: typeof input === 'number' ? input : undefined,
+    outputTokens: typeof output === 'number' ? output : undefined,
+  });
+}
 
 /** Wrap the actual transport so streaming chat and course calls share account
  * admission without changing the synchronous streamLLM public interface. */
@@ -13,9 +27,15 @@ export function scheduledLanguageModel<T extends LanguageModel>(model: T): T {
       const original = Reflect.get(target, property, receiver);
       if ((property !== 'doGenerate' && property !== 'doStream') || typeof original !== 'function') return original;
       return async (options: { abortSignal?: AbortSignal; maxOutputTokens?: number; prompt?: unknown }) => {
+        const paced = providerShortWindow('llm', identity.modelId)?.tokens !== undefined;
         const request = { ...identity, kind: 'llm' as const, signal: options.abortSignal,
-          estimatedTokens: modelProviderTokenReservation(identity, options.maxOutputTokens) };
-        if (property === 'doGenerate') return withScheduledProviderCall(request, () => original.call(target, options));
+          estimatedTokens: modelProviderTokenReservation(identity, options.maxOutputTokens),
+          pacingInputTokens: paced ? estimateProviderPacingInput(options.prompt) : undefined };
+        if (property === 'doGenerate') return withScheduledProviderCall(request, async () => {
+          const result = await original.call(target, options);
+          if (paced) recordUsage(result);
+          return result;
+        });
         let deliver!: (value: unknown) => void;
         let rejectDelivery!: (error: unknown) => void;
         const ready = new Promise<unknown>((resolve, reject) => { deliver = resolve; rejectDelivery = reject; });
@@ -39,7 +59,10 @@ export function scheduledLanguageModel<T extends LanguageModel>(model: T): T {
                   return;
                 }
                 if (next.value && typeof next.value === 'object' && 'type' in next.value
-                  && next.value.type === 'finish') observedFinish = true;
+                  && next.value.type === 'finish') {
+                  observedFinish = true;
+                  if (paced) recordUsage(next.value);
+                }
                 controller.enqueue(next.value);
               } catch (error) { controller.error(error); fail(error); }
             },

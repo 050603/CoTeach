@@ -2,6 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { auditInteractiveHtml, findInteractiveRuntimeContractIssues } from './interactive-quality';
 import { forwardedActivitySignals, inspectInteractiveLifecycle } from './interactive-lifecycle-contract';
 
+it('accepts player-owned exploration controls while keeping the authored lifecycle contract for other pages', () => {
+  const html = '<button type="button" data-activity-reset>重置</button>'
+    + '<div id="length-control"><input type="range"></div>'
+    + '<button type="button" data-activity-complete>完成探索</button>';
+  const options = { activityLifecycle: 'player-managed-v1' as const, requireReady: true, requiredTargetIds: ['length-control'] };
+  expect(findInteractiveRuntimeContractIssues(html, options)).toEqual([]);
+  expect(findInteractiveRuntimeContractIssues(html, { requireReady: true })).toContain('missing activity ready signal');
+  expect(findInteractiveRuntimeContractIssues(html.replace('data-activity-complete', 'data-activity-complete disabled'), options)).toHaveLength(1);
+  expect(findInteractiveRuntimeContractIssues(html + '<button type="button" data-activity-reset>其他按钮</button>', options)).toHaveLength(1);
+  expect(findInteractiveRuntimeContractIssues(html.replace('id="length-control"', ''), options)).toContain('missing teaching target: length-control');
+  expect(findInteractiveRuntimeContractIssues(html + '<script>const unfinished = </script>', options)[0]).toMatch(/invalid executable JavaScript/);
+});
+
 describe('interactive HTML quality audit', () => {
   it('rejects a clickable information page without a learning activity contract', () => {
     const result = auditInteractiveHtml(`
@@ -57,6 +70,45 @@ describe('interactive HTML quality audit', () => {
 describe('lexically bound activity API calls', () => {
   const calls = `api.ready(); api.complete({responses: {reason: '学生依据'}}); api.reset();`;
   const signals = (source: string) => inspectInteractiveLifecycle(`<script>${source}</script>`).signals;
+
+  it('retains real host calls when standalone defaults leave the injected API intact', () => {
+    const defaults = `window.__maicActivity = window.__maicActivity || {};
+      if (typeof window.__maicActivity.ready !== 'function') { window.__maicActivity.ready = function(){}; }
+      if (typeof window.__maicActivity.complete !== 'function') { window.__maicActivity.complete = function(){}; }
+      if (typeof window.__maicActivity.reset !== 'function') { window.__maicActivity.reset = function(){}; }`;
+    const calls = 'window.__maicActivity.ready(); window.__maicActivity.complete(); window.__maicActivity.reset();';
+    expect(signals(defaults + calls)).toEqual(new Set(['ready', 'complete', 'reset']));
+    expect(signals(defaults)).toEqual(new Set());
+    for (const invalid of [
+      defaults.replace('window.__maicActivity || {}', '{}'),
+      defaults.replace("typeof window.__maicActivity.complete !== 'function'", "typeof window.__maicActivity.complete === 'function'"),
+      defaults.replace('window.__maicActivity.ready = function(){}', 'window.__maicActivity.complete = function(){}'),
+      defaults + 'window.__maicActivity.complete = function(){};',
+      'delete window.__maicActivity;' + defaults,
+      defaults + 'eval("window.__maicActivity = {}")',
+    ]) expect(signals(invalid + calls)).toEqual(new Set());
+    expect(signals(`function initialize(window) { ${defaults}${calls} }`)).toEqual(new Set());
+  });
+
+  it('recognizes an alias initialized with guarded defaults for the three host methods', () => {
+    const defaults = `var api = window.__maicActivity = window.__maicActivity || {};
+      ['ready', 'complete', 'reset'].forEach(function (key) {
+        if (typeof api[key] !== 'function') { api[key] = function () {}; }
+      });`;
+    expect(signals(`(function () { ${defaults}${calls} }());`)).toEqual(new Set(['ready', 'complete', 'reset']));
+    expect(signals(defaults)).toEqual(new Set());
+    for (const invalid of [
+      defaults.replace('window.__maicActivity || {}', 'window.otherActivity || {}'),
+      defaults.replace("typeof api[key] !== 'function'", "typeof api['ready'] !== 'function'"),
+      defaults.replace('api[key] = function () {}', "api['complete'] = function () {}"),
+      defaults.replace("'ready', 'complete', 'reset'", "'ready', 'complete', unknown"),
+      defaults.replace('function () {}', "function () { console.log('fake'); }"),
+      defaults + 'api.complete = function () {};',
+      defaults + 'api = other;',
+      defaults + 'eval("api.complete = other")',
+    ]) expect(signals(invalid + calls)).toEqual(new Set());
+    expect(signals(`${defaults} api.complete = other; window.__maicActivity.complete();`)).toEqual(new Set());
+  });
 
   it.each(['const', 'let', 'var'])('recognizes an unchanged %s host binding captured by DOM callbacks', keyword => {
     const source = `function initialize() {

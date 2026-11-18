@@ -156,7 +156,9 @@ curl --fail http://127.0.0.1:3000/api/health/live
 
 `pnpm build` 在全部检查通过后自动准备 `.openpbl-runtime/releases/<BUILD_ID>` 不可变运行目录，再退出成功；`prepare` 可以重复执行。`pnpm start` 也会先在锁内准备版本，只把完成的运行路径交给服务进程，不在服务运行期间持有构建锁。健康检查通过后，还应核对实际运行目录的 `BUILD_ID` 与本次准备的版本一致。
 
-生产构建、类型检查和发布准备共用 `.openpbl-runtime/production-task.lock` 的操作系统锁；并发操作在写入前以退出码 75 明确失败，不清空另一项操作的产物。锁随进程结束释放。Linux 宿主需要 `flock`（util-linux），构建镜像已安装。
+生产构建、类型检查和发布准备共用 Git 公共目录中的 `openpbl-production-task.lock`。源码包使用 `.openpbl-runtime/production-task.lock`。并发操作在写入前以退出码 75 结束，锁随进程退出释放。Linux 宿主需要 `flock`（util-linux），构建镜像已安装。
+
+已安装 `openpbl.service` 的 Linux 宿主把构建和类型检查放进 systemd scope，按 `MemAvailable` 为线上业务额外保留 2 GiB。进程组最多分配 8 GiB，Node 堆最多 6 GiB。可用内存不足 8 GiB、用户管理器不可用或显式堆设置超出预算时，构建在切换服务前结束。生产 Webpack 使用冷构建，避免展开大型磁盘缓存造成短时内存峰值。
 
 构建会同步被 Git 忽略的文档解析器和 PDF.js，在 `.next-build/public` 保存本次公共资源快照，并对公共文件、浏览器 chunk 和三个后台 worker 记录 SHA-256 清单。`prepare` 只复制本次快照，完成文件和依赖检查后才写 `.release-ready`；后续工作区清理不能改变已构建版本。启动时优先选择校验通过的完整运行目录，不把暂存目录里刚出现的 `server.js` 当成构建完成。不能仅凭 `/api/health/live` 成功判定 PPT/PDF 预览可用，还需检查模块 MIME 和实际课件加载。
 
@@ -391,6 +393,8 @@ HTTP 上游默认保留最多 256 个空闲连接，代理空闲期限为 60 秒
 worker 构建将模块入口交给独立依赖追踪，保留 ESM 导出元数据、已安装运行依赖、原生引擎与惰性提示文件；依赖清单逐文件校验大小、SHA 和内部链接。Next 的静态资产包含规则不能代替模块依赖追踪。构建结束先补齐 standalone，再做不可变版本复制；自检在仓库外的临时目录启动真实产物，并读取课件、互动、测验模板和片段、执行原生图片操作，不连接数据库或供应商。
 
 默认 20 门课程可参与持久调度，每位教师最多一门；资料准备与重图内容节点初始 4，模型初始／已验证上限 4，统一浏览器初始 1／上限 2，图片、视频初始 1，TTS 初始 2，下载初始 4。等待某类资源不占其他资源许可。管理员从“个人中心 → 课程生成”（`/teacher/settings?section=generation`）配置固定／自动模式、池范围、核心预留、共享账号组、模型子额度与压力阈值，保存采用版本 CAS；worker 每 10 秒刷新并报告实际目标、在途、等待和调整原因。`COURSE_GENERATION_ACTIVE_COURSES` 提供 worker 启动时的课程数默认值，持久调度配置载入后由其中的参与课程数覆盖；各池 `COURSE_GENERATION_<KIND>_VERIFIED_MAX_CONCURRENCY` 提供部署保护上限，资源并发另受代码最大值 64、参与课程数受代码最大值 20 约束。页面分别显示可编辑调度值、各实例实际目标与只读部署上限，并标注环境变量／系统默认来源；Web 与 worker 上限不一致时，页面按已报告的较低上限校验并提示同步。修改环境上限需重启两个服务，不能靠保存页面突破；未知供应商额度不自动扩容。不得通过把环境上限直接改为 20 代替压测。CPU、可用内存、事件循环和数据库等待共同控制新派发；供应商 429 遵守 Retry-After，缺省退让 30 秒，503 单独有界退让；指标缺失不升额。设计与内容仍共用单个数据库 leader，租约与请求账本不变。
+
+可通过本机 `COURSE_GENERATION_PROVIDER_SHORT_WINDOWS` 为经验证的供应商模型配置短窗额度。值为 JSON 数组，每条配置含 `kind`、`modelId`、`windowMs`，以及 `requests` 或文本模型的 `tokens` 和 `outputTokensPerSecond`。Web 和 worker 使用同一配置，短窗和现有账户、模型额度共同约束派发。
 
 共享供应商许可需要 `REDIS_URL`，Redis 不可用时暂停新派发并保存在途结果，不能回退进程私有额度。Compose 的 Redis 使用持久 `/data`、`appendonly yes`、`appendfsync always` 与 `maxmemory-policy noeviction`；许可未知状态不按时间自动过期。已有匿名卷升级前通过 `docker inspect` 确认 `/data` 卷，设置 `OPENPBL_REDIS_VOLUME` 为该卷实际名称后再重建容器，避免切到空卷；迁移与维护须保留在途账本，不能 `FLUSHDB`。可先在线启用 AOF、always fsync 与 noeviction，不中断已有模型请求，再核对 AOF write/rewrite 状态。账号实际共享关系通过管理员额度组明确配置，不能根据模型名猜测。有在途（包含结果未知）或排队请求时禁止迁移账号绑定身份；空闲迁移使用 Redis 栅栏与配置 CAS，旧缓存不能在新命名空间重复领取额度。普通额度、速率及压力更新仍可热保存。
 

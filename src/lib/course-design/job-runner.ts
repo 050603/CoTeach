@@ -17,7 +17,9 @@ import {
 } from "@/lib/llm/client";
 import { generateProjectSkeleton } from "@/lib/teaching-ai/support-engine";
 import { createCourseOutputBudget, resolveCourseExecutionBudgetOptions, COURSE_EXECUTION_BUDGET_VERSION } from "@/lib/openmaic/generation/course-output-budget";
-import { resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy, knowledgeInstructionalDesignPolicy, usesConciseKnowledgeTopicNamingPolicy, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { INTERACTIVE_HOST_MICROCOURSE_POLICY, resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy, knowledgeInstructionalDesignPolicy, usesConciseKnowledgeTopicNamingPolicy, usesConfirmedMicrocourseBudget, usesFirstPassInteractiveMicrocourse, usesMicrocourseManuscriptAssembly, usesPlayerManagedInteractiveMicrocourse, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { readTeacherSpeechParts, readTeacherSpeechTarget } from './teaching-speech-budget';
+import type { HostMicrocoursePolicy } from '@/lib/openmaic/generation/course-generation-policy';
 import { buildCourseGenerationInput } from "@/lib/teacher/course-generation-input";
 import { formatTeachingConstraintsForChinesePrompt } from "@/lib/openmaic/pedagogy/teaching-constraints";
 import { getCourse, updateCourse } from "@/lib/session/server-store";
@@ -196,6 +198,7 @@ const log = createLogger("CourseDesign");
 export type QuickDesignReviewKind = "knowledge" | "capacity" | "outline";
 
 export type QuickDesignRequest = CourseGenerationPolicyPins & {
+  hostMicrocoursePolicy?: HostMicrocoursePolicy;
   /** Pin only at fresh submission, never infer it for saved v70 requests. */
   learningEntryPolicy?: KnowledgeStructureGenerationContext['learningEntryPolicy'];
   imageGuidanceVersion?: import('../openmaic/generation/image-grounded-guidance').ImageGuidanceVersion;
@@ -2423,9 +2426,12 @@ export function precedingAiLectureStages(
 export function buildTeachingBlueprintSectionPlans(
   content: Pick<CourseContent, "knowledgePoints" | "moduleTimingPlan">,
   totalDurationSec: number,
+  inquiryTitle?: string,
 ): TeachingBlueprintSectionPlan[] {
-  const groupedEntries = groupKnowledgePointsBySection(content.knowledgePoints);
-  if (!groupedEntries.length) return [];
+  if (!content.knowledgePoints.length) return [];
+  const groupedEntries: Array<{ title: string; knowledgePointIds: readonly string[] }> = inquiryTitle
+    ? [{ title: inquiryTitle, knowledgePointIds: content.knowledgePoints.map(point => point.id) }]
+    : groupKnowledgePointsBySection(content.knowledgePoints);
   const clusterAllocations = (content.moduleTimingPlan?.allocations ?? [])
     .filter((allocation) => allocation.stageKey === "ai-learning" && allocation.durationMin > 0);
   const pointById = new Map(content.knowledgePoints.map((point) => [point.id, point]));
@@ -2528,6 +2534,16 @@ export function buildTeachingBlueprintInput(
     ...(request.options?.enableInteractiveWhiteboard !== false && request.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: request.whiteboardTeachingPolicy } : {}),
     ...(request.options?.enableInteractiveWhiteboard !== false && request.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: request.whiteboardDemonstrationPolicy } : {}),
     ...(request.options?.enableInteractiveWhiteboard !== false && request.teachingAnimationPolicy ? { teachingAnimationPolicy: request.teachingAnimationPolicy } : {}),
+    ...(usesPlayerManagedInteractiveMicrocourse(request.hostMicrocoursePolicy) ? { manuscriptPptCues: 'native-targets-v1' as const }
+      : request.hostMicrocoursePolicy === 'single-inquiry-v3' || request.hostMicrocoursePolicy === 'single-inquiry-v4'
+        ? { manuscriptPptCues: true } : {}),
+    ...(usesFirstPassInteractiveMicrocourse(request.hostMicrocoursePolicy) ? {
+      firstPassMicrocourse: { speechTarget: readTeacherSpeechTarget(teacherGenerationBrief(request)),
+        ...(usesMicrocourseManuscriptAssembly(request.hostMicrocoursePolicy) ? { manuscriptAssembly: {
+          parts: readTeacherSpeechParts(teacherGenerationBrief(request)),
+          ...(request.hostMicrocoursePolicy === INTERACTIVE_HOST_MICROCOURSE_POLICY ? { preferTargetLength: true as const } : {}),
+        } } : {}) },
+    } : {}),
     generationModelFingerprint: request.generationModelString ?? findServerDefaultModelString(),
     courseTitle: course.name,
     subject: course.subject,
@@ -2577,7 +2593,9 @@ export function buildTeachingBlueprintInput(
     ),
     precedingStageActivities: precedingAiLectureStages(content),
     textbookFigures,
-    sectionPlans: buildTeachingBlueprintSectionPlans(content, totalDurationSec),
+    sectionPlans: buildTeachingBlueprintSectionPlans(content, totalDurationSec,
+      usesConfirmedMicrocourseBudget(request.hostMicrocoursePolicy) && aiDurationMin === 10
+        ? request.resourcePackage?.draft.drivingQuestion?.trim() || course.name : undefined),
   };
 }
 
@@ -3260,6 +3278,7 @@ async function enqueueClassroomGeneration(
   testLessonPlanning?: QuickDesignRequest['testLessonPlanning'],
   testLessonExpansion?: QuickDesignRequest['testLessonExpansion'],
   imageGuidanceVersion?: QuickDesignRequest['imageGuidanceVersion'],
+  hostMicrocoursePolicy?: QuickDesignRequest['hostMicrocoursePolicy'],
 ): Promise<void> {
   // Check the receipt before rebuilding a request from course fields which a
   // running content worker may already have expanded or enriched.
@@ -3304,6 +3323,7 @@ async function enqueueClassroomGeneration(
     ...coursePackageReferenceMaterials(activeCourseResourcePackage(course))];
   const request: PersistedCourseGenerationRequest = {
     ...resolveCourseGenerationPolicyPins(policyPins),
+    ...(hostMicrocoursePolicy ? { hostMicrocoursePolicy } : {}),
     ...(imageGuidanceVersion ? { imageGuidanceVersion } : {}),
     resourcePipelineVersion: 'section-resource-pipeline-v1',
     ...(designHandoffId ? { designHandoffId } : {}),
@@ -4184,7 +4204,8 @@ async function runNewSystemCourseDesign(
     await updateCourseForDesignExecution(job, request.courseId, () => course);
   }
 
-  const hasFixedLectureBudget = knowledgeLectureBudgetBounds(course.hours, course.content.stagePlan).source !== "recommended";
+  const lectureBudgetBounds = knowledgeLectureBudgetBounds(course.hours, course.content.stagePlan);
+  const hasFixedLectureBudget = lectureBudgetBounds.source !== "recommended";
   let timingPlan = isNewSystemAiTimingPlan(course.content.moduleTimingPlan, course.hours, course.content.stagePlan)
     ? course.content.moduleTimingPlan
     : undefined;
@@ -4242,6 +4263,10 @@ async function runNewSystemCourseDesign(
       durationInputFingerprint,
       durationModelFingerprint,
     );
+    const teacherLockedInquiry = usesConfirmedMicrocourseBudget(request.hostMicrocoursePolicy)
+      && lectureBudgetBounds.source === 'resource-package'
+      && lectureBudgetBounds.minMinutes === 10 && lectureBudgetBounds.maxMinutes === 10
+      && !storedCheckpoints.aiDuration && !storedCheckpoints.aiDurationAttempt;
     let durationRecommendation: Awaited<ReturnType<typeof generateNewSystemAiDurationRecommendation>>;
     if (storedDuration?.schemaVersion === 1
       && storedDuration.inputFingerprint === durationInputFingerprint
@@ -4257,6 +4282,12 @@ async function runNewSystemCourseDesign(
         abortSignal: controller.signal,
         aiCall: async () => storedDurationResponse,
       });
+    } else if (teacherLockedInquiry) {
+      const rationale = '教师已在教案中确认一节单一探究课，讲授、观察、过渡与测验共用十分钟。';
+      durationRecommendation = { durationMin: 10, rationale, confidence: 'high', evidence: [rationale], assumptions: [],
+        teachingClusterBudgets: [{ clusterId: 'confirmed-inquiry', title: request.resourcePackage?.draft.drivingQuestion || course.name,
+          durationMin: 10, knowledgePointIds: course.content.knowledgePoints.map(point => point.id),
+          requirementIds: durationInput.teachingRequirements?.items.map(item => item.id), rationale }] };
     } else {
       const streaming = await createDesignStreamingAiCall({
         job,
@@ -4295,6 +4326,19 @@ async function runNewSystemCourseDesign(
         recommendation: durationRecommendation,
       }, designCheckpointOptions(job));
     }
+    if (request.hostMicrocoursePolicy && hasFixedLectureBudget
+      && durationRecommendation.durationMin === 10 && durationRecommendation.teachingClusterBudgets.length > 1) {
+      const budgets = durationRecommendation.teachingClusterBudgets;
+      const title = request.resourcePackage?.draft.drivingQuestion || course.name;
+      durationRecommendation = {
+        ...durationRecommendation,
+        teachingClusterBudgets: [{ clusterId: 'confirmed-inquiry', title, durationMin: 10,
+          knowledgePointIds: [...new Set(budgets.flatMap((budget) => budget.knowledgePointIds))],
+          requirementIds: [...new Set(budgets.flatMap((budget) => budget.requirementIds ?? []))],
+          difficultyStrategies: budgets.flatMap((budget) => budget.difficultyStrategies ?? []),
+          rationale: budgets.map((budget) => budget.rationale).join('\n') }],
+      };
+    }
     timingPlan = buildNewSystemAiTimingPlan(
       durationRecommendation,
       course.content.knowledgePoints,
@@ -4321,7 +4365,7 @@ async function runNewSystemCourseDesign(
       summary: `${hasFixedLectureBudget ? "教案锁定" : "AI 确定"}知识讲授 ${timingPlan.totalMinutes} 分钟（占整课 ${Math.round(timingPlan.totalMinutes / (course.hours * 60) * 100)}%）`,
       status: durationRecommendation.scopeWarning || durationRecommendation.qualityDiagnostics?.length ? "warning" : "completed",
       checks: [
-        "已按知识簇的共同解释主线、依赖关系与学情动态判断",
+        teacherLockedInquiry ? "沿用教师确认的单一探究范围及全部教学要求" : "已按知识簇的共同解释主线、依赖关系与学情动态判断",
         hasFixedLectureBudget ? `按教案确认的 ${timingPlan.totalMinutes} 分钟生成，讲解、互动和小测不再额外加时` : `已在整课 ${Math.round(course.hours * 60)} 分钟的 20%–40% 范围内确定预算，讲解、互动和小测不再额外加时`,
         `已为 ${timingPlan.allocations.length} 个知识簇生成共享时间预算，覆盖 ${course.content.knowledgePoints.length} 个知识点`,
         ...(durationRecommendation.scopeWarning
@@ -4591,6 +4635,7 @@ async function runNewSystemCourseDesign(
     request.testLessonPlanning,
     request.testLessonExpansion,
     request.imageGuidanceVersion,
+    request.hostMicrocoursePolicy,
   );
   const isTestLesson = request.generationScope === "test-lesson";
   await designGenerationJobs.update({
@@ -4728,9 +4773,9 @@ async function runCourseDesignJobWithGenerationContext(job: CourseDesignGenerati
       });
       return;
     }
-    log.error(`Course design failed for ${request.courseId}`, error);
     await import('@/lib/course-generation/failure-metadata').then(({ saveGenerationFailureMetadata }) => saveGenerationFailureMetadata(job.id, executionId, error))
       .catch((failure) => log.warn('Could not save structured generation failure; original error retained', failure));
+    log.error(`Course design failed for ${request.courseId}`, error);
     await designGenerationJobs.updateMany({
       where: { id: job.id, status: "running", executionId },
       data: {

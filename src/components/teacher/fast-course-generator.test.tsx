@@ -439,12 +439,12 @@ describe("FastCourseGenerator knowledge references", () => {
     render(<FastCourseGenerator course={{ id: "reconnect-course" } as Course} onOpenDetailed={vi.fn()} simplified />);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    expect(screen.getByText(/进度连接暂时中断/)).toBeInTheDocument();
+    expect(screen.getByText(/暂时无法同步生成进度/)).toBeInTheDocument();
     expect(screen.queryByText("生成失败")).not.toBeInTheDocument();
     expect(screen.getByText("保留本轮教师要求", { exact: false })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重新同步" }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    expect(screen.queryByText(/进度连接暂时中断/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/暂时无法同步生成进度/)).not.toBeInTheDocument();
     expect(reads).toBe(3);
     expect(requests.every((init) => !init.method || init.method === "GET")).toBe(true);
   });

@@ -19,9 +19,9 @@ export function useCourseGenerationPreviewSync({
   courseVersion,
   classroomId,
   refreshCourse,
-}: Options): { refreshKey: string; previewClassroomId?: string } {
+}: Options): { refreshKey: string; previewClassroomId?: string; generationStatus?: string } {
   const [revision, setRevision] = useState(0);
-  const [preview, setPreview] = useState<{ courseId: string; classroomId?: string }>();
+  const [preview, setPreview] = useState<{ courseId: string; classroomId?: string; generationStatus?: string }>();
   const scopeKey = `${courseId ?? ""}:${courseVersion ?? ""}`;
   const [polling, setPolling] = useState<{ scopeKey: string; again: boolean }>();
   const deferredProbe = useRef(true);
@@ -54,16 +54,16 @@ export function useCourseGenerationPreviewSync({
         };
         signal.throwIfAborted();
         const nextClassroomId = course?.aiLearningClassroomId || course?.content?._openmaicClassroomId;
-        return { nextActive, nextClassroomId, previewClassroomId: job?.preview?.classroomId };
+        return { nextActive, nextClassroomId, previewClassroomId: job?.preview?.classroomId, generationStatus: job?.status };
     },
-    onData: ({ nextActive, nextClassroomId, previewClassroomId }) => {
+    onData: ({ nextActive, nextClassroomId, previewClassroomId, generationStatus }) => {
         if (nextClassroomId && nextClassroomId !== current.current.classroomId) {
           void current.current.refreshCourse().catch(() => { /* The next read or foreground wake retries course hydration. */ });
         }
         setPreview((previous) => previous && previous.courseId === courseId
-          && previous.classroomId === previewClassroomId
+          && previous.classroomId === previewClassroomId && previous.generationStatus === generationStatus
           ? previous
-          : { courseId: courseId!, classroomId: previewClassroomId });
+          : { courseId: courseId!, classroomId: previewClassroomId, generationStatus });
         // Course-version promotion can precede enqueue. Keep one deferred
         // probe to discover that job, then stop once a terminal state is read.
         setPolling({ scopeKey, again: nextActive || deferredProbe.current });
@@ -75,5 +75,6 @@ export function useCourseGenerationPreviewSync({
   return {
     refreshKey: `${courseId ?? ""}:${revision}`,
     previewClassroomId: preview?.courseId === courseId ? preview?.classroomId : undefined,
+    generationStatus: preview?.courseId === courseId ? preview?.generationStatus : undefined,
   };
 }

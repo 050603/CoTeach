@@ -56,7 +56,7 @@ describe("QuickGenerationStage", () => {
     expect(screen.getByRole("button", { name: "恢复生成" })).toBeDisabled();
     if (action === "configure") expect(screen.getByRole("link", { name: "检查 AI 服务配置" })).toHaveAttribute("href", "/teacher/settings?section=ai&tab=llm");
     if (action === "confirm-source") { fireEvent.click(screen.getByRole("button", { name: "核对并确认来源" })); expect(source).toHaveBeenCalledOnce(); }
-    if (action === "inspect") { fireEvent.click(screen.getByRole("button", { name: "查看已保存内容与诊断" })); expect(inspect).toHaveBeenCalledOnce(); }
+    if (action === "inspect") { fireEvent.click(screen.getByRole("button", { name: "查看已保存内容" })); expect(inspect).toHaveBeenCalledOnce(); }
     fireEvent.click(screen.getByRole("button", { name: "恢复生成" }));
     expect(retry).not.toHaveBeenCalled();
   });
@@ -686,7 +686,7 @@ describe("QuickGenerationStage", () => {
       onReview={vi.fn()} onRefreshSync={refresh} syncError="网络暂时不可用" lastSyncedAt={Date.now()}
       onPreviewGenerated={preview} previewScenesCount={2} paused={false} progress={70}
       remainingLabel="等待重新同步" reviewAvailable={false} startedAt={null} />);
-    expect(screen.getByText(/进度连接暂时中断/)).toBeVisible();
+    expect(screen.getByText(/暂时无法同步生成进度/)).toBeVisible();
     expect(screen.getByRole("heading", { name: "正在生成课程" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "恢复生成" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "重新同步" }));

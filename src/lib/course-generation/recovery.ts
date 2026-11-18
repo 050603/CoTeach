@@ -50,9 +50,10 @@ async function replaceDesignFailure(job: CourseGenerationJob, recovery: Generati
   // A replacement grants exactly the selected source stage a fresh identity.
   // Earlier accepted sections remain bound to their original response hashes.
   delete request.savedFirstDraftReplay;
-  return designGenerationJobs.replace({ where: { id: job.id, status: job.status, version: job.version },
+  return designGenerationJobs.replace({ where: { id: job.id, status: job.status, version: job.version, executionId: job.executionId },
     checkpointPolicy: { steps: reset }, data: { status: 'queued', step: 'recovering',
-      message: current.strategy === 'recompile' ? '正在复用已保存首稿重新编译' : '正在使用替代方法修复失败部分',
+      message: current.strategy === 'recompile' ? '正在复用已保存首稿重新编译'
+        : '正在使用替代方法修复失败部分',
       request: request as unknown as Prisma.InputJsonValue, currentCall: Prisma.JsonNull,
       error: null, completedAt: null, retryAt: null, executionId: null, executionOwner: null,
       leaseExpiresAt: null, lastHeartbeatAt: new Date(), version: { increment: 1 } } });
@@ -157,7 +158,7 @@ export async function continueAuthorizedGenerationRecovery(kind: 'design' | 'con
     return;
   }
   const current = generationRecoveryState(job.request).current;
-  if (!current) return;
+  if (!current || current.trigger === 'invalid-spoken-section-structure') return;
   const capability = await courseGenerationRecoveryCapability(kind, job);
   if (!capability.available || capability.category === 'configuration' || capability.category === 'source-conflict'
     || capability.artifactId !== current.artifactId || capability.stage !== current.stage) return;

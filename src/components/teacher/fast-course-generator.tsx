@@ -3,6 +3,7 @@
 import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
 import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT } from "@/lib/classroom/knowledge-lecture-budget";
 import type { GenerationRecoveryCapability } from '@/lib/course-generation/recovery-policy';
+import { GENERATION_SUPPORT_MESSAGE, teacherCourseRequestError, teacherGenerationFailureMessage } from '@/lib/course-generation/teacher-generation-feedback';
 
 import {
   ArrowLeft,
@@ -586,9 +587,7 @@ export function FastCourseGenerator({
     if (payload.knowledgePreview) setKnowledgePreview(payload.knowledgePreview);
     if (payload.outlinePreview) setOutlinePreview(sceneOutlinesForPreview(payload.outlinePreview));
     if (payload.blueprintPreview !== undefined) setBlueprintPreview(payload.blueprintPreview);
-    if (payload.job?.status === "failed") {
-      setError(`${payload.job.error || "快速生成遇到系统或网络错误，请稍后重试。"} 首稿、教师要求和已完成内容均已保存。可继续已保存首稿，或修改要求后主动重生成失败阶段。`);
-    } else if (payload.job && ["queued", "running", "review_available", "paused", "completed"].includes(payload.job.status)) {
+    if (payload.job && ["queued", "running", "review_available", "paused", "completed"].includes(payload.job.status)) {
       // Clear the previous failure only after the durable task has resumed.
       setError(undefined);
     }
@@ -598,7 +597,7 @@ export function FastCourseGenerator({
   const fetchJobPayload = useCallback(async (signal?: AbortSignal) => {
     const response = await fetch(`/api/courses/${course.id}/design-generation`, { cache: "no-store", signal });
     const payload = await readJsonResponse<ResponsePayload>(response, "快速生成服务没有返回内容，请刷新页面后重试。");
-    if (!response.ok) throw new Error(payload.detail || payload.error || "无法读取快速生成状态");
+    if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法读取课程生成状态"));
     return payload;
   }, [course.id]);
   const designSync = useVisibilityPolling({
@@ -621,16 +620,15 @@ export function FastCourseGenerator({
         }
       : { cache: "no-store", signal });
     const payload = await readJsonResponse<ClassroomGenerationResponse>(response, "无法读取最终课程生成进度，请稍后重试。");
-    if (!response.ok) throw new Error(payload.error || "无法读取最终课程生成进度");
+    if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法读取课堂生成进度"));
     return payload;
   }, [course.id]);
   const applyClassroomPayload = useCallback((payload: ClassroomGenerationResponse) => {
     setBackgroundEnabled(payload.backgroundEnabled);
     setClassroomJob(payload.job);
-    if (payload.job?.status === "failed") setError(payload.job.error || "最终课程内容生成未完成，请重试。");
-    else if (payload.job?.status === "cancelled") setError("本次最终课程内容生成已中断，可以返回后重新生成。");
+    if (payload.job?.status === "cancelled") setError("本次课程生成已中断，可以返回备课后重新生成。");
     else if (payload.job) setError(undefined);
-    else setError("课程设计已经完成，但没有找到后续课堂生成任务。");
+    else setError(`课堂生成暂未开始。${GENERATION_SUPPORT_MESSAGE}`);
   }, []);
   const classroomRunning = job?.status === "completed" && (classroomJob?.status === "queued"
     || classroomJob?.status === "running" || classroomJob?.status === "cancelling");
@@ -695,7 +693,7 @@ export function FastCourseGenerator({
         response,
         "快速生成服务没有返回内容。请确认数据库迁移已完成，然后重试。",
       );
-      if (!response.ok) throw new Error(payload.detail || payload.error || "无法启动快速生成");
+      if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法开始生成课程"));
       if (!preparation && inputStorageKey) try { window.sessionStorage.removeItem(inputStorageKey); } catch { /* Optional draft storage. */ }
       designSync.invalidate();
       applyPayload(payload);
@@ -718,7 +716,7 @@ export function FastCourseGenerator({
         body: JSON.stringify(recoveryCommand(course.id, 'design', job)),
       });
       const payload = await readJsonResponse<ResponsePayload>(response, "未收到继续生成的响应，请稍后查看任务状态。");
-      if (!response.ok) throw new Error(payload.detail || payload.error || "已保存首稿暂时无法继续生成");
+      if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法恢复生成"));
       designSync.invalidate();
       applyPayload(payload);
       setSourceReviewOpen(false);
@@ -797,13 +795,13 @@ export function FastCourseGenerator({
       if (job?.status === "completed" && classroomJob && classroomJob.status !== "completed") {
         const response = await fetch(`/api/courses/${course.id}/generation`, { method: "DELETE" });
         const payload = await readJsonResponse<ClassroomGenerationResponse>(response, "中断请求没有得到响应，请稍后重试。");
-        if (!response.ok) throw new Error(payload.error || "无法中断最终课程生成");
+        if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法中断课堂生成"));
         classroomSync.invalidate();
         setClassroomJob(payload.job);
       } else {
         const response = await fetch(`/api/courses/${course.id}/design-generation`, { method: "DELETE" });
         const payload = await readJsonResponse<ResponsePayload>(response, "中断请求没有得到响应，请稍后重试。");
-        if (!response.ok) throw new Error(payload.detail || payload.error || "无法中断生成");
+        if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法中断生成"));
         designSync.invalidate();
         applyPayload(payload);
       }
@@ -823,7 +821,7 @@ export function FastCourseGenerator({
         body: JSON.stringify(recoveryCommand(course.id, 'content', classroomJob)),
       });
       const payload = await readJsonResponse<ClassroomGenerationResponse>(response, "续生成请求没有得到响应，请稍后重试。");
-      if (!response.ok) throw new Error(payload.detail || payload.error || "无法从已完成页面继续生成");
+      if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法恢复生成"));
       setBackgroundEnabled(payload.backgroundEnabled);
       classroomSync.invalidate();
       setClassroomJob(payload.job);
@@ -844,7 +842,7 @@ export function FastCourseGenerator({
           body: JSON.stringify({ action: "pause" }),
         });
         const payload = await readJsonResponse<ResponsePayload>(response, "暂停请求没有得到响应，请稍后重试。");
-        if (!response.ok) throw new Error(payload.detail || payload.error || "无法暂停生成");
+        if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法暂停生成"));
         designSync.invalidate();
         applyPayload(payload);
       }
@@ -893,7 +891,7 @@ export function FastCourseGenerator({
       body: JSON.stringify({ action: "resume", reviewKind: "capacity" }),
     });
     const payload = await readJsonResponse<ResponsePayload>(response, "保存容量决定后未收到响应，请稍后重试。");
-    if (!response.ok) throw new Error(payload.detail || payload.error || "无法按当前范围与时长继续生成");
+    if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法按当前范围与时长继续生成"));
     designSync.invalidate();
     applyPayload(payload);
   }
@@ -914,7 +912,7 @@ export function FastCourseGenerator({
       }),
     });
     const payload = await readJsonResponse<ResponsePayload>(response, "保存知识图谱后未收到响应，请稍后重试。");
-    if (!response.ok) throw new Error(payload.detail || payload.error || "无法保存知识图谱并继续生成");
+    if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法保存知识图谱并继续生成"));
     setKnowledgePreview({ knowledgePoints, knowledgeGraph });
     setKnowledgeReviewOpen(false);
     designSync.invalidate();
@@ -929,7 +927,7 @@ export function FastCourseGenerator({
       body: JSON.stringify({ action: "resume", reviewKind: "outline", sceneOutlines: outlines, testSectionId }),
     });
     const payload = await readJsonResponse<ResponsePayload>(response, "保存大纲后未收到响应，请稍后重试。");
-    if (!response.ok) throw new Error(payload.detail || payload.error || "无法保存大纲并继续生成");
+    if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法保存大纲并继续生成"));
     if (payload.job?.reviewStatus !== "approved"
       || !["queued", "running", "completed"].includes(payload.job.status)) {
       throw new Error("大纲未被采用，确认窗口可能已结束。请返回生成进度查看最新状态。");
@@ -959,6 +957,8 @@ export function FastCourseGenerator({
 
   const classroomCompleted = classroomJob?.status === "completed" && Boolean(classroomJob.result?.id);
   const classroomFailed = job?.status === "completed" && classroomJob?.status === "failed";
+  const failedJob = job?.status === "failed" ? job : classroomFailed ? classroomJob : null;
+  const failureMessage = failedJob ? teacherGenerationFailureMessage(failedJob.recovery) : undefined;
   const designRecovering = isGenerationHeartbeatStale(job);
   const classroomRecovering = isGenerationHeartbeatStale(classroomJob);
   const recovering = job?.status === "completed" ? classroomRecovering : designRecovering;
@@ -970,6 +970,7 @@ export function FastCourseGenerator({
     : resolveLatestCompletedArtifactId(artifacts);
   const activeMessage = recovering
     ? "正在自动恢复"
+    : classroomFailed ? "课程生成未完成"
     : job?.status === "completed"
     ? classroomJob?.activePages?.length
       ? classroomJob.activePages
@@ -1036,7 +1037,9 @@ export function FastCourseGenerator({
         confirmCancel={confirmCancel}
         completed={classroomCompleted}
         failed={classroomFailed}
-        failureMessage={classroomJob?.recovery?.reason || classroomJob?.error || error}
+        failureMessage={failureMessage}
+        operationError={error}
+        onReturnToPreparation={classroomFailed ? () => setSourceReviewOpen(true) : undefined}
         message={scopedActiveMessage}
         onCancel={() => void cancelGeneration()}
         onLeave={() => router.push("/teacher/templates")}
@@ -1220,13 +1223,13 @@ export function FastCourseGenerator({
         </div>}
         {!simplified ? <button className="min-h-11 rounded-lg border border-slate-300 bg-white px-4 text-sm" onClick={() => void onOpenDetailed()} type="button"><Settings2 className="mr-2 inline size-4" />课程设计</button> : null}
       </header>
+      {failedJob ? <section aria-label="课程生成未完成" className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-red-200 bg-red-50 p-4">
+        <p role="alert" className="text-sm leading-6 text-red-900">{failureMessage}</p>
+        <div className="flex flex-wrap gap-2"><GenerationRecoveryAction action={failedJob.recovery?.action} configurationHref={configurationHref} onConfirmSource={openSourceConfirmation} onInspect={inspectRecovery} />
+        <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--pbl-teacher-border)] bg-white px-4 text-sm font-semibold text-[var(--pbl-teacher)] disabled:opacity-45" disabled={submitting || classroomRetrying || uploadingReference || failedJob.recovery?.available === false} onClick={() => void (classroomFailed ? resumeClassroomGeneration() : resumeSavedFirstDraft())} type="button">{submitting || classroomRetrying ? '正在恢复…' : '恢复生成'}</button></div>
+      </section> : null}
       {/* Keep package recovery mounted while the teacher chooses a starting point. */}
       <div hidden={!modeChosen}>
-      {job?.status === "failed" ? <section aria-label="恢复已保存的课程生成" className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] p-5">
-        <div><h2 className="font-semibold text-slate-900">已完成内容均已保存</h2><p className="mt-1 text-sm leading-6 text-slate-600">{job.recovery?.reason ?? '系统会复用已有首稿，按失败原因修复对应部分。'}</p></div>
-        <div className="flex flex-wrap gap-2"><GenerationRecoveryAction action={job.recovery?.action} configurationHref={configurationHref} onConfirmSource={openSourceConfirmation} onInspect={inspectRecovery} />
-        <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--pbl-teacher-border)] bg-white px-4 text-sm font-semibold text-[var(--pbl-teacher)] disabled:opacity-45" disabled={submitting || uploadingReference || job.recovery?.available === false} onClick={() => void resumeSavedFirstDraft()} type="button">{submitting ? '正在恢复…' : '恢复生成'}</button></div>
-      </section> : null}
       {preparationMode === "collaborative-preparation" ? <CollaborativePreparation key={`${teacherId ?? "teacher"}:${course.id}`} courseId={course.id} teacherId={teacherId} disabled={submitting || uploadingReference} referenceMaterials={collaborativeReferences} textbookSelections={collaborativeTextbooks} onRestoreSources={restoreCollaborativeSources} onConfirmed={start} initialMessage={initialMessage} onInitialMessageConsumed={consumeInitialMessage} generationSettings={generationSettings} sourceControls={<section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 sm:p-6"><h2 className="text-base font-semibold text-slate-900">教材与参考资料（可选）</h2><p className="text-sm leading-7 text-slate-600">可以先讨论，再按需要补充。新增资料后，AI 会据此更新方案。</p><CompactKnowledgeUpload disabled={submitting || collaborativeReferences.length >= MAX_GENERATION_REFERENCE_FILES} uploading={uploadingReference} onFiles={(files) => void uploadKnowledgeReferences(files)} />{collaborativeReferences.length ? <ul aria-label="已上传知识资料" className="flex flex-wrap gap-2">{collaborativeReferences.map((item) => <li key={item.id} className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 pl-3 text-sm"><span className="max-w-60 truncate">{item.fileName}</span><button className="grid size-11 shrink-0 place-items-center" aria-label={`移除知识资料 ${item.fileName}`} disabled={submitting || uploadingReference} type="button" onClick={() => void removeKnowledgeReference(item)}><X className="size-4" /></button></li>)}</ul> : null}<details><summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">选用教材（可选）</summary><CourseTextbookSelector disabled={submitting} value={collaborativeTextbooks} onChange={(value) => { collaborativeSourcesRestored.current = true; setCollaborativeTextbooks(value); }} returnTo={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`} /></details></section>} /> : <>
       <ol aria-label="备课步骤" className="mb-6 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-white p-2">
         {["上传资源包", "核对解析结果", "补充要求与生成"].map((label, index) => <li key={label}>
@@ -1269,7 +1272,7 @@ export function FastCourseGenerator({
       </div>
       {outlineDetailsAvailable ? <div className="mt-5"><button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700" onClick={() => void viewOutlineDetails()} type="button"><FileText className="size-4" />查看大纲与蓝图</button></div> : null}
       {activeSync.error ? <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-stone-600" role="status">
-        <p>生成进度暂时无法同步，后台任务与已保存内容保留。</p>
+        <p>暂时无法同步生成进度。如果仍无法同步，{GENERATION_SUPPORT_MESSAGE}</p>
         <button className="min-h-11 font-medium underline" disabled={activeSync.syncing} onClick={() => void activeSync.refresh()} type="button">重新同步进度</button>
       </div> : null}
       {error ? <p role="alert" className="mt-4 rounded-lg bg-red-50 px-4 py-3 text-sm leading-6 text-red-700">{error}</p> : null}

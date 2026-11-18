@@ -26,6 +26,7 @@ type GenerateOptions = {
   course: Course;
   scenes: Scene[];
   aiCall: AICallFn;
+  omitEmptyTextbookEvidence?: boolean;
   checkpoint?: CourseMindMapCheckpoint;
   saveCheckpoint?: (checkpoint: CourseMindMapCheckpoint) => Promise<void> | void;
 };
@@ -47,7 +48,7 @@ function strings(value: unknown, name: string): string[] {
   return list(value, name).map((item) => text(item, name));
 }
 
-function parseCandidate(raw: string, sourceFingerprint: string): CourseMindMap {
+function parseCandidate(raw: string, sourceFingerprint: string, includeEvidenceItemIds: boolean): CourseMindMap {
   if (!raw.trim()) return fail('模型返回空输出');
   const body = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   const data = record(JSON.parse(body));
@@ -58,7 +59,7 @@ function parseCandidate(raw: string, sourceFingerprint: string): CourseMindMap {
       ...(typeof node.description === 'string' ? { description: node.description } : {}),
       ...(node.parentId !== undefined ? { parentId: text(node.parentId, 'parentId') } : {}),
       knowledgePointIds: strings(node.knowledgePointIds, 'knowledgePointIds'),
-      ...(node.evidenceItemIds !== undefined ? { evidenceItemIds: strings(node.evidenceItemIds, 'evidenceItemIds') } : {}),
+      ...(includeEvidenceItemIds && node.evidenceItemIds !== undefined ? { evidenceItemIds: strings(node.evidenceItemIds, 'evidenceItemIds') } : {}),
       ...(typeof node.order === 'number' && Number.isFinite(node.order) ? { order: node.order } : {}),
     };
   });
@@ -67,7 +68,7 @@ function parseCandidate(raw: string, sourceFingerprint: string): CourseMindMap {
     return { id: text(relation.id, 'relation.id'), source: text(relation.source, 'source'),
       target: text(relation.target, 'target'), label: text(relation.label, 'relation.label'),
       rationale: text(relation.rationale, 'rationale'),
-      ...(relation.evidenceItemIds !== undefined ? { evidenceItemIds: strings(relation.evidenceItemIds, 'evidenceItemIds') } : {}) };
+      ...(includeEvidenceItemIds && relation.evidenceItemIds !== undefined ? { evidenceItemIds: strings(relation.evidenceItemIds, 'evidenceItemIds') } : {}) };
   });
   const bindings = list(data.bindings ?? [], 'bindings').map((item) => {
     const binding = record(item);
@@ -223,6 +224,12 @@ export async function generateCourseMindMap(options: GenerateOptions): Promise<C
       { code: 'LLM_STREAM_INCOMPLETE', isRetryable: false });
   }
   const source = courseMindMapSource(course, scenes);
+  // A course can have complete adopted speech and no textbook evidence rows.
+  // In that contract, provenance is the speech binding, not an author-proposed evidence ID.
+  const includeEvidenceItemIds = !options.omitEmptyTextbookEvidence || source.evidence.length > 0;
+  const system = includeEvidenceItemIds ? SYSTEM
+    : SYSTEM.replace(/,"evidenceItemIds":\[(?:"实际采用证据ID")?\]/gu, '')
+      + '\n本课没有已采用的教材证据条目。省略 evidenceItemIds，使用 bindings.cues 绑定本次实际讲稿的 speechId 和原句。';
   while (checkpoint.attempts < 1 || checkpoint.phase === 'response-complete') {
     if (checkpoint.phase !== 'response-complete') {
       const request = { source };
@@ -242,7 +249,7 @@ export async function generateCourseMindMap(options: GenerateOptions): Promise<C
       const prompt = JSON.stringify(request);
       const contextualCall = withCourseGenerationAiCallContext(aiCall, {
         requestFingerprint: fingerprintMindMapValue({ sourceFingerprint: currentFingerprint,
-          authoringAttempt: checkpoint.attempts + 1, system: SYSTEM, prompt }),
+          authoringAttempt: checkpoint.attempts + 1, system, prompt }),
         purpose: 'initial',
         onAttemptStarting: markStarted,
         onResponse: async (response) => {
@@ -256,7 +263,7 @@ export async function generateCourseMindMap(options: GenerateOptions): Promise<C
         // Plain callers have no queue lifecycle. Conservatively reserve before
         // invoking them; the production wrapper reserves only after acquiring a slot.
         if (!('withExecutionContext' in aiCall)) await markStarted();
-        const rawResponse = await contextualCall(SYSTEM, prompt);
+        const rawResponse = await contextualCall(system, prompt);
         await markStarted();
         if (checkpoint.responseComplete === false) throw new Error('模型响应被截断，不能作为完整导图采用');
         checkpoint = { ...checkpoint, rawResponse, responseComplete: true, phase: 'response-complete' };
@@ -273,7 +280,7 @@ export async function generateCourseMindMap(options: GenerateOptions): Promise<C
       }
     }
     try {
-      const candidate = parseCandidate(checkpoint.rawResponse ?? '', checkpoint.sourceFingerprint);
+      const candidate = parseCandidate(checkpoint.rawResponse ?? '', checkpoint.sourceFingerprint, includeEvidenceItemIds);
       const { issues } = validateCourseMindMap(candidate, course, scenes, legacy);
       const best = checkpoint.bestCandidate;
       const preservedIds = !best || (best.nodes.every((node) => candidate.nodes.some((item) => item.id === node.id))

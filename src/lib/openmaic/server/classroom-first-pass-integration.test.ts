@@ -21,6 +21,9 @@ import { restoreSourceContentCheckpoint, type SourceContentRecoveryCheckpoint } 
 import { hasCompleteGenerationOutlineCoverage, resolveGenerationOutlineSelection } from '@/lib/course-generation/generation-scope';
 import { animationManuscriptFingerprint } from '../teaching-animation/resource';
 import type { TeachingAnimationResource } from '../teaching-animation/types';
+import { INTERACTIVE_HOST_MICROCOURSE_POLICY } from '../generation/course-generation-policy';
+import { computeCourseMindMapSourceFingerprint } from '@/lib/course-mind-map/source';
+import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
 
 const mocks = vi.hoisted(() => ({
   ai: vi.fn(),
@@ -1549,6 +1552,98 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(mocks.mediaGeneration).toHaveBeenCalledOnce();
   }, 30_000);
 
+  it.each(['html', 'speech'] as const)('overlaps the exact quiz inputs with pending widget %s and freezes the map only after actual HTML', async (blockedStage) => {
+    const fixture = quizAnimationOverlapFixture();
+    fixture.check.order = 2;
+    const widget: SceneOutline = { ...fixture.page, id: 'microcourse-widget', order: 1, type: 'interactive',
+      title: '观察控制变量', widgetType: 'simulation', widgetOutline: { designIdea: '改变变量并观察结果' },
+      interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['control'], estimatedOperationSec: 60,
+        stages: [{ id: 'compare', targetIds: ['control'], segmentIds: ['widget-opening'], operation: '改变变量',
+          feedback: '观察对照结果', completion: '完成观察' }] },
+      teachingBrief: { ...fixture.page.teachingBrief!, manuscript: { sectionId: 'widget-section', segmentIds: ['widget-opening'] } } };
+    const text = '请改变一个变量，留意对照结果，再完成观察。';
+    const html = '<!doctype html><html><body><input id="control" type="range"><button type="button" data-activity-complete>完成探索</button>'
+      + '<button type="button" data-activity-reset id="reset">重置</button>'
+      + '<script>document.getElementById("reset").addEventListener("click",()=>{document.getElementById("control").value="50";});'
+      + '</script></body></html>';
+    let releasePpt!: () => void;
+    let releaseQuiz!: () => void;
+    let releaseWidgetHtml!: () => void;
+    let releaseWidgetSpeech!: () => void;
+    let widgetSpeechReleased = false;
+    const widgetSpeechGate = new Promise<void>(resolve => { releaseWidgetSpeech = resolve; });
+    const widgetHtmlGate = new Promise<void>(resolve => { releaseWidgetHtml = resolve; });
+    const pptGate = new Promise<void>(resolve => { releasePpt = resolve; });
+    const quizGate = new Promise<void>(resolve => { releaseQuiz = resolve; });
+    const widgetSpeech = (scenes: Scene[]) => scenes.flatMap(scene => scene.actions ?? [])
+      .filter(action => action.type === 'speech' && action.id === 'widget-opening');
+    mocks.speechGeneration.mockImplementation(async (scenes: Scene[]) => {
+      if (widgetSpeech(scenes).length) await widgetSpeechGate;
+    });
+    mocks.contentInput.mockImplementation((page: SceneOutline) => blockedStage === 'html' && page.id === widget.id ? widgetHtmlGate
+      : page.id === fixture.page.id ? pptGate
+      : page.id === fixture.check.id ? quizGate : undefined);
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => {
+      if (system.includes('MANUSCRIPT_VISUAL_ACTIONS')) return JSON.stringify({ pageId: fixture.page.id, cues: [] });
+      return prompt.includes(text) && !system.includes('# Quiz Narration Generator') ? html : fixture.response(system, prompt);
+    });
+    const complete = completedPageStore();
+    const mapSource = vi.fn<(scenes: Scene[]) => void>();
+    const pending = runWithGenerationExecution({ jobId: 'widget-job', courseId: 'microcourse', executionId: 'widget-execution' },
+      () => generateClassroom({ ...input, generationMode: 'deep-interaction', enableInteractiveWhiteboard: false, enableTTS: true,
+      interactiveGenerationPolicy: 'baseline-interactive-v2',
+      hostMicrocoursePolicy: INTERACTIVE_HOST_MICROCOURSE_POLICY, resourcePipelineVersion: 'section-resource-pipeline-v1' }, {
+      ...fixture.sourceOptions, ...complete.callbacks, resourceClassroomId: 'microcourse-interaction',
+      preparedOutlines: [fixture.page, widget, fixture.check], onMindMapSourceReady: mapSource,
+      teachingManuscripts: [...fixture.teachingManuscripts, { sectionId: 'widget-section', segments: [{ id: 'widget-opening', text }] }],
+    }));
+    void pending.catch(() => undefined);
+    try {
+      if (blockedStage === 'speech') {
+        await vi.waitFor(() => expect(complete.pages.has(widget.id)).toBe(true), { timeout: 10_000 });
+      } else {
+        await vi.waitFor(() => expect(mocks.contentInput.mock.calls.some(([page]) => page.id === widget.id)).toBe(true));
+        await vi.waitFor(() => expect(mocks.speechGeneration.mock.calls.flatMap(([scenes]) => widgetSpeech(scenes as Scene[])))
+          .toMatchObject([{ id: 'widget-opening', text }]));
+        expect(complete.pages.has(widget.id)).toBe(false);
+      }
+      expect(complete.pages.has(fixture.page.id)).toBe(false);
+      releasePpt();
+      await vi.waitFor(() => expect(mocks.contentInput.mock.calls.some(([page]) => page.id === fixture.check.id)).toBe(true));
+      if (blockedStage === 'html') {
+        expect(complete.pages.has(widget.id)).toBe(false);
+        expect(mapSource).not.toHaveBeenCalled();
+        releaseWidgetHtml();
+      }
+      await vi.waitFor(() => expect(mapSource).toHaveBeenCalledOnce(), { timeout: 10_000 });
+      expect(widgetSpeechReleased).toBe(false);
+      expect(mocks.speechGeneration.mock.calls.some(([scenes]) => widgetSpeech(scenes as Scene[]).length > 0)).toBe(true);
+      await vi.waitFor(() => expect(mocks.contentInput.mock.calls.some(([page]) => page.id === fixture.check.id)).toBe(true));
+      expect(complete.pages.has(fixture.check.id)).toBe(false);
+      expect(mocks.persist).not.toHaveBeenCalled();
+    } finally {
+      widgetSpeechReleased = true;
+      releaseWidgetHtml(); releaseWidgetSpeech(); releasePpt(); releaseQuiz();
+      await pending.catch(() => undefined);
+    }
+    const result = await pending;
+    const course = createPblTemplateCourse('microcourse');
+    const [earlyScenes] = mapSource.mock.calls[0];
+    expect(earlyScenes.at(-1)?.content).toEqual({ type: 'quiz', questions: [] });
+    expect(computeCourseMindMapSourceFingerprint(course, earlyScenes)).toBe(computeCourseMindMapSourceFingerprint(course, result.scenes));
+    expect(result.scenes[1]?.content).toMatchObject({ type: 'interactive', activityLifecycle: 'player-managed-v1' });
+    const earlier = mocks.speechGeneration.mock.calls.find(([scenes]) => widgetSpeech(scenes as Scene[]).length)?.[0][0] as Scene;
+    expect(result.scenes[1]?.id).toBe(earlier.id);
+    expect(widgetSpeech([result.scenes[1]!])).toMatchObject([{ id: 'widget-opening', text }]);
+    const author = mocks.ai.mock.calls.find(([system]) => system.includes('The player handles the three lifecycle events.'));
+    expect(author?.[0]).toContain('data-activity-complete');
+    expect(author?.[0]).toContain('Ground every explanation shown after a manipulation');
+    expect(author?.[1]).toContain(text);
+    expect(author?.[1]).toContain('Implement every student operation in interactionPlan.stages');
+    expect(author?.[1]).toContain('Skip unchanged dimensions');
+    expect(result.scenes[2]?.content).toMatchObject({ type: 'quiz', questions: [expect.objectContaining({ id: 'overlap-q1' })] });
+  }, 30_000);
+
   it('authors the actual quiz and its review while an animation is pending with the same context and fingerprints as the completed-scene barrier', async () => {
     const fixture = quizAnimationOverlapFixture();
     const configured = { ...input, teachingAnimationPolicy: 'teaching-animation-v1' as const };
@@ -2280,6 +2375,41 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect([...store.stages]).toEqual(stages);
     expect(resumed.scenes[0].content).toEqual(first.scenes[0].content);
     expect(resumed.scenes[0].actions).toEqual(first.scenes[0].actions);
+  });
+
+  it('retains an accepted quiz when recovery adds the next page opening', async () => {
+    const { page: original, sourceOptions } = sourceFixture();
+    const page = { ...original, order: 0 };
+    const quiz: SceneOutline = { id: 'saved-check', type: 'quiz', title: '已完成小测', description: '检查证据判断',
+      keyPoints: ['证据判断'], order: 1, lectureSectionId: page.lectureSectionId, knowledgePointIds: ['evidence'],
+      generationPurpose: 'knowledge-teaching', quizConfig: { questionCount: 1, difficulty: 'medium', questionTypes: ['single'] } };
+    const following = { ...capacityPage('recovered-next-page', 'next-section'), order: 2 };
+    const full = [page, quiz, following];
+    const stages = capacityStageStore(), complete = completedPageStore();
+    mocks.ai.mockImplementation(async (system: string) => system.includes('# Slide Content Generator')
+      ? JSON.stringify(authoredContent) : system.includes('# Quiz Narration Generator') ? JSON.stringify({
+        questions: [{ id: 'q1', type: 'single', question: '哪一种来源能够支持事实判断？',
+          options: [{ value: 'a', label: '独立证据' }, { value: 'b', label: '同源转载' },
+            { value: 'c', label: '表达流畅' }, { value: 'd', label: '重复名称' }], answer: 'a',
+          knowledgePointIds: ['evidence'], analysis: '独立来源能够支持事实判断。' }],
+        phaseNarration: [{ type: 'text', phase: 'intro', content: '先独立判断证据，再核对理由。' },
+          { type: 'text', phase: 'review-guidance', content: '核对解析中的判断依据。' },
+          { type: 'text', phase: 'handoff', content: '接下来继续学习新内容。' }],
+      }) : JSON.stringify(narration));
+    const first = await generateClassroom({ ...input, sceneOutlines: full }, {
+      preparedOutlines: full, generationOutlineIds: [page.id, quiz.id], ...stages.callbacks, ...complete.callbacks, ...sourceOptions,
+    });
+    const savedQuiz = first.scenes.find(scene => scene.outlineId === quiz.id)!;
+    expect(savedQuiz).toBeDefined();
+    mocks.ai.mockClear();
+    const resumed = await generateClassroom({ ...input, sceneOutlines: full }, {
+      preparedOutlines: full, ...stages.callbacks, ...complete.callbacks, ...sourceOptions,
+    });
+    expect(resumed.scenes).toHaveLength(3);
+    expect(mocks.ai).toHaveBeenCalledTimes(2);
+    expect(mocks.ai.mock.calls.some(([system]) => system.includes('# Quiz Narration Generator'))).toBe(false);
+    expect(resumed.scenes.find(scene => scene.outlineId === quiz.id)?.content).toEqual(savedQuiz.content);
+    expect(resumed.scenes.find(scene => scene.outlineId === quiz.id)?.actions).toEqual(savedQuiz.actions);
   });
 
   it.each([false, true])('reuses a completed middle-section trial after promotion with a new spoken bridge (missing narration stage=%s)', async (missingStage) => {

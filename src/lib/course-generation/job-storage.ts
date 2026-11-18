@@ -129,6 +129,12 @@ function candidateWhere(where: JobWhere): Prisma.GenerationJobWhereInput {
 function sqlWhere(kind: JobKind, where: JobWhere): Prisma.GenerationJobWhereInput {
   return { targetType: "CLASSROOM_TEMPLATE", jobType: kind, ...candidateWhere(where) };
 }
+
+function filtersField(where: JobWhere, field: keyof CourseGenerationJob): boolean {
+  return Object.hasOwn(where, field)
+    || (where.OR ?? []).some(part => filtersField(part, field))
+    || (where.AND ?? []).some(part => filtersField(part, field));
+}
 function updateData(row: CourseGenerationJob, patch: Patch): Prisma.GenerationJobUpdateInput {
   const values = { ...row } as Record<string, unknown>;
   for (const [key, value] of Object.entries(patch)) {
@@ -214,9 +220,11 @@ async function deleteCheckpoints(
   });
 }
 function storage(kind: JobKind) {
-  async function findIn(db: Prisma.TransactionClient, input: Find) {
-    const records = await db.generationJob.findMany({ where: sqlWhere(kind, input.where), orderBy: { createdAt: input.orderBy?.createdAt ?? "desc" } });
-    return records.map(projectGenerationJob).filter((row) => matches(row, input.where));
+  async function findIn(db: Prisma.TransactionClient, input: Find, omit?: Prisma.GenerationJobOmit) {
+    const records = await db.generationJob.findMany({ where: sqlWhere(kind, input.where), orderBy: { createdAt: input.orderBy?.createdAt ?? "desc" }, ...(omit ? { omit } : {}) });
+    return records.map(record => projectGenerationJob({ ...record,
+      request: record.request ?? null, result: record.result ?? null, qualityReport: record.qualityReport ?? null,
+    })).filter((row) => matches(row, input.where));
   }
   async function lock(tx: Prisma.TransactionClient) { await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`generation-jobs:${kind}`}, 0))`; }
   async function createIn(tx: Prisma.TransactionClient, data: Patch) {
@@ -285,8 +293,14 @@ function storage(kind: JobKind) {
     },
     async updateMany(input: { where: JobWhere; data: Patch }) {
       return runMutationTransaction(async (tx) => {
-        await lock(tx); const rows = await findIn(tx, { where: input.where });
-        for (const row of rows) await tx.generationJob.update({ where: { id: row.id }, data: updateData(row, input.data) });
+        // Lease/activity ticks only return a count. Do not detoast and transfer
+        // complete course inputs/outputs on both the SELECT and UPDATE RETURNING.
+        // A residual predicate or explicit mutation still receives its original
+        // field, including when the predicate is nested under OR/AND.
+        const omit = Object.fromEntries((["request", "result", "qualityReport"] as const)
+          .map(field => [field, input.data[field] === undefined && !filtersField(input.where, field)]));
+        await lock(tx); const rows = await findIn(tx, { where: input.where }, omit);
+        for (const row of rows) await tx.generationJob.update({ where: { id: row.id }, data: updateData(row, input.data), select: { id: true } });
         return { count: rows.length };
       });
     },

@@ -30,6 +30,22 @@ function nativeVersionPage(graph: boolean): SceneOutline {
 }
 
 describe('restored native display compatibility', () => {
+  it('adopts native cue coordinates from the same page response without adding visible content', async () => {
+    const page = { ...nativeVersionPage(false), teachingBrief: { manuscript: { sectionId: 'section', segmentIds: ['speech'],
+      pptCues: [{ segmentId: 'speech', displayQuote: '当前数量2株', speechQuote: '先核对现在有几株' }],
+    } } } as SceneOutline;
+    const drafted = text('当前数量2株，目标至少5株，每次补入3株。');
+    const proposed = [{ cueIndex: 0, elementId: 'body', visibleQuote: '当前数量2株' }];
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ ...drafted,
+      manuscriptCueTargets: [...proposed, { cueIndex: 2, elementId: 'other', visibleQuote: '无讲稿锚点' }],
+    }));
+    const result = await generateOpenMaicBaselineContent(page, call, { bindManuscriptToNativeTargets: true, nativePromptVersion: 'v17' }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledOnce();
+    expect(nativeContext(call.mock.calls[0]![1]).manuscriptCues).toEqual([{ cueIndex: 0, displayQuote: '当前数量2株' }]);
+    expect(result.manuscriptCueTargets).toEqual(proposed);
+    expect(result.elements).toHaveLength(1);
+  });
+
   it.each(['v15', 'v16', 'v17'] as const)('prepares %s with selected-source scope and freely composed concepts while retaining protected materials', async nativePromptVersion => {
     const page = nativeVersionPage(false);
     page.teachingMaterialDisplayGroups = [page.displayGroups![0]!];

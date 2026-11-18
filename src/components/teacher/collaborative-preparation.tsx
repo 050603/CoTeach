@@ -5,6 +5,7 @@ import { ArrowLeft, Check, LoaderCircle, MessageSquare, Send, Sparkles } from "l
 import type { ConfirmedPreparation, PreparationMutationInput, PreparationSessionSnapshot } from "@/lib/collaborative-preparation/types";
 import type { CourseTextbookSelection } from "@/lib/textbook/course-evidence-types";
 import { readJsonResponse } from "@/lib/http/read-json-response";
+import { GENERATION_SUPPORT_MESSAGE, teacherCourseRequestError } from "@/lib/course-generation/teacher-generation-feedback";
 import { PreparationDiscussionHistory } from "./preparation-discussion-history";
 import { PreparationPlanSidebar } from "./preparation-plan-summary";
 import { PreparationPlanReview } from "./preparation-plan-review";
@@ -84,7 +85,7 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
   const load = useCallback(async (signal?: AbortSignal) => {
     const response = await fetch(endpoint, { cache: "no-store", signal });
     const payload = await readJsonResponse<SessionResponse>(response, "备课会话读取失败，请重试。");
-    if (!response.ok) throw new Error(payload.detail || payload.message || payload.error || "无法读取备课会话");
+    if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail || payload.message, "暂时无法读取备课会话"));
     if (!signal?.aborted) acceptSession(payload.session ?? null);
   }, [acceptSession, endpoint]);
 
@@ -144,7 +145,7 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
       if (!response.ok) {
         if (payload.session) acceptSession(payload.session);
         if (response.status === 409) { pending.current = null; setRetryPending(false); await load(); }
-        throw new Error(payload.detail || payload.message || payload.error || "备课信息保存失败");
+        throw new Error(teacherCourseRequestError(response.status, payload.detail || payload.message, "暂时无法保存备课信息"));
       }
       if (!payload.session) throw new Error("备课服务没有返回保存结果，请重试本次提交。");
       acceptSession(payload.session); pending.current = null; setRetryPending(false); setSelected("");
@@ -170,7 +171,7 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
     finally { setBusy(false); }
   }
   const feedback = <>
-    {error || session?.error ? <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm leading-6 text-red-800"><p>{error || session?.error}</p><button className="mt-2 min-h-11 font-semibold underline" disabled={busy || disabled} onClick={() => void (pending.current ? submit(undefined, undefined, true) : session?.status === "failed" ? submit("retry") : load().then(() => setError("")).catch((cause) => setError(String(cause))))} type="button">{retryPending ? "重试本次提交" : session?.status === "failed" ? "重试本轮讨论" : "重新读取会话"}</button></div> : null}
+    {error || session?.status === "failed" ? <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm leading-6 text-red-800"><p>{error || `本轮备课讨论未完成，已保存的备课内容仍可查看。${GENERATION_SUPPORT_MESSAGE}`}</p><button className="mt-2 min-h-11 font-semibold underline" disabled={busy || disabled} onClick={() => void (pending.current ? submit(undefined, undefined, true) : session?.status === "failed" ? submit("retry") : load().then(() => setError("")).catch((cause) => setError(cause instanceof Error ? cause.message : GENERATION_SUPPORT_MESSAGE)))} type="button">{retryPending ? "重试本次提交" : session?.status === "failed" ? "重试本轮讨论" : "重新读取会话"}</button></div> : null}
     {sourcesChanged && <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900"><p>资料已调整，请更新方案后再确认生成。</p><button className="mt-2 min-h-11 font-semibold underline" disabled={locked} onClick={() => void submit("revise", "请根据本次选用的教材和参考资料更新课程方案，保留此前明确的教师要求，并说明需要进一步讨论的变化。")} type="button">根据新资料更新方案</button></div>}
   </>;
 

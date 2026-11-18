@@ -3,7 +3,8 @@ import type { Course } from '@/lib/session/types';
 import type { CourseMindMap } from './types';
 
 const mocks = vi.hoisted(() => ({ getCourse: vi.fn(), updateCourse: vi.fn(), readClassroom: vi.fn(),
-  initialize: vi.fn(), resolveModel: vi.fn(), aiCall: vi.fn(), generate: vi.fn(), fingerprint: vi.fn(), currentFingerprint: vi.fn() }));
+  initialize: vi.fn(), resolveModel: vi.fn(), aiCall: vi.fn(), generate: vi.fn(), fingerprint: vi.fn(), currentFingerprint: vi.fn(),
+  bindingFingerprint: vi.fn() }));
 vi.mock('@/lib/session/server-store', () => ({ getCourse: mocks.getCourse, updateCourse: mocks.updateCourse }));
 vi.mock('@/lib/openmaic/server/classroom-storage', () => ({ readClassroom: mocks.readClassroom }));
 vi.mock('@/lib/openmaic/server/provider-config', () => ({ initializeServerProviderConfig: mocks.initialize,
@@ -11,10 +12,12 @@ vi.mock('@/lib/openmaic/server/provider-config', () => ({ initializeServerProvid
 vi.mock('@/lib/openmaic/server/resolve-model', () => ({ resolveModel: mocks.resolveModel }));
 vi.mock('@/lib/openmaic/server/course-generation-ai-call', () => ({ createCourseGenerationAiCall: mocks.aiCall }));
 vi.mock('./generation', () => ({ generateCourseMindMap: mocks.generate }));
-vi.mock('./source', () => ({ computeCourseMindMapSourceFingerprint: mocks.fingerprint,
+vi.mock('./source', () => ({ computeCourseMindMapSourceFingerprint: mocks.fingerprint, computeCourseMindMapBindingFingerprint: mocks.bindingFingerprint,
   isCourseMindMapSourceFingerprintCurrent: mocks.currentFingerprint }));
-import { generateAndSaveCourseMindMap } from './job';
+import { generateAndSaveCourseMindMap, prepareCourseMindMap } from './job';
 import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
+import type { Scene } from '@/lib/openmaic/types/stage';
+import { createCourseOutputBudget } from '@/lib/openmaic/generation/course-output-budget';
 
 const map: CourseMindMap = { schemaVersion: 1, sourceFingerprint: 'source', bindingFingerprint: 'audio', rootId: 'root',
   nodes: [{ id: 'root', label: '教学方法', knowledgePointIds: [] }], relations: [], bindings: [], diagnostics: [] };
@@ -27,6 +30,7 @@ beforeEach(() => {
   mocks.resolveModel.mockResolvedValue({ model: {}, modelString: 'original-model', providerId: 'provider', modelInfo: { outputWindow: 32000 } });
   mocks.fingerprint.mockReturnValue('source');
   mocks.currentFingerprint.mockReturnValue(true);
+  mocks.bindingFingerprint.mockReturnValue('aligned-audio');
   mocks.aiCall.mockReturnValue(vi.fn());
   mocks.generate.mockResolvedValue(map);
   mocks.updateCourse.mockImplementation(async (_id, update) => { course = update(course); return course; });
@@ -35,6 +39,19 @@ const input = () => ({ courseId: 'course', classroomId: 'classroom', modelString
   assertExecution: vi.fn().mockResolvedValue(undefined), saveCheckpoint: vi.fn().mockResolvedValue(undefined) });
 
 describe('saved classroom concept map finalization', () => {
+  it('retains the configured output allowance when a host uses lower map thinking effort', async () => {
+    const configured = { mode: 'enabled' as const, effort: 'high' as const };
+    mocks.resolveModel.mockResolvedValue({ model: {}, modelString: 'original-model', providerId: 'provider',
+      thinkingConfig: configured, modelInfo: { outputWindow: 200000 } });
+    const selected = { mode: 'enabled' as const, enabled: true, effort: 'low' as const };
+    await prepareCourseMindMap({ ...input(), course, scenes: [{ id: 'page' }] as Scene[], thinking: selected });
+    const options = mocks.aiCall.mock.calls[0][0];
+    expect(options.model).toEqual({});
+    expect(options.thinking).toEqual(selected);
+    const originalBudget = createCourseOutputBudget({ resource: 'planning', modelOutputWindow: 200000, thinking: configured });
+    expect(options.outputBudget('complete system', 'full sources')).toBe(originalBudget('complete system', 'full sources'));
+  });
+
   it('adds the map after saved audio and preserves all existing teaching artifacts', async () => {
     const before = structuredClone(course);
     await generateAndSaveCourseMindMap(input());
@@ -55,6 +72,21 @@ describe('saved classroom concept map finalization', () => {
     options.assertExecution.mockRejectedValueOnce(new Error('GENERATION_JOB_EXECUTION_LOST'));
     await expect(call.saveCheckpoint(options.checkpoint)).rejects.toThrow('EXECUTION_LOST');
     expect(options.saveCheckpoint).not.toHaveBeenCalled();
+  });
+  it('reuses exact early authoring, then binds the audio saved by the classroom', async () => {
+    const draft = await prepareCourseMindMap({ ...input(), course, scenes: [{ id: 'page' }] as Scene[] });
+    expect(mocks.updateCourse).not.toHaveBeenCalled();
+    const waitForAudio = vi.fn(async () => { expect(mocks.updateCourse).not.toHaveBeenCalled(); });
+    await generateAndSaveCourseMindMap({ ...input(), draft, waitForAudio });
+    expect(waitForAudio).toHaveBeenCalledOnce();
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    expect(course.content.courseMindMap?.bindingFingerprint).toBe('aligned-audio');
+  });
+  it('uses the current classroom input when the early source identity differs', async () => {
+    const draft = { sourceFingerprint: 'old-source', map: { ...map, rootId: 'old-root' } };
+    await generateAndSaveCourseMindMap({ ...input(), draft });
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    expect(course.content.courseMindMap?.rootId).toBe('root');
   });
   it('keeps completed course pages when the independent model stage fails', async () => {
     mocks.generate.mockRejectedValue(new Error('model unavailable'));

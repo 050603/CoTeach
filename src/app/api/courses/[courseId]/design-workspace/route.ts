@@ -43,6 +43,8 @@ import { deriveKnowledgeLectureSectionsFromOutlines } from "@/lib/knowledge-lect
 import { buildNewSystemAiTeachingOutline } from "@/lib/classroom/new-system-course";
 import { recalculateKnowledgeLectureContentBudget } from "@/lib/classroom/knowledge-lecture-budget";
 import { contentGenerationJobs, designGenerationJobs } from "@/lib/course-generation/job-storage";
+import { classifyGenerationRecoveryFailure } from "@/lib/course-generation/recovery-policy";
+import { teacherGenerationFailureMessage } from "@/lib/course-generation/teacher-generation-feedback";
 import {
   estimatePersistedCourseGenerationSeconds,
   runQueuedCourseGenerationToCompletion,
@@ -478,7 +480,10 @@ function applySectionSave(course: Course, section: CourseDesignWorkspaceSectionK
 }
 
 function jobSummary(job: { status: string; step: string; message: string; progress: number; error?: string | null } | null) {
-  return job ? { status: job.status, step: job.step, message: job.message, progress: job.progress, error: job.error ?? null } : null;
+  if (!job) return null;
+  const error = job.status === "failed"
+    ? teacherGenerationFailureMessage({ category: classifyGenerationRecoveryFailure(job.error ?? null) }) : null;
+  return { status: job.status, step: job.step, message: error ? "课程生成未完成" : job.message, progress: job.progress, error };
 }
 
 async function responsePayload(course: Course) {

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { CourseGenerationJob } from './job-storage';
+import { INVALID_SPOKEN_SECTION_STRUCTURE } from '@/lib/course-design/spoken-section-response';
+import { fingerprintGenerationValue } from './page-checkpoints';
+import { fingerprintStageAuthoringInput } from './authoring-checkpoints';
 import { advanceGenerationRecovery, classifyGenerationRecoveryFailure, generationRecoverySourceFingerprint, planGenerationRecovery,
   type SavedGenerationCheckpoints } from './recovery-policy';
 
@@ -102,6 +105,24 @@ describe('durable generation recovery policy', () => {
     const second = next(first, snapshots, 'replacement-2'); second.error = 'different wrapped parser error';
     expect(planGenerationRecovery('content', second, snapshots)).toMatchObject({ available: false, action: 'inspect', remainingContentCalls: 0 });
   });
+
+  it.each(['slide', 'interactive', 'quiz', 'pbl'] as const)('reuses a complete %s authoring response with its protocol fingerprint after paid repairs are exhausted', (type) => {
+    const snapshots = attempted();
+    const initial = job();
+    const exhausted = next(next(initial, snapshots, 'repair-1'), snapshots, 'repair-2');
+    snapshots.preparedOutlines = [{ id: 'page-2', type }];
+    snapshots.authoringResponses = [{ pageKey: 'page-2', stage: 'content', complete: true, text: 'saved paid draft',
+      inputFingerprint: fingerprintStageAuthoringInput({ type }, 'content', 'input') }];
+    expect(planGenerationRecovery('content', exhausted, snapshots)).toMatchObject({
+      available: true, strategy: 'recompile', remainingContentCalls: 0, requestState: 'complete',
+    });
+    const recompiled = next(exhausted, snapshots, 'reuse-paid-draft');
+    expect(planGenerationRecovery('content', recompiled, snapshots)).toMatchObject({ available: false, remainingContentCalls: 0 });
+    for (const patch of [{ inputFingerprint: 'another-request' }, { modelFingerprint: 'another-model' }, { outlineFingerprint: 'another-outline' }]) {
+      const changed = { ...snapshots, authoringResponses: [{ ...snapshots.authoringResponses[0] as object, ...patch }] };
+      expect(planGenerationRecovery('content', exhausted, changed)).toMatchObject({ available: false, requestState: 'unknown' });
+    }
+  });
   it('counts actual provider receipts, including source-graph repair plus page authoring', () => {
     const initial = job(); const snapshots = attempted(); const current = next(initial, snapshots, 'replacement-1');
     const cycleId = planGenerationRecovery('content', initial, snapshots).cycleId;
@@ -171,6 +192,22 @@ describe('durable generation recovery policy', () => {
       { step: 'design-authoring:spoken-section:2', state: { rawResponse: '{}', complete: false } },
     ] });
     expect(planGenerationRecovery('design', job(), snapshots)).toMatchObject({ artifactId: 'spoken-section:2', strategy: 'targeted-repair', requestState: 'incomplete' });
+  });
+  it('only skips replay for the exact unusable spoken response or a legacy mixed page array', () => {
+    const rawResponse = JSON.stringify({ pages: [{ title: '可读的互动设计' }, 'title”:', '残缺的下一页'] });
+    const snapshots = saved({ spokenSections: [
+      { step: 'course-design:spoken-section:1', state: { status: 'validated' } },
+      { step: 'design-authoring:spoken-section:2', state: { rawResponse, complete: true } },
+    ] });
+    expect(planGenerationRecovery('design', job({ error: '小节口播无法编译: 小节创作需要 JSON 对象' }), snapshots))
+      .toMatchObject({ artifactId: 'spoken-section:2', strategy: 'targeted-repair', requestState: 'complete' });
+    snapshots.failureMetadata = { code: INVALID_SPOKEN_SECTION_STRUCTURE, artifactId: 'spoken-section:2',
+      responseFingerprint: fingerprintGenerationValue(rawResponse) };
+    const failed = job({ error: 'pages[1] 必须是 JSON 对象' });
+    expect(planGenerationRecovery('design', failed, snapshots))
+      .toMatchObject({ artifactId: 'spoken-section:2', strategy: 'targeted-repair', requestState: 'complete' });
+    snapshots.spokenSections![1]!.state = { rawResponse: '{"pages":[{"segments":[{"text":"新稿"}]}]}', complete: true };
+    expect(planGenerationRecovery('design', failed, snapshots)).toMatchObject({ strategy: 'recompile', requestState: 'complete' });
   });
   it('requires confirmation when adopted sources changed and does not retry running jobs', () => {
     expect(planGenerationRecovery('content', job({ error: 'PREPARATION_SOURCE_CHANGED' }), attempted())).toMatchObject({ available: false, action: 'confirm-source' });
