@@ -57,6 +57,11 @@ describe("teacher course library", () => {
     fireEvent.click(filters.getByRole("button", { name: "全部课程" }));
     expect(screen.queryByRole("heading", { name: "归档课程" })).toBeNull();
     expect(screen.getAllByRole("article")).toHaveLength(5);
+    fireEvent.change(screen.getByRole("combobox", { name: "筛选课程状态" }), { target: { value: "archived" } });
+    expect(screen.getByRole("heading", { name: "归档课程" })).toBeVisible();
+    expect(filters.getByRole("button", { name: "已归档" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(filters.getByRole("button", { name: "全部课程" }));
+    expect(screen.getByRole("combobox", { name: "筛选课程状态" })).toHaveValue("all");
   });
   it("lets administrators switch between all courses and their own while displaying ownership", async () => {
     fetchMock.mockImplementation(async (url: string) => {

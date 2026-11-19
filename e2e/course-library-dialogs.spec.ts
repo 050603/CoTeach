@@ -10,15 +10,17 @@ const templateId = "e2e-library-dialog";
 for (const viewport of [
   { width: 1440, height: 900 },
   { width: 1280, height: 480 },
+  { width: 1024, height: 576 },
   { width: 390, height: 640 },
+  { width: 320, height: 740 },
 ]) {
   for (const action of ["archive", "delete"] as const) {
-    test(`${action} menu and confirmation stay clickable at ${viewport.width}x${viewport.height}`, async ({ page, context }) => {
+    test(`${action} menu and confirmation stay clickable at ${viewport.width}x${viewport.height}`, async ({ page, context }, info) => {
       await page.setViewportSize(viewport);
       const secret = process.env.OPENPBL_E2E_JWT_SECRET_FILE
         ? readFileSync(process.env.OPENPBL_E2E_JWT_SECRET_FILE, "utf8").trim()
         : process.env.JWT_SECRET || readFileSync("deploy/secrets/jwt_secret.txt", "utf8").trim();
-      const identity = { role: "teacher", sv: 1, username: "library-dialog", displayName: "弹窗验收教师" };
+      const identity = { role: viewport.width === 1024 ? "admin" : "teacher", sv: 1, username: "library-dialog", displayName: "弹窗验收教师" };
       const token = await new SignJWT(identity).setProtectedHeader({ alg: "HS256" })
         .setSubject("library-dialog-teacher").setIssuer("openpbl").setAudience("openpbl-app")
         .setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(secret));
@@ -49,7 +51,26 @@ for (const viewport of [
         return json({}, 404);
       });
       await page.goto(`${baseURL}/teacher/templates`);
-      if (action === "delete") await page.getByRole("button", { name: "已归档", exact: true }).click();
+      const filters = viewport.width < 1024
+        ? page.getByRole("combobox", { name: "筛选课程状态" })
+        : page.getByRole("group", { name: "课程状态" });
+      await expect(filters).toBeVisible();
+      const search = page.getByRole("textbox", { name: "搜索课程" });
+      const searchBounds = await search.boundingBox();
+      const filterBounds = await filters.boundingBox();
+      expect(searchBounds).not.toBeNull();
+      expect(filterBounds).not.toBeNull();
+      expect(Math.abs(searchBounds!.y + searchBounds!.height / 2 - filterBounds!.y - filterBounds!.height / 2)).toBeLessThanOrEqual(1);
+      expect(searchBounds!.x + searchBounds!.width).toBeLessThan(filterBounds!.x);
+      await search.fill(title);
+      if (action === "delete") {
+        if (viewport.width < 1024) await filters.selectOption("archived");
+        else await filters.getByRole("button", { name: "已归档", exact: true }).click();
+      }
+      await expect(page.getByRole("article")).toHaveCount(1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      if (viewport.width === 1024) await expect(page.getByRole("group", { name: "课程范围" })).toBeVisible();
+      if (action === "archive") await page.screenshot({ path: info.outputPath("course-library-toolbar.png"), animations: "disabled" });
       const openConfirmation = async () => {
         await page.getByRole("button", { name: new RegExp(`更多操作 ${title}`) }).click();
         const menu = page.getByRole("menu");
