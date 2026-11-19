@@ -34,6 +34,7 @@ import { GenerationRecoveryAction, QuickGenerationStage } from "@/components/tea
 import { teacherSettingsHref } from "@/lib/navigation/teacher-return";
 import { StudentStageHost } from "@/components/openmaic-bridge/student-stage-host";
 import { CollaborativePreparation } from "@/components/teacher/collaborative-preparation";
+import { PREPARATION_CLASSROOM_FORMAT } from "@/lib/collaborative-preparation/classroom-format";
 import type { ConfirmedPreparation } from "@/lib/collaborative-preparation/types";
 import { ResourcePackageForm } from "@/components/teacher/resource-package-form";
 import { CourseTextbookSelector } from "@/components/teacher/course-textbook-selector";
@@ -1211,8 +1212,8 @@ export function FastCourseGenerator({
               <div className={styles.entryAction}><button type="button" className={styles.entryPrimary} disabled={!packageUploadReady || submitting} onClick={() => uploadInput.current?.click()}><Paperclip aria-hidden="true" />选择交接包<ArrowRight aria-hidden="true" /></button><div className={styles.entryFoot}><p>选择文件后自动上传并解析。</p><button type="button" onClick={() => changePreparationMode("resource-package")}>查看导入说明</button></div></div>
             </section>
             <section aria-label="AI 协同备课" className={styles.entryCard}>
-              <div className={styles.entryHeading}><span><Sparkles aria-hidden="true" /></span><div><h2>AI 协同备课</h2><p>从一个教学想法开始</p></div></div>
-              <p className={styles.entryDescription}>先说说想教什么，AI 会与你逐步讨论目标、活动和评价，共同形成课程方案。</p>
+              <div className={styles.entryHeading}><span><Sparkles aria-hidden="true" /></span><h2>AI 协同备课</h2></div>
+              <p className={styles.entryDescription}>{PREPARATION_CLASSROOM_FORMAT}</p>
               <form className={styles.ideaForm} onSubmit={(event) => { event.preventDefault(); if (!initialIdea.trim() || submitting) return; setInitialMessage(initialIdea.trim()); changePreparationMode("collaborative-preparation"); }}>
                 <label htmlFor={ideaInputId}>这次想和学生一起学什么？</label>
                 <textarea id={ideaInputId} aria-label="课程想法" maxLength={12000} value={initialIdea} onChange={(event) => updateInitialIdea(event.target.value)} placeholder="例如：给初一学生上一节 45 分钟的课，让他们用校园用水数据理解平均数，最后提出节水建议。" />

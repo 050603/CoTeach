@@ -4,6 +4,7 @@
 .heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 14px 20px; border-bottom: 1px solid var(--pbl-border); flex-shrink: 0; }
 .heading h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; color: var(--pbl-text-strong); }
 .heading h2 svg { color: var(--pbl-teacher); }
+.classroomFormat { margin-top: 4px; color: var(--pbl-text-muted); font-size: 13px; line-height: 1.6; }
 .historyTrigger, .historyReturn { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 8px; border-radius: 8px; padding: 6px 12px; font-size: 13px; color: var(--pbl-teacher); }
 .historyTrigger:hover, .historyReturn:hover { background: var(--pbl-teacher-soft); }
 .historyTrigger:disabled { color: var(--pbl-text-muted); opacity: .5; cursor: not-allowed; }
