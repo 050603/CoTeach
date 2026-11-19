@@ -13,6 +13,7 @@ import { createTextbookSearchContext, searchLibraryTextbookEvidence } from "@/li
 import { chineseSearchTokens, normalizeConceptName } from "@/lib/textbook/text";
 import { resolveLlmRequestTimeoutMs } from "@/lib/llm/request-policy";
 import { LlmNotConfiguredError } from "@/lib/llm/types";
+import { preparationClassroomConflicts, PREPARATION_CLASSROOM_ADJUSTMENT, projectPreparationDecision } from "./classroom-format";
 import { generatePreparationTurn } from "./model";
 import { preparationMissingFields, preparationPlanSchema } from "./schema";
 import type { ConfirmedPreparation, PreparationModelResult, PreparationMutationInput, PreparationSessionSnapshot } from "./types";
@@ -25,7 +26,12 @@ const activeStatuses = ["QUEUED", "RUNNING", "REVIEW_AVAILABLE", "PAUSED", "CANC
 export class PreparationError extends Error {
   constructor(message: string, readonly code = "PREPARATION_INVALID", readonly status = 400) { super(message); this.name = "PreparationError"; }
 }
-function stateOf(row: Pick<SessionRow, "state">): State { return { ...emptyState(), ...(row.state as unknown as Partial<State>) }; }
+function stateOf(row: Pick<SessionRow, "state" | "status">): State {
+  const state = { ...emptyState(), ...(row.state as unknown as Partial<State>) };
+  if (row.status === "CONFIRMED") return state;
+  const { question, readyToConfirm } = projectPreparationDecision({ plan: state.plan, question: state.currentQuestion, readyToConfirm: state.readyToConfirm });
+  return { ...state, currentQuestion: question, readyToConfirm };
+}
 
 export function preparationSnapshot(row: SessionRow): PreparationSessionSnapshot {
   const state = stateOf(row);
@@ -36,7 +42,8 @@ export function preparationSnapshot(row: SessionRow): PreparationSessionSnapshot
     const result = stored?.response;
     if (result?.message) turns.push({ id: `${turn.id}:assistant`, role: "assistant", content: result.message, question: result.question, createdAt: turn.updatedAt.toISOString() });
   }
-  return { ...state, id: row.id, revision: row.revision, status: row.status.toLowerCase() as PreparationSessionSnapshot["status"], turns,
+  const status = row.status === "READY" && !state.readyToConfirm ? "discussing" : row.status.toLowerCase() as PreparationSessionSnapshot["status"];
+  return { ...state, id: row.id, revision: row.revision, status, turns,
     missingFields: preparationMissingFields(state.plan), confirmed: row.confirmedSnapshot as unknown as ConfirmedPreparation | null, error: row.error };
 }
 
@@ -190,6 +197,9 @@ export async function submitPreparationMutation(courseId: string, ownerId: strin
     const previous = stateOf(row);
     const revision = row.revision + 1;
     if (input.action === "confirm") {
+      if (row.status !== "CONFIRMED" && Object.keys(preparationClassroomConflicts(previous.plan)).length > 0) {
+        throw new PreparationError(PREPARATION_CLASSROOM_ADJUSTMENT, "PREPARATION_CLASSROOM_ADAPTATION_REQUIRED", 409);
+      }
       const plan = preparationPlanSchema.safeParse(previous.plan);
       if (!plan.success || !previous.readyToConfirm) throw new PreparationError(`请先完善方案：${preparationMissingFields(previous.plan).join("、") || "继续讨论后再确认"}。`, "PREPARATION_INCOMPLETE", 409);
       const confirmed: ConfirmedPreparation = { sessionId: row.id, revision, confirmedAt: new Date().toISOString(), confirmedBy: ownerId, plan: plan.data,

@@ -51,6 +51,7 @@ describe("CollaborativePreparation", () => {
     }));
     const input = props(); render(<CollaborativePreparation {...input} />);
     await waitFor(() => expect(screen.getByLabelText("备课想法")).toBeEnabled());
+    expect(screen.getByText("学生一人一组，全程使用电脑，与 AI 伙伴协作并提交个人成果。")).toBeVisible();
     fireEvent.change(screen.getByLabelText("备课想法"), { target: { value: "我想上校园数据分析课" } });
     fireEvent.click(screen.getByRole("button", { name: "开始协同备课" }));
     expect(await screen.findByText("这节课希望学生解释到什么程度？")).toBeTruthy();
