@@ -272,6 +272,8 @@ EnvironmentFile=%h/.config/openpbl/course-read.env
 
 默认 DNS64 节点可用 `OPENPBL_NAT64_DNS_SERVERS`（逗号分隔 IPv6 地址）替换为运营方自建节点；允许的 HTTPS 目标可用 `OPENPBL_NAT64_ALLOWED_HOSTS` 收窄为逗号分隔的域名或域名后缀。生产环境优先使用有可用性承诺的自建或运营商 NAT64，切换时无需修改应用代码。
 
+若宿主机已能原生访问特定服务，可在该代理的 systemd drop-in 中配置 `OPENPBL_NAT64_NATIVE_IPV4_HOSTS=api.deepseek.com`，仅为列出的完整域名优先尝试 IPv4，连接失败后仍回退 NAT64。默认不启用，不改变其他服务商的出口；代理仍绑定环回地址、遵守原有目标白名单，并保留目标域名的端到端 TLS 校验。更新配置后重新加载 systemd、重启代理并通过 `/health/ready` 验证实际链路。
+
 经显式代理发送的模型请求使用独立 CONNECT 隧道，接收完整流式响应后关闭，避免后续页面复用已老化的上游连接。不要改回默认长连接复用而只增加生成重试次数。代理为每条隧道记录关闭来源、持续时间、上游地址、传输字节数和错误码；用 `journalctl --user -u openpbl-outbound-proxy.service` 对照应用错误时间排查 `connect-error`、`upstream-error`、`upstream-end` 或 `client-end`。日志不包含请求正文或密钥。`/health/ready` 只证明当前能建立 TLS 链路，不代表完整长课程生成已通过验证。
 
 教师与学生共用的文本模型、TTS/ASR、图片/视频、PDF 和教材向量请求统一使用服务器托管出口；本机地址与 `NO_PROXY` 排除项保持直连。应用服务清除会话继承的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`，生产出口使用 `OPENPBL_OUTBOUND_PROXY` 或服务商显式代理配置。DNS64 查询默认有 2 秒上限（`OPENPBL_NAT64_DNS_TIMEOUT_MS`），相同域名的并发查询合并，失败不会进入缓存。

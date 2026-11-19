@@ -115,7 +115,7 @@ export function createDns64Resolver({
   };
 }
 
-function connectFirst(addresses, port, timeoutMs) {
+function connectFirst(addresses, port, timeoutMs, family = 6) {
   return new Promise((resolve, reject) => {
     const sockets = new Set();
     const failures = [];
@@ -134,7 +134,7 @@ function connectFirst(addresses, port, timeoutMs) {
     };
 
     for (const address of addresses) {
-      const socket = net.connect({ host: address, port, family: 6 });
+      const socket = net.connect({ host: address, port, family });
       sockets.add(socket);
       socket.setTimeout(timeoutMs);
       socket.once('timeout', () => fail(socket, new Error(`Timed out connecting to [${address}]:${port}`)));
@@ -173,10 +173,21 @@ export function createNat64Proxy(options = {}) {
     timeoutMs: options.dnsTimeoutMs ?? Number(process.env.OPENPBL_NAT64_DNS_TIMEOUT_MS || 2_000),
   });
   const connect = options.connect ?? ((addresses, port) => connectFirst(addresses, port, connectTimeoutMs));
+  const nativeIpv4Hosts = options.nativeIpv4Hosts ?? splitList(process.env.OPENPBL_NAT64_NATIVE_IPV4_HOSTS, []);
+  const connectNativeIpv4 = options.connectNativeIpv4 ?? (async (hostname, port) => {
+    const resolver = new dns.Resolver({ timeout: 2_000, tries: 1 });
+    return connectFirst(await resolver.resolve4(hostname), port, Math.min(connectTimeoutMs, 2_000), 4);
+  });
 
   const openTunnel = async (hostname, port) => {
     if (port !== 443) throw new Error('Only HTTPS port 443 is permitted');
     if (!hostMatchesAllowlist(hostname, allowedHosts)) throw new Error(`Host is not allowed: ${hostname}`);
+    // Explicit per-host opt-in preserves the NAT64-only default and provider
+    // boundaries. Both paths retain the original hostname for TLS validation.
+    if (nativeIpv4Hosts.includes(hostname)) {
+      try { return await connectNativeIpv4(hostname, port); }
+      catch { /* Retain NAT64 recovery when the native route is unavailable. */ }
+    }
     const addresses = await resolveDns64(hostname);
     return connect(addresses, port);
   };

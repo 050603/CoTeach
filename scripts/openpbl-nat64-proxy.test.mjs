@@ -156,6 +156,61 @@ async function eventually(predicate) {
   assert.ok(predicate(), 'condition did not become true');
 }
 
+test('uses native IPv4 only for an explicitly opted-in host', { timeout: 5000 }, async (t) => {
+  let nativeCalls = 0;
+  let f;
+  f = await fixture(t, () => {}, {
+    nativeIpv4Hosts: ['api.deepseek.com'],
+    connectNativeIpv4: async (hostname, port) => {
+      assert.equal(hostname, 'api.deepseek.com');
+      assert.equal(port, 443);
+      nativeCalls += 1;
+      await new Promise(setImmediate);
+      return f.dial();
+    },
+    resolveDns64: async () => { throw new Error('NAT64 is unavailable'); },
+  });
+  const [response] = await f.once(f.client, 'data');
+  assert.match(response.toString(), /^HTTP\/1.1 200/);
+  assert.equal(nativeCalls, 1);
+});
+
+for (const hosts of [[], ['api.openai.com']]) {
+  test(`preserves NAT64 for a host outside the native opt-in list ${JSON.stringify(hosts)}`, { timeout: 5000 }, async (t) => {
+    let nativeCalls = 0;
+    const f = await fixture(t, () => {}, {
+      nativeIpv4Hosts: hosts,
+      connectNativeIpv4: async () => { nativeCalls += 1; throw new Error('Must not dial native IPv4'); },
+    });
+    const [response] = await f.once(f.client, 'data');
+    assert.match(response.toString(), /^HTTP\/1.1 200/);
+    assert.equal(nativeCalls, 0);
+  });
+}
+
+test('falls back to NAT64 when an opted-in native connection fails', { timeout: 5000 }, async (t) => {
+  let nativeCalls = 0;
+  const f = await fixture(t, () => {}, {
+    nativeIpv4Hosts: ['api.deepseek.com'],
+    connectNativeIpv4: async () => { nativeCalls += 1; throw new Error('IPv4 unavailable'); },
+  });
+  const [response] = await f.once(f.client, 'data');
+  assert.match(response.toString(), /^HTTP\/1.1 200/);
+  assert.equal(nativeCalls, 1);
+});
+
+test('native opt-in cannot bypass the proxy host allowlist', { timeout: 5000 }, async (t) => {
+  let nativeCalls = 0;
+  const f = await fixture(t, () => {}, {
+    allowedHosts: ['allowed.example.com'],
+    nativeIpv4Hosts: ['api.deepseek.com'],
+    connectNativeIpv4: async () => { nativeCalls += 1; throw new Error('Must not dial'); },
+  });
+  const [response] = await f.once(f.client, 'data');
+  assert.match(response.toString(), /^HTTP\/1.1 502/);
+  assert.equal(nativeCalls, 0);
+});
+
 test('forwards a full buffered response on normal upstream EOF', { timeout: 5000 }, async (t) => {
   const payload = Buffer.alloc(2 * 1024 * 1024, 'x');
   const { client, records, once } = await fixture(t, (socket) => {
