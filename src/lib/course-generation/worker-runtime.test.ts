@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ query: vi.fn(), transaction: vi.fn(), disconnect: vi.fn(), provider: vi.fn(),
-  initializeScheduling: vi.fn(), stopScheduling: vi.fn(), closeRedis: vi.fn(),
+  initializeScheduling: vi.fn(), stopScheduling: vi.fn(), closeRedis: vi.fn(), sweep: vi.fn(),
   startResource: vi.fn(), stopResource: vi.fn(), startContent: vi.fn(), stopContent: vi.fn(), startDesign: vi.fn(), stopDesign: vi.fn(), startReview: vi.fn(), stopReview: vi.fn() }));
 vi.mock('@/lib/db/client', () => { const prisma = { $transaction: mocks.transaction, $disconnect: mocks.disconnect }; return { prisma, providerPrisma: prisma }; });
 vi.mock('@/lib/realtime/event-bus', () => ({ initializeEventBus: vi.fn(), closeEventBus: vi.fn() }));
 vi.mock('@/lib/redis/client', () => ({ closeRedisClient: mocks.closeRedis }));
 vi.mock('./scheduling-controller', () => ({ initializeGenerationScheduling: mocks.initializeScheduling, stopGenerationScheduling: mocks.stopScheduling }));
+vi.mock('./provider-quota-reconciliation', () => ({ sweepAbandonedCourseProviderQuota: mocks.sweep }));
 vi.mock('@/lib/openmaic/generation/slide-layout-audit', () => ({ closeSlideLayoutAuditBrowser: vi.fn() }));
 vi.mock('@/lib/openmaic/teaching-animation/browser-audit', () => ({ closeTeachingAnimationAuditBrowser: vi.fn() }));
 vi.mock('@/lib/network/environment-http-proxy', () => ({ installEnvironmentHttpProxy: vi.fn() }));
@@ -18,6 +19,7 @@ vi.mock('@/lib/course-quality-review/job-runner', () => ({ startCourseQualityRev
 beforeEach(() => {
   vi.clearAllMocks(); vi.stubEnv('DATABASE_URL', 'postgresql://test');
   mocks.initializeScheduling.mockReset().mockResolvedValue(undefined);mocks.stopScheduling.mockResolvedValue(undefined);
+  mocks.sweep.mockReset().mockResolvedValue(0);
   mocks.query.mockReset().mockResolvedValue([{ acquired: true }]);
   mocks.transaction.mockImplementation((fn: (transaction: unknown) => Promise<void>) => fn({ $queryRaw: mocks.query }));
   vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -42,6 +44,7 @@ it('a second process cannot start additional queues or paid calls', async () => 
   const { runCourseGenerationWorker } = await import('./worker-runtime');
   await expect(runCourseGenerationWorker(new AbortController().signal)).rejects.toMatchObject({ code: 'COURSE_WORKER_ALREADY_RUNNING' });
   expect(mocks.startContent).not.toHaveBeenCalled(); expect(mocks.startDesign).not.toHaveBeenCalled(); expect(mocks.disconnect).toHaveBeenCalledOnce();
+  expect(mocks.sweep).not.toHaveBeenCalled();
   expect(mocks.initializeScheduling).not.toHaveBeenCalled();expect(mocks.stopScheduling).not.toHaveBeenCalled();
 });
 it('leader connection loss stops every queue instead of continuing without global limits', async () => {
@@ -49,6 +52,7 @@ it('leader connection loss stops every queue instead of continuing without globa
   const { runCourseGenerationWorker } = await import('./worker-runtime');
   await expect(runCourseGenerationWorker(new AbortController().signal)).rejects.toThrow('leader connection lost');
   expect(mocks.stopContent).toHaveBeenCalledOnce(); expect(mocks.stopDesign).toHaveBeenCalledOnce(); expect(mocks.stopReview).toHaveBeenCalledOnce();
+  expect(mocks.sweep).toHaveBeenCalledOnce();
 });
 it('does not initialize scheduling just by importing the self-check dependency graph',async()=>{
   await import('./worker-runtime');

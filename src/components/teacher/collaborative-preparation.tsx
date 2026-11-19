@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Check, LoaderCircle, MessageSquare, Send, Sparkles } from "lucide-react";
-import type { ConfirmedPreparation, PreparationMutationInput, PreparationSessionSnapshot } from "@/lib/collaborative-preparation/types";
+import type { ConfirmedPreparation, PreparationMutationInput, PreparationSessionSnapshot, PreparationTextbook } from "@/lib/collaborative-preparation/types";
 import type { CourseTextbookSelection } from "@/lib/textbook/course-evidence-types";
 import { readJsonResponse } from "@/lib/http/read-json-response";
 import { GENERATION_SUPPORT_MESSAGE, teacherCourseRequestError } from "@/lib/course-generation/teacher-generation-feedback";
@@ -27,11 +27,19 @@ function sourceIdentity(referenceIds: string[], selections: CourseTextbookSelect
   });
 }
 
-export function CollaborativePreparation({ courseId, teacherId, referenceMaterials, textbookSelections, sourceControls, generationSettings, disabled = false, onRestoreSources, onConfirmed, initialMessage, onInitialMessageConsumed }: {
+function TextbookList({ books }: { books: PreparationTextbook[] }) {
+  return <ul className={styles.textbookList}>{[...books].sort((a, b) => Number(b.primary) - Number(a.primary)).map((book) => <li key={book.revisionId}>
+    <span>{book.primary ? "主参考" : "补充参考"}</span> {book.title}
+    {book.sectionTitles?.length ? ` · ${book.sectionTitles.join("、")}` : ""}
+  </li>)}</ul>;
+}
+
+export function CollaborativePreparation({ courseId, teacherId, referenceMaterials, textbookSelections, textbookControls, sourceControls, generationSettings, disabled = false, onRestoreSources, onConfirmed, initialMessage, onInitialMessageConsumed }: {
   courseId: string;
   teacherId?: string;
   referenceMaterials: Reference[];
   textbookSelections: CourseTextbookSelection[];
+  textbookControls?: ReactNode;
   sourceControls: ReactNode;
   generationSettings: ReactNode;
   disabled?: boolean;
@@ -78,7 +86,8 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
     setSession(next);
     if (!restoredSources.current) {
       restoredSources.current = true;
-      if (next) restoreSources.current(next.referenceMaterials ?? next.referenceIds.map((id) => ({ id, fileName: "已保存的参考资料" })), next.textbookSelections);
+      if (next) restoreSources.current(next.referenceIds.map((id) => next.referenceMaterials?.find((item) => item.id === id)
+        ?? { id, fileName: "已保存的参考资料" }), next.textbookSelections);
     }
     setLoaded(true);
   }, []);
@@ -127,6 +136,11 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
   }, [loaded, review, historyOpen, busy, processing, questionIdentity, error]);
 
   const sourcesChanged = Boolean(session) && sourceIdentity(session!.referenceIds, session!.textbookSelections) !== sourceIdentity(referenceMaterials.map((item) => item.id), textbookSelections);
+  const textbooksChanged = Boolean(session) && sourceIdentity([], session!.textbookSelections) !== sourceIdentity([], textbookSelections);
+  const resolvedTextbooks = textbooksChanged ? undefined : session?.resolvedTextbooks;
+  const textbookStatus = textbookSelections.length ? `已选 ${textbookSelections.length} 本`
+    : resolvedTextbooks?.length ? "已自动匹配"
+      : resolvedTextbooks ? "暂未匹配到相关教材" : "未选时自动匹配";
   const submit = useCallback(async (action?: PreparationMutationInput["action"], customMessage?: string, replay = false) => {
     if (inFlight.current || disabled || processing || !loaded) return;
     const selectedOption = session?.currentQuestion?.options.find((option) => option.id === selected);
@@ -183,7 +197,14 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
     <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-7"><PreparationPlanReview plan={session.plan} fieldOrigins={session.fieldOrigins} confirmed={Boolean(session.confirmed)} /></div>
     <section aria-label="采用资料" className="rounded-xl border border-slate-200 bg-white p-5 text-sm leading-7 sm:p-6">
       <h3 className="text-base font-semibold text-slate-900">采用资料</h3>
-      <div className="mt-3 grid gap-4 sm:grid-cols-2"><div><h4 className="font-medium text-slate-700">参考资料</h4>{referenceMaterials.length ? <ul className="mt-1 list-disc break-words pl-5 text-slate-600">{referenceMaterials.map((item) => <li key={item.id}>{item.fileName}</li>)}</ul> : <p className="text-slate-500">未上传参考资料</p>}</div><div><h4 className="font-medium text-slate-700">课程教材</h4><p className="text-slate-600">{textbookSelections.length ? `已选 ${textbookSelections.length} 本教材，沿用已选章节。` : "未选择教材；AI 共创内容不标记为教材原文。"}</p></div></div>
+      <div className="mt-3 grid gap-4 sm:grid-cols-2">
+        <div><h4 className="font-medium text-slate-700">参考资料</h4>{referenceMaterials.length ? <ul className="mt-1 list-disc break-words pl-5 text-slate-600">{referenceMaterials.map((item) => <li key={item.id}>{item.fileName}</li>)}</ul> : <p className="text-slate-500">未上传参考资料</p>}</div>
+        <div>
+          <h4 className="font-medium text-slate-700">参考教材</h4>
+          <p className="text-slate-600">{resolvedTextbooks?.length || textbookSelections.length ? textbookStatus : "当前方案未采用教材"}</p>
+          {resolvedTextbooks?.length ? <TextbookList books={resolvedTextbooks} /> : null}
+        </div>
+      </div>
       <p className="mt-4 border-t border-slate-100 pt-3 text-slate-500">项目启动使用教学方案说明卡，可在生成后补充启动 PPT。</p>
     </section>
     {session.suggestions.length > 0 && <section className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm leading-7"><h3 className="font-semibold">需要留意的教学取舍</h3><ul className="list-disc pl-5">{session.suggestions.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
@@ -200,6 +221,13 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
         </div>
         <div ref={currentQuestion} className={styles.current} role="region" aria-label="当前备课问题" tabIndex={-1} data-preparation-current-scroll>
           <div className="space-y-3 empty:hidden">{feedback}</div>
+          {textbookControls && <div className={styles.textbookSources}>
+            <details>
+              <summary>选择参考教材 <span>{textbookStatus}</span></summary>
+              <fieldset className="min-w-0" disabled={locked}>{textbookControls}</fieldset>
+            </details>
+            {resolvedTextbooks?.length ? <TextbookList books={resolvedTextbooks} /> : null}
+          </div>}
           {!loaded && !error && <AiThinkingStatus className={styles.status} phase="recovering" label="正在恢复备课会话…" />}
           {processing || busy ? <>
             <AiThinkingStatus className={styles.status} label="正在推敲你的回答，下一问会显示在这里。已提交的讨论会自动保存。" />
@@ -243,7 +271,7 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
           </div>
         </form>
       </section>
-      <details className={styles.sources}><summary>管理教材与参考资料（可选）{referenceMaterials.length + textbookSelections.length > 0 ? ` · 已选 ${referenceMaterials.length + textbookSelections.length} 项` : ""}</summary>{sourceControls}</details>
+      <details className={styles.sources}><summary>参考资料{referenceMaterials.length > 0 ? ` · ${referenceMaterials.length} 份` : ""}</summary><fieldset className="min-w-0" disabled={locked}>{sourceControls}</fieldset></details>
     </div>
     <PreparationPlanSidebar plan={session?.plan ?? {}} fieldOrigins={session?.fieldOrigins} confirmed={Boolean(session?.confirmed)} missingFields={session?.missingFields ?? []} onDetailsOpenChange={(open) => { planDetailsOpen.current = open; if (open) focusAfterReply.current = false; }} />
   </div>;

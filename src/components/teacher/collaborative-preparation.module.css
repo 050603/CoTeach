@@ -39,6 +39,11 @@
 .ready h3 { font-size: 19px; font-weight: 600; }
 .ready p { margin-top: 10px; white-space: pre-wrap; font-size: 14px; line-height: 1.8; color: var(--pbl-text-muted); }
 .readyActions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+.textbookSources { margin-bottom: 16px; border-bottom: 1px solid var(--pbl-border); padding-bottom: 8px; font-size: 13px; }
+.textbookSources summary { min-height: 44px; padding-block: 12px; color: var(--pbl-teacher); cursor: pointer; font-weight: 600; }
+.textbookSources summary span { margin-left: 6px; color: var(--pbl-text-muted); font-weight: 400; }
+.textbookList { display: grid; gap: 4px; margin-block: 4px; font-size: 13px; color: var(--pbl-text-strong); overflow-wrap: anywhere; }
+.textbookList span { margin-right: 6px; color: var(--pbl-text-muted); }
 .sources { margin-top: 16px; }
 .sources > summary { min-height: 44px; cursor: pointer; padding-block: 12px; color: var(--pbl-text-muted); font-size: 13px; }
 .historyDialog[data-slot] { display: flex; flex-direction: column; width: min(760px, calc(100vw - 24px)); max-width: 760px; height: min(820px, calc(100dvh - 24px)); max-height: calc(100dvh - 24px); gap: 0; overflow: hidden; padding: 0; background: white; }

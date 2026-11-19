@@ -68,11 +68,12 @@ it('restores known kind subquota occupancy while preserving legacy unclassified 
   expect(state.active.get(`openpbl:provider-quota:v1:{${receipt.account}}:kind:tts:active`)).toEqual(new Set(['tts-lease']));
 });
 
-it('never resurrects explicitly released unknown occupancy, while retaining uncertified and wrong-identity work',async()=>{
+it.each(['operator-confirmed-stopped', 'inactive-course-execution'] as const)('never resurrects an admission released by %s',async(kind)=>{
   const state=fixture({schemaVersion:1,epoch:'durable',hasUntrackedCalls:false});
   const certificate:ProviderQuotaAdmissionRelease={schemaVersion:1,disposition:'released-concurrency',receipt,
-    confirmation:{kind:'operator-confirmed-stopped',at:'2026-11-15T00:00:00Z',reason:'Exact stopped request verified'},
-    checkpoint:null,authorityFingerprint:'c'.repeat(64)};
+    confirmation:{kind,at:'2026-11-15T00:00:00Z',reason:'Exact admission released'},
+    checkpoint:kind === 'inactive-course-execution' ? { id: 'row', jobId: 'job', executionId: 'execution', stateFingerprint: 'd'.repeat(64) } : null,
+    authorityFingerprint:'c'.repeat(64)};
   state.rows[0]!.admissionRelease=certificate;
   state.rows.push({id:'still-unknown',receipt:{...receipt,leaseId:'still-unknown'}});
   state.rows.push({id:'wrong-proof',receipt:{...receipt,leaseId:'wrong-proof'},admissionRelease:certificate});

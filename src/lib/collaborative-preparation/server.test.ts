@@ -6,7 +6,7 @@ import { preparationPlanFixture } from "./fixtures.test-support";
 import { preparationMutationSchema } from "./schema";
 import { indexGenerationReferenceDocument } from '@/lib/course-design/reference-source-context';
 
-const mocks = vi.hoisted(() => ({ sessionFind: vi.fn(), sessionCreate: vi.fn(), sessionUpdate: vi.fn(), sessionUpdateMany: vi.fn(), turnCreate: vi.fn(), turnFind: vi.fn(), turnUpdateMany: vi.fn(), owner: vi.fn(), admin: vi.fn(), running: vi.fn(), load: vi.fn(), save: vi.fn(), model: vi.fn(), refs: vi.fn(), evidence: vi.fn(), revisions: vi.fn() }));
+const mocks = vi.hoisted(() => ({ sessionFind: vi.fn(), sessionCreate: vi.fn(), sessionUpdate: vi.fn(), sessionUpdateMany: vi.fn(), turnCreate: vi.fn(), turnFind: vi.fn(), turnUpdateMany: vi.fn(), owner: vi.fn(), admin: vi.fn(), running: vi.fn(), load: vi.fn(), save: vi.fn(), model: vi.fn(), refs: vi.fn(), evidence: vi.fn(), revisions: vi.fn(), search: vi.fn() }));
 vi.mock("@/lib/platform/access", () => ({ isActiveAdministrator: mocks.admin }));
 vi.mock("@/lib/db/client", () => ({ prisma: {
   coursePreparationSession: { findUnique: mocks.sessionFind, create: mocks.sessionCreate, update: mocks.sessionUpdate, updateMany: mocks.sessionUpdateMany },
@@ -17,6 +17,7 @@ vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: async (wo
 vi.mock("@/lib/platform/pbl-template-repository", () => ({ loadPblTemplateCourse: mocks.load, savePblTemplateCourse: mocks.save }));
 vi.mock("@/lib/course-design/generation-references", () => ({ resolveGenerationReferenceMaterials: mocks.refs, formatGenerationReferenceContext: () => "", GenerationReferenceError: class extends Error {} }));
 vi.mock("@/lib/textbook/course-evidence", () => ({ resolveCourseEvidenceSnapshot: mocks.evidence, CourseEvidenceError: class extends Error {} }));
+vi.mock("@/lib/textbook/service", () => ({ searchLibraryTextbookEvidence: mocks.search, createTextbookSearchContext: () => ({ dispose: vi.fn() }) }));
 vi.mock("./model", () => ({ generatePreparationTurn: mocks.model }));
 import { loadPreparationSession, resolveConfirmedPreparation, runPreparationTurn, submitPreparationMutation } from "./server";
 
@@ -37,6 +38,8 @@ beforeEach(() => {
   mocks.load.mockImplementation(async () => course);
   mocks.save.mockImplementation(async (next: Course) => { course = next; return course; });
   mocks.refs.mockResolvedValue([]);
+  mocks.search.mockResolvedValue({ hits: [] });
+  mocks.revisions.mockResolvedValue([]);
   mocks.sessionFind.mockImplementation(async () => read());
   mocks.sessionCreate.mockImplementation(async ({ data }) => { row = { id: "session", revision: 0, status: "DISCUSSING", error: null, confirmedSnapshot: null, createdAt: new Date(), updatedAt: new Date(), ...data }; return read(); });
   const update = (data: Record<string, unknown>) => {
@@ -59,6 +62,54 @@ async function firstTurn() {
 }
 
 describe("durable collaborative preparation", () => {
+  it("uses relevant books from the first discussion, keeps the strongest once, and confirms the same references", async () => {
+    const primary = { revisionId: "main-book", primary: true, sectionIds: [] };
+    const supplemental = { revisionId: "other-book", primary: false, sectionIds: [] };
+    mocks.search.mockResolvedValue({ hits: [
+      { revisionId: "noise", title: "学生", content: "学生学会阅读。", lexicalRank: 1, semanticRank: null },
+      { revisionId: primary.revisionId, title: "蒸发", content: "蒸发发生在液体表面。", lexicalRank: 2, semanticRank: null },
+      { revisionId: primary.revisionId, title: "蒸发", content: "蒸发的生活例子。", lexicalRank: 3, semanticRank: null },
+      { revisionId: supplemental.revisionId, title: "汽化", content: "从液态变成气态。", lexicalRank: null, semanticRank: 1 },
+    ] });
+    mocks.revisions.mockResolvedValue([
+      { id: supplemental.revisionId, status: "WAITING_EMBEDDING", textbook: { status: "ACTIVE", title: "物态变化" }, sections: [] },
+      { id: primary.revisionId, status: "READY", textbook: { status: "ACTIVE", title: "小学科学" }, sections: [] },
+    ]);
+    const first = await firstTurn();
+    expect(mocks.search).not.toHaveBeenCalled();
+    await runPreparationTurn(first.turnId!);
+    expect(mocks.search).toHaveBeenCalledWith(expect.objectContaining({ query: expect.stringContaining("蒸发"), maxSemanticDistance: 0.4 }));
+    expect(mocks.evidence).toHaveBeenCalledWith(expect.objectContaining({ selections: [primary, supplemental] }));
+    expect(mocks.model.mock.calls[0][0].sourceContext).toContain("系统按课程需求匹配的教材");
+    expect(await loadPreparationSession("course", "teacher")).toMatchObject({
+      textbookSelections: [], resolvedTextbooks: [{ ...primary, title: "小学科学" }, { ...supplemental, title: "物态变化" }],
+    });
+    const next = await submitPreparationMutation("course", "teacher", { revision: 1, requestId: "continue", message: "补充一个案例", textbookSelections: [] });
+    await runPreparationTurn(next.turnId!);
+    expect(mocks.search).toHaveBeenCalledTimes(1);
+    const confirmed = await submitPreparationMutation("course", "teacher", { revision: 2, requestId: "confirm", action: "confirm", textbookSelections: [] });
+    expect(confirmed.session.confirmed?.textbookSelections).toEqual([primary, supplemental]);
+    expect((await resolveConfirmedPreparation("course", "session", 3, "teacher")).textbookSelections).toEqual([primary, supplemental]);
+  });
+
+  it("honors teacher-selected versions and chapters before answering without a library-wide match", async () => {
+    const textbookSelections = [{ revisionId: "teacher-book", primary: true, sectionIds: ["selected-chapter"] }];
+    mocks.revisions.mockResolvedValue([{ id: "teacher-book", textbook: { title: "指定教材" } }]);
+    const first = await submitPreparationMutation("course", "teacher", { revision: 0, requestId: "chosen", message: "讲授蒸发", textbookSelections });
+    await runPreparationTurn(first.turnId!);
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(mocks.evidence).toHaveBeenCalledWith(expect.objectContaining({ selections: textbookSelections }));
+    expect(await loadPreparationSession("course", "teacher")).toMatchObject({ textbookSelections, resolvedTextbooks: [{ ...textbookSelections[0], title: "指定教材" }] });
+  });
+
+  it("continues with no textbook when only incidental keyword matches are found", async () => {
+    mocks.search.mockResolvedValue({ hits: [{ revisionId: "unrelated", title: "四年级", content: "每节课持续45分钟。", lexicalRank: 1, semanticRank: null }] });
+    const first = await firstTurn();
+    await runPreparationTurn(first.turnId!);
+    expect(mocks.evidence).not.toHaveBeenCalled();
+    expect(await loadPreparationSession("course", "teacher")).toMatchObject({ status: "ready", resolvedTextbooks: [] });
+  });
+
   it('retrieves complete uploaded source sections from the teacher goals instead of sending the whole file', async () => {
     const content = `${Array.from({ length: 80 }, (_, i) => `# 光学${i}\n${'光的反射遵循规律。'.repeat(80)}`).join('\n')}\n# 蒸发\n蒸发发生在液体表面。\n条件是分子能够离开表面。\n案例：湿布变干。`;
     mocks.refs.mockResolvedValue([{ id: 'upload', fileName: 'reference.md', mimeType: 'text/markdown', content,

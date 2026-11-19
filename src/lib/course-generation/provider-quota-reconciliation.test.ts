@@ -15,7 +15,7 @@ function fixture() {
   const record = vi.fn(async (release: ProviderQuotaAdmissionRelease) => { certificates.set(release.receipt.leaseId, structuredClone(release)); });
   const release = vi.fn(async (value: ProviderQuotaLeaseReceipt) => {
     expect(locked).toBe(true);
-    expect(isProviderQuotaAdmissionReleased(certificates.get(value.leaseId), value)).toBe(true);
+    if (target.lifecycle?.outcome !== 'response') expect(isProviderQuotaAdmissionReleased(certificates.get(value.leaseId), value)).toBe(true);
   });
   const reconciler = createProviderQuotaReconciliation({
     async withLock(work) {
@@ -107,5 +107,43 @@ describe('explicit stopped-provider admission reconciliation', () => {
       expect(sameProviderQuotaReceipt(receipt, changed)).toBe(false);
       expect(isProviderQuotaAdmissionReleased(evidence, changed)).toBe(false);
     }
+  });
+});
+
+describe('worker reconciliation of unowned course admissions', () => {
+  const now = Date.UTC(2026, 10, 19, 10);
+  const orphan = { observedAt: now - 4 * 60 * 60_000, heartbeatAt: now - 4 * 60 * 60_000,
+    templateStatus: 'ARCHIVED', outcome: 'reserved' };
+  it.each(['ARCHIVED', 'DELETED', 'ACTIVE', null])('releases old local occupancy for a drained or replaced execution with template status %s', async templateStatus => {
+    const state = fixture();
+    state.change({ lifecycle: { ...orphan, templateStatus }, job: { status: 'RUNNING', executionId: 'different-owner', version: 9 } });
+    await expect(state.reconciler.reconcileUnowned([receipt], now)).resolves.toBe(1);
+    expect(state.release).toHaveBeenCalledExactlyOnceWith(receipt, { ...state.authority, requireUnowned: true });
+    expect(state.certificates.get(receipt.leaseId)).toMatchObject({
+      confirmation: { kind: 'inactive-course-execution' }, checkpoint: { executionId: 'execution-a', stateFingerprint: 'original' },
+    });
+  });
+  it('holds a live owner and a recent unknown request, and requires a matching durable course receipt', async () => {
+    const state = fixture();
+    state.change({ lifecycle: { ...orphan, heartbeatAt: now }, job: { status: 'RUNNING', executionId: 'execution-a', version: 9 } });
+    await expect(state.reconciler.reconcileUnowned([receipt], now)).resolves.toBe(0);
+    state.change({ lifecycle: { ...orphan, observedAt: now }, job: { status: 'CANCELLED', executionId: null, version: 10 } });
+    await expect(state.reconciler.reconcileUnowned([receipt], now)).resolves.toBe(0);
+    state.change({ lifecycle: { ...orphan }, checkpoint: null, job: null });
+    await expect(state.reconciler.reconcileUnowned([receipt], now)).resolves.toBe(0);
+    expect(state.record).not.toHaveBeenCalled();
+    expect(state.release).not.toHaveBeenCalled();
+  });
+  it('retries after durable expiry commit and releases known completed requests immediately', async () => {
+    const state = fixture();
+    state.change({ lifecycle: { ...orphan, outcome: 'unknown' } });
+    state.release.mockRejectedValueOnce(new Error('Redis unavailable'));
+    await expect(state.reconciler.reconcileUnowned([receipt], now)).rejects.toThrow('Redis unavailable');
+    await expect(state.reconciler.reconcileUnowned([receipt], now)).resolves.toBe(1);
+    expect(state.record).toHaveBeenCalledOnce();
+    const finished = fixture();
+    finished.change({ lifecycle: { ...orphan, observedAt: now, outcome: 'response' } });
+    await expect(finished.reconciler.reconcileUnowned([receipt], now)).resolves.toBe(1);
+    expect(finished.record).not.toHaveBeenCalled();
   });
 });

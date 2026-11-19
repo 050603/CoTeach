@@ -39,8 +39,11 @@
 .entryPrimary:disabled { cursor: not-allowed; opacity: .45; }
 .entryPrimary:focus-visible, .ideaForm textarea:focus-visible { outline: 2px solid var(--pbl-teacher); outline-offset: 3px; }
 .ideaForm { display: flex; flex: 1; flex-direction: column; }
-.ideaForm textarea { min-height: 148px; width: 100%; margin: 10px 0 24px; padding: 14px; border: 1px solid var(--pbl-border); border-radius: 9px; resize: vertical; color: var(--pbl-text-strong); font-size: 14px; line-height: 1.8; }
+.ideaForm textarea { min-height: 148px; width: 100%; margin: 10px 0 8px; padding: 14px; border: 1px solid var(--pbl-border); border-radius: 9px; resize: vertical; color: var(--pbl-text-strong); font-size: 14px; line-height: 1.8; }
 .ideaForm textarea::placeholder { color: #8390a3; }
+.entryTextbooks { margin-bottom: 16px; }
+.entryTextbooks summary { min-height: 44px; padding-block: 12px; color: var(--pbl-teacher); cursor: pointer; font-size: 14px; font-weight: 600; }
+.entryTextbooks summary span { margin-left: 6px; color: var(--pbl-text-muted); font-size: 12px; font-weight: 400; }
 .generationSettings { padding: 24px; border: 1px solid var(--pbl-border); border-radius: 12px; background: white; }
 .generationSettings > header h2 { font-size: 18px; font-weight: 600; color: var(--pbl-text-strong); }
 .generationSettings > header p { margin-top: 8px; font-size: 14px; line-height: 1.8; color: var(--pbl-text-muted); }

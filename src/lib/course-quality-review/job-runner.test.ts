@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   classroom: null as unknown,
   job: null as unknown,
   claimable: false,
+  template: vi.fn(),
   source: "教师资料",
   preparationIdentity: undefined as PreparationIdentity | undefined,
   generationModelString: undefined as string | undefined,
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   upsert: vi.fn(),
   updates: [] as unknown[],
 }));
+vi.mock('@/lib/db/client', () => ({ prisma: { classroomTemplate: { findUnique: mocks.template } } }));
 vi.mock("@/lib/session/server-store", () => ({ getCourse: async () => mocks.course, updateCourse: async (_id: string, update: (course: unknown) => unknown) => { mocks.course = update(mocks.course); return mocks.course; } }));
 vi.mock("@/lib/openmaic/server/classroom-storage", () => ({ readClassroom: async () => mocks.classroom }));
 vi.mock("@/lib/llm/client", () => ({ callLLM: vi.fn() }));
@@ -63,11 +65,43 @@ beforeEach(() => {
   const { course, classroom } = fixture();
   mocks.course = course; mocks.classroom = classroom; mocks.job = null; mocks.claimable = false; mocks.source = "教师资料"; mocks.generationModelString = "saved:model"; mocks.reviewModelString = undefined; mocks.updates = [];
   mocks.preparationIdentity = undefined;
+  mocks.template.mockResolvedValue({ status: 'ACTIVE' });
   mocks.resolveModel.mockResolvedValue({ model: {}, modelInfo: { capabilities: { vision: true }, outputWindow: 12_000 }, thinkingConfig: undefined });
   mocks.createAiCall.mockReturnValue(vi.fn().mockResolvedValue('{"issues":[]}'));
 });
 
 describe("durable background quality review", () => {
+  it.each(['ARCHIVED', 'DELETED'])('stops queued review for a %s course without dispatching a model', async status => {
+    await enqueueCourseQualityReview('course');
+    mocks.claimable = true;
+    mocks.template.mockResolvedValue({ status });
+    await runCourseQualityReviewJob('job');
+    expect(mocks.job).toMatchObject({ status: 'cancelled' });
+    expect(mocks.resolveModel).not.toHaveBeenCalled();
+  });
+  it('aborts an active review after its course is archived and retains its saved report', async () => {
+    vi.useFakeTimers();
+    try {
+      const report = await enqueueCourseQualityReview('course');
+      mocks.claimable = true;
+      let markStarted!: () => void;
+      const started = new Promise<void>(resolve => { markStarted = resolve; });
+      mocks.review.mockImplementation(() => {
+        const { signal } = mocks.createAiCall.mock.lastCall![0] as { signal: AbortSignal };
+        return new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          markStarted();
+        });
+      });
+      const run = runCourseQualityReviewJob('job');
+      await started;
+      mocks.template.mockResolvedValue({ status: 'ARCHIVED' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await run;
+      expect(mocks.job).toMatchObject({ status: 'cancelled', result: { runId: report?.runId } });
+      expect(mocks.createAiCall.mock.lastCall![0].signal.aborted).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
   it('persists a review for the dedicated worker without invoking a provider in the web process', async () => {
     vi.stubEnv('COURSE_GENERATION_WORKER_MODE', 'external');
     mocks.claimable = true;

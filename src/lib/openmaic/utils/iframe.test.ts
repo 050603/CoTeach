@@ -53,6 +53,16 @@ describe('patchHtmlForIframe activity bridge', () => {
     );
   });
 
+  it.each([
+    '<!doctype html><html><!-- Example: <head> --><head data-example="a > b"></head>',
+    "<!doctype HTML><HTML><HEAD data-example='a > b'></HEAD>",
+    '<!doctype html><!-- Example: <head> --><html>',
+  ])('injects executable host shims after the whole document prefix %s', prefix => {
+    const page = runPage(prefix + '<body><script>window.__maicActivity.complete();</script></body></html>');
+
+    expect(page.signals().map(message => message.kind)).toEqual(['activity-complete']);
+  });
+
   it('does not publish player-owned navigation from authored API calls or synthetic clicks', () => {
     const page = runPage(`<button type="button" data-activity-reset>重置</button>
       <button type="button" data-activity-complete>完成探索</button>

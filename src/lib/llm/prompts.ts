@@ -9,7 +9,7 @@ import {
 } from "@/lib/openmaic/pedagogy/teaching-constraints";
 import { JSON_TEACHER_PROMPT_CONTRACT } from "@/lib/prompt-quality/policy";
 import { deriveCourseEntryPolicy, formatCourseEntryPolicy } from "@/lib/course-entry-policy";
-import { formatCourseEvidenceContext, sourceSequenceSemantics, type CourseEvidenceSnapshot } from "@/lib/textbook/course-evidence-types";
+import { formatCourseEvidenceContext, formatCourseTextbookSectionOrder, sourceSequenceSemantics, type CourseEvidenceSnapshot } from "@/lib/textbook/course-evidence-types";
 
 const GRADE_BAND_LABELS: Record<string, string> = {
   primary: "小学",
@@ -455,6 +455,7 @@ export function buildKnowledgeGraphPrompt(input: GenerateInput, context?: {
     }), formattedTextbookEvidence].join("\n\n")
     : formattedTextbookEvidence;
   const sourceLists = knowledgeSourceListContext(context?.textbookEvidence);
+  const textbookSectionOrder = formatCourseTextbookSectionOrder(evidenceSnapshot);
   const sectionNamingRule = context?.sectionNamingPolicy === 'concise-knowledge-topics-v1'
     ? '\n小节命名职责：groupName 会直接作为时长规划、课程目录和后续小节的名称，使用简洁、规范的知识主题名称，准确概括组内主要概念、关系、方法或应用重点。小节名称不用“是什么、为什么、如何、怎样、能否”等设问句式，不写课堂导入问句、目标表现句或口号；同一分组使用同一个主题名。名称的职责是让学生看清本节学什么，真实的问题分析与探究任务仍按原教学范围保留。name 使用明确的知识点名称，教师明确要求保留的精确 name 与严谨术语继续保留；来源篇章的原始标题留在来源证据中，不把来源的设问标题机械变成本课小节名。依据实际知识概括命名，不机械删除问号，不按固定字数截短，不因精炼名称删改教学内容、必要限定或来源身份。'
     : '';
@@ -553,7 +554,9 @@ teachingResponsibility 来自上游说明，只表示应解释的主题与责任
 事实依据与原文选择目录（事实身份逐项绑定来源，规划不在此升级）：
 教师上传的知识参考资料：${referenceMaterials.length > 0 ? JSON.stringify(referenceMaterials) : "（未上传；不要因此降低知识结构质量）"}
 ${sourceLists}
-${textbookEvidence || "未选择永久教材；依据教师确认的教学要求规划，不声称具有教材原文证据。"}
+${textbookEvidence || (textbookSectionOrder
+    ? "已选主教材章节。当前检索未找到可引用的原文，依据教师确认的教学要求规划。"
+    : "未选择永久教材；依据教师确认的教学要求规划，不声称具有教材原文证据。")}${textbookSectionOrder ? `\n${textbookSectionOrder}` : ""}
 ${textbookSequenceRule}
 ${originalConceptContextRule}
 ${knowledgePlanningRule}${materialSelectionRule}

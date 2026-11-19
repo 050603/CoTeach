@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { prepareKnowledgePlanningPrompt } from './knowledge-planning-prompt';
+import { prepareDurationPlanningPrompt, prepareKnowledgePlanningPrompt } from './knowledge-planning-prompt';
+import { assertCourseContextCapacity } from '@/lib/openmaic/generation/course-output-budget';
 
 function expand(prompt: string): string {
   const [, catalog, ...body] = prompt.split('\n\n');
@@ -47,6 +48,41 @@ describe('knowledge planning input records', () => {
     for (const prompt of ['全部原文与要求', '{ "source": "有空格的原文JSON" }',
       JSON.stringify({ source: '唯一原文事实。'.repeat(100) }), '{"source":"未完整的原文']) {
       expect(prepareKnowledgePlanningPrompt('system', prompt)).toEqual({ system: 'system', prompt });
+    }
+  });
+});
+
+describe('duration planning input records', () => {
+  it('fits a large textbook timing request inside the short window with an exact input round trip', () => {
+    const sourceA = { revisionId: 'book-a', sectionId: 'first', position: 3 };
+    const sourceB = { revisionId: 'book-b', sectionId: 'next', position: 14 };
+    const paragraph = '先记录完整的前提、观测量和适用条件，再按编号核对每一步。'.repeat(2_000);
+    const records = { sourceBlocks: [
+      { source: sourceA, content: paragraph, id: 'conditions' },
+      { source: sourceB, content: paragraph, id: 'next-source' },
+    ], orderedSteps: ['核对条件', '记录观察', '解释比较'] };
+    const teacherBrief = [
+      '教师要求先举例再解释完整流程。',
+      JSON.stringify({ time: 12, requirements: ['保留条件、关系、流程和观察记录'] }),
+      '以下是不同教材版本中的完整原文。',
+      JSON.stringify(records),
+    ].join('\n');
+    const input = { course: { name: '流程课' }, teacherBrief,
+      teachingClusters: [{ id: 'cluster-1', knowledgePointIds: ['a', 'b'] }], studentTimeReservePercent: 15 };
+    const original = JSON.stringify(input);
+    const system = 'duration-v1';
+    const prepared = prepareDurationPlanningPrompt(system, original);
+    const [planning, brief] = expand(prepared.prompt).split('\n完整 teacherBrief 字段\n');
+    expect({ ...JSON.parse(planning!.split('\n').at(-1)!), teacherBrief: brief }).toEqual(input);
+    expect(prepared.system).toBe(system);
+    expect(assertCourseContextCapacity({ system, prompt: original }).estimatedInputTokens + 1440).toBeGreaterThan(96_000);
+    expect(assertCourseContextCapacity(prepared).estimatedInputTokens + 1440).toBeLessThan(96_000);
+  });
+
+  it('keeps short briefs and literal input record notation in their original form', () => {
+    for (const teacherBrief of ['教师已确认顺序和时长。', '$courseInputRecord 是示例。\n{"id":"literal"}']) {
+      const prompt = JSON.stringify({ teacherBrief, teachingClusters: [] });
+      expect(prepareDurationPlanningPrompt('duration-v1', prompt)).toEqual({ system: 'duration-v1', prompt });
     }
   });
 });

@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => {
   class PreparationError extends Error {
     constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
   }
-  return { after: vi.fn(), background: vi.fn(() => true), claim: vi.fn(), run: vi.fn(), find: vi.fn(), packageJob: vi.fn(), create: vi.fn(), update: vi.fn(), replace: vi.fn(), resolve: vi.fn(), preparation: vi.fn(), references: vi.fn(), promote: vi.fn(), resume: vi.fn(), savedResume: vi.fn(), checkpoints: vi.fn(), authorize: vi.fn(), course: vi.fn(), recover: vi.fn(), managedRecover: vi.fn(), recoveryCapability: vi.fn(), GenerationRecoveryError, TestLessonPromotionError, TestLessonSelectionError, SavedCourseDesignFirstDraftResumeError, PreparationError };
+  return { after: vi.fn(), background: vi.fn(() => true), claim: vi.fn(), run: vi.fn(), find: vi.fn(), packageJob: vi.fn(), create: vi.fn(), update: vi.fn(), replace: vi.fn(), resolve: vi.fn(), preparation: vi.fn(), references: vi.fn(), promote: vi.fn(), resume: vi.fn(), savedResume: vi.fn(), checkpoints: vi.fn(), authorize: vi.fn(), course: vi.fn(), recover: vi.fn(), managedRecover: vi.fn(), recoveryCapability: vi.fn(), textbookEvidence: vi.fn(), GenerationRecoveryError, TestLessonPromotionError, TestLessonSelectionError, SavedCourseDesignFirstDraftResumeError, PreparationError };
 });
 vi.mock('next/server', async (importOriginal) => ({ ...await importOriginal<typeof import('next/server')>(), after: mocks.after }));
 vi.mock("@/lib/platform/template-access", () => ({ authorizeTemplateRequest: mocks.authorize }));
@@ -54,6 +54,10 @@ vi.mock('@/lib/collaborative-preparation/server', () => ({ PreparationError: moc
 vi.mock("@openmaic/lib/server/classroom-media-readiness", () => ({ assertRequestedClassroomMediaProviders: vi.fn(), classroomMediaConfigurationErrorResponse: vi.fn() }));
 vi.mock("@/lib/openmaic/server/provider-config", () => ({
   findServerDefaultModelString: () => "deepseek:deepseek-v4-flash",
+}));
+vi.mock("@/lib/textbook/course-evidence", () => ({
+  CourseEvidenceError: class extends Error {},
+  resolveCourseEvidenceSnapshot: mocks.textbookEvidence,
 }));
 
 vi.mock('@/lib/course-generation/recovery', () => ({ recoverCourseGeneration: mocks.managedRecover,
@@ -675,6 +679,31 @@ describe("resource-package design generation admission", () => {
     const rejected = await POST(request({ resourcePackageId: "package-1", resourcePackageRevision: 3, generationScope: "shortcut" }), context);
     expect(rejected.status).toBe(400);
     expect(await rejected.json()).toMatchObject({ error: "INVALID_GENERATION_SCOPE" });
+  });
+
+  it("reuses frozen chapter evidence for a repeat submission of the same generation request", async () => {
+    const resourcePackage = { schemaVersion: 1, id: "package-1", revision: 3, source: { id: "zip-1" },
+      documents: {}, draft: emptyResourcePackageDraft(), confirmedAt: "2026-09-12T00:00:00Z" };
+    const textbookSelections = [{ revisionId: "a9792d80-1adb-4b94-a879-9b6a0ffc906f", primary: true,
+      sectionIds: ["fa6fe992-36b1-42ae-b5bb-05be21162696"] }];
+    const evidence = { fingerprint: "frozen-evidence" };
+    mocks.resolve.mockResolvedValue({ resourcePackage, referenceMaterials: [] });
+    mocks.textbookEvidence.mockResolvedValue(evidence);
+    mocks.create.mockImplementation(({ data }) => Promise.resolve(storedJob(data.request, "queued")));
+    const body = { resourcePackageId: "package-1", resourcePackageRevision: 3, textbookSelections };
+
+    expect((await POST(request(body), context)).status).toBe(202);
+    expect(mocks.textbookEvidence).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      selections: textbookSelections, includeDescendantSections: true,
+    }));
+    const saved = mocks.create.mock.lastCall?.[0].data.request;
+    expect(saved.textbookEvidence).toEqual(evidence);
+    mocks.find.mockResolvedValue(storedJob(saved, "running"));
+
+    expect((await POST(request(body), context)).status).toBe(202);
+    expect(mocks.textbookEvidence).toHaveBeenCalledTimes(1);
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    expect(mocks.replace).not.toHaveBeenCalled();
   });
 
   it("promotes a completed test lesson through the dedicated continuation action", async () => {

@@ -94,6 +94,48 @@ describe('current OpenMAIC generation baseline parity', () => {
     expect(generated).toBeNull();
   });
 
+  it('preserves the executor diagnostic when model output cannot be parsed as an interactive page', async () => {
+    const author = vi.fn().mockResolvedValue('No HTML could be generated.');
+    const onFailure = vi.fn();
+
+    await expect(generateSceneContent(interactiveOutline(), author, { onFailure })).resolves.toBeNull();
+    expect(author).toHaveBeenCalledOnce();
+    expect(onFailure.mock.calls).toEqual([[{ code: 'invalid-model-output' }]]);
+  });
+
+  it('compiles allowed procedural skills only when their planned targets exist', async () => {
+    const outline = interactiveOutline({
+      widgetType: 'procedural-skill',
+      widgetOutline: { concept: '设备校准' },
+      interactionPlan: {
+        version: 'guided-operation-v1',
+        estimatedOperationSec: 30,
+        initialVisibleTargetIds: ['calibration-panel'],
+        stages: [{
+          id: 'check-result', targetIds: ['result'], segmentIds: [],
+          operation: '检查结果', feedback: '显示校准结果', completion: '读取结果',
+        }],
+      },
+    });
+    const html = '<!DOCTYPE HTML><HTML><BODY><div id="calibration-panel"><output id="result">校准结果</output></div>'
+      + '<script>window.__maicActivity.ready();'
+      + 'function finish() { window.__maicActivity.complete(); }'
+      + 'function resetAll() { window.__maicActivity.reset(); }</script></BODY></HTML>';
+    const author = vi.fn().mockResolvedValue(html);
+    const onFailure = vi.fn();
+    const options = { allowProceduralSkill: true, onFailure };
+
+    await expect(generateSceneContent(outline, author, options)).resolves.toMatchObject({
+      widgetType: 'procedural-skill', initialVisibleTargetIds: ['calibration-panel'],
+    });
+    expect(author).toHaveBeenCalledOnce();
+    expect(onFailure).not.toHaveBeenCalled();
+
+    author.mockResolvedValue(html.replace('id="result"', 'id="node-result"'));
+    await expect(generateSceneContent(outline, author, options)).resolves.toBeNull();
+    expect(onFailure.mock.calls).toEqual([[{ code: 'invalid-model-output', detail: 'missing teaching target: result' }]]);
+  });
+
   it('keeps a first-draft interaction with a valid playback protocol without an agency-content rejection', async () => {
     const html = `<html><body><button>下一步</button><script>
       function finish() { window.__maicActivity.complete(); }

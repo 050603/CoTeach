@@ -18,6 +18,7 @@ import {
   type CourseEvidenceFigureReference,
   type CourseEvidenceMapping,
   type CourseEvidenceSnapshot,
+  type CourseTextbookSectionHeading,
   type CourseTextbookSelection,
   type CourseTextbookFigureResource,
 } from "@/lib/textbook/course-evidence-types";
@@ -40,6 +41,23 @@ function stableFingerprint(value: unknown): string {
 function sectionPath(path: string, title: string): string[] {
   const values = path.split(/[/>]/u).map((part) => part.trim()).filter(Boolean);
   return values.length ? values : [title];
+}
+
+function textbookSectionOrder(
+  sections: readonly CourseTextbookSectionHeading[], roots: readonly string[],
+): CourseTextbookSectionHeading[] {
+  const children = Map.groupBy(sections, (section) => section.parentId);
+  const included = new Set<string>();
+  const pending = [...roots];
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (included.has(id)) continue;
+    included.add(id);
+    for (const child of children.get(id) ?? []) pending.push(child.id);
+  }
+  return sections.filter(({ id }) => included.has(id))
+    .sort((left, right) => left.position - right.position)
+    .map(({ id, parentId, title, position }) => ({ id, parentId: parentId && included.has(parentId) ? parentId : null, title, position }));
 }
 
 function retrievalBlockIds(metadata: unknown, firstId?: string): string[] {
@@ -455,6 +473,7 @@ export async function resolveCourseEvidenceSnapshot(input: {
   selections: CourseTextbookSelection[];
   upstreamKnowledgePoints: ResourcePackageTeachingPoint[];
   teacherBrief?: string;
+  includeDescendantSections?: boolean;
 }): Promise<CourseEvidenceSnapshot> {
   if (!input.selections.length) throw new CourseEvidenceError("TEXTBOOK_SELECTION_REQUIRED", "请至少选择一本教材。", 400);
   if (input.selections.filter((selection) => selection.primary).length !== 1) {
@@ -515,6 +534,7 @@ export async function resolveCourseEvidenceSnapshot(input: {
       result: await searchTextbookEvidence({
         revisionIds: [selection.revisionId],
         sectionIds: selection.sectionIds.length ? selection.sectionIds : undefined,
+        ...(input.includeDescendantSections && selection.sectionIds.length ? { includeDescendantSections: true } : {}),
         query,
         limit: 8,
         searchContext,
@@ -642,9 +662,14 @@ export async function resolveCourseEvidenceSnapshot(input: {
   });
   const degradedReasons = [...new Set(retrievals.flatMap(({ result }) => result.degraded && result.degradationReason ? [result.degradationReason] : []))];
   const mappedIds = new Set(mappings.flatMap((mapping) => mapping.evidenceItemIds));
+  const primary = input.selections.find((selection) => selection.primary)!;
+  const primarySectionOrder = input.includeDescendantSections && primary.sectionIds.length
+    ? textbookSectionOrder(revisionById.get(primary.revisionId)!.sections, primary.sectionIds)
+    : [];
   const payload = {
     schemaVersion: COURSE_EVIDENCE_SCHEMA_VERSION,
     selections: input.selections,
+    ...(primarySectionOrder.length ? { primarySectionOrder } : {}),
     items: completeItems.filter((item) => mappedIds.has(item.id)),
     mappings,
     retrievalMode: degradedReasons.length ? "lexical-degraded" as const : "hybrid" as const,

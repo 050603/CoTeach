@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { textbookApiError } from "@/lib/textbook/http";
-import { getTextbookDetails, updateTextbook } from "@/lib/textbook/service";
+import { getTextbookDetails, getTextbookSections, updateTextbook } from "@/lib/textbook/service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,8 +18,17 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   if ("response" in auth) return auth.response;
   const params = ParamsSchema.safeParse(await context.params);
   if (!params.success) return new Response(null, { status: 404 });
+  const query = new URL(request.url).searchParams;
+  const revisionId = query.get("revisionId") ?? undefined;
+  const sectionsOnly = query.get("view") === "sections";
+  if (sectionsOnly && !z.string().uuid().safeParse(revisionId).success) {
+    return Response.json({ code: "INVALID_TEXTBOOK_REVISION", message: "教材版本标识无效。" }, { status: 400 });
+  }
   try {
-    return Response.json(await getTextbookDetails(params.data.id, auth.claims.sub, new URL(request.url).searchParams.get("revisionId") ?? undefined), { headers: { "Cache-Control": "no-store" } });
+    const details = sectionsOnly && revisionId
+      ? await getTextbookSections(params.data.id, revisionId)
+      : await getTextbookDetails(params.data.id, auth.claims.sub, revisionId);
+    return Response.json(details, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return textbookApiError(request, error, "TEXTBOOK_DETAIL_FAILED", "暂时无法读取教材详情。 ");
   }

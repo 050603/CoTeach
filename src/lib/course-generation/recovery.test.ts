@@ -68,6 +68,28 @@ describe('teacher-authorized recovery orchestration', () => {
     expect(mocks.requeue).toHaveBeenCalledExactlyOnceWith('course', expect.objectContaining({ expectedVersion: 8,
       generationRecovery: expect.objectContaining({ sourceFingerprint: expect.any(String) }) }));
   });
+  it('pauses an admission timeout until the next explicit request and retains all checkpoint guards each time', async () => {
+    mocks.saved.failureMetadata = { code: 'PROVIDER_ADMISSION_TIMEOUT' };
+    for (const requestId of ['resume-admission-one', 'resume-admission-two']) {
+      const capability = await courseGenerationRecoveryCapability('content', mocks.job);
+      expect(capability).toMatchObject({ available: true, strategy: 'resume', requestState: 'not-started' });
+      await recoverCourseGeneration('content', 'course', { requestId, expectedVersion: mocks.job.version });
+      mocks.job.status = 'failed';
+      mocks.job.version++;
+      await continueAuthorizedGenerationRecovery('content', 'course');
+    }
+    expect(mocks.requeue).toHaveBeenCalledTimes(2);
+    expect(mocks.requeue.mock.calls.map(([, opts]) => opts.regenerateFailedStages)).toEqual([false, false]);
+  });
+  it('retains a previously authorized repair identity when its unsent call waited too long', async () => {
+    await recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-1', expectedVersion: 8 });
+    const original = mocks.requeue.mock.calls[0][1].generationRecovery.current;
+    mocks.job.status = 'failed';
+    mocks.job.version++;
+    mocks.saved.failureMetadata = { code: 'PROVIDER_ADMISSION_TIMEOUT', artifactId: original.artifactId };
+    await recoverCourseGeneration('content', 'course', { requestId: 'resume-admission-three', expectedVersion: mocks.job.version });
+    expect(mocks.requeue.mock.lastCall![1]).toMatchObject({ regenerateFailedStages: false, generationRecovery: { current: original } });
+  });
   it('retains automatic recovery in the request lifetime when no background worker exists', async () => {
     await recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-requestbound', expectedVersion: 8 });
     mocks.job.status = 'failed'; mocks.job.version++;

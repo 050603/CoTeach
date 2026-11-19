@@ -8,6 +8,10 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
  * can be expanded to the exact original JSON, including order and source IDs.
  * Output allocation must run on the original prompt before this preparation. */
 export function prepareKnowledgePlanningPrompt(system: string, prompt: string): { system: string; prompt: string } {
+  return shareInputRecords(system, prompt, false);
+}
+
+function shareInputRecords(system: string, prompt: string, shareText: boolean): { system: string; prompt: string } {
   // Literal source text must never acquire reference semantics, and an already
   // prepared request must not acquire a second layer of record references.
   if (prompt.includes(RECORD_REFERENCE) || prompt.includes(RECORD_FORMAT)) return { system, prompt };
@@ -16,6 +20,10 @@ export function prepareKnowledgePlanningPrompt(system: string, prompt: string): 
   const counts = new Map<string, number>();
   const keys = new WeakMap<object, string>();
   const collect = (value: Json) => {
+    if (shareText && typeof value === 'string' && value.length >= 160) {
+      const key = JSON.stringify(value);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
     if (!value || typeof value !== 'object') return;
     const key = JSON.stringify(value);
     keys.set(value, key);
@@ -34,13 +42,14 @@ export function prepareKnowledgePlanningPrompt(system: string, prompt: string): 
   const records: Record<string, Json> = {};
   const ids = new Map<string, string>();
   const project = (value: Json): Json => {
-    if (!value || typeof value !== 'object') return value;
-    const key = keys.get(value)!;
+    const isRecord = value && typeof value === 'object';
+    const key = isRecord ? keys.get(value)!
+      : shareText && typeof value === 'string' && value.length >= 160 ? JSON.stringify(value) : '';
     const shared = (counts.get(key) ?? 0) > 1;
     const existing = shared ? ids.get(key) : undefined;
     if (existing) return { [RECORD_REFERENCE]: existing };
     const projected = Array.isArray(value) ? value.map(project)
-      : Object.fromEntries(Object.entries(value).map(([name, child]) => [name, project(child)]));
+      : isRecord ? Object.fromEntries(Object.entries(value).map(([name, child]) => [name, project(child)])) : value;
     if (!shared) return projected;
     const id = String(ids.size + 1);
     ids.set(key, id);
@@ -56,4 +65,29 @@ export function prepareKnowledgePlanningPrompt(system: string, prompt: string): 
   ].join('\n\n');
   return { system, prompt: new TextEncoder().encode(prepared).byteLength
     < new TextEncoder().encode(prompt).byteLength ? prepared : prompt };
+}
+
+/** Timing's teacher brief contains JSON records encoded inside a string.
+ * Expose them for exact sharing without changing its planning input or the
+ * output budget, which the caller allocates from the original message. */
+export function prepareDurationPlanningPrompt(system: string, prompt: string): { system: string; prompt: string } {
+  if (prompt.includes(RECORD_REFERENCE) || prompt.includes(RECORD_FORMAT)) return { system, prompt };
+  let input: Record<string, Json>;
+  try {
+    const parsed: unknown = JSON.parse(prompt);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || JSON.stringify(parsed) !== prompt) return { system, prompt };
+    input = parsed as Record<string, Json>;
+  } catch {
+    return { system, prompt };
+  }
+  const { teacherBrief, ...planning } = input;
+  if (typeof teacherBrief !== 'string' || !teacherBrief.includes('\n{')) return { system, prompt };
+  const projected = [
+    '第一条 JSON 是时长规划参数。标记后的完整文本是这些参数的 teacherBrief 字段，保留其中教师要求与教材原文各自的来源。',
+    JSON.stringify(planning),
+    '完整 teacherBrief 字段',
+    teacherBrief,
+  ].join('\n');
+  const prepared = shareInputRecords(system, projected, true);
+  return Buffer.byteLength(prepared.prompt) < Buffer.byteLength(prompt) ? prepared : { system, prompt };
 }

@@ -377,16 +377,20 @@ describe("FastCourseGenerator collaborative entry", () => {
     let saved: PreparationSessionSnapshot | null = null;
     const mutations: Record<string, unknown>[] = [];
     const requests: string[] = [];
+    const textbook = { id: "book", title: "校园数据分析教材", currentRevision: { id: "book-v1", version: 1, status: "WAITING_EMBEDDING" } };
+    const section = { id: "water-analysis", title: "校园用水分析", level: 1 };
+    const selections = [{ revisionId: "book-v1", sectionIds: [section.id], primary: true }];
     vi.stubGlobal("fetch", vi.fn(async (url, init?: RequestInit) => {
       requests.push(String(url));
       if (String(url).endsWith("/collaborative-preparation")) {
         if (init?.method === "POST") {
           mutations.push(JSON.parse(String(init.body)));
-          saved = snapshot();
+          saved = snapshot({ textbookSelections: selections, resolvedTextbooks: [{ ...selections[0], title: textbook.title }] });
         }
         return Response.json({ session: saved });
       }
-      return Response.json({ backgroundEnabled: true, job: null, textbooks: [] });
+      if (String(url).includes("?view=sections")) return Response.json({ sections: [section] });
+      return Response.json({ backgroundEnabled: true, job: null, textbooks: [textbook] });
     }));
     const input = { course: { id: "entry-course", content: {} } as Course, teacherId: "teacher-1", onOpenDetailed: vi.fn(), simplified: true };
     const first = render(<FastCourseGenerator {...input} />);
@@ -395,6 +399,11 @@ describe("FastCourseGenerator collaborative entry", () => {
     fireEvent.change(screen.getByLabelText("课程想法"), { target: { value: "  " } });
     expect(screen.getByRole("button", { name: "开始协同备课" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText("课程想法"), { target: { value: "我想带学生分析校园用水量" } });
+    fireEvent.click(screen.getByText("选择参考教材", { exact: false }));
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(textbook.title) }));
+    expect(screen.queryByRole("radio", { name: `设为主参考：${textbook.title}` })).toBeNull();
+    fireEvent.click(await screen.findByRole("checkbox", { name: section.title }));
+    expect(screen.getByRole("radio", { name: `设为主参考：${textbook.title}` })).toBeChecked();
     expect(window.sessionStorage.getItem("openpbl:preparation-message:v1:teacher-1:entry-course")).toBe("我想带学生分析校园用水量");
     first.unmount();
 
@@ -404,7 +413,8 @@ describe("FastCourseGenerator collaborative entry", () => {
     fireEvent.click(screen.getByRole("button", { name: "开始协同备课" }));
     await screen.findByRole("heading", { name: "这节课希望学生解释到什么程度？" });
     expect(screen.getByRole("group", { name: "备课模式" })).toHaveAttribute("data-expanded", "false");
-    expect(mutations).toEqual([expect.objectContaining({ revision: 0, message: "我想带学生分析校园用水量" })]);
+    expect(mutations).toEqual([expect.objectContaining({ revision: 0, message: "我想带学生分析校园用水量", textbookSelections: selections })]);
+    expect(screen.getByText(textbook.title, { exact: false, selector: "li" })).toBeVisible();
     expect(screen.getByLabelText("备课想法")).toHaveValue("");
     expect(window.sessionStorage.getItem("openpbl:preparation-message:v1:teacher-1:entry-course")).toBe("");
     second.unmount();
@@ -510,9 +520,11 @@ describe("FastCourseGenerator collaborative entry", () => {
     expect(confirmed.revision).toBe(3);
   });
 
-  it("loads collaboration only when selected and starts the shared generator with the confirmed source", async () => {
-    const ready = snapshot({ status: "ready", readyToConfirm: true, currentQuestion: null });
-    const confirmed = { sessionId: ready.id, revision: 3, confirmedAt: "2026-10-23T01:00:00Z", confirmedBy: "teacher-1", plan: plan(), referenceIds: [], textbookSelections: [] };
+  it("shows automatic sources at review and starts generation with the confirmed textbook revisions", async () => {
+    const textbookSelections = [{ revisionId: "main-book", primary: true, sectionIds: [] }, { revisionId: "secondary-book", primary: false, sectionIds: [] }];
+    const ready = snapshot({ status: "ready", readyToConfirm: true, currentQuestion: null,
+      resolvedTextbooks: [{ ...textbookSelections[0], title: "数据实践" }, { ...textbookSelections[1], title: "图表案例" }] });
+    const confirmed = { sessionId: ready.id, revision: 3, confirmedAt: "2026-10-23T01:00:00Z", confirmedBy: "teacher-1", plan: plan(), referenceIds: [], textbookSelections };
     const requests: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
     vi.stubGlobal("fetch", vi.fn(async (url, init?: RequestInit) => {
       const request = { url: String(url), method: init?.method ?? "GET", body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined }; requests.push(request);
@@ -531,6 +543,9 @@ describe("FastCourseGenerator collaborative entry", () => {
     expect(screen.getByLabelText("备课想法")).toHaveValue("从校园生活开始讨论");
     expect(requests.some((request) => request.url.endsWith("/collaborative-preparation") && request.method === "POST")).toBe(false);
     fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
+    const sources = screen.getByRole("region", { name: "采用资料" });
+    expect(sources).toHaveTextContent("主参考 数据实践");
+    expect(sources).toHaveTextContent("补充参考 图表案例");
     fireEvent.click(screen.getByRole("radio", { name: "测试首小节" }));
     fireEvent.click(screen.getByRole("radio", { name: "综合简答" }));
     fireEvent.click(screen.getByRole("radio", { name: "深度交互" }));
@@ -539,7 +554,7 @@ describe("FastCourseGenerator collaborative entry", () => {
     fireEvent.click(screen.getByRole("button", { name: "确认方案并开始生成" }));
     await waitFor(() => expect(requests.some((request) => request.url.endsWith("/design-generation") && request.method === "POST")).toBe(true));
     const generated = requests.find((request) => request.url.endsWith("/design-generation") && request.method === "POST")!;
-    expect(generated.body).toMatchObject({ preparationSessionId: "session-1", preparationRevision: 3, referenceIds: [], textbookSelections: [],
+    expect(generated.body).toMatchObject({ preparationSessionId: "session-1", preparationRevision: 3, referenceIds: [], textbookSelections,
       generationScope: "test-lesson", assessmentMode: "constructed-response", generationMode: "deep-interaction", studentTimeReservePercent: 10, options: { enableTTS: false } });
     expect(generated.body).not.toHaveProperty("resourcePackageId");
     expect(generated.body).not.toHaveProperty("resourcePackageRevision");

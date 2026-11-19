@@ -1,4 +1,5 @@
 import { INTERACTIVE_RUNTIME_VERSIONS } from '@/lib/browser/runtime-asset-versions';
+import { insertInteractiveHeadMarkup } from '@openmaic/generation/interactive-html';
 
 /**
  * In-memory localStorage/sessionStorage shim, injected as the FIRST thing in the
@@ -568,22 +569,5 @@ export function patchHtmlForIframe(html: string, options: {
   );
   const injection = '\n' + errorCaptureShim(options.documentRevision) + '\n' + STORAGE_SHIM + '\n' + syncShim + pyodideLoader + '\n' + iframeCss;
 
-  // Insert right after <head> or at the start of the document
-  const headIdx = runtimePatchedHtml.indexOf('<head>');
-  if (headIdx !== -1) {
-    const insertPos = headIdx + 6; // after <head>
-    return runtimePatchedHtml.substring(0, insertPos) + injection + runtimePatchedHtml.substring(insertPos);
-  }
-
-  const headWithAttrs = runtimePatchedHtml.indexOf('<head ');
-  if (headWithAttrs !== -1) {
-    const closeAngle = runtimePatchedHtml.indexOf('>', headWithAttrs);
-    if (closeAngle !== -1) {
-      const insertPos = closeAngle + 1;
-      return runtimePatchedHtml.substring(0, insertPos) + injection + runtimePatchedHtml.substring(insertPos);
-    }
-  }
-
-  // Fallback: prepend
-  return injection + runtimePatchedHtml;
+  return insertInteractiveHeadMarkup(runtimePatchedHtml, injection);
 }

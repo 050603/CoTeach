@@ -34,6 +34,20 @@ describe('interactive author/executor contract', () => {
     expect(result).toMatchObject({ initialVisibleTargetIds: ['reason-input'] });
   });
 
+  it('keeps the adopted 3D target IDs through the action bridge and re-rendering', async () => {
+    const outline = { ...semanticFieldFixture('visualization3d'), interactiveGenerationPolicy: 'baseline-interactive-v2' } as const;
+    const call = vi.fn().mockResolvedValue(semanticFieldHtml);
+
+    await expect(generateAppSceneContent(outline, call, { interactiveExecutionPolicy: 'learner-paced-v1' }))
+      .resolves.toMatchObject({ initialVisibleTargetIds: ['reason-input'] });
+    const [system, prompt] = call.mock.calls[0] as [string, string];
+    expect(call).toHaveBeenCalledOnce();
+    expect(system).toContain('Use each supplied teaching target ID verbatim on its actual DOM control, visual object or result, including when re-rendering.');
+    expect(system).toContain('document.getElementById(key)');
+    expect(system).not.toMatch(/id="node-|getElementById\('node-/);
+    expect(prompt).toContain('do not add prefixes or suffixes to a supplied ID');
+  });
+
   it.each([
     { widgetType: 'game', sha256: 'e3683474ae006775e11790679a2c11208b33c194553bbe407efa8c1a45e81de6' },
     { widgetType: 'simulation', sha256: 'fec4a0f4132c14863804c058b41d5be388da0982832993865a01108936ad3494' },

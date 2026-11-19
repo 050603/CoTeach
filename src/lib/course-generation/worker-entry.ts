@@ -37,8 +37,12 @@ async function main() {
       throw new Error(`Generation worker packaged slide contract failed: ${slideFailure ?? 'invalid slide'}`);
     }
     const { forwardedActivitySignals } = await import('@/lib/openmaic/generation/interactive-lifecycle-contract');
-    if (forwardedActivitySignals('<script>function send(fn){window.__maicActivity[fn]()} send("complete");send("reset");</script>').size !== 2) {
-      throw new Error('Generation worker interactive JavaScript parser unavailable');
+    if (forwardedActivitySignals(`<script>
+      window.__maicActivity = window.__maicActivity || { ready: function(){}, complete: function(){}, reset: function(){} };
+      function send(fn, payload) { const api = window.__maicActivity; if (api && typeof api[fn] === 'function') api[fn](payload); }
+      send("ready"); send("complete"); send("reset");
+    </script>`).size !== 3) {
+      throw new Error('Generation worker interactive lifecycle validation failed');
     }
     const { default: sharp } = await import('sharp');
     await sharp({ create: { width: 1, height: 1, channels: 4, background: '#fff' } }).png().toBuffer();

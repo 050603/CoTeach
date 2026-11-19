@@ -107,6 +107,9 @@ evidence and completion condition without adding another exercise.`,
     system = system
       .replaceAll('id="node-n1"', 'id="n1"')
       .replaceAll('id="node-{id}"', 'id="{id}"')
+      .replace(`// Apply state keyed by node id. Use the same convention as REVEAL_ELEMENT:
+      // each diagram node is \`id="{id}"\` (matching the JSON node ids).`,
+      '// Apply state using the exact adopted DOM id, matching the JSON node id.')
       .replace("document.getElementById('node-' + key) || document.querySelector('[data-node=\"' + key + '\"]')",
         'document.getElementById(key)')
       .replace('### Element Naming Convention\n\nSo highlight/annotate/reveal can target nodes, give each node a stable id:',
@@ -117,6 +120,11 @@ Use each supplied teaching target ID verbatim as the unique id of the actual con
 Use stable IDs for other diagram elements too:`)
       .replace('- Edge labels: `id="edge-{from}-{to}"` if they need to be targeted.',
         '- Use `id="edge-{from}-{to}"` only for edge labels without a supplied teaching target ID.');
+  } else if (widgetType === 'visualization3d') {
+    system = system.replace(
+      'Use stable semantic IDs for every important control and result. Prefer `id="{variable}-slider"` for parameter inputs, `id="{action}-btn"` for actions, `id="node-{id}"` for diagram nodes, `id="output"` for code output, and `id="code-input"` for a code textarea/editor fallback.',
+      'Use each supplied teaching target ID verbatim on its actual DOM control, visual object or result, including when re-rendering. Declare initial targets in the page markup. Use descriptive IDs such as `id="speed-slider"` or `id="reset-camera"` only for controls outside the teaching plan.',
+    ).replace("\n          || document.getElementById('node-' + key)", '');
   }
 
   // The new role replaces the old response/evidence contract rather than
@@ -231,5 +239,8 @@ const EXPLORATION_LIFECYCLE = `## Exploration controls and classroom lifecycle
   form when the exploration does not need them.
 - Preserve the existing message listener using event.data.type and
   target/state/content, stable teaching target ids and local runtime paths.
+  For every supplied teaching target ID, put that exact ID on the real DOM
+  element and preserve it on re-render. Naming examples for other controls
+  do not add prefixes or suffixes to a supplied ID.
   Real interaction events remain process evidence; do not fabricate student
   answers, scores or a judgement that the learner has understood.`;

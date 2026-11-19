@@ -5,6 +5,7 @@ import { getCourse, updateCourse } from "@/lib/session/server-store";
 import { readClassroom } from "@/lib/openmaic/server/classroom-storage";
 import type { SceneOutline } from "@/lib/openmaic/types/generation";
 import { runWithCourseGenerationLlmContext } from "@/lib/course-generation/llm-concurrency";
+import { assertGenerationCourseActive, CourseGenerationInactiveError, runWithGenerationExecution } from '@/lib/course-generation/execution-context';
 import { isExternalCourseGenerationWorkerEnabled } from '@/lib/course-generation/capability';
 import { createCourseGenerationAiCall } from "@/lib/openmaic/server/course-generation-ai-call";
 import { resolveModel } from "@/lib/openmaic/server/resolve-model";
@@ -143,15 +144,22 @@ export async function enqueueCourseQualityReview(courseId: string, options: { mo
 }
 
 export async function runCourseQualityReviewJob(jobId: string): Promise<void> {
-  const claim = await qualityReviewJobs.updateMany({ where: { id: jobId, status: "queued" }, data: { status: "running", startedAt: new Date(), lastHeartbeatAt: new Date(), attempt: { increment: 1 } } });
+  const executionId = randomUUID();
+  const claim = await qualityReviewJobs.updateMany({ where: { id: jobId, status: "queued" },
+    data: { status: "running", executionId, startedAt: new Date(), lastHeartbeatAt: new Date(), attempt: { increment: 1 } } });
   if (!claim.count) return;
   const job = await qualityReviewJobs.findUnique({ where: { id: jobId } });
-  if (!job) return;
+  if (!job || job.executionId !== executionId) return;
   const request = job.request as unknown as ReviewRequest;
   const controller = new AbortController();
   controllers.set(jobId, controller);
-  const owner = { id: jobId, version: job.version, status: "running" };
-  const heartbeat = setInterval(() => { void qualityReviewJobs.updateMany({ where: owner, data: { lastHeartbeatAt: new Date() } }).catch(() => undefined); }, 10000);
+  const owner = { id: jobId, version: job.version, status: "running", executionId };
+  const heartbeat = setInterval(() => {
+    void assertGenerationCourseActive(job.courseId)
+      .then(() => qualityReviewJobs.updateMany({ where: owner, data: { lastHeartbeatAt: new Date() } }))
+      .then(({ count }) => { if (!count) controller.abort(new Error('Quality review execution lost')); })
+      .catch((error) => { if (error instanceof CourseGenerationInactiveError) controller.abort(error); });
+  }, 10_000);
   heartbeat.unref?.();
   const storedReport = job.result as unknown as CourseQualityReport;
   if (request.reviewPolicyVersion !== COURSE_QUALITY_REVIEW_POLICY_VERSION
@@ -181,6 +189,7 @@ export async function runCourseQualityReviewJob(jobId: string): Promise<void> {
     });
   };
   try {
+    await assertGenerationCourseActive(job.courseId);
     const course = await getCourse(request.courseId);
     const classroom = await readClassroom(request.classroomId);
     if (!course || !classroom || computeCourseQualitySignature(course, classroom) !== request.signature) {
@@ -234,8 +243,13 @@ export async function runCourseQualityReviewJob(jobId: string): Promise<void> {
         } });
         return reviewCourseSection({ course, scenes: groups[sectionIndex],
           outlines: (course.content._openmaicSceneOutlines ?? []) as SceneOutline[], sourceContext: request.sourceContext, includeKnowledgeGraph: true },
-        (system, prompt, images) => runWithCourseGenerationLlmContext(() => sectionCall(system, prompt, images), { courseId: job.courseId }));
+        (system, prompt, images) => runWithCourseGenerationLlmContext(
+          () => runWithGenerationExecution({ jobId, courseId: job.courseId, executionId }, () => sectionCall(system, prompt, images)),
+          { courseId: job.courseId, teacherId: job.requestedBy ?? undefined }));
       }));
+      const inactive = result.find(item => item.status === 'rejected' && item.reason instanceof CourseGenerationInactiveError);
+      if (inactive?.status === 'rejected') throw inactive.reason;
+      controller.signal.throwIfAborted();
       for (const [offset, item] of result.entries()) {
         const sectionIndex = batch[offset];
         sections[sectionIndex] = { ...sections[sectionIndex], checkedAt: new Date().toISOString(),
@@ -248,8 +262,11 @@ export async function runCourseQualityReviewJob(jobId: string): Promise<void> {
     const failures = sections.filter((section) => section.status !== "completed").map((section) => section.error ?? "小节核查尚未完成");
     report = { ...report, status: failures.length ? "failed" : "completed", checkedAt: new Date().toISOString(), ...(failures.length ? { error: failures.join("；") } : {}) };
     await persist(report, failures.length ? "failed" : "completed");
-  } catch {
-    if (controller.signal.aborted) {
+  } catch (error) {
+    if (error instanceof CourseGenerationInactiveError || controller.signal.reason instanceof CourseGenerationInactiveError) {
+      await qualityReviewJobs.updateMany({ where: owner, data: { status: 'cancelled', executionId: null,
+        completedAt: new Date(), message: '课程已归档或删除，后台核查已停止' } });
+    } else if (controller.signal.aborted) {
       await qualityReviewJobs.updateMany({ where: owner, data: { status: "queued", message: "服务恢复后继续核对课堂内容" } });
     } else {
       await persist({ ...report, status: "failed", error: "后台内容核对暂不可用，请教师复核或重试检查" }, "failed");

@@ -36,13 +36,6 @@
   font-weight: 700;
 }
 
-.headerCopy p {
-  margin-top: 3px;
-  color: #78716c;
-  font-size: 11px;
-  line-height: 1.5;
-}
-
 .manageLink {
   min-height: 36px;
   border-radius: 7px;
@@ -91,6 +84,8 @@
 
 .bookList {
   display: grid;
+  max-height: 20rem;
+  overflow-y: auto;
 }
 
 .bookItem {
@@ -121,65 +116,6 @@
   align-items: center;
   gap: 10px;
   padding: 7px 14px;
-}
-
-.bookCheckbox {
-  position: relative;
-  display: grid;
-  width: 30px;
-  height: 42px;
-  flex: 0 0 30px;
-  place-items: center;
-  cursor: pointer;
-}
-
-.bookCheckbox input {
-  position: absolute;
-  width: 18px;
-  height: 18px;
-  opacity: 0;
-}
-
-.bookCheckbox span {
-  display: grid;
-  width: 17px;
-  height: 17px;
-  place-items: center;
-  border: 1px solid #a8a29e;
-  border-radius: 4px;
-  background: #fff;
-}
-
-.bookCheckbox input:checked + span {
-  border-color: #365f8b;
-  background: #365f8b;
-}
-
-.bookCheckbox input:checked + span::after {
-  width: 7px;
-  height: 4px;
-  border-bottom: 2px solid #fff;
-  border-left: 2px solid #fff;
-  content: "";
-  transform: translateY(-1px) rotate(-45deg);
-}
-
-.bookCheckbox input:focus-visible + span {
-  outline: none;
-  box-shadow: var(--pbl-control-focus-shadow);
-  translate: 0 var(--pbl-control-lift);
-}
-
-@media (forced-colors: active) {
-  .bookCheckbox input:focus-visible + span {
-    outline: 2px solid Highlight;
-    outline-offset: 2px;
-  }
-}
-
-.bookCheckbox input:disabled + span {
-  cursor: not-allowed;
-  opacity: .5;
 }
 
 .bookIdentity {
@@ -260,41 +196,44 @@
 .sectionPanel {
   border-top: 1px solid #ebe8e2;
   background: #faf9f7;
-  padding: 12px 15px 14px 54px;
+  padding: 6px 15px 10px;
 }
 
-.sectionPanelHeading {
+.sectionStatus {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  min-height: 40px;
+  align-items: center;
   gap: 12px;
-  margin-bottom: 8px;
-}
-
-.sectionPanelHeading p {
-  color: #44403c;
+  color: #57534e;
   font-size: 11px;
-  font-weight: 700;
 }
 
-.sectionPanelHeading span {
-  color: #78716c;
-  font-size: 10px;
+.sectionAction {
+  min-height: 36px;
+  padding: 0 8px;
+  color: #315c9b;
+  font-size: 11px;
+  text-decoration: underline;
 }
 
-.sectionGrid {
+.sectionList {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 18px;
+}
+
+.sectionHint {
+  padding: 6px 8px;
+  color: #57534e;
+  font-size: 11px;
 }
 
 .sectionChoice {
   display: grid;
-  grid-template-columns: 16px 24px minmax(0, 1fr);
-  min-height: 37px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  min-height: 42px;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   border-bottom: 1px solid #ebe8e2;
+  padding-block: 4px;
   color: #57534e;
   cursor: pointer;
 }
@@ -303,23 +242,9 @@
   color: #292524;
 }
 
-.sectionChoice small {
-  color: #a8a29e;
-  font-size: 9px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
 .sectionChoice span {
-  overflow: hidden;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.noSections {
-  color: #a8a29e;
-  font-size: 11px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
 }
 
 .selectionSummary {
@@ -350,26 +275,8 @@
     padding-inline: 0;
   }
 
-  .bookRow {
-    flex-wrap: wrap;
-  }
-
-  .bookIdentity {
-    min-width: calc(100% - 40px);
-  }
-
   .primaryChoice {
-    margin-left: 40px;
-    border-left: 0;
-    padding-left: 0;
-  }
-
-  .sectionPanel {
-    padding-left: 15px;
-  }
-
-  .sectionGrid {
-    grid-template-columns: minmax(0, 1fr);
+    padding-left: 8px;
   }
 }
 

@@ -1,4 +1,5 @@
 import { isRetryableGenerationError } from "@openmaic/lib/generation/generation-retry";
+import { isProviderAdmissionTimeout, PROVIDER_ADMISSION_TIMEOUT, PROVIDER_ADMISSION_TIMEOUT_MESSAGE } from './provider-admission-wait';
 
 export const MAX_MANAGED_COURSE_GENERATION_RECOVERIES = 0;
 export const COURSE_MEDIA_GENERATION_INCOMPLETE = "COURSE_MEDIA_GENERATION_INCOMPLETE";
@@ -174,7 +175,8 @@ export function serializeCourseGenerationFailure(error: unknown): string {
   const contextFailure = findCourseContextCapacityFailure(error);
   const contextBudget = sanitizeCourseContextBudget(contextFailure?.contextBudget);
   const status = numberValue(record?.statusCode ?? record?.status ?? record?.status_code);
-  const code = contextFailure ? CONTEXT_CAPACITY_CODE : stringValue(record?.code) ?? numberValue(record?.code);
+  const code = isProviderAdmissionTimeout(error) ? PROVIDER_ADMISSION_TIMEOUT
+    : contextFailure ? CONTEXT_CAPACITY_CODE : stringValue(record?.code) ?? numberValue(record?.code);
   const failure: PersistedCourseGenerationFailure = {
     version: 1,
     retryable: !contextFailure && isRetryableGenerationError(error),
@@ -234,6 +236,7 @@ export function deserializeCourseGenerationFailure(value: string): Error {
 }
 
 export function formatCourseGenerationErrorForTeacher(error: unknown): string {
+  if (isProviderAdmissionTimeout(error)) return PROVIDER_ADMISSION_TIMEOUT_MESSAGE;
   const contextCapacityMessage = formatCourseContextCapacityErrorForTeacher(error);
   if (contextCapacityMessage) return contextCapacityMessage;
   const record = errorRecord(error);

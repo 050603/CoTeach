@@ -1,4 +1,5 @@
 import { postProcessInteractiveHtml as addMathRuntime } from '@openmaic/generation';
+import { insertInteractiveHeadMarkup } from '@openmaic/generation/interactive-html';
 
 /** Preserve widget source and attach the application-hosted math runtime.
  * The Python loader repair remains specific to CoTeach's iframe environment. */
@@ -40,11 +41,5 @@ function ensurePyodideLoader(html: string): string {
     if (!isDeferred && !isModule && loaderMatch.index < callIndex) return html;
   }
 
-  const headMatch = /<head\b[^>]*>/i.exec(html);
-  if (headMatch) {
-    const insertAt = headMatch.index + headMatch[0].length;
-    return html.slice(0, insertAt) + `\n${LOCAL_PYODIDE_LOADER}` + html.slice(insertAt);
-  }
-
-  return `${LOCAL_PYODIDE_LOADER}\n${html}`;
+  return insertInteractiveHeadMarkup(html, `\n${LOCAL_PYODIDE_LOADER}\n`);
 }

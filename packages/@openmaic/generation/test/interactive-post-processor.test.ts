@@ -21,6 +21,14 @@ describe('math runtime integration', () => {
     expect(result.indexOf('data-coteach-math-runtime')).toBeLessThan(result.indexOf('</body>'));
   });
 
+  it('adds the math runtime after authored code containing literal closing tags', () => {
+    const starter = '<script>const closingTags = "</body></html>";</script><!-- Example: </body> -->';
+    const result = postProcessInteractiveHtml('<!doctype html><html><body>' + starter + '</body></html>');
+    expect(result).toContain(starter);
+    expect(result.indexOf('data-coteach-math-runtime')).toBeGreaterThan(result.indexOf(starter) + starter.length);
+    expect(result.indexOf('data-coteach-math-runtime')).toBeLessThan(result.lastIndexOf('</body>'));
+  });
+
   it('keeps existing deferred scripts ahead of new loaders and handles unminified assets', () => {
     const source = '<html><head><script defer src="/custom/katex.js"></script></head><body>'
       + '<p>data-coteach-math-runtime is ordinary text</p></body></html>';
