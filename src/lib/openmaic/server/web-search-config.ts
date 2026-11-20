@@ -5,6 +5,7 @@ import {
 } from '@openmaic/lib/server/provider-config';
 import { WEB_SEARCH_PROVIDERS } from '@openmaic/lib/web-search/constants';
 import type { BaiduSubSources, WebSearchProviderId } from '@openmaic/lib/web-search/types';
+import { getOrganizationAi, getOrganizationProvider } from '@/lib/organizations/ai-context';
 
 const OFFICIAL_CLIENT_BASE_URLS: Record<WebSearchProviderId, string[]> = {
   tavily: ['https://api.tavily.com', 'https://api.tavily.com/search'],
@@ -89,8 +90,8 @@ export function resolveClassroomWebSearchConfig(input: {
   const requestedProviderId = assertWebSearchProviderId(input.webSearchProviderId)
     ? input.webSearchProviderId
     : undefined;
-  const providerId =
-    requestedProviderId ?? (resolveServerWebSearchProviderId() as WebSearchProviderId | undefined);
+  const providerId = getOrganizationAi() ? getOrganizationProvider("web-search")?.providerId as WebSearchProviderId | undefined
+    : requestedProviderId ?? (resolveServerWebSearchProviderId() as WebSearchProviderId | undefined);
   if (!providerId) return undefined;
 
   const provider = WEB_SEARCH_PROVIDERS[providerId];

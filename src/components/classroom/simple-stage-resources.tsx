@@ -612,24 +612,14 @@ export function SimplifiedTeacherStageView({
                     <span aria-label="PDF 展示方式" className="inline-flex shrink-0 items-center rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface-soft)] p-0.5">
                       <button
                         aria-pressed={selected.displayMode === "slides"}
-                        className={cn(
-                          "rounded px-2 py-1 font-semibold transition",
-                          selected.displayMode === "slides"
-                            ? "bg-[var(--pbl-teacher)] text-white shadow-sm"
-                            : "text-[var(--pbl-text-muted)] hover:text-[var(--pbl-text-strong)]",
-                        )}
+                        className="pbl-choice min-h-11 rounded-md border border-transparent px-2 font-semibold text-[var(--pbl-text-muted)] hover:text-[var(--pbl-text-strong)]"
                         disabled={updatingDisplayMode}
                         onClick={() => void updatePdfDisplayMode(selected, "slides")}
                         type="button"
                       >逐页演示</button>
                       <button
                         aria-pressed={selected.displayMode !== "slides"}
-                        className={cn(
-                          "rounded px-2 py-1 font-semibold transition",
-                          selected.displayMode !== "slides"
-                            ? "bg-white text-[var(--pbl-text-strong)] shadow-sm"
-                            : "text-[var(--pbl-text-muted)] hover:text-[var(--pbl-text-strong)]",
-                        )}
+                        className="pbl-choice min-h-11 rounded-md border border-transparent px-2 font-semibold text-[var(--pbl-text-muted)] hover:text-[var(--pbl-text-strong)]"
                         disabled={updatingDisplayMode}
                         onClick={() => void updatePdfDisplayMode(selected, "document")}
                         type="button"
@@ -713,8 +703,8 @@ export function SimplifiedTeacherStageView({
         {launchPresentation ? <div className="mb-4">{uploadControl}</div> : null}
         {resourceList}
         {launchPresentation && selected?.type.toUpperCase() === "PDF" ? <fieldset className="mt-4 flex flex-wrap gap-2" aria-label="PDF 展示方式"><legend className="mb-2 text-sm font-semibold">当前资料展示方式</legend>
-          <button aria-pressed={selected.displayMode === "slides"} className={cn(operationStyles.button, selected.displayMode === "slides" && "pbl-selected-surface")} disabled={updatingDisplayMode} onClick={() => void updatePdfDisplayMode(selected, "slides")} type="button">逐页演示</button>
-          <button aria-pressed={selected.displayMode !== "slides"} className={cn(operationStyles.button, selected.displayMode !== "slides" && "pbl-selected-surface")} disabled={updatingDisplayMode} onClick={() => void updatePdfDisplayMode(selected, "document")} type="button">连续阅读</button>
+          <button aria-pressed={selected.displayMode === "slides"} className={cn(operationStyles.button, "pbl-choice")} disabled={updatingDisplayMode} onClick={() => void updatePdfDisplayMode(selected, "slides")} type="button">逐页演示</button>
+          <button aria-pressed={selected.displayMode !== "slides"} className={cn(operationStyles.button, "pbl-choice")} disabled={updatingDisplayMode} onClick={() => void updatePdfDisplayMode(selected, "document")} type="button">连续阅读</button>
         </fieldset> : null}
         {launchPresentation ? <details className={cn("mt-4", operationStyles.requirements)}><summary>本阶段教学要求</summary><CourseStageRequirements course={course} stageKey={stageKey} teacher /></details> : null}
         {launchPresentation && pendingPdf ? <PdfDisplayModeDialog file={pendingPdf} onCancel={() => setPendingPdf(undefined)} onSelect={(displayMode) => { const file = pendingPdf; setPendingPdf(undefined); void uploadResource(file, displayMode); }} /> : null}

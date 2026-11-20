@@ -148,6 +148,7 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
       pathname === "/api/platform/auth/login" ||
       pathname === "/api/platform/auth/teacher-login" ||
       pathname === "/api/platform/auth/teacher-register" ||
+      pathname === "/api/platform/auth/teacher-register/check" ||
       pathname === "/api/platform/auth/teacher-application" ||
       pathname === "/api/platform/auth/reset-password" ||
       pathname === "/api/platform/auth/password-reset-request" ||

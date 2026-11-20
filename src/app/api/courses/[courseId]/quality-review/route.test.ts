@@ -111,12 +111,12 @@ describe('optional teacher checks', () => {
   it('starts content checking only after an explicit request', async () => {
     const response = await POST(new Request(url, { method: 'POST', body: JSON.stringify({ action: 'check' }) }), context);
     expect(response.status).toBe(200);
-    expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith('course', { mode: 'check' });
+    expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith('course', { mode: 'check', requestedBy: 'teacher' });
   });
   it('separates a full check from retrying failed sections', async () => {
     const response = await POST(new Request(url, { method: 'POST', body: JSON.stringify({ action: 'retry' }) }), context);
     expect(response.status).toBe(200);
-    expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith('course', { mode: 'retry' });
+    expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith('course', { mode: 'retry', requestedBy: 'teacher' });
   });
   it('returns only live structural publication blockers when an optional report is stale', async () => {
     mocks.structureIssues.mockReturnValue([{ id: 'live', origin: 'structure', severity: 'error', blocking: true, title: '讲授页面缺少实际讲稿', evidence: '页 A', suggestion: '补齐' }]);

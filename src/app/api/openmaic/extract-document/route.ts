@@ -1,3 +1,4 @@
+import { getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { NextRequest } from 'next/server';
 import {
   isServerConfiguredProvider,
@@ -43,7 +44,7 @@ function requestedTypeLabel(mimeType: string): string {
   return mimeType;
 }
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   let fileName: string | undefined;
   let resolvedProviderId: string | undefined;
   try {
@@ -80,14 +81,21 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let provider = preferredProviderId
-      ? getDocumentExtractorProvider(preferredProviderId)
+    const organization = getOrganizationAi();
+    const organizationProvider = getOrganizationProvider("pdf");
+    if (organization && mimeType === "application/pdf" && !organizationProvider) return organizationCapabilityResponse("pdf");
+    const configuredExtractor = organizationProvider && getDocumentExtractorProvider(organizationProvider.providerId);
+    const selectedProviderId = organization
+      ? (configuredExtractor && supportsMimeType(configuredExtractor, mimeType) ? configuredExtractor.id : undefined)
+      : preferredProviderId;
+    let provider = selectedProviderId
+      ? getDocumentExtractorProvider(selectedProviderId)
       : undefined;
-    if (preferredProviderId && !provider) {
+    if (selectedProviderId && !provider) {
       return apiError(
         'INVALID_REQUEST',
         400,
-        `Unknown document extractor provider: ${preferredProviderId}`,
+        `Unknown document extractor provider: ${selectedProviderId}`,
       );
     }
 
@@ -108,20 +116,23 @@ export async function POST(req: NextRequest) {
       );
     }
     resolvedProviderId = provider.id;
+    if (organization && isPdfProviderId(provider.id) && provider.id !== organizationProvider?.providerId) {
+      return organizationCapabilityResponse("pdf");
+    }
 
     let managed = isPdfProviderId(provider.id) && isServerConfiguredProvider('pdf', provider.id);
-    let clientBaseUrl = managed ? undefined : baseUrl || undefined;
+    let clientBaseUrl = managed || organization ? undefined : baseUrl || undefined;
     if (isSelfHostedMinerUProvider(provider.id) && !managed && !clientBaseUrl) {
       const cloudProvider = getDocumentExtractorProvider('mineru-cloud');
       const cloudManaged = isServerConfiguredProvider('pdf', 'mineru-cloud');
       const cloudApiKey = resolvePDFApiKey(
         'mineru-cloud',
-        cloudManaged ? undefined : apiKey || undefined,
+        cloudManaged || organization ? undefined : apiKey || undefined,
       );
       if (cloudProvider && supportsMimeType(cloudProvider, mimeType) && cloudApiKey) {
         provider = cloudProvider;
         managed = cloudManaged;
-        clientBaseUrl = managed ? undefined : baseUrl || undefined;
+        clientBaseUrl = managed || organization ? undefined : baseUrl || undefined;
         resolvedProviderId = provider.id;
       }
     }
@@ -143,7 +154,7 @@ export async function POST(req: NextRequest) {
       providerId: provider.id,
       apiKey: isPdfProviderId(provider.id)
         ? resolvePDFApiKey(provider.id, managed ? undefined : apiKey || undefined)
-        : apiKey || undefined,
+        : organization ? undefined : apiKey || undefined,
       baseUrl: isPdfProviderId(provider.id)
         ? resolvePDFBaseUrl(provider.id, clientBaseUrl)
         : clientBaseUrl,
@@ -182,3 +193,5 @@ export async function POST(req: NextRequest) {
     return apiError('PARSE_FAILED', 500, error instanceof Error ? error.message : 'Unknown error');
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);

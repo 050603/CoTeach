@@ -37,7 +37,7 @@ import {
 } from "lucide-react";
 import { TeacherPlatformPage, TeacherPlatformHeader } from "@/components/platform/teacher-shell";
 import { TeacherProfilePanel } from "./teacher-profile-panel";
-import { AiConfigTransferPanel } from "./ai-config-transfer-panel";
+import { AiConfigTransferPanel } from "@/components/teacher/ai-config-transfer-panel";
 import { AI_CONFIG_SECTIONS } from "@/lib/teacher/ai-config-transfer";
 import { SurveyKeywordSettings } from "@/components/platform/survey-keyword-settings";
 import {
@@ -88,6 +88,8 @@ import { WEB_SEARCH_PROVIDERS } from "@openmaic/lib/web-search/constants";
 import { ServerProvidersInit } from "@openmaic/components/server-providers-init";
 import { I18nProvider } from "@openmaic/lib/hooks/use-i18n";
 import { ThemeProvider } from "@openmaic/lib/hooks/use-theme";
+import { OrganizationAiPanel } from "./organization-ai-panel";
+import { teacherLibraryThemeClassName } from "@/components/teacher/library-heading";
 
 type TabKey = "llm" | "tts" | "asr" | "image" | "video" | "web-search" | "pdf" | "embedding" | "agent-voice" | "knowledge-tutor" | "quality-review";
 type SettingsSection = "account" | "teaching" | "ai" | "generation";
@@ -1183,14 +1185,23 @@ function AiServiceDetailHeader({
 export default function TeacherSettingsPage() {
   const [activeSection, setActiveSection] = useState<SettingsSection>("account");
   const [isAdmin, setIsAdmin] = useState(false);
+  const [aiAccess, setAiAccess] = useState<"loading" | "managed" | "platform" | "error">("loading");
+  const [accessRetry, setAccessRetry] = useState(0);
+  const showingAi = activeSection === "ai";
+  const showPlatformAi = useCallback(() => setAiAccess("platform"), []);
   useEffect(() => {
     const controller = new AbortController();
-    void fetch('/api/auth/me', { cache: 'no-store', signal: controller.signal })
-      .then(async response => response.ok ? response.json() : null)
-      .then(data => { if (!controller.signal.aborted) setIsAdmin(data?.user?.role === 'admin'); })
-      .catch(() => {});
+    void fetch('/api/auth/me', { cache: 'no-store', headers: { "X-OpenPBL-Role": "teacher" }, signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Unable to verify settings access");
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        setIsAdmin(data?.user?.role === "admin");
+        setAiAccess(data?.organization ? "managed" : "platform");
+      })
+      .catch(() => { if (!controller.signal.aborted) setAiAccess("error"); });
     return () => controller.abort();
-  }, []);
+  }, [showingAi, accessRetry]);
   const openGenerationSettings = useCallback(() => setActiveSection('generation'), []);
   const [aiServiceView, setAiServiceView] = useState<AiServiceView>("overview");
   const [activeTab, setActiveTab] = useState<TabKey>("llm");
@@ -1301,7 +1312,7 @@ export default function TeacherSettingsPage() {
   }, []);
 
   useEffect(() => {
-    if (activeSection !== "ai") return;
+    if (activeSection !== "ai" || aiAccess !== "platform") return;
     const sections = Array.from(new Set(
       TABS.filter((tab) => getProvidersForTab(tab.key).length > 0).map((tab) => tab.section),
     ));
@@ -1310,7 +1321,7 @@ export default function TeacherSettingsPage() {
     void Promise.all(sections.map((section) => fetchConfigs(section, false)))
       .catch((error: Error) => setSaveResult({ ok: false, message: error.message }))
       .finally(() => setConfigLoading(false));
-  }, [activeSection, fetchConfigs]);
+  }, [activeSection, aiAccess, fetchConfigs]);
 
   useEffect(() => {
     if (activeTab !== "llm" || selectedLlmId || configLoading || providers.length === 0) return;
@@ -1804,11 +1815,11 @@ export default function TeacherSettingsPage() {
     setSaveResult(null);
     setTestResult(null);
     setAiServiceView("overview");
-    await useSettingsStore.getState().fetchServerProviders();
+    await useSettingsStore.getState().fetchServerProviders("teacher");
   }
 
   return (
-    <TeacherPlatformPage><Suspense fallback={<TeacherPlatformHeader active="settings" backHref="/" backLabel="返回平台首页" />}><TeacherSettingsHeader /><SettingsRecoveryLocation onOpen={openRecoveryService} onOpenGeneration={openGenerationSettings} canManageGeneration={isAdmin} /></Suspense><div className="pbl-workspace-content pbl-settings-layout">
+    <TeacherPlatformPage className={teacherLibraryThemeClassName}><Suspense fallback={<TeacherPlatformHeader active="settings" backHref="/" backLabel="返回平台首页" themeClassName={teacherLibraryThemeClassName} />}><TeacherSettingsHeader /><SettingsRecoveryLocation onOpen={openRecoveryService} onOpenGeneration={openGenerationSettings} canManageGeneration={isAdmin} /></Suspense><div className="pbl-workspace-content pbl-settings-layout">
       <header className="pbl-settings-masthead flex min-w-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--pbl-border)] pb-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -1817,7 +1828,7 @@ export default function TeacherSettingsPage() {
           </div>
           <p className="mt-1.5 text-xs leading-5 text-[var(--pbl-text-muted)]">管理账号、教学偏好与 AI 教学服务</p>
         </div>
-        <nav className={cn("pbl-settings-section-nav flex min-w-0 max-w-full gap-1 overflow-x-auto rounded-[10px] bg-[var(--pbl-surface-soft)] p-1", isAdmin && "flex-wrap")} aria-label="个人中心设置分类">
+        <nav className="pbl-settings-section-nav flex min-w-0 max-w-full flex-wrap gap-1 rounded-[10px] bg-[var(--pbl-surface-soft)] p-1" aria-label="个人中心设置分类">
           {SETTINGS_SECTIONS.filter(section => section.key !== 'generation' || isAdmin).map((section) => {
             const Icon = section.icon;
             const active = section.key === activeSection;
@@ -1829,12 +1840,7 @@ export default function TeacherSettingsPage() {
                 setActiveSection(section.key);
                 if (section.key === "ai") setAiServiceView("overview");
               }}
-              className={cn(
-                "flex min-h-11 shrink-0 items-center gap-2 rounded-[8px] px-3.5 text-sm font-semibold transition",
-                active
-                  ? "bg-white text-[var(--pbl-teacher)] shadow-[0_1px_3px_rgba(41,57,79,0.08)]"
-                  : "text-[var(--pbl-text-muted)] hover:bg-white/60 hover:text-[var(--pbl-text-strong)]",
-              )}
+              className="pbl-choice flex min-h-11 shrink-0 items-center gap-2 rounded-lg border border-transparent px-3.5 text-sm font-semibold text-[var(--pbl-text-muted)] hover:bg-white/60"
             >
               <Icon size={16}/>
               {section.label}
@@ -1844,7 +1850,7 @@ export default function TeacherSettingsPage() {
       </header>
 
       <section className="pbl-settings-main min-w-0 pt-5" aria-labelledby="teacher-settings-section-heading">
-          {activeSection === "ai" && aiServiceView === "detail" ? (
+          {activeSection === "ai" && aiAccess === "platform" && aiServiceView === "detail" ? (
             <AiServiceDetailHeader activeTab={activeTab} onBack={() => setAiServiceView("overview")} onChange={handleTabChange}/>
           ) : (
             <header className="pbl-settings-content-header mb-5 flex min-w-0 items-start gap-3 border-b border-[var(--pbl-border)] pb-5">
@@ -1854,7 +1860,7 @@ export default function TeacherSettingsPage() {
                   <h2 id="teacher-settings-section-heading" className="text-xl font-semibold tracking-[-.02em] text-[var(--pbl-text-strong)]">{currentSection.title}</h2>
                   <span className="text-[10px] font-semibold tracking-[.12em] text-[var(--pbl-teacher)]">{currentSection.eyebrow}</span>
                 </div>
-                <p className="mt-1 text-xs leading-5 text-[var(--pbl-text-muted)]">{currentSection.intro}</p>
+                {!(activeSection === "ai" && aiAccess === "managed") && <p className="mt-1 text-xs leading-5 text-[var(--pbl-text-muted)]">{currentSection.intro}</p>}
               </div>
             </header>
           )}
@@ -1862,9 +1868,14 @@ export default function TeacherSettingsPage() {
           {activeSection === "account" ? <TeacherProfilePanel/> : null}
           {activeSection === "teaching" ? <SurveyKeywordSettings/> : null}
           {activeSection === "generation" && isAdmin ? <GenerationSchedulingPanel /> : null}
-          {activeSection === "ai" ? <ThemeProvider fixedTheme="light">
+          {activeSection === "ai" && aiAccess === "managed" ? <OrganizationAiPanel onUnmanaged={showPlatformAi}/> : null}
+          {activeSection === "ai" && aiAccess === "loading" ? <p role="status" className="text-sm">正在加载 AI 设置…</p> : null}
+          {activeSection === "ai" && aiAccess === "error" ? <p role="alert" className="text-sm text-[var(--pbl-danger)]">无法读取 AI 设置权限。 <button type="button" className="min-h-11 underline" onClick={() => {
+            setAiAccess("loading"); setAccessRetry((value) => value + 1);
+          }}>重试</button></p> : null}
+          {activeSection === "ai" && aiAccess === "platform" ? <ThemeProvider fixedTheme="light">
         <I18nProvider>
-          <ServerProvidersInit />
+          <ServerProvidersInit role="teacher" />
           {isAdmin ? <AiConfigTransferPanel onImported={refreshImportedConfigs}/> : null}
           {aiServiceView === "overview" ? <><AiServiceOverview savedConfigs={savedConfigs} loading={configLoading} error={saveResult && !saveResult.ok ? saveResult.message : undefined} onOpen={openAiService}/>{isAdmin ? <Link href="/teacher/settings?section=generation" className="mt-5 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-[var(--pbl-teacher)]">课程生成并发与固定限制<ChevronRight size={16}/></Link> : null}</> : <>
           <div className="pbl-settings-workbench min-w-0 rounded-[14px] border border-stone-200 bg-white">
@@ -2034,7 +2045,7 @@ export default function TeacherSettingsPage() {
 
 function TeacherSettingsHeader() {
   const returnHref = resolveTeacherReturnHref(useSearchParams().get("returnTo"));
-  return <TeacherPlatformHeader active="settings" backHref={returnHref ?? "/"} backLabel={returnHref ? "返回上一层" : "返回平台首页"} />;
+  return <TeacherPlatformHeader active="settings" backHref={returnHref ?? "/"} backLabel={returnHref ? "返回上一层" : "返回平台首页"} themeClassName={teacherLibraryThemeClassName}/>;
 }
 
 function SettingsRecoveryLocation({ onOpen, onOpenGeneration, canManageGeneration }: {
@@ -2162,20 +2173,8 @@ function ProviderList({
                   type="button"
                   aria-pressed={selected}
                   onClick={() => onSelect(provider)}
-                  className={cn(
-                    "group relative flex min-h-[62px] w-[218px] min-w-[218px] shrink-0 items-center gap-3 overflow-hidden rounded-[8px] border px-2.5 py-2.5 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--pbl-teacher)] xl:w-full xl:min-w-0",
-                    selected
-                      ? "border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)]"
-                      : "border-transparent bg-white/70 hover:border-stone-200 hover:bg-white",
-                  )}
+                  className="pbl-choice relative flex min-h-[62px] w-[218px] min-w-[218px] shrink-0 items-center gap-3 rounded-lg border border-transparent bg-white/70 px-2.5 py-2.5 text-left hover:border-stone-200 hover:bg-white xl:w-full xl:min-w-0"
                 >
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "absolute inset-y-2 left-0 w-0.5 rounded-full bg-[var(--pbl-teacher)] transition-opacity",
-                      selected ? "opacity-100" : "opacity-0",
-                    )}
-                  />
                   <ProviderLogo icon={provider.icon} name={provider.name} />
                   <span className="min-w-0 flex-1 overflow-hidden">
                     <span className="block truncate text-sm font-bold text-stone-900" title={provider.name}>
@@ -2372,13 +2371,9 @@ function LlmConfigForm({
                     <button
                       key={modelId}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => onDefaultModelChange(modelId)}
-                      className={cn(
-                        "flex min-h-12 min-w-0 items-center gap-2 overflow-hidden rounded-[8px] border px-3 py-2 text-left text-sm transition",
-                        selected
-                          ? "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)] ring-1 ring-[var(--pbl-teacher)]/20"
-                          : "border-stone-200 bg-white text-stone-600 hover:border-stone-300",
-                      )}
+                      className="pbl-choice flex min-h-12 min-w-0 items-center gap-2 rounded-lg border border-[var(--pbl-border)] bg-white px-3 py-2 text-left text-sm text-[var(--pbl-text-muted)] hover:border-stone-300"
                     >
                       {selected ? (
                         <Zap size={17} className="shrink-0 text-[var(--pbl-teacher)]" />
@@ -2672,6 +2667,7 @@ function ModalityConfigForm({
                   <button
                     key={m.id}
                     type="button"
+                    aria-pressed={isActive}
                     onClick={() => {
                       onDefaultModelChange(m.id);
                       const compatibleVoices = getTTSVoices(
@@ -2690,12 +2686,8 @@ function ModalityConfigForm({
                       }
                     }}
                     className={cn(
-                      "flex min-h-10 min-w-0 items-center gap-2 overflow-hidden rounded-[8px] border px-3 py-2 text-left text-xs font-medium transition",
-                      isActive
-                        ? "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)] ring-1 ring-[var(--pbl-teacher)]/20"
-                        : isSelected
-                          ? "border-stone-300 bg-stone-50 text-stone-700"
-                          : "border-stone-200 bg-white text-stone-500 hover:border-stone-300",
+                      "pbl-choice flex min-h-11 min-w-0 items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs font-medium",
+                      isSelected ? "border-stone-300 bg-stone-50 text-stone-700" : "border-stone-200 bg-white text-stone-500 hover:border-stone-300",
                     )}
                   >
                     {isActive ? (

@@ -33,9 +33,10 @@ const longLink = `https://example.org/evidence/${'mixedChineseEnglishCourseRefer
 const longCopyCourse = { ...course, name: `${name}：CommunityResearchAndEvidenceBasedLearning2026`, description: `课程参考链接：${longLink}`, outline: `项目说明和延伸阅读：${longLink}` };
 const activity = { id: 'layout-survey', title: '项目学习过程与协作体验问卷', type: 'Form', description: null, isOpen: true, offering: course, chapter: { title: '学习反思' }, progress: { status: 'not_started' }, instance: null, config: { content: '请根据本次学习的实际体验作答，选择最符合自己情况的选项。', questions } };
 const survey = { activity, analytics: { submittedCount: 27, totalStudents: 30, completionRate: 90, questions }, updatedAt: '2026-09-11T08:00:00Z' };
+const registrationOrganization = { id: '00000000-0000-4000-8000-000000000025', name: '布局测试教研组织', acceptsJoinKey: true };
 const fixtures = {
   '/api/auth/me': { user: { id: 'layout-teacher', username: 'layout', displayName: '布局测试教师', role: 'teacher' } },
-  '/api/platform/auth/teacher-register': { available: true, mode: 'authenticated' },
+  '/api/platform/auth/teacher-register': { available: true, organizations: [registrationOrganization] },
   '/api/platform/auth/student-profile': { user: { id: 'layout-student', username: 'layout', displayName: '布局测试学生', role: 'student' } },
   '/api/platform/courses': { courses, viewer: { id: 'layout-student', displayName: '布局测试学生' } },
   '/api/platform/offerings': { offerings: [course, ...courses.slice(1)] },
@@ -120,7 +121,10 @@ fixtures['/api/course-quality-review/settings'] = { settings: {} };
     ['student-register', '/student/register?code=A7B9C2', '.pbl-student-code-cell'],
     ['student-register-account', '/student/register?code=A7B9C2', '.pbl-student-code-cell', async (page) => { await page.getByRole('button', { name: /验证|下一步|查找课程/ }).click(); await page.locator('.pbl-auth-register-fields').waitFor(); }],
     ['teacher-login', '/teacher/login?reason=layout-check', '.pbl-auth-input'],
-    ['teacher-register', '/teacher/register', '.pbl-auth-input'],
+    ['teacher-register', '/teacher/register', '.pbl-auth-content select', async (page) => {
+      await page.getByRole('combobox', { name: '加入组织' }).selectOption(registrationOrganization.id);
+      await page.getByLabel('组织加入密钥', { exact: true }).waitFor();
+    }],
     ['student-courses', '/student?all=1', '.pbl-student-course-card'],
     ['student-profile', '/student/profile', '.pbl-student-profile'],
     ['student-course', '/student/courses/layout-course', '.pbl-student-course-main', async (page) => {

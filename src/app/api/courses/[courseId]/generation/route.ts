@@ -1,3 +1,5 @@
+import { getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
+import { withOrganizationMediaPermissions } from "@/lib/organizations/media-policy";
 import { newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { newInteractiveGenerationPins } from '@/lib/openmaic/generation/interactive-generation-policy';
 import { IMAGE_GUIDANCE_VERSION } from '@/lib/openmaic/generation/image-grounded-guidance';
@@ -132,7 +134,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ cou
   return Response.json({ backgroundEnabled, job: await responseJob(job) });
 }
 
-export async function PATCH(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {
+async function handlePatch(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {
   const { courseId } = await context.params;
   const requestedBy = await authorizeTemplateRequest(request, courseId);
   if (requestedBy instanceof Response) return requestedBy;
@@ -182,17 +184,18 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
   });
 }
 
-export async function POST(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {
+async function handlePost(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {
   const { courseId } = await context.params;
   const requestedBy = await authorizeTemplateRequest(request, courseId);
   if (requestedBy instanceof Response) return requestedBy;
+  if (getOrganizationAi() && !getOrganizationProvider("providers")) return organizationCapabilityResponse("providers");
   const backgroundEnabled = isBackgroundCourseGenerationEnabled();
   if (!backgroundEnabled) return Response.json({ backgroundEnabled, job: null });
 
   const course = await loadPblTemplateCourse(courseId);
   if (!course) return Response.json({ error: "Course not found" }, { status: 404 });
 
-  const body = await request.json() as PersistedCourseGenerationRequest;
+  const body = withOrganizationMediaPermissions(await request.json() as PersistedCourseGenerationRequest);
   // Recovery permission and budgets are server-owned, never supplied by POST.
   delete body.generationRecovery;
   if (body.courseId !== courseId || typeof body.requirement !== "string" || !body.requirement.trim()) {
@@ -321,3 +324,6 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
 
   return Response.json({ backgroundEnabled, job: await responseJob(job) }, { status: 202 });
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");
+export const PATCH = withOrganizationAiRequest(handlePatch, "teacher");

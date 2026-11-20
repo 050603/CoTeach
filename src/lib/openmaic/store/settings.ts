@@ -69,6 +69,8 @@ export const PLAYBACK_SPEEDS = [1, 1.25, 1.5, 2] as const;
 export type PlaybackSpeed = (typeof PLAYBACK_SPEEDS)[number];
 
 export interface SettingsState {
+  organizationManaged: boolean;
+  personalProviderSettings: ProviderPreferences | null;
   // Model selection
   providerId: ProviderId;
   modelId: string;
@@ -360,7 +362,7 @@ export interface SettingsState {
   setBaiduSubSources: (sources: Partial<BaiduSubSources>) => void;
 
   // Server provider actions
-  fetchServerProviders: () => Promise<void>;
+  fetchServerProviders: (role?: "teacher" | "student") => Promise<void>;
 }
 
 // Initialize default providers config
@@ -855,9 +857,26 @@ const migrateFromOldStorage = () => {
   };
 };
 
+const providerPreferenceKeys = [
+  'providersConfig', 'providerId', 'modelId',
+  'ttsProvidersConfig', 'ttsProviderId', 'ttsEnabled', 'ttsVoice', 'ttsSpeed',
+  'asrProvidersConfig', 'asrProviderId', 'asrEnabled',
+  'pdfProvidersConfig', 'pdfProviderId',
+  'imageProvidersConfig', 'imageProviderId', 'imageModelId', 'imageGenerationEnabled',
+  'videoProvidersConfig', 'videoProviderId', 'videoModelId', 'videoGenerationEnabled',
+  'webSearchProvidersConfig', 'webSearchProviderId',
+  'parallelSceneConcurrency', 'autoConfigApplied',
+] as const satisfies readonly (keyof SettingsState)[];
+type ProviderPreferences = Pick<SettingsState, (typeof providerPreferenceKeys)[number]>;
+
+function providerPreferences(state: SettingsState): ProviderPreferences {
+  return Object.fromEntries(providerPreferenceKeys.map((key) => [key, state[key]])) as ProviderPreferences;
+}
+
 export const useSettingsStore = create<SettingsState>()(
   persist(
     (set, get) => {
+      let providerRequestVersion = 0;
       // Try to migrate from old storage
       const migratedData = migrateFromOldStorage();
       const defaultAudioConfig = getDefaultAudioConfig();
@@ -925,6 +944,8 @@ export const useSettingsStore = create<SettingsState>()(
         parallelSceneConcurrency: 0,
 
         autoConfigApplied: false,
+        organizationManaged: false,
+        personalProviderSettings: null,
 
         // Web Search settings (use defaults)
         ...defaultWebSearchConfig,
@@ -1285,9 +1306,16 @@ export const useSettingsStore = create<SettingsState>()(
           }),
 
         // Fetch server-configured providers and merge into local state
-        fetchServerProviders: async () => {
+        fetchServerProviders: async (role) => {
+          const requestVersion = ++providerRequestVersion;
+          // Restore personal settings immediately when entering a student view,
+          // including when the next capability request fails.
+          const personal = get().personalProviderSettings;
+          if (role === 'student' && personal) {
+            set({ ...personal, organizationManaged: false, personalProviderSettings: null });
+          }
           try {
-            const res = await fetch('/api/server-providers');
+            const res = role ? await fetch('/api/server-providers', { headers: { 'X-OpenPBL-Role': role } }) : await fetch('/api/server-providers');
             if (!res.ok) return;
             // Managed providers expose only their allowed model list (LLM/image)
             // and presence (the "managed" flag) — never a base URL.
@@ -1305,9 +1333,14 @@ export const useSettingsStore = create<SettingsState>()(
               video: Record<string, { models?: string[]; defaultModel?: string; priority?: number }>;
               webSearch: Record<string, { priority?: number }>;
               generation?: { parallelSceneConcurrency?: number };
+              organizationManaged?: boolean;
+              speechSpeed?: number;
             };
+            if (requestVersion !== providerRequestVersion) return;
 
-            set((state) => {
+            set((current) => {
+              const snapshot = current.personalProviderSettings;
+              const state = snapshot ? { ...current, ...snapshot } : current;
               // Merge LLM providers
               const newProvidersConfig = { ...state.providersConfig };
               // First reset all server flags
@@ -1692,7 +1725,15 @@ export const useSettingsStore = create<SettingsState>()(
               // and model atomically at the source, covering server-configured
               // AND client-API-key providers — see #580.)
 
+              const llm = Object.keys(data.providers)[0] as ProviderId | undefined;
+              const tts = Object.keys(data.tts).find((id) => !data.tts[id].disabled) as TTSProviderId | undefined;
+              const asr = Object.keys(data.asr)[0] as ASRProviderId | undefined;
+              const pdf = Object.keys(data.pdf)[0] as PDFProviderId | undefined;
+              const image = Object.keys(data.image)[0] as ImageProviderId | undefined;
+              const video = Object.keys(data.video || {})[0] as VideoProviderId | undefined;
+              const search = Object.keys(data.webSearch)[0] as WebSearchProviderId | undefined;
               return {
+                ...snapshot,
                 providersConfig: newProvidersConfig,
                 ttsProvidersConfig: newTTSConfig,
                 asrProvidersConfig: newASRConfig,
@@ -1764,6 +1805,26 @@ export const useSettingsStore = create<SettingsState>()(
                   videoGenerationEnabled: autoVideoEnabled,
                 }),
                 ...(autoTtsEnabled !== undefined && { ttsEnabled: autoTtsEnabled }),
+                organizationManaged: data.organizationManaged === true,
+                personalProviderSettings: data.organizationManaged ? snapshot ?? providerPreferences(state) : null,
+                ...(data.organizationManaged && {
+                  providerId: llm ?? state.providerId,
+                  modelId: (llm && data.providers[llm]?.defaultModel) || '',
+                  ttsProviderId: tts ?? state.ttsProviderId,
+                  ttsVoice: (tts && data.tts[tts].defaultVoice) || 'default',
+                  ttsSpeed: data.speechSpeed ?? 1,
+                  ttsEnabled: Boolean(tts),
+                  asrProviderId: asr ?? state.asrProviderId,
+                  asrEnabled: Boolean(asr),
+                  pdfProviderId: pdf ?? state.pdfProviderId,
+                  imageProviderId: image ?? state.imageProviderId,
+                  imageModelId: (image && data.image[image].defaultModel) || '',
+                  imageGenerationEnabled: Boolean(image),
+                  videoProviderId: video ?? state.videoProviderId,
+                  videoModelId: (video && data.video[video].defaultModel) || '',
+                  videoGenerationEnabled: Boolean(video),
+                  webSearchProviderId: search ?? state.webSearchProviderId,
+                }),
               };
             });
           } catch (e) {
@@ -1776,6 +1837,8 @@ export const useSettingsStore = create<SettingsState>()(
     {
       name: 'settings-storage',
       version: 5,
+      partialize: ({ organizationManaged, personalProviderSettings, ...state }) =>
+        organizationManaged ? { ...state, ...personalProviderSettings } : state,
       // Migrate persisted state
       migrate: (persistedState: unknown, version: number) => {
         const state = persistedState as Partial<SettingsState>;
@@ -1981,7 +2044,12 @@ export const useSettingsStore = create<SettingsState>()(
       // Custom merge: always sync built-in providers on every rehydrate,
       // so newly added providers/models appear without clearing cache.
       merge: (persistedState, currentState) => {
-        const merged = { ...currentState, ...(persistedState as object) };
+        const merged = {
+          ...currentState,
+          ...(persistedState as object),
+          organizationManaged: currentState.organizationManaged,
+          personalProviderSettings: currentState.personalProviderSettings,
+        };
         ensureBuiltInProviders(merged as Partial<SettingsState>);
         promoteLegacyCustomProviderBaseUrls(merged as Partial<SettingsState>);
         ensureBuiltInAudioProviders(merged as Partial<SettingsState>);

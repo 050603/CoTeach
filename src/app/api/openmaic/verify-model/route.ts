@@ -1,3 +1,4 @@
+import { getOrganizationAi, organizationAiSettingsLocked, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { NextRequest } from 'next/server';
 import { createLogger } from '@openmaic/lib/logger';
 import { apiError, apiSuccess } from '@openmaic/lib/server/api-response';
@@ -10,7 +11,8 @@ import {
 } from '@/lib/teacher/ai-service-settings';
 const log = createLogger('Verify Model');
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
+  if (getOrganizationAi()) return organizationAiSettingsLocked();
   let model: string | undefined;
   let resolvedProviderId: string | undefined;
   let resolvedModelId: string | undefined;
@@ -108,3 +110,5 @@ export async function POST(req: NextRequest) {
     return apiError('INTERNAL_ERROR', 500, errorMessage);
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);

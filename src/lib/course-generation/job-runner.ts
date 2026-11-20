@@ -1,3 +1,5 @@
+import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
+import { withOrganizationMediaPermissions } from "@/lib/organizations/media-policy";
 import { durableAdaptiveResource, adaptiveResourceSourceFingerprint } from './adaptive-resource-checkpoints';
 import { courseWorkerScheduler } from '@/lib/course-generation/worker-scheduler';
 import { isExternalCourseGenerationWorkerEnabled } from './capability';
@@ -1967,15 +1969,16 @@ function runJob(job: CourseGenerationJob): Promise<void> {
   return execution.finally(async () => {
     await usageRecorder.flush(); activeRuns.delete(execution);
     if ((job.request as unknown as PersistedCourseGenerationRequest).generationRecovery?.current) {
-      await import('./recovery').then(({ continueAuthorizedGenerationRecovery }) => continueAuthorizedGenerationRecovery('content', job.courseId))
+      await withTeacherOrganizationAi(job.requestedBy, () =>
+        import('./recovery').then(({ continueAuthorizedGenerationRecovery }) => continueAuthorizedGenerationRecovery('content', job.courseId)))
         .catch((error) => log.warn('Automatic local recovery could not be queued; saved failure remains available', error));
     }
   });
 }
 
 async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Promise<void> {
+  if (!job.executionId) throw new CourseGenerationExecutionLostError();
   const executionId = job.executionId;
-  if (!executionId) throw new CourseGenerationExecutionLostError();
   const request = job.request as unknown as PersistedCourseGenerationRequest;
   // Resolve absence only at the durable-job boundary. Do not mutate request:
   // finalization and saved source identities belong to its original JSON.
@@ -2032,8 +2035,9 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
   }, HEARTBEAT_INTERVAL_MS);
   heartbeatTimer.unref?.();
 
-  try {
+  async function execute() {
     await assertGenerationCourseActive(courseId);
+    Object.assign(generationInput, withOrganizationMediaPermissions(generationInput));
     if (request.updateTarget?.kind === 'teaching-animation') {
       await import('./teaching-animation-resource-repair').then(({ runTeachingAnimationResourceRepair }) =>
         runTeachingAnimationResourceRepair(job, controller.signal));
@@ -2860,7 +2864,10 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       },
     });
     markGenerationMilestone('all-complete');
+  }
 
+  try {
+    await withTeacherOrganizationAi(job.requestedBy, execute);
   } catch (error) {
     const interruptedByShutdown = stopping && (controller.signal.aborted || isAbortError(error));
     if (earlyCover || earlyMindMap) {

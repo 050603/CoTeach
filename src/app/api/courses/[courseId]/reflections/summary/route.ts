@@ -2,6 +2,7 @@ import { isTeacherRole } from "@/lib/auth/roles";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
 import { randomUUID } from "node:crypto";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
+import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
 import { checkDistributedRateLimit } from "@/lib/auth/distributed-rate-limit";
 import { rateLimitedResponse } from "@/lib/auth/rate-limit";
 import {
@@ -74,7 +75,8 @@ export async function POST(
   }
 
   try {
-    const draft = await buildReflectionClassSummary({ course, trigger });
+    const draft = await withTeacherOrganizationAi(auth.claims.role === "teacher" ? auth.claims.sub : undefined,
+      () => buildReflectionClassSummary({ course, trigger }));
     const now = new Date().toISOString();
     const existing = (course.aiSupports ?? [])
       .filter((support) => support.kind === "reflection-class-summary" && support.targetType === "course")

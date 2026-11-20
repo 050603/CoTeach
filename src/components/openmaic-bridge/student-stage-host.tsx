@@ -1541,7 +1541,7 @@ export function StudentStageHost({
   return (
     <ThemeProvider fixedTheme={mode === 'teacher-preview' ? 'light' : undefined}>
       <I18nProvider>
-        <ServerProvidersInit />
+        <ServerProvidersInit role={mode === 'teacher-preview' ? 'teacher' : 'student'} />
         <MediaStageProvider value={activeMediaClassroomId}>
           <StudentResourceCacheProvider value={cacheScope}>
           <div

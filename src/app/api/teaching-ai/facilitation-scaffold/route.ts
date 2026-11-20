@@ -1,3 +1,4 @@
+import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
 import { callLLM } from "@/lib/llm/client";
@@ -7,7 +8,7 @@ import { TEACHER_FACING_PROMPT_CONTRACT } from "@/lib/prompt-quality/policy";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   const csrf = requireSameOrigin(request); if (csrf) return csrf;
   const auth = await authenticateRequest(request, "teacher"); if ("response" in auth) return auth.response;
   const body = await request.json().catch(() => null) as { courseId?: string; scaffoldId?: string } | null;
@@ -68,3 +69,5 @@ export async function PATCH(request: Request) {
   }), { actor: { id: auth.claims.sub!, role: auth.claims.role } });
   return Response.json({ ok: true });
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

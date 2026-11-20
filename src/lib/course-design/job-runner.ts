@@ -1,3 +1,5 @@
+import { withTeacherOrganizationAi } from '@/lib/organizations/ai-context';
+import { withOrganizationMediaPermissions } from '@/lib/organizations/media-policy';
 import { teachingInteractionCapabilities, usesUpfrontInteractionPlanning } from '@/lib/openmaic/generation/interaction-mode-policy';
 import { courseWorkerScheduler } from '@/lib/course-generation/worker-scheduler';
 import { createCourseGenerationUsageRecorder } from '@/lib/course-generation/usage-ledger';
@@ -3732,7 +3734,8 @@ export async function runCourseDesignJob(job: CourseDesignGenerationJob): Promis
   await execution.finally(async () => {
     await usageRecorder.flush(); activeRuns.delete(execution); runningDesignExecutions.delete(identity);
     if ((claimed.request as unknown as QuickDesignRequest).generationRecovery?.current) {
-      await import('@/lib/course-generation/recovery').then(({ continueAuthorizedGenerationRecovery }) => continueAuthorizedGenerationRecovery('design', claimed.courseId))
+      await withTeacherOrganizationAi(claimed.requestedBy, () =>
+        import('@/lib/course-generation/recovery').then(({ continueAuthorizedGenerationRecovery }) => continueAuthorizedGenerationRecovery('design', claimed.courseId)))
         .catch((error) => log.warn('Automatic local recovery could not be queued; saved failure remains available', error));
     }
   });
@@ -4694,7 +4697,11 @@ async function runCourseDesignJobWithGenerationContext(job: CourseDesignGenerati
   heartbeatTimer.unref?.();
   try {
     await assertGenerationCourseActive(job.courseId);
-    await runNewSystemCourseDesign(job, { ...request, systemMode: "new" }, controller);
+    await withTeacherOrganizationAi(job.requestedBy, () => runNewSystemCourseDesign(job, {
+      ...request,
+      systemMode: "new",
+      ...(request.options ? { options: withOrganizationMediaPermissions(request.options) } : {}),
+    }, controller));
   } catch (error) {
     if (error instanceof CourseDesignReviewPendingError) {
       return;

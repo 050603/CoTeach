@@ -1,3 +1,4 @@
+import { getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 /**
  * Image Generation API
  *
@@ -78,9 +79,11 @@ function resolveRequestProvider(
   return preferred ?? 'seedream';
 }
 
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const limitResponse = await checkMediaRateLimit(request, 'image');
   if (limitResponse) return limitResponse;
+  const organizationProvider = getOrganizationProvider("image");
+  if (getOrganizationAi() && !organizationProvider) return organizationCapabilityResponse("image");
 
   try {
     const body = (await request.json()) as ImageGenerationOptions;
@@ -94,7 +97,8 @@ export async function POST(request: NextRequest) {
       request.headers.get('x-api-key')?.trim() ||
       request.headers.get('x-image-api-key')?.trim() ||
       undefined;
-    const providerId = resolveRequestProvider(requestedProvider, rawClientApiKey);
+    const providerId = organizationProvider?.providerId as ImageProviderId | undefined
+      ?? resolveRequestProvider(requestedProvider, rawClientApiKey);
     // Managed providers are admin-owned: ignore any client-sent key/baseUrl.
     const managed = isServerConfiguredProvider('image', providerId);
     const clientApiKey = managed ? undefined : rawClientApiKey;
@@ -109,9 +113,9 @@ export async function POST(request: NextRequest) {
     const clientModel = requestedModelBelongsToProvider
       ? requestedModel
       : undefined;
-    const model = clientModel || serverModel || IMAGE_PROVIDERS[providerId]?.models[0]?.id;
+    const model = organizationProvider?.model || clientModel || serverModel || IMAGE_PROVIDERS[providerId]?.models[0]?.id;
 
-    if (requestedProvider && !isKnownImageProvider(requestedProvider)) {
+    if (!organizationProvider && requestedProvider && !isKnownImageProvider(requestedProvider)) {
       return apiError('INVALID_REQUEST', 400, `Unsupported image provider: ${requestedProvider}`);
     }
 
@@ -163,3 +167,5 @@ export async function POST(request: NextRequest) {
     return mediaGenerationErrorResponse(error);
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);

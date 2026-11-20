@@ -1,3 +1,4 @@
+import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile, stat, writeFile, rename, rm } from "node:fs/promises";
@@ -67,12 +68,12 @@ export function mergeTeachingRequirementExtraction(current: ResourcePackageDraft
   return merged;
 }
 
-async function enrichMissingStructure(draft: ResourcePackageDraft, materials: GenerationReferenceMaterial[], signal: AbortSignal): Promise<ResourcePackageDraft> {
+async function enrichMissingStructure(draft: ResourcePackageDraft, materials: GenerationReferenceMaterial[], signal: AbortSignal, teacherId: string): Promise<ResourcePackageDraft> {
   // Established packages need no inference. Unrecognized document layouts get a bounded
   // extraction pass; unavailable models leave explicit blanks for the teacher to fill.
   if (draft.aiUsagePolicy !== undefined || (resourcePackageDraftErrors(draft).length === 0 && draft.stages.every((stage) => stage.teacherActions && stage.aiActions))) return draft;
   let merged = { ...draft };
-  try {
+  async function extract() {
     const { callLLM, parseLLMJson } = await import("@/lib/llm/client");
     const chunks = materials.flatMap((material) => Array.from({ length: Math.ceil(material.content.length / 24000) }, (_, index) => ({ name: material.fileName, data: material.content.slice(index * 24000, (index + 1) * 24000) })));
     for (const document of chunks) {
@@ -109,6 +110,9 @@ async function enrichMissingStructure(draft: ResourcePackageDraft, materials: Ge
     }
     }
     return normalizePackageStructure(merged);
+  }
+  try {
+    return await withTeacherOrganizationAi(teacherId, extract);
   } catch (error) {
     if (signal.aborted) throw error;
     console.warn("[resource-package] Structured extraction unavailable; preserving document facts for teacher review");
@@ -228,7 +232,7 @@ export async function runResourcePackageJob(jobId: string): Promise<void> {
       }
       if (!await writeOwned({ progress: 40, message: "正在提取课程目标、知识点与原教案时间安排" })) return;
       const deterministic = parseSkillResourcePackageDraft(parsed.knowledge!, parsed.lessonPlan!);
-      const draft = await enrichMissingStructure(deterministic.draft, materials, controller.signal);
+      const draft = await enrichMissingStructure(deterministic.draft, materials, controller.signal, request.requestedBy);
       const compatibility = inspectPackageCompatibility(parsed.lessonPlan!.body, presentationEvidence);
       const planningIssueVersion = stablePackageSignature(deterministic.planningIssues).slice(0, 20);
       result = { ...result, package: { schemaVersion: 2, id: request.uploadId, revision: request.revision, source: request.source, documents, draft,

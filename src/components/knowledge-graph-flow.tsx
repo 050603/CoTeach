@@ -95,7 +95,7 @@ function KnowledgeNode({ data }: NodeProps) {
     <div
       aria-label={`${d.label}，${prerequisite ? "课前先修" : LEVEL_LABEL[d.level]}`}
       className={cn(
-        "flex flex-col justify-center gap-1.5 border px-3.5 py-2.5 transition-[border-color,background-color,box-shadow,opacity,transform] duration-300",
+        "flex flex-col justify-center gap-1.5 border px-3.5 py-2.5 transition-[border-color,background-color,opacity] duration-300",
         isTeachingRail ? "rounded-[16px]" : "rounded-[14px]",
       )}
       style={{
@@ -105,14 +105,6 @@ function KnowledgeNode({ data }: NodeProps) {
         borderColor: `var(${d.isActive ? "--pbl-graph-node-active-border" : "--pbl-graph-node-border"}, ${border})`,
         color: `var(--pbl-graph-node-foreground, ${foreground})`,
         opacity: d.isDimmed ? (isTeachingRail ? 0.22 : 0.3) : 1,
-        boxShadow: isTeachingRail
-          ? d.isActive
-            ? "0 8px 24px rgba(39, 99, 86, 0.14), 0 0 0 3px rgba(79, 143, 130, 0.1)"
-            : "0 4px 16px rgba(15, 23, 42, 0.055)"
-          : d.isActive
-            ? "0 0 0 4px rgba(245, 158, 11, 0.14), 0 10px 28px rgba(71, 52, 20, 0.14)"
-            : "0 5px 18px rgba(15, 23, 42, 0.07)",
-        transform: d.isActive ? `scale(${isTeachingRail ? 1.025 : 1.045})` : "scale(1)",
       }}
       title={[d.label, d.description, d.keyInfo].filter(Boolean).join("\n")}
     >

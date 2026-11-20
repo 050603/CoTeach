@@ -1,3 +1,4 @@
+import { getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { NextRequest } from 'next/server';
 import {
   isServerConfiguredProvider,
@@ -12,7 +13,9 @@ import { apiError, apiSuccess } from '@openmaic/lib/server/api-response';
 import { validateUrlForSSRF } from '@openmaic/lib/server/ssrf-guard';
 const log = createLogger('Parse PDF');
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
+  const organizationProvider = getOrganizationProvider("pdf");
+  if (getOrganizationAi() && !organizationProvider) return organizationCapabilityResponse("pdf");
   let pdfFileName: string | undefined;
   let resolvedProviderId: string | undefined;
   try {
@@ -37,7 +40,7 @@ export async function POST(req: NextRequest) {
     }
 
     // providerId is required from the client — no server-side store to fall back to
-    const effectiveProviderId = providerId || ('unpdf' as PDFProviderId);
+    const effectiveProviderId = (organizationProvider?.providerId || providerId || 'unpdf') as PDFProviderId;
     pdfFileName = pdfFile?.name;
     resolvedProviderId = effectiveProviderId;
 
@@ -91,3 +94,5 @@ export async function POST(req: NextRequest) {
     return apiError('PARSE_FAILED', 500, error instanceof Error ? error.message : 'Unknown error');
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);

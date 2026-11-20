@@ -18,19 +18,22 @@ datasource db {
 // ---------------------------------------------------------------------------
 
 model User {
-  id               String    @id @default(uuid())
-  username         String
-  usernameKey      String    @unique
-  displayName      String
-  passwordHash     String
-  recoveryCodeHash String?
-  role             String    @default("STUDENT")
-  status           String    @default("ACTIVE")
-  sessionVersion   Int       @default(1)
-  lastLoginAt      DateTime?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  id                 String    @id @default(uuid())
+  username           String
+  usernameKey        String    @unique
+  displayName        String
+  passwordHash       String
+  recoveryCodeHash   String?
+  role               String    @default("STUDENT")
+  status             String    @default("ACTIVE")
+  sessionVersion     Int       @default(1)
+  organizationId     String?
+  organizationSpeech Json?
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
+  organization                  Organization?                 @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   teacherApplication            TeacherApplication?
   teacherApplicationReviews     TeacherApplicationReview[]    @relation("TeacherApplicationReviewer")
   passwordResetTokens           PasswordResetToken[]
@@ -71,6 +74,21 @@ model User {
   publicDiscussionsAssigned     PublicDiscussionSession[]     @relation("PublicDiscussionStudent")
   publicDiscussionSoundSessions PublicDiscussionSession[]     @relation("PublicDiscussionSoundOwner")
   publicDiscussionTurns         PublicDiscussionTurn[]
+
+  @@index([organizationId, role, status])
+}
+
+model Organization {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String   @default("")
+  joinKeyHash String?
+  aiSettings  Json     @default("{}")
+  version     Int      @default(1)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  teachers User[]
 }
 
 model TeacherApplication {

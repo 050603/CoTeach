@@ -1,3 +1,4 @@
+import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { newInteractiveGenerationPins } from '@/lib/openmaic/generation/interactive-generation-policy';
 import { IMAGE_GUIDANCE_VERSION } from '@/lib/openmaic/generation/image-grounded-guidance';
@@ -78,7 +79,7 @@ function normalizeAgentMode(input: unknown): 'default' | 'generate' {
   return input === 'generate' ? 'generate' : 'default';
 }
 
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   // Reject new requests immediately during graceful shutdown (Stage 7).
   // Returning 503 here keeps clients from starting a 5-minute SSE stream
   // that would be killed mid-way when the process exits.
@@ -491,3 +492,5 @@ function buildRequestOrigin(request: NextRequest): string {
   }
   throw new Error('MISSING_PUBLIC_BASE_URL');
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

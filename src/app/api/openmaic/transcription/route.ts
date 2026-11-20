@@ -1,3 +1,4 @@
+import { getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { NextRequest } from 'next/server';
 import { transcribeAudio } from '@openmaic/lib/audio/asr-providers';
 import {
@@ -15,7 +16,9 @@ const log = createLogger('Transcription');
 
 export const maxDuration = 60;
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
+  const organizationProvider = getOrganizationProvider("asr");
+  if (getOrganizationAi() && !organizationProvider) return organizationCapabilityResponse("asr");
   let resolvedProviderId: string | undefined;
   let resolvedModelId: string | undefined;
   try {
@@ -32,7 +35,7 @@ export async function POST(req: NextRequest) {
     }
 
     // providerId is required from the client — no server-side store to fall back to
-    const effectiveProviderId = providerId || ('openai-whisper' as ASRProviderId);
+    const effectiveProviderId = (organizationProvider?.providerId || providerId || 'openai-whisper') as ASRProviderId;
     resolvedProviderId = effectiveProviderId;
 
     // Refresh the shared provider snapshot so changes made from another
@@ -75,3 +78,5 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);

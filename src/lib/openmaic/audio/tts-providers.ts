@@ -183,7 +183,7 @@ export async function generateTTS(
     providerResultKnown = true; await config.onProviderAudioResult?.(result);
   } };
   const requestFingerprint = createHash('sha256').update(JSON.stringify({ providerId: config.providerId,
-    modelId: config.modelId, voice: config.voice, speed: config.speed, instruction: config.instruction, ssml: config.ssml,
+    modelId: config.modelId, voice: config.voice, speed: config.speed, pitch: config.pitch, instruction: config.instruction, ssml: config.ssml,
     format: config.format, text })).digest('hex');
   try {
     const result = await withScheduledProviderCall({ kind: 'tts', providerId: config.providerId, modelId: config.modelId,
@@ -640,10 +640,11 @@ async function generateAzureTTS(
 
   // Build SSML
   const rate = config.speed ? `${((config.speed - 1) * 100).toFixed(0)}%` : '0%';
+  const pitch = config.pitch == null ? '' : ` pitch='${config.pitch >= 0 ? '+' : ''}${config.pitch}st'`;
   const ssml = `
     <speak version='1.0' xml:lang='zh-CN'>
-      <voice xml:lang='zh-CN' name='${config.voice}'>
-        <prosody rate='${rate}'>${escapeXml(text)}</prosody>
+      <voice xml:lang='zh-CN' name='${escapeXml(config.voice)}'>
+        <prosody rate='${rate}'${pitch}>${escapeXml(text)}</prosody>
       </voice>
     </speak>
   `.trim();
@@ -1062,7 +1063,7 @@ async function generateMiniMaxTTS(
         voice_id: config.voice,
         speed: config.speed || 1.0,
         vol: 1,
-        pitch: 0,
+        pitch: config.pitch ?? 0,
       },
       audio_setting: {
         sample_rate: 32000,

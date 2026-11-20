@@ -1,87 +1,297 @@
 .workspace {
   --registration-border: #dbe5f2;
-  overflow: hidden;
-  border: 1px solid var(--registration-border);
-  border-radius: 16px;
-  background: #fff;
+  --registration-soft: #f3f7fd;
+  min-width: 0;
 }
 
 .tabList {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: end;
-  gap: 6px;
-  padding: 7px 7px 0;
-  border-bottom: 1px solid var(--registration-border);
-  background: #f1f5fb;
+  gap: 5px;
+  padding: 5px;
+  border: 1px solid var(--registration-border);
+  border-radius: 12px;
+  background: var(--registration-soft);
 }
 
-.tab {
-  position: relative;
+.tab, .method {
+  --pbl-choice-accent: var(--pbl-auth-accent);
   display: flex;
   min-width: 0;
-  min-height: 48px;
+  min-height: 46px;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  margin-bottom: -1px;
-  padding: 12px 8px;
+  gap: 7px;
+  padding: 6px 8px;
   border: 1px solid transparent;
-  border-radius: 10px 10px 0 0;
-  background: transparent;
-  color: #586b84;
+  border-radius: 8px;
+  color: #49617b;
   font-size: 14px;
-  font-weight: 550;
-  line-height: 1.5;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
   cursor: pointer;
-  transition: background 160ms ease, color 160ms ease;
 }
 
-.tab:hover:not(:disabled):not([data-state="active"]) {
-  background: #e6edf8;
-  color: #355a8d;
+.tab:hover:not(:disabled):not([data-state="active"]),
+.method:hover:not(:has(:disabled, :checked)) {
+  background: #e9f0fa;
 }
 
-.tab[data-state="active"] {
-  z-index: 1;
-  border-color: var(--registration-border);
-  border-bottom-color: #fff;
-  background: #fff;
-  color: var(--pbl-auth-accent, #285ac5);
-  box-shadow: inset 0 3px var(--pbl-auth-accent, #285ac5);
-  font-weight: 650;
-}
-
-.tab svg {
+.tab svg, .method svg, .organizationSummary svg {
   flex-shrink: 0;
 }
 
-.panel {
+.panel, .form {
   display: grid;
-  gap: 18px;
   min-width: 0;
-  padding: 20px 18px;
+  gap: 18px;
+}
+
+.panel {
+  padding-block-start: 20px;
 }
 
 .panel[hidden] {
   display: none;
 }
 
+.steps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.steps li {
+  display: flex;
+  min-width: 0;
+  min-height: 34px;
+  align-items: center;
+  gap: 7px;
+  border-radius: 6px;
+  color: #536a82;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.steps li:first-child::after {
+  min-width: 10px;
+  height: 1px;
+  flex: 1;
+  margin-inline: 2px;
+  background: var(--registration-border);
+  content: "";
+}
+
+.steps li span {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  place-items: center;
+  border: 1px solid var(--registration-border);
+  border-radius: 50%;
+  background: #fff;
+}
+
+.steps li:has(svg) span {
+  color: var(--pbl-auth-accent);
+}
+
+.steps li[aria-current="step"] {
+  color: var(--pbl-auth-accent);
+}
+
+.steps li[aria-current="step"] span {
+  border-color: var(--pbl-auth-accent);
+  background: var(--pbl-auth-accent);
+  color: #fff;
+}
+
+.select {
+  width: 100%;
+  min-height: 52px;
+  padding-inline: 12px;
+  border: 1px solid var(--registration-border);
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #17314d;
+  font-size: 16px;
+}
+
+.methodGroup {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.methodGroup legend {
+  margin-bottom: 8px;
+  color: #35516a;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.methods, .fieldGrid, .actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px;
+}
+
+.method {
+  min-height: 48px;
+  border-color: var(--registration-border);
+  background: #fff;
+}
+
+.method:has(:disabled) {
+  cursor: wait;
+}
+
+.keyPanel {
+  padding: 14px;
+  border: 1px solid var(--registration-border);
+  border-radius: 12px;
+  background: var(--registration-soft);
+}
+
+.field {
+  --pbl-auth-input-start: 14px;
+}
+
+.keyPanel .field {
+  --pbl-auth-input-height: 64px;
+  --pbl-auth-input-size: 19px;
+  --pbl-auth-toggle-inset: 10px;
+}
+
+.keyPanel :global(.pbl-auth-input) {
+  font-family: ui-monospace, monospace;
+  letter-spacing: .09em;
+}
+
+.fieldMessage, .stepNote {
+  color: #536a82;
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 1.6;
+}
+
+.fieldMessage[data-state="error"] {
+  color: #a0352a;
+}
+
+.fieldMessage[data-state="success"] {
+  color: #206b49;
+}
+
+.organizationSummary {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--registration-border);
+  border-radius: 10px;
+  background: var(--registration-soft);
+  color: #49617b;
+  font-size: 13px;
+}
+
+.organizationSummary strong {
+  flex: 1;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.organizationSummary span {
+  color: var(--pbl-auth-accent);
+  font-weight: 600;
+}
+
+.fieldGrid {
+  gap: 14px 16px;
+}
+
+.actions {
+  grid-template-columns: minmax(88px, .6fr) minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.actions button {
+  gap: 6px;
+}
+
+.applicationResult {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--registration-border);
+  border-radius: 12px;
+  background: var(--registration-soft);
+  color: #35516a;
+  font-size: 14px;
+}
+
+.applicationHeading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-weight: 650;
+}
+
+.applicationHeading [data-status="APPROVED"] { color: #206b49; }
+.applicationHeading [data-status="PENDING"] { color: #875915; }
+.applicationHeading [data-status="REJECTED"] { color: #a0352a; }
+
+.footer {
+  margin-top: 16px;
+  border-top: 1px solid var(--registration-border);
+  text-align: center;
+}
+
+.footer a, .resultLink, .historyToggle {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  color: var(--pbl-auth-accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.footer a:hover, .resultLink:hover, .historyToggle:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.historyToggle {
+  display: list-item;
+  padding-block: 12px;
+  cursor: pointer;
+}
+
 @media (max-width: 560px) {
-  .tab {
-    min-height: 48px;
+  .tab, .method {
     gap: 5px;
     padding-inline: 4px;
     font-size: 13px;
   }
 
   .panel {
-    padding: 18px 12px;
+    gap: 14px;
+    padding-block-start: 14px;
   }
-}
 
-@media (prefers-reduced-motion: reduce) {
-  .tab {
-    transition: none;
+  .form { gap: 14px; }
+
+  .fieldGrid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
   }
 }

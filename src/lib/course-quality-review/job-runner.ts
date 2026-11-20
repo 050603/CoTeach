@@ -1,3 +1,4 @@
+import { getOrganizationAi, withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
 import type { Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 import { contentGenerationJobs, qualityReviewJobs } from "@/lib/course-generation/job-storage";
@@ -69,7 +70,7 @@ export async function readCourseQualityReview(courseId: string): Promise<CourseQ
     ? report : null;
 }
 
-export async function enqueueCourseQualityReview(courseId: string, options: { mode?: "check" | "retry" } = {}): Promise<CourseQualityReport | null> {
+export async function enqueueCourseQualityReview(courseId: string, options: { mode?: "check" | "retry"; requestedBy?: string } = {}): Promise<CourseQualityReport | null> {
   const course = await getCourse(courseId);
   const classroomId = course?.aiLearningClassroomId || course?.content._openmaicClassroomId;
   if (!course || !classroomId || (!course.content.qualityReviewRequired && activeCourseResourcePackage(course)?.schemaVersion !== 2 && course.content.stagePlan?.schemaVersion !== 2)) return null;
@@ -88,7 +89,7 @@ export async function enqueueCourseQualityReview(courseId: string, options: { mo
   // An independent reviewer is opt-in. Without one, review follows the exact
   // model locked onto this course-generation job instead of resolving a new
   // model based on visual capability or a stage route.
-  const reviewModelString = reviewSettings.modelString
+  const reviewModelString = getOrganizationAi() ? findServerDefaultModelString() : reviewSettings.modelString
     ?? generationRequest?.generationModelString
     ?? findServerDefaultModelString();
   const sourceContext = (hasCurrentPreparationSource(course, generationRequest?.preparationIdentity) ? generationRequest?.teachingSourceContext : undefined)
@@ -134,7 +135,8 @@ export async function enqueueCourseQualityReview(courseId: string, options: { mo
     ...(reviewModelString ? { reviewModelString } : {}),
     sections, sourceCoverage: { totalChars: sourceContext.length, perSectionLimit: REVIEW_SOURCE_LIMIT, partial: sourceContext.length > REVIEW_SOURCE_LIMIT },
     issues: mergeReviewIssues([...collectCourseStructureIssues(course, classroom.scenes), ...sourceCoverageIssue(sourceContext)], sections) };
-  const data = { courseId, status: "queued", request: json({ courseId, classroomId, signature, sourceContext, reviewPolicyVersion: COURSE_QUALITY_REVIEW_POLICY_VERSION, authoringLedgerVersion: REVIEW_AUTHORING_LEDGER_VERSION, runId, reviewScopeKind,
+  const data = { courseId, status: "queued", requestedBy: options.requestedBy ?? generation?.requestedBy ?? null,
+    request: json({ courseId, classroomId, signature, sourceContext, reviewPolicyVersion: COURSE_QUALITY_REVIEW_POLICY_VERSION, authoringLedgerVersion: REVIEW_AUTHORING_LEDGER_VERSION, runId, reviewScopeKind,
     ...(generationRun?.testLesson?.sectionId ? { checkedSectionId: generationRun.testLesson.sectionId } : {}), ...(reviewModelString ? { reviewModelString } : {}) }), result: json(report), qualityReport: json(report), error: null,
     step: "queued", message: "课堂草稿已生成，正在后台核对讲授、练习与知识依据", progress: Math.round(sections.filter((section) => section.status === "completed").length / Math.max(1, sections.length) * 100), completedAt: null, startedAt: null, version: { increment: 1 } };
   const job = await qualityReviewJobs.upsert({ where: { courseId }, create: data, update: data });
@@ -214,7 +216,13 @@ export async function runCourseQualityReviewJob(jobId: string): Promise<void> {
       await persist({ ...report, status: 'failed', error: '历史核查未保存完整请求记录，不能判断未完成请求的结果；请重试检查以创建新批次。' }, 'failed');
       return;
     }
-    const resolved = await resolveModel({ modelString: request.reviewModelString });
+    const resolved = await withTeacherOrganizationAi(job.requestedBy, async () => {
+      const model = await resolveModel({ modelString: request.reviewModelString });
+      if (getOrganizationAi() && model.modelString !== request.reviewModelString) {
+        throw new Error("组织核查模型已变更，请重试检查以创建新批次。");
+      }
+      return model;
+    });
     const reviewAiCall = createCourseGenerationAiCall({
       model: resolved.model,
       vision: resolved.modelInfo?.capabilities?.vision === true,

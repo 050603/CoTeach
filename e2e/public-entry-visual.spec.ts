@@ -3,6 +3,7 @@ import { DEFAULT_STAGES } from "../src/lib/session/types";
 
 const routes = ["/", "/teacher/login", "/teacher/register", "/student/login", "/student/register", "/student/reset-password"];
 const resetUrl = "**/api/platform/auth/password-reset-request";
+const layoutOrganization = { id: "00000000-0000-4000-8000-000000000023", name: "示例组织", acceptsJoinKey: true };
 
 // Public-page acceptance must never create an account or change a real password.
 async function isolateAuth(page: Page) {
@@ -11,7 +12,7 @@ async function isolateAuth(page: Page) {
     if (route.request().method() !== "GET") {
       await route.fulfill({ status: 418, json: { message: "Unexpected auth write blocked by visual acceptance" } });
     } else if (path.endsWith("/teacher-register")) {
-      await route.fulfill({ json: { available: true, mode: "authenticated" } });
+      await route.fulfill({ json: { available: true, organizations: [layoutOrganization] } });
     } else if (path.endsWith("/password-reset-request")) {
       await route.fulfill({ json: { request: null } });
     } else {
@@ -22,8 +23,8 @@ async function isolateAuth(page: Page) {
 
 async function expectUsableForm(page: Page, mobile: boolean) {
   await expect(page.locator(".pbl-auth-content")).toBeVisible();
-  await expect(page.locator(".pbl-auth-content input").first()).toBeVisible();
-  const controls = page.locator(".pbl-auth-content input, .pbl-auth-content button");
+  await expect(page.locator(".pbl-auth-content input:not(.sr-only)").first()).toBeVisible();
+  const controls = page.locator(".pbl-auth-content input:not(.sr-only), .pbl-auth-content button, .pbl-auth-content select");
   const geometry = await controls.evaluateAll((elements) => elements.filter((element) => {
     const rect = element.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
@@ -31,7 +32,7 @@ async function expectUsableForm(page: Page, mobile: boolean) {
     name: element.getAttribute("aria-label") || element.textContent || element.tagName,
     height: element.getBoundingClientRect().height,
     fontSize: Number.parseFloat(getComputedStyle(element).fontSize),
-    input: element.tagName === "INPUT",
+    input: ["INPUT", "SELECT"].includes(element.tagName),
   })));
   for (const control of geometry) {
     expect(control.height, `${control.name} touch target`).toBeGreaterThanOrEqual(44);
@@ -43,6 +44,9 @@ async function expectUsableForm(page: Page, mobile: boolean) {
 
 test.beforeEach(async ({ page }) => {
   await isolateAuth(page);
+  await page.addLocatorHandler(page.getByRole("dialog", { name: "更新公告", exact: true }), async (announcement) => {
+    await announcement.getByRole("button", { name: "关闭公告", exact: true }).click();
+  });
 });
 
 for (const viewport of [
@@ -58,7 +62,11 @@ for (const viewport of [
     for (const route of routes) {
       await page.goto(route);
       await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-      await expect(page.locator("[data-coteach-animation]")).toBeVisible();
+      if (route === "/teacher/register" && viewport.width <= 560) {
+        await expect(page.locator("[data-coteach-animation]")).toBeHidden();
+      } else {
+        await expect(page.locator("[data-coteach-animation]")).toBeVisible();
+      }
       if (route === "/") {
         const teacherEntry = page.getByRole("navigation", { name: "首页导航" }).getByRole("link", { name: "教师入口", exact: true });
         await expect(teacherEntry).toHaveAttribute("href", "/teacher/login");
@@ -70,6 +78,10 @@ for (const viewport of [
         await expect(page.locator("footer").getByRole("link", { name: /教师/ })).toHaveAttribute("href", "/teacher/login");
         await expect(page.locator("#community [data-coteach-animation]")).toHaveCount(0);
       } else {
+        if (route === "/teacher/register") {
+          await page.getByRole("combobox", { name: "加入组织" }).selectOption(layoutOrganization.id);
+          await page.getByLabel("组织加入密钥", { exact: true }).fill("123456");
+        }
         await expectUsableForm(page, viewport.width < 900);
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), route).toBe(true);
@@ -80,7 +92,7 @@ for (const viewport of [
 test("reduced motion keeps the scene complete and entry immediately usable", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
-  const scene = page.locator("[data-brand-scene]");
+  const scene = page.getByRole("main").locator("[data-brand-scene]");
   await expect(scene).toHaveAttribute("data-running", "false");
   expect(await scene.evaluate((element) => element.getAnimations({ subtree: true }).length)).toBe(0);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();

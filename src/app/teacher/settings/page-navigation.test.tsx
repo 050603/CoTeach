@@ -40,7 +40,7 @@ describe("TeacherSettingsPage navigation", () => {
   beforeEach(() => {
     location.query = "";
     vi.restoreAllMocks();
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ providers: {} }));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ providers: {} }));
   });
 
   it("opens the actual AI model configuration from a recovery deep link without saving or testing providers", async () => {
@@ -95,6 +95,19 @@ describe("TeacherSettingsPage navigation", () => {
     expect(screen.getByRole("heading", { name: "模型配置" })).toBeInTheDocument();
     expect(screen.getByText("应用场景思考深度")).toBeInTheDocument();
     expect(screen.queryByText("配置工作台")).not.toBeInTheDocument();
+  });
+
+  it("opens personal settings when the teacher has just left the organization", async () => {
+    vi.mocked(fetch).mockImplementation(async (url) => {
+      if (url === "/api/auth/me") return Response.json({ user: { role: "teacher" }, organization: { id: "north" } });
+      if (url === "/api/teacher/organization-ai") return Response.json({ settings: null });
+      return Response.json({ providers: {} });
+    });
+    render(<TeacherSettingsPage />);
+    fireEvent.click(screen.getByRole("button", { name: /^AI 服务/ }));
+
+    expect(await screen.findByRole("heading", { name: "配置概览" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("provides administrators a dedicated course generation category separate from the AI overview", async () => {

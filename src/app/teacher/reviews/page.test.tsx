@@ -1,12 +1,18 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("@/components/platform/teacher-shell", () => ({ TeacherPlatformHeader: () => <header/>, TeacherPlatformPage: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
+const route = vi.hoisted(() => ({ search: "" }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(route.search) }));
+vi.mock("@/components/platform/teacher-shell", () => ({
+  TeacherPlatformHeader: ({ backHref, backLabel }: { backHref?: string; backLabel?: string }) => backHref ? <a href={backHref}>{backLabel}</a> : <header/>,
+  TeacherPlatformPage: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
+}));
 import TeacherReviewsPage from "./page";
 
 const fetcher = vi.fn();
 const application = { id: "application-1", version: 3, status: "PENDING", username: "teacher.one", displayName: "王老师", school: "示例学校", contact: "teacher@example.test", createdAt: "2026-10-29T01:00:00.000Z", updatedAt: "2026-10-29T01:00:00.000Z", history: [] };
 function json(data: unknown, status = 200) { return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } }); }
 beforeEach(() => {
+  route.search = "";
   fetcher.mockReset();
   fetcher.mockImplementation(async (url: string, init?: RequestInit) => url === "/api/auth/me" ? json({ user: { role: "admin" } }) : init?.method === "PATCH" ? json({ application: { ...application, status: "APPROVED" } }) : json({ applications: [application] }));
   vi.stubGlobal("fetch", fetcher);
@@ -52,5 +58,17 @@ describe("teacher application review", () => {
     await screen.findByText("示例学校");
     fireEvent.click(screen.getByRole("button", { name: "已通过" }));
     await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/platform/admin/teacher-applications?status=APPROVED", expect.anything()));
+  });
+
+  it("changes organization scope on client navigation and returns to that organization", async () => {
+    route.search = "organizationId=north";
+    const view = render(<TeacherReviewsPage/>);
+    await screen.findByText("示例学校");
+    expect(fetcher).toHaveBeenCalledWith("/api/platform/admin/teacher-applications?status=PENDING&organizationId=north", expect.anything());
+
+    route.search = "organizationId=south";
+    view.rerender(<TeacherReviewsPage/>);
+    expect(screen.getByRole("link", { name: "返回组织管理" })).toHaveAttribute("href", "/teacher/organizations?organizationId=south");
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/platform/admin/teacher-applications?status=PENDING&organizationId=south", expect.anything()));
   });
 });

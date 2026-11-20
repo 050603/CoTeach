@@ -174,7 +174,7 @@ export function OpenMaicResourceRuntime({
   return (
     <ThemeProvider fixedTheme={experience === 'teacher-resource' ? 'light' : undefined}>
       <I18nProvider>
-        <ServerProvidersInit />
+        <ServerProvidersInit role={experience === "teacher-resource" ? "teacher" : undefined} />
         <MediaStageProvider value={classroomId}>
           <div
             className={cn(

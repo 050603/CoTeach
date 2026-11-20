@@ -3,6 +3,7 @@ import path from "node:path";
 import type { AiProviderSettings, PublicAiProviderSettings } from "@/lib/session/types";
 import type { LlmThinkingScenarioConfigs } from "@openmaic/lib/ai/thinking-scenarios";
 import type { ProviderId } from "@openmaic/lib/types/provider";
+import { getOrganizationAi, getOrganizationProvider, readOrganizationProviderKey } from "@/lib/organizations/ai-context";
 
 const DATA_DIR = path.join(process.cwd(), ".openpbl-data");
 const SETTINGS_FILE = path.join(DATA_DIR, "ai-settings.json");
@@ -132,6 +133,20 @@ function defaultBaseUrlForProvider(providerId: string): string | undefined {
 }
 
 export async function getActiveAiSettings(): Promise<ActiveAiSettings> {
+  if (getOrganizationAi()) {
+    const entry = getOrganizationProvider("providers");
+    if (!entry) return { endpoint: "", apiKey: "", model: "" };
+    const { PROVIDERS } = await import("@openmaic/lib/ai/providers");
+    const { resolveProxy } = await import("@openmaic/lib/server/provider-config");
+    const providerId = entry.providerId as ProviderId;
+    return {
+      endpoint: entry.baseUrl || PROVIDERS[providerId]?.defaultBaseUrl || "",
+      model: entry.model,
+      apiKey: readOrganizationProviderKey("providers", providerId),
+      providerId,
+      proxy: resolveProxy(providerId),
+    };
+  }
   // 优先级：legacy ai-settings.json > OPENPBL_LLM_* env > server-providers.yml（设置页配置）
   const legacy = await readAiSettings();
   if (legacy.endpoint && legacy.apiKey) {

@@ -28,15 +28,19 @@ const store = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/courses/lecture-chat-context', () => ({ resolveUpdatedLectureChatEvidence: store.updatedEvidence }));
 vi.mock("@/lib/ai-collaboration/audit-outbox", () => ({ appendDurableAiInteractionEvents: vi.fn(async () => {}) }));
-vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: () => store.durable, prisma: {} }));
+vi.mock("@/lib/db/client", () => ({
+  isDatabaseConfigured: () => store.durable,
+  prisma: { user: { findUnique: async () => ({ role: store.claims?.role, status: "ACTIVE", sessionVersion: 1, organization: null }) } },
+}));
 vi.mock("@/lib/courses/knowledge-lecture-attempts", async (importOriginal) => ({ ...await importOriginal<typeof import("@/lib/courses/knowledge-lecture-attempts")>(), persistKnowledgeLectureAttempt: store.persistAttempt, loadKnowledgeLectureContext: async () => store.course }));
 vi.mock("@/lib/courses/knowledge-tutor-requests", () => ({ claimTutorRequest: store.claimTutor, finishTutorRequest: store.finishTutor, failTutorRequest: store.failTutor }));
 vi.mock("@/lib/auth/request-guards", () => ({ requireSameOrigin: () => null, authenticateRequest: store.authenticate }));
 vi.mock("@/lib/courses/student-state-scope", () => ({ resolveStudentStateScope: store.scope }));
 vi.mock("@/lib/courses/teacher-preview-context", () => ({ loadTeacherPreviewPage: store.previewPage }));
-vi.mock("@/lib/auth/session", () => ({
+vi.mock("@/lib/auth/session", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/auth/session")>(),
   isAuthConfigured: () => store.authConfigured,
-  readAuthFromRequest: vi.fn(async () => store.claims),
+  readAuthFromRequest: vi.fn(async () => store.claims ? { ...store.claims, sv: 1 } : null),
 }));
 vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: store.access }));
 vi.mock("@/lib/session/server-store", () => ({

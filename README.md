@@ -101,11 +101,12 @@ pnpm dev
 | 教师登录 / 教师申请注册 | `/teacher/login` / `/teacher/register` |
 | 教学班 / 课程库 / 教材库 | `/teacher/classes` / `/teacher/templates` / `/teacher/textbooks` |
 | 教师审核（管理员） | `/teacher/reviews` |
+| 组织管理（管理员） | `/teacher/organizations` |
 | 教师设置 | `/teacher/settings` |
 | 学生登录 / 注册 | `/student/login` / `/student/register` |
 | 学生课程 | `/student` |
 
-默认开发地址为 `http://localhost:3000`。教师可自主申请注册，填写姓名、学校或单位和联系方式，由管理员审核通过后登录。申请被拒绝后可凭账号密码查询原因、修改资料并重新提交。管理员使用教师登录入口，在账号菜单中进入“教师审核”。现有已启用教师账号继续可用。
+默认开发地址为 `http://localhost:3000`。教师注册时从已创建的组织中选择归属，可提交管理员审核，也可使用组织加入密钥直接通过。管理员使用教师登录入口，在账号菜单的“组织管理”中管理教师与组织 AI 服务。已有教师可继续登录。操作步骤见[使用指南](docs/user-guide.md#账号与加入课程)。
 
 在明确指向目标数据库的环境中初始化管理员：
 

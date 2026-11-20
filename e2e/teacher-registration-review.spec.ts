@@ -7,6 +7,7 @@ const password = "application-e2e-password";
 const username = "application-e2e-teacher";
 const applicantName = "示例申请教师";
 const adminName = "示例管理员";
+const organization = { id: "00000000-0000-4000-8000-000000000021", name: "示例教研组织", acceptsJoinKey: true };
 test.use({ baseURL });
 
 async function token(role: "admin" | "teacher" | "student", name: string) {
@@ -53,10 +54,17 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
         const request = route.request(), url = new URL(request.url()), path = url.pathname;
         const json = (body: unknown, status = 200) => route.fulfill({ status, json: body });
         if (path === "/api/auth/me" && request.method() === "GET") return json({ user: admin ? { role: "admin", id: "application-e2e-admin", username: "application-e2e-admin", displayName: adminName } : loggedIn ? { role: "teacher", id: "application-e2e-teacher", username, displayName: applicantName } : null });
-        if (path === "/api/platform/auth/teacher-register") {
-          if (request.method() === "GET") return json({ available: true, mode: "application" });
+        if (path === "/api/platform/auth/teacher-register/check") {
           const body = request.postDataJSON();
-          expect(body).toMatchObject({ username, password, confirmPassword: password, displayName: applicantName, school: "示例学校", contact: "teacher@example.test" });
+          if (body.action === "username") return json({ available: body.username !== username || !application });
+          expect(body).toEqual({ action: "organization", organizationId: organization.id });
+          return json({ ok: true });
+        }
+        if (path === "/api/platform/auth/teacher-register") {
+          if (request.method() === "GET") return json({ available: true, mode: "application", organizations: [organization] });
+          const body = request.postDataJSON();
+          expect(body).toMatchObject({ username, password, confirmPassword: password, displayName: applicantName, school: "示例学校", contact: "teacher@example.test", organizationId: organization.id });
+          expect(body).not.toHaveProperty("joinKey");
           application = { id: "application-e2e-1", version: 1, status: "PENDING", username, displayName: applicantName, school: body.school, contact: body.contact, reason: null, createdAt: "2026-10-29T01:00:00.000Z", updatedAt: "2026-10-29T01:00:00.000Z", history: [] };
           return json({ application, message: "申请已提交" }, 201);
         }
@@ -115,6 +123,12 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
       await page.keyboard.press("ArrowLeft");
       await expect(registerTab).toBeFocused();
       await expect(registerTab).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByLabel("学校或单位", { exact: true })).toHaveCount(0);
+      await page.getByRole("combobox", { name: "加入组织" }).selectOption(organization.id);
+      await expect(page.getByRole("radio", { name: "密钥验证" })).toBeChecked();
+      await page.getByText("管理员审核", { exact: true }).click();
+      await expect(page.getByLabel("组织加入密钥", { exact: true })).toHaveCount(0);
+      await page.getByRole("button", { name: "下一步" }).click();
       await expect(page.getByLabel("学校或单位", { exact: true })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: info.outputPath("application-register-panel.png"), fullPage: true });
@@ -126,6 +140,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
       await page.getByRole("button", { name: "提交注册申请", exact: true }).click();
       await expect(page.getByRole("region", { name: "审核结果" })).toContainText("待审核");
       await expect(statusTab).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByLabel("登录密码", { exact: true })).toHaveValue("");
       const cookies = await context.cookies(baseURL);
       expect(cookies.find((cookie) => cookie.name === "openpbl_student")?.value).toBe(studentToken);
       expect(cookies.some((cookie) => cookie.name === "openpbl_teacher")).toBe(false);
@@ -183,3 +198,66 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
     }
   });
 }
+
+test("key verification and account availability guide the teacher on a narrow phone", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const joinKey = "521068";
+  let submitted = false;
+  await page.route("**/api/platform/auth/teacher-register**", async (route) => {
+    const request = route.request();
+    if (request.method() === "GET") return route.fulfill({ json: { available: true, organizations: [organization] } });
+    const body = request.postDataJSON();
+    if (new URL(request.url()).pathname.endsWith("/check")) {
+      if (body.action === "username") return route.fulfill({ json: { available: body.username !== "existing.teacher" } });
+      expect(body.organizationId).toBe(organization.id);
+      return body.joinKey === joinKey
+        ? route.fulfill({ json: { ok: true } })
+        : route.fulfill({ status: 400, json: { code: "INVALID_ORGANIZATION_KEY", message: "组织加入密钥无效，请核对后重试。" } });
+    }
+    expect(body).toMatchObject({ username, joinKey, organizationId: organization.id, password });
+    submitted = true;
+    return route.fulfill({ status: 201, json: { application: { status: "APPROVED", organization } } });
+  });
+
+  await page.goto("/teacher/register");
+  await page.getByRole("combobox", { name: "加入组织" }).selectOption(organization.id);
+  const keyField = page.getByLabel("组织加入密钥", { exact: true });
+  await expect(page.getByRole("radio", { name: "密钥验证" })).toBeChecked();
+  expect((await keyField.boundingBox())!.height).toBeGreaterThanOrEqual(60);
+  await keyField.fill("incorrect");
+  await page.getByRole("button", { name: "下一步" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "组织加入密钥无效" })).toBeVisible();
+  await expect(page.getByLabel("登录账号", { exact: true })).toHaveCount(0);
+  await keyField.fill(joinKey);
+  await page.getByRole("button", { name: "下一步" }).click();
+  const currentStep = page.getByRole("list", { name: "注册步骤" }).locator('[aria-current="step"]');
+  await expect(currentStep).toContainText("填写资料");
+  await expect(currentStep).toBeFocused();
+  const account = page.getByLabel("登录账号", { exact: true });
+  await expect(account).not.toHaveAttribute("placeholder", /./);
+  await account.fill("Existing.Teacher");
+  await expect(account).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByRole("alert").filter({ hasText: "该账号已被使用" })).toBeVisible();
+  await account.fill(username);
+  await expect(page.getByText("账号可用", { exact: true })).toBeVisible();
+  await page.getByLabel("真实姓名", { exact: true }).fill(applicantName);
+  await page.getByLabel("学校或单位", { exact: true }).fill("示例学校");
+  await page.getByLabel("联系方式", { exact: true }).fill("teacher@example.test");
+  await page.getByLabel("登录密码", { exact: true }).fill(password);
+  await page.getByLabel("确认密码", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "上一步" }).click();
+  await expect(currentStep).toContainText("选择组织");
+  await expect(currentStep).toBeFocused();
+  await page.getByRole("button", { name: "下一步" }).click();
+  await expect(page.getByLabel("学校或单位", { exact: true })).toHaveValue("示例学校");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.getByRole("button", { name: "注册并加入组织" }).click();
+  await expect(page.getByRole("link", { name: "前往教师登录" })).toBeVisible();
+  expect(submitted).toBe(true);
+  expect(await page.evaluate(() => [location.href, ...Object.values(localStorage), ...Object.values(sessionStorage)]).then(
+    (values) => values.some((value) => value.includes(joinKey) || value.includes(password)),
+  )).toBe(false);
+  expect(errors).toEqual([]);
+});

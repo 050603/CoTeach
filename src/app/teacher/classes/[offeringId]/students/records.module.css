@@ -34,10 +34,8 @@
 .listHeader { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; font-size: 14px; }
 .listHeader h2 { font-weight: 650; }
 .listHeader span { color: var(--pbl-text-muted); font-size: 12px; }
-.listBody { min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: white; border: 1px solid var(--pbl-border); border-radius: 12px; }
-.student { position: relative; display: flex; align-items: flex-start; gap: 12px; min-height: 126px; width: 100%; padding: 17px 16px; border-bottom: 1px solid var(--pbl-border); text-align: left; }
-.student:last-child { border-bottom: 0; }
-.student[aria-current=true] { background: var(--pbl-teacher-soft); box-shadow: inset 3px 0 var(--pbl-teacher); }
+.listBody { display: grid; align-content: start; gap: 6px; min-height: 0; padding: 6px; overflow-y: auto; overscroll-behavior: contain; background: white; border: 1px solid var(--pbl-border); border-radius: 12px; }
+.student { position: relative; display: flex; align-items: flex-start; gap: 12px; min-height: 126px; width: 100%; padding: 16px 15px; border: 1px solid var(--pbl-border); border-radius: 8px; text-align: left; }
 .student:hover:not([aria-current=true]) { background: var(--pbl-bg); }
 .avatar { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; border: 1px solid var(--pbl-border); border-radius: 10px; background: white; color: var(--pbl-teacher); font-size: 14px; font-weight: 600; }
 .studentText { display: block; min-width: 0; flex: 1; }

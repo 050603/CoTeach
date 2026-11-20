@@ -317,7 +317,7 @@ export function TeacherClassroomEditor({
   return (
     <ThemeProvider fixedTheme="light">
       <I18nProvider locale="zh-CN">
-        <ServerProvidersInit />
+        <ServerProvidersInit role="teacher" />
         <MediaStageProvider value={classroomId}>
           <main className={`${preparationThemeClassName} ${styles.editor} flex h-dvh min-h-0 flex-col bg-[var(--pbl-bg)] text-[var(--pbl-text)]`}>
             <header className={`${styles.header} flex min-h-[76px] shrink-0 flex-wrap items-center gap-2 border-b border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 py-2 sm:flex-nowrap sm:gap-4 sm:px-6`}>

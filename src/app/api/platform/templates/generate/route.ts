@@ -1,3 +1,4 @@
+import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { checkDistributedRateLimit } from "@/lib/auth/distributed-rate-limit";
 import { rateLimitedResponse } from "@/lib/auth/rate-limit";
@@ -9,7 +10,7 @@ import { templateBriefSchema, templateContentSchema } from "@/lib/platform/templ
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   const csrf = requireSameOrigin(request); if (csrf) return csrf;
   const auth = await authenticateRequest(request, "teacher"); if ("response" in auth) return auth.response;
   if (!auth.claims.sub) return jsonError(request, "UNAUTHORIZED", "请重新登录后生成课程", 401);
@@ -33,3 +34,5 @@ export async function POST(request: Request) {
     return jsonError(request, "GENERATION_FAILED", "课程生成暂时失败，已保留填写内容，请稍后重试", 503);
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

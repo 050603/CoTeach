@@ -5,6 +5,7 @@
 import { LlmNotConfiguredError } from "@/lib/llm/errors";
 import { NextRequest } from "next/server";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
+import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
 import { getCourse } from "@/lib/session/server-store";
 import {
@@ -75,9 +76,11 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: "MISSING_FIELDS" }, { status: 400 });
   }
 
+  let teacherId = caller.claims.role === "teacher" ? caller.claims.sub : undefined;
   if (body.action === "generateProcessEvaluation") {
     const auth = await authenticateRequest(req, "teacher");
     if ("response" in auth) return auth.response;
+    teacherId = auth.claims.role === "teacher" ? auth.claims.sub : undefined;
     const input = body.input as { course?: { id?: unknown }; groupId?: unknown; teacherGuidance?: unknown };
     const courseId = input?.course?.id;
     if (typeof courseId !== "string" || !await canAccessLegacyCourse(auth.claims, courseId)) return Response.json({ error: "FORBIDDEN" }, { status: 403 });
@@ -99,14 +102,16 @@ export async function POST(req: NextRequest) {
     if (typeof input.courseId !== "string" || typeof input.stageKey !== "string") {
       return Response.json({ error: "INVALID_DASHBOARD_INPUT" }, { status: 400 });
     }
+    const stageKey = input.stageKey;
     if (!await canAccessLegacyCourse(auth.claims, input.courseId)) return Response.json({ error: "FORBIDDEN" }, { status: 403 });
     const course = await getCourse(input.courseId);
     if (!course) return Response.json({ error: "COURSE_NOT_FOUND" }, { status: 404 });
-    if (!course.stages.some((stage) => stage.key === input.stageKey)) {
+    if (!course.stages.some((stage) => stage.key === stageKey)) {
       return Response.json({ error: "STAGE_NOT_FOUND" }, { status: 404 });
     }
     try {
-      const result = await buildTeacherDashboardAdvice(course, input.stageKey, { abortSignal: req.signal });
+      const result = await withTeacherOrganizationAi(auth.claims.role === "teacher" ? auth.claims.sub : undefined,
+        () => buildTeacherDashboardAdvice(course, stageKey, { abortSignal: req.signal }));
       return Response.json({ result }, { headers: { "Cache-Control": "private, no-store" } });
     } catch (e) {
       if (req.signal.aborted || (e instanceof Error && e.name === "AbortError")) {
@@ -126,7 +131,7 @@ export async function POST(req: NextRequest) {
 
   try {
     if (req.signal.aborted) return new Response(null, { status: 499 });
-    const result = await handler(body.input, req.signal);
+    const result = await withTeacherOrganizationAi(teacherId, () => handler(body.input, req.signal));
     if (req.signal.aborted) return new Response(null, { status: 499 });
     return Response.json({ result });
   } catch (e) {

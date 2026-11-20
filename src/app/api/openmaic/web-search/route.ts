@@ -1,3 +1,4 @@
+import { getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 /**
  * Web Search API
  *
@@ -24,7 +25,9 @@ import { isAbortError, throwIfAborted } from '@openmaic/lib/generation/generatio
 
 const log = createLogger('WebSearch');
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
+  const organizationProvider = getOrganizationProvider("web-search");
+  if (getOrganizationAi() && !organizationProvider) return organizationCapabilityResponse("web-search");
   let query: string | undefined;
   try {
     throwIfAborted(req.signal);
@@ -50,8 +53,8 @@ export async function POST(req: NextRequest) {
       return apiError('MISSING_REQUIRED_FIELD', 400, 'query is required');
     }
 
-    const providerId: WebSearchProviderId =
-      requestProviderId && WEB_SEARCH_PROVIDERS[requestProviderId] ? requestProviderId : 'tavily';
+    const providerId = organizationProvider?.providerId as WebSearchProviderId | undefined
+      ?? (requestProviderId && WEB_SEARCH_PROVIDERS[requestProviderId] ? requestProviderId : 'tavily');
     const provider = WEB_SEARCH_PROVIDERS[providerId];
     // Managed providers are admin-owned: ignore (don't reject) any client-sent
     // key/baseUrl. The server config is authoritative, so a stale client base
@@ -160,3 +163,5 @@ function getWebSearchEnvKey(providerId: WebSearchProviderId): string {
       return 'TAVILY_API_KEY';
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);

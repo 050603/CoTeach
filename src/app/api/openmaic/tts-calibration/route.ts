@@ -1,3 +1,4 @@
+import { getOrganizationAi, organizationAiSettingsLocked, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { type NextRequest } from 'next/server';
 import { apiError, apiSuccess } from '@openmaic/lib/server/api-response';
 import { createTtsVoiceTimingCalibration } from '@openmaic/lib/audio/tts-timing';
@@ -21,11 +22,12 @@ const CalibrationSchema = z.object({
   measuredDurationSec: z.number().finite().positive(),
 });
 
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const csrfError = requireSameOrigin(request);
   if (csrfError) return csrfError;
   const auth = await authenticateRequest(request, 'teacher');
   if ('response' in auth) return auth.response;
+  if (getOrganizationAi()) return organizationAiSettingsLocked();
   try {
     const parsed = CalibrationSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return apiError('INVALID_REQUEST', 400, 'TTS calibration is invalid');
@@ -55,3 +57,5 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

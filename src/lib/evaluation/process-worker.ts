@@ -2,6 +2,7 @@ import { prisma, isDatabaseConfigured } from "@/lib/db/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { isBackgroundAiCapacityError } from "@/lib/llm/classroom-capacity";
 import { analyzeProcessEvidence, ProcessModelError, resolveProcessModel, type ProcessEvidenceSnapshot } from "./process-analysis";
+import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
 import { PROCESS_EXECUTION_VERSION, PROCESS_QUEUE, PROCESS_REPORT_TYPE, enqueueProcessEvaluation, processJson } from "./process-service";
 import { PROCESS_CHECKPOINT_QUEUE, type ProcessCheckpoint } from "./process-checkpoints";
 import { processHash, processObject } from "./process-evidence";
@@ -64,6 +65,7 @@ async function readReusableProcessReport(snapshot: ProcessEvidenceSnapshot, anal
 
 export async function runProcessJob(job: Job, stopSignal: AbortSignal, analyze = analyzeJob) {
   const snapshot = job.input as ProcessEvidenceSnapshot;
+  const teacherId = processObject(job.input).requestedByTeacherId;
   const guard = { id: job.id, status: "RUNNING", startedAt: job.startedAt };
   const lease = new AbortController();
   const signal = AbortSignal.any([stopSignal, lease.signal]);
@@ -75,7 +77,7 @@ export async function runProcessJob(job: Job, stopSignal: AbortSignal, analyze =
       .then(r => { if (!r.count) lease.abort(); }).catch(() => lease.abort()).finally(() => { renewal = undefined; });
   }, 30_000);
   timer.unref?.();
-  try {
+  async function execute() {
     const instance = await prisma.classroomInstance.findUnique({ where: { id: snapshot.instanceId }, select: { runtimeConfig: true, status: true } });
     if (!instance || processObject(instance.runtimeConfig).evaluationContractVersion !== 2 || !["TEACHING", "FINISHED"].includes(instance.status.toUpperCase())) throw new Error("PROCESS_SCOPE_CLOSED");
     if (!await prisma.aiTask.findFirst({ where: guard, select: { id: true } })) return;
@@ -123,6 +125,9 @@ export async function runProcessJob(job: Job, stopSignal: AbortSignal, analyze =
       if (!newerExists) await tx.aiSupportRecord.updateMany({ where: { participationId: snapshot.participationId, type: PROCESS_REPORT_TYPE,
         status: "READY", id: { not: report.id } }, data: { status: "SUPERSEDED" } });
     });
+  }
+  try {
+    await withTeacherOrganizationAi(typeof teacherId === "string" ? teacherId : undefined, execute);
   } catch (error) {
     const capacity = isBackgroundAiCapacityError(error);
     const cooldown = error instanceof ProcessModelError && error.code === "PROCESS_MODEL_COOLDOWN";

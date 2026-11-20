@@ -39,7 +39,7 @@ export function InsertionZone({ label, onInsert }: InsertionZoneProps) {
         aria-hidden
         className={cn(
           // Anchored at the right edge of the gap, vertically centered.
-          // z-30 lifts it above the adjacent active tile's ring (z-default).
+          // Keep the insertion target above the neighboring thumbnail.
           'pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 z-30',
           'inline-flex h-5 w-5 items-center justify-center rounded-full',
           // Solid background + ring + shadow gives it real visual

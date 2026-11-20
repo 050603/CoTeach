@@ -1,3 +1,4 @@
+import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { isTeacherRole } from "@/lib/auth/roles";
 import { authoredQuestionFingerprint, knowledgeTutorEvidence, tutorEvidencePrompt } from "@/lib/courses/knowledge-tutor-evidence";
 import { resolveUpdatedLectureChatEvidence } from "@/lib/courses/lecture-chat-context";
@@ -378,7 +379,7 @@ async function finishGrading(
   }
 }
 
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const csrfError = requireSameOrigin(request);
   if (csrfError) return csrfError;
   const body = await request.json().catch(() => null) as KnowledgeLectureRequest | null;
@@ -661,3 +662,5 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: request.signal.aborted ? "TUTOR_REQUEST_CANCELLED" : tutorSignal.aborted ? "TUTOR_REQUEST_TIMEOUT" : "TUTOR_REQUEST_FAILED" }, { status: 503 });
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);

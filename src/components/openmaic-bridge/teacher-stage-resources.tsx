@@ -240,12 +240,8 @@ export function TeacherStageResources({
             <div className="space-y-1.5">
               {resources.map((resource, index) => (
                 <button
-                  className={cn(
-                    "flex w-full items-start gap-2.5 rounded-[6px] border px-3 py-2.5 text-left transition",
-                    selected?.id === resource.id
-                      ? "border-[var(--pbl-teacher-border)] bg-white text-[var(--pbl-teacher)] shadow-sm"
-                      : "border-transparent text-stone-600 hover:border-stone-200 hover:bg-white",
-                  )}
+                  aria-pressed={selected?.id === resource.id}
+                  className="pbl-choice flex min-h-11 w-full items-start gap-2.5 rounded-lg border border-transparent px-3 py-2.5 text-left text-stone-600 hover:bg-white"
                   key={resource.id}
                   onClick={() => selectResource(resource)}
                   type="button"

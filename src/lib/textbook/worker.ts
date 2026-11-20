@@ -1,3 +1,4 @@
+import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -311,11 +312,15 @@ export async function runTextbookIngestJob(revisionId: string): Promise<void> {
       } else if (source.revision.fileAsset.mimeType === "application/pdf") {
         const saved = await prisma.generationCheckpoint.findUnique({ where: { jobId_step: { jobId: job.id, step: "pdf" } } });
         await ensureServerProviderConfigInitialized();
-        const apiKey = resolvePDFApiKey("mineru-cloud");
+        const requestedBy = record(job.request).requestedBy;
+        const config = await withTeacherOrganizationAi(typeof requestedBy === "string" ? requestedBy : source.revision.textbook.maintainerId, () => {
+          const apiKey = resolvePDFApiKey("mineru-cloud");
+          return apiKey ? { providerId: "mineru-cloud" as const, apiKey, baseUrl: resolvePDFBaseUrl("mineru-cloud") } : undefined;
+        });
         await updateJob(job.id, { step: "extracting", progress: 0 }, attempt);
         const parsed = await parseTextbookPdf(source.bytes, {
           fileName: source.revision.fileAsset.originalName,
-          config: apiKey ? { providerId: "mineru-cloud", apiKey, baseUrl: resolvePDFBaseUrl("mineru-cloud") } : undefined,
+          config,
           checkpoint: saved?.state as unknown as TextbookPdfCheckpoint | undefined,
           refreshStructuredResults: metadata.rebuildStructure === true && record(saved?.state).structureRefreshApplied !== true,
           forceOcrPages: Array.isArray(metadata.reRecognizePages) && !record(saved?.state).forcedPagesApplied ? metadata.reRecognizePages as number[] : undefined,

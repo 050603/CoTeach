@@ -8,7 +8,8 @@ import { indexGenerationReferenceDocument } from '@/lib/course-design/reference-
 
 const mocks = vi.hoisted(() => ({ sessionFind: vi.fn(), sessionCreate: vi.fn(), sessionUpdate: vi.fn(), sessionUpdateMany: vi.fn(), turnCreate: vi.fn(), turnFind: vi.fn(), turnUpdateMany: vi.fn(), owner: vi.fn(), admin: vi.fn(), running: vi.fn(), load: vi.fn(), save: vi.fn(), model: vi.fn(), refs: vi.fn(), evidence: vi.fn(), revisions: vi.fn(), search: vi.fn() }));
 vi.mock("@/lib/platform/access", () => ({ isActiveAdministrator: mocks.admin }));
-vi.mock("@/lib/db/client", () => ({ prisma: {
+vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: () => true, prisma: {
+  user: { findUnique: async () => null },
   coursePreparationSession: { findUnique: mocks.sessionFind, create: mocks.sessionCreate, update: mocks.sessionUpdate, updateMany: mocks.sessionUpdateMany },
   coursePreparationTurn: { findUnique: mocks.turnFind, create: mocks.turnCreate, updateMany: mocks.turnUpdateMany },
   classroomTemplate: { findUnique: mocks.owner }, generationJob: { findFirst: mocks.running }, textbookRevision: { findMany: mocks.revisions }, $executeRaw: vi.fn(),

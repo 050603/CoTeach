@@ -28,6 +28,8 @@ import {
   type LlmThinkingScenarioConfigs,
 } from '@openmaic/lib/ai/thinking-scenarios';
 import type { ThinkingConfig } from '@openmaic/lib/types/provider';
+import { getOrganizationAi, readOrganizationProviderKey } from '@/lib/organizations/ai-context';
+import type { OrganizationAiSection } from '@/lib/organizations/ai-policy';
 
 const log = createLogger('ServerProviderConfig');
 const DEFAULT_FILENAME = 'server-providers.yml';
@@ -537,6 +539,42 @@ function logConfig(config: ServerConfig, label: string): void {
 }
 
 function getConfig(): ServerConfig {
+  const organization = getOrganizationAi();
+  if (!organization) return getPlatformConfig();
+  const cached = organizationConfigs.get(organization);
+  if (cached) return cached;
+  const section = (name: OrganizationAiSection): Record<string, ServerProviderEntry> => {
+    const entry = organization.settings.providers[name];
+    let apiKey: string | undefined;
+    return entry?.enabled ? {
+      [entry.providerId]: {
+        get apiKey() { return apiKey ??= readOrganizationProviderKey(name, entry.providerId); },
+        baseUrl: entry.baseUrl || undefined,
+        models: entry.model ? [entry.model] : undefined,
+        defaultModel: entry.model || undefined,
+        defaultVoice: name === 'tts' ? organization.speech.voice || entry.voice : undefined,
+      },
+    } : {};
+  };
+  const platform = getPlatformConfig();
+  const config = {
+    providers: section('providers'),
+    tts: section('tts'),
+    asr: section('asr'),
+    image: section('image'),
+    video: section('video'),
+    pdf: section('pdf'),
+    webSearch: section('web-search'),
+    embedding: platform.embedding,
+    ttsDisabled: platform.ttsDisabled,
+  };
+  organizationConfigs.set(organization, config);
+  return config;
+}
+
+const organizationConfigs = new WeakMap<NonNullable<ReturnType<typeof getOrganizationAi>>, ServerConfig>();
+
+function getPlatformConfig(): ServerConfig {
   const state = getProviderConfigRuntimeState();
   const cached = state.configs.get('');
   if (cached) return cached;
@@ -617,6 +655,7 @@ function resolveSectionApiKey(
 ): string {
   const entry = getConfig()[section][providerId];
   if (entry) return entry.apiKey || ''; // managed: server key is authoritative
+  if (getOrganizationAi()) return '';
   return clientKey || ''; // unmanaged: client-supplied key only
 }
 
@@ -627,6 +666,7 @@ function resolveSectionBaseUrl(
 ): string | undefined {
   const entry = getConfig()[section][providerId];
   if (entry) return entry.baseUrl; // managed: server base URL is authoritative
+  if (getOrganizationAi()) return undefined;
   return clientBaseUrl; // unmanaged: client-supplied base URL only
 }
 
@@ -697,13 +737,14 @@ export function resolveBaseUrl(providerId: string, clientBaseUrl?: string): stri
 
 /** Resolve proxy URL for a provider (server config, then scoped deployment fallback). */
 export function resolveProxy(providerId: string): string | undefined {
-  const configuredProxy = getConfig().providers[providerId]?.proxy?.trim();
+  const entry = getConfig().providers[providerId];
+  const configuredProxy = entry?.proxy?.trim();
   if (configuredProxy) return configuredProxy;
 
   // The official DeepSeek endpoint is not reachable directly from every
   // deployment region. Keep this fallback provider-scoped instead of applying
   // a process-wide HTTPS proxy that could disrupt otherwise healthy vendors.
-  if (providerId === 'deepseek') {
+  if (providerId === 'deepseek' && (!getOrganizationAi() || !entry?.baseUrl || new URL(entry.baseUrl).origin === 'https://api.deepseek.com')) {
     return process.env.OPENPBL_DEEPSEEK_PROXY?.trim() || undefined;
   }
 
@@ -726,7 +767,9 @@ export function getServerTTSProviders(): Record<string, ProviderMetadata> {
   for (const [id, entry] of sortProviderEntries(Object.entries(cfg.tts))) {
     result[id] = toProviderMetadata(entry);
   }
-  for (const id of cfg.ttsDisabled) result[id] = { disabled: true };
+  for (const id of cfg.ttsDisabled) {
+    if (!getOrganizationAi() || cfg.tts[id]) result[id] = { disabled: true };
+  }
   return result;
 }
 
@@ -736,7 +779,7 @@ export function resolveTTSApiKey(providerId: string, clientKey?: string): string
 
 /** Whether the operator force-disabled this TTS provider (server precedence, #665). */
 export function isServerTTSProviderDisabled(providerId: string): boolean {
-  return getConfig().ttsDisabled.has(providerId);
+  return getPlatformConfig().ttsDisabled.has(providerId);
 }
 
 export function resolveTTSBaseUrl(providerId: string, clientBaseUrl?: string): string | undefined {
@@ -754,6 +797,7 @@ export function resolveTTSModel(
   scenario?: TtsScenarioId,
 ): string | undefined {
   const entry = getConfig().tts[providerId];
+  if (getOrganizationAi()) return entry?.defaultModel;
   if (scenario && entry?.scenarioConfigs?.[scenario]?.modelId) {
     return entry.scenarioConfigs[scenario].modelId;
   }
@@ -768,6 +812,7 @@ export function resolveTTSVoice(
   scenario?: TtsScenarioId,
 ): string | undefined {
   const entry = getConfig().tts[providerId];
+  if (getOrganizationAi()) return entry?.defaultVoice;
   if (scenario && entry?.scenarioConfigs?.[scenario]?.voiceId) {
     return entry.scenarioConfigs[scenario].voiceId;
   }
@@ -823,6 +868,7 @@ export function resolveASRBaseUrl(providerId: string, clientBaseUrl?: string): s
  */
 export function resolveASRModel(providerId: string, clientModel?: string): string | undefined {
   const entry = getConfig().asr[providerId];
+  if (getOrganizationAi()) return entry?.defaultModel;
   if (entry?.defaultModel) return entry.defaultModel;
   if (entry?.models && entry.models.length > 0) return entry.models[0];
   return clientModel;

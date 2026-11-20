@@ -32,7 +32,7 @@ function SessionBoundaryContent({ children, pathname }: { children: ReactNode; p
     </Suspense>;
   }
   const platformPage = pathname === "/student" || pathname === "/student/profile" || pathname === "/teacher" ||
-    ["/student/login", "/student/register", "/student/reset-password", "/student/courses", "/student/activities", "/student/participations", "/teacher/participations", "/teacher/classrooms", "/teacher/classes", "/teacher/activities", "/teacher/surveys", "/teacher/templates", "/teacher/textbooks", "/teacher/login", "/teacher/register", "/teacher/reviews"].some((path) => pathname === path || pathname.startsWith(`${path}/`));
+    ["/student/login", "/student/register", "/student/reset-password", "/student/courses", "/student/activities", "/student/participations", "/teacher/participations", "/teacher/classrooms", "/teacher/classes", "/teacher/activities", "/teacher/surveys", "/teacher/templates", "/teacher/textbooks", "/teacher/login", "/teacher/register", "/teacher/reviews", "/teacher/organizations"].some((path) => pathname === path || pathname.startsWith(`${path}/`));
   if (pathname === "/teacher/settings" || pathname.startsWith("/teacher/settings/")) {
     return <SessionProvider><div className="pbl-platform-theme">{children}</div></SessionProvider>;
   }

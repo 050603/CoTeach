@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@openmaic/components/ui/dialog';
 import {
   AlertDialog,
@@ -87,12 +88,8 @@ function ProviderListColumn<T extends string>({
           <button
             key={provider.id}
             onClick={() => onSelect(provider.id)}
-            className={cn(
-              'w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg transition-all border text-left',
-              selectedId === provider.id
-                ? 'bg-[var(--pbl-teacher-soft)] border-[var(--pbl-teacher)]/40 shadow-sm'
-                : 'border-transparent hover:bg-stone-100',
-            )}
+            aria-pressed={selectedId === provider.id}
+            className="pbl-choice flex min-h-11 w-full items-center gap-2.5 rounded-lg border border-transparent px-3 py-2.5 text-left hover:bg-stone-100"
           >
             {provider.icon ? (
               <img
@@ -213,7 +210,19 @@ interface SettingsDialogProps {
   initialSection?: SettingsSection;
 }
 
-export function SettingsDialog({ open, onOpenChange, initialSection }: SettingsDialogProps) {
+export function SettingsDialog(props: SettingsDialogProps) {
+  const managed = useSettingsStore((state) => state.organizationManaged);
+  if (!managed) return <ProviderSettingsDialog {...props}/>;
+  return <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+    <DialogContent>
+      <DialogTitle>AI 服务</DialogTitle>
+      <DialogDescription>模型和服务连接由组织管理员配置。</DialogDescription>
+      <Button asChild><Link href="/teacher/settings?section=ai" target="_blank" rel="noopener noreferrer">查看组织 AI 设置</Link></Button>
+    </DialogContent>
+  </Dialog>;
+}
+
+function ProviderSettingsDialog({ open, onOpenChange, initialSection }: SettingsDialogProps) {
   const { t } = useI18n();
 
   // Get settings from store

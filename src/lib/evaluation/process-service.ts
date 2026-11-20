@@ -41,11 +41,12 @@ export async function getProcessEvaluation(claims: AuthClaims, instanceId: strin
 
 /** Only committed records are loaded. No client-provided Course or evidence can reach a model. */
 export async function enqueueProcessEvaluation(instanceId: string, options: {
-  participationId?: string; immediate?: boolean; retryFailed?: boolean; checkpoint?: ProcessCheckpoint;
+  participationId?: string; immediate?: boolean; retryFailed?: boolean; checkpoint?: ProcessCheckpoint; requestedByTeacherId?: string;
 } = {}) {
   const instance = await prisma.classroomInstance.findUnique({ where: { id: instanceId }, select: { status: true, runtimeConfig: true } });
   if (!instance || processObject(instance.runtimeConfig).evaluationContractVersion !== 2 || !["TEACHING", "FINISHED"].includes(instance.status.toUpperCase())) return 0;
   const checkpoint = options.checkpoint;
+  const requestingTeacher = options.requestedByTeacherId ? { requestedByTeacherId: options.requestedByTeacherId } : {};
   const participationId = checkpoint?.participationId ?? options.participationId;
   const participants = await prisma.classroomParticipation.findMany({ where: { instanceId,
     ...(participationId ? { id: participationId } : {}) }, select: { id: true } });
@@ -76,7 +77,10 @@ export async function enqueueProcessEvaluation(instanceId: string, options: {
       const existing = await tx.aiTask.findUnique({ where: { id } });
       if (existing && existing.status !== "CANCELLED" && !(existing.status === "FAILED" && options.retryFailed)) {
         if (options.immediate && existing.status === "PENDING") await tx.aiTask.updateMany({
-          where: { id, status: "PENDING" }, data: { availableAt: new Date() },
+          where: { id, status: "PENDING" }, data: {
+            availableAt: new Date(),
+            ...(options.requestedByTeacherId ? { input: processJson({ ...processObject(existing.input), ...requestingTeacher }) } : {}),
+          },
         });
         return;
       }
@@ -86,7 +90,8 @@ export async function enqueueProcessEvaluation(instanceId: string, options: {
       const availableAt = new Date();
       await tx.aiTask.updateMany({ where: { queueKey: PROCESS_QUEUE, status: "PENDING", AND: scope, id: { not: id } },
         data: { status: "CANCELLED", error: "PROCESS_SUPERSEDED", completedAt: availableAt } });
-      const input = processJson({ ...snapshot, executionVersion: PROCESS_EXECUTION_VERSION, ...(options.retryFailed ? { allowPaidRetry: true } : {}) });
+      const input = processJson({ ...snapshot, ...requestingTeacher, executionVersion: PROCESS_EXECUTION_VERSION,
+        ...(options.retryFailed ? { allowPaidRetry: true } : {}) });
       await tx.aiTask.upsert({ where: { id }, create: { id, createdById: snapshot.studentId, offeringId: snapshot.offeringId,
         taskType: "PBL_PROCESS_EVALUATION", queueKey: PROCESS_QUEUE, status: "PENDING", availableAt, input },
         update: { status: "PENDING", availableAt, startedAt: null, leaseUntil: null, completedAt: null, error: null, attemptCount: 0, input, output: {} } });

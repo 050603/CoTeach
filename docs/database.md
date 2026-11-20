@@ -197,6 +197,10 @@ pnpm db:migrate:prod
 
 ### 教师注册审核回归
 
-`TeacherApplication` 将新教师申请与教学会话分离，`TeacherApplicationReview` 按申请版本保留审核人、决定、原因和资料快照。新申请用户为 `PENDING`，批准后为 `ACTIVE`，拒绝后为 `REJECTED`；重新提交增加申请版本。既有用户无需补历史申请。审核与重提均使用事务内的状态及版本比较更新。
+`TeacherApplication` 将新教师申请与教学会话分离，`TeacherApplicationReview` 按申请版本保留人工审核人、决定、原因和资料快照。新申请用户为 `PENDING`，批准后为 `ACTIVE`，拒绝后为 `REJECTED`；重新提交增加申请版本。组织密钥验证成功时，在注册事务内创建 `ACTIVE` 用户和 `APPROVED` 申请。既有用户无需补历史申请。审核与重提均使用事务内的状态及版本比较更新。
 
-运行 `node scripts/verify-teacher-registration.mjs` 使用本机已有的 `pgvector/pgvector:0.8.6-pg16` 镜像建立一次性数据库，执行完整迁移链及注册、查询、拒绝重提、旧版本和并发审核、登录与管理员隔离回归；结束后删除容器，不读取生产数据库配置。
+注册第一步检查组织与密钥，第二步按登录规则查询 `User.usernameKey` 是否可用；两项检查均为只读。最终提交时，在同一事务内重新检查组织当前密钥、写入账号和申请。即使两个请求同时通过可用性检查，`User.usernameKey` 的全站唯一索引也只允许其中一个提交成功。
+
+`Organization` 保存组织名称、加入密钥摘要和版本化更新的 AI 配置。管理员手工设置的加入密钥保存为 Argon2id 摘要，已有的 SHA-256 摘要在更换前仍可验证。`User.organizationId` 保存可空的教师归属，`User.organizationSpeech` 保存与固定服务商和模型绑定的个人语音偏好。组织供应商密钥沿用现有提供方加密密钥，留在组织所在的账号库。组织导入会一次性按版本保存预览中的服务连接。
+
+运行 `node scripts/verify-teacher-registration.mjs` 使用本机已有的 `pgvector/pgvector:0.8.6-pg16` 镜像建立一次性数据库，执行完整迁移链及教师注册审核、账号查重与并发提交、注册期间的组织密钥轮换、模型连接隔离、语音授权和教师归属回归。结束后删除容器。回归使用合成资料和密钥。

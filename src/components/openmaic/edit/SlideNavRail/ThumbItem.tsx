@@ -108,6 +108,7 @@ function ThumbItemComponent({
         role="button"
         tabIndex={0}
         data-active={active}
+        aria-current={active ? 'page' : undefined}
         onClick={renaming ? undefined : onActivate}
         onKeyDown={(e) => {
           if (renaming) return;
@@ -116,19 +117,7 @@ function ThumbItemComponent({
             onActivate();
           }
         }}
-        // Matches playback `SceneSidebar` tile family — index badge +
-        // title header row above an aspect-video thumbnail card, whole
-        // tile flipped to violet-50 + ring when active. Differences from
-        // playback: inline title edit via the more-actions menu, and a
-        // hover-revealed three-dot menu (the only editor affordance
-        // overlaid on the playback shape).
-        className={cn(
-          'group/thumb relative flex cursor-pointer select-none flex-col gap-1 rounded-lg p-1.5',
-          'outline-none transition-colors duration-150',
-          active
-            ? 'bg-violet-50 ring-1 ring-violet-200 dark:bg-violet-900/20 dark:ring-violet-700'
-            : 'hover:bg-zinc-50/80 dark:hover:bg-zinc-800/50',
-        )}
+        className="pbl-choice group/thumb relative flex cursor-pointer select-none flex-col gap-1 rounded-lg border border-transparent p-1.5 hover:bg-muted [--pbl-choice-accent:var(--pbl-ai)]"
       >
         {/* Page-level diagnosis dot — surfaces a scene with any
             content issue (blank narration / no actions / unbound cue …) so the
@@ -148,7 +137,7 @@ function ThumbItemComponent({
               className={cn(
                 'flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold leading-none tabular-nums',
                 active
-                  ? 'bg-violet-600 text-white shadow-sm shadow-violet-500/30 dark:bg-violet-500'
+                  ? 'bg-violet-600 text-white dark:bg-violet-500'
                   : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-700 dark:text-zinc-400',
               )}
             >

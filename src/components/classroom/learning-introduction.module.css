@@ -22,7 +22,7 @@
 .dots { display: flex; justify-content: center; align-items: center; }
 .dots button { display: grid; place-items: center; width: 36px; height: 44px; padding: 0; border: 0; border-radius: 9px; background: transparent; cursor: pointer; }
 .dots span { width: 9px; height: 9px; border-radius: 50%; background: var(--pbl-text-subtle); transition: background 150ms ease, box-shadow 150ms ease; }
-.dots button[aria-current="step"] span { background: var(--pbl-student); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pbl-student) 10%, transparent); }
+.dots button[aria-current="step"] span { background: var(--pbl-student); }
 .dots button:hover span { background: var(--pbl-student); }
 .srOnly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @keyframes enter-forward { from { opacity: 0; transform: translateX(5%); } to { opacity: 1; transform: translateX(0); } }

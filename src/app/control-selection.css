@@ -1,0 +1,17 @@
+/* Apply to selectable cards, rows, and segmented controls. Use the existing
+   ARIA state or the native checked value as the source of truth. */
+:is(.pbl-choice, :where(.pbl-teacher-segmented) > :is(button, a),
+  :where([data-slot="tabs-list"][data-variant="default"]) > [data-slot="tabs-trigger"]):is(
+  [aria-current="page"], [aria-current="true"], [aria-current="step"], [aria-pressed="true"],
+  [aria-selected="true"], [aria-checked="true"], [data-selected="true"],
+  [data-state="active"], :has(> input:checked)) {
+  --pbl-choice-color: var(--pbl-choice-accent, var(--pbl-focus-color, var(--pbl-teacher)));
+  background-color: color-mix(in srgb, var(--pbl-choice-color) 9%, var(--pbl-surface));
+  border-color: var(--pbl-choice-outline, color-mix(in srgb, var(--pbl-choice-color) 63%, var(--pbl-border)));
+  color: var(--pbl-choice-color);
+  box-shadow: none;
+}
+
+@media (forced-colors: active) {
+  :root { --pbl-choice-outline: Highlight; }
+}

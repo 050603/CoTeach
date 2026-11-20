@@ -1,3 +1,4 @@
+import { getOrganizationAi, organizationAiSettingsLocked, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { proxyFetch } from '@openmaic/lib/server/proxy-fetch';
 import { NextRequest } from 'next/server';
 import { createLogger } from '@openmaic/lib/logger';
@@ -11,7 +12,8 @@ export const maxDuration = 30;
  * Azure TTS Voice List API
  * Fetches available voices from Azure Speech Services
  */
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
+  if (getOrganizationAi()) return organizationAiSettingsLocked();
   let baseUrl: string | undefined;
   try {
     const body = await req.json();
@@ -68,3 +70,5 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);
