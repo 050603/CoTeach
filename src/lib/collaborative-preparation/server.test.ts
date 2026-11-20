@@ -133,6 +133,33 @@ describe("durable collaborative preparation", () => {
     expect(course.content.resourcePackage?.id).toBe("existing-package");
     await expect(resolveConfirmedPreparation("course", "session", 2, "teacher")).rejects.toMatchObject({ code: "PREPARATION_CONFIRMATION_REQUIRED" });
   });
+  it("reframes a saved unsupported question and lets the teacher resume without losing the discussion", async () => {
+    const first = await firstTurn();
+    const legacy = result();
+    legacy.plan.stagePlan!.stages[2].requirements = "全班同步短实验，学生现场领取实验器材。";
+    legacy.question = { id: "station", prompt: "选择班级的小组组织形式", options: [
+      { id: "physical", label: "全班同步短实验", description: "使用实物" },
+      { id: "groups", label: "小组三轮换站", description: "每组轮流到实验台" },
+    ] };
+    mocks.model.mockResolvedValueOnce(legacy);
+    await runPreparationTurn(first.turnId!);
+    mocks.model.mockClear();
+
+    const saved = await loadPreparationSession("course", "teacher");
+    expect(saved).toMatchObject({ status: "discussing", readyToConfirm: false, currentQuestion: { id: "screen-experiment" } });
+    expect(saved?.turns.at(-1)?.question).toEqual(legacy.question);
+    expect(saved?.plan).toEqual(legacy.plan);
+    expect(mocks.model).not.toHaveBeenCalled();
+    await expect(submitPreparationMutation("course", "teacher", { revision: 1, requestId: "stale-choice", selectedOptionId: "groups" }))
+      .rejects.toMatchObject({ code: "PREPARATION_QUESTION_CHANGED" });
+    await expect(submitPreparationMutation("course", "teacher", { revision: 1, requestId: "stale-confirm", action: "confirm" }))
+      .rejects.toMatchObject({ code: "PREPARATION_CLASSROOM_ADAPTATION_REQUIRED" });
+    const next = await submitPreparationMutation("course", "teacher", { revision: 1, requestId: "screen-choice", selectedOptionId: "compare-results" });
+    expect(next.session.turns.at(-1)?.content).toContain("并排比较实验材料");
+    await runPreparationTurn(next.turnId!);
+    const confirmed = await submitPreparationMutation("course", "teacher", { revision: 2, requestId: "confirm-screen-plan", action: "confirm" });
+    expect(confirmed.session.confirmed?.plan).toEqual(preparationPlanFixture());
+  });
   it("keeps the previous plan and original answer on failure and retries without duplicating teacher turns", async () => {
     const first = await firstTurn(); await runPreparationTurn(first.turnId!);
     const change = await submitPreparationMutation("course", "teacher", { revision: 1, requestId: "change", action: "revise", message: "希望增加生活案例" });

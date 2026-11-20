@@ -12,14 +12,14 @@ const date = '2026-10-23T10:00:00.000Z';
 const latestPrompt = '这节课希望学生怎样比较不同条件下的蒸发现象？';
 const nextPrompt = '你希望怎样检查学生是否真正理解了蒸发？';
 const draft = '保留湿手帕的案例，让学生先预测，再记录实际观察。';
-const longStageRequirement = '每组分别记录通风、温度和表面积的变化，明确保持不变的条件，并依据三次实际观察解释结果。'.repeat(8);
+const longStageRequirement = '学生在个人文档中分别记录屏幕上呈现的通风、温度和表面积实验数据，明确保持不变的条件，并依据三组结果解释现象。'.repeat(8);
 const finalLearningObjective = '将控制变量的方法迁移到晾晒衣物的新情境，比较证据的充分性并说明实验结论的适用条件。';
 
 function discussionQuestion(id: string, prompt: string): PreparationQuestion {
   return { id, prompt, reason: '先明确学生的观察与解释任务，再确定教师怎样提供帮助。', options: [
-    { id: 'groups', label: '小组对照观察', description: '每组只改变一个条件，记录现象并比较结果，再向其他小组说明推断的依据。' },
-    { id: 'demo', label: '教师演示并讨论', description: '教师展示不同条件下的湿手帕，学生先独立预测，再根据实际观察修正解释。' },
-    { id: 'individual', label: '先独立思考再交流', description: '每位学生先写出自己的想法，小组讨论哪些观察能支持判断，最后共同整理证据。' },
+    { id: 'compare', label: '并排对照实验结果', description: '学生在课件上比较只改变一个条件的实验记录，在个人文档中写下依据。' },
+    { id: 'demo', label: '先预测再看演示', description: '学生独立预测，教师投屏展示不同条件下的实验过程，学生根据观察修正解释。' },
+    { id: 'individual', label: '判断哪条证据支持结论', description: '学生从课件给出的记录中选择有效证据，与 AI 伙伴讨论是否排除了其他因素。' },
   ] };
 }
 
@@ -41,7 +41,7 @@ function longDiscussion(): PreparationSessionSnapshot {
   plan.knowledgePoints = Array.from({ length: 6 }, (_, index) => ({
     id: `extended-knowledge-${index}`, name: `观察与解释任务 ${index + 1}`,
     depth: '比较不同实验条件下的实际证据，能说明结论的依据和边界。'.repeat(4),
-    teachingApproach: '先独立预测，再以小组对照实验记录结果，用实际证据讨论不同解释。'.repeat(4),
+    teachingApproach: '学生先独立预测，再根据课件呈现的对照实验记录，用实际证据检验不同解释。'.repeat(4),
   }));
   plan.stagePlan.stages = plan.stagePlan.stages.map((stage) => ({ ...stage, requirements: longStageRequirement }));
   return { id: 'preparation-1', revision: 15, status: 'discussing', turns, currentQuestion: question,
@@ -56,8 +56,9 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     session.missingFields = ['teachingApproach', 'teacherRequirements', 'stagePlan'];
     const result = await mockPreparation(page, { initialSession: session });
     await openDiscussion(page);
+    await expect(page.getByText('学生一人一组，全程使用电脑，与 AI 伙伴协作并提交个人成果。')).toBeVisible();
     const answer = page.getByRole('textbox', { name: '备课想法' });
-    const option = page.getByRole('radio', { name: /小组对照观察/ });
+    const option = page.getByRole('radio', { name: /并排对照实验结果/ });
     await option.check();
     await answer.fill(draft);
 
@@ -449,11 +450,11 @@ test('preparation keyboard shortcuts preserve multiline and composing input', as
   await expect.poll(() => result.discussionRequests.length).toBe(1);
   await expectCurrentWorkArea(page, nextPrompt);
   expect(result.discussionRequests[0].message).toBe(`${draft}\n学生需要解释观察的依据。`);
-  await answer.fill('最后让每个小组用一句话说明证据。');
+  await answer.fill('最后让每位学生用一句话说明证据。');
   await answer.press('Meta+Enter');
   await expect.poll(() => result.discussionRequests.length).toBe(2);
   await expect(answer).toHaveValue('');
-  expect(result.discussionRequests[1].message).toBe('最后让每个小组用一句话说明证据。');
+  expect(result.discussionRequests[1].message).toBe('最后让每位学生用一句话说明证据。');
   expect(result.generationRequests).toHaveLength(0);
   expect(result.errors).toEqual([]);
   expect(result.unexpected).toEqual([]);
