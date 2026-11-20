@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from '../src/lib/auth/deployment';
 import { DEFAULT_STAGES } from '../src/lib/session/types';
 import type { PreparationMutationInput, PreparationQuestion, PreparationSessionSnapshot } from '../src/lib/collaborative-preparation/types';
 import { preparationPlanFixture } from '../src/lib/collaborative-preparation/fixtures.test-support';
@@ -129,13 +130,14 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
 async function mockPreparation(page: Page, options: { initialSession?: PreparationSessionSnapshot; continueDiscussion?: boolean; processing?: boolean } = {}) {
   const secret = process.env.OPENPBL_E2E_JWT_SECRET_FILE ? readFileSync(process.env.OPENPBL_E2E_JWT_SECRET_FILE, 'utf8').trim() : process.env.JWT_SECRET;
   if (secret && secret.length >= 32) {
-    const token = await new SignJWT({ role: 'teacher', sv: 1, username: 'e2e-preparation', displayName: '备课验收教师' }).setProtectedHeader({ alg: 'HS256' }).setSubject('e2e-teacher').setIssuer('openpbl').setAudience('openpbl-app').setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
-    await page.context().addCookies([{ name: 'openpbl_teacher', value: token, domain: new URL(baseURL).hostname, path: '/', httpOnly: true, sameSite: 'Lax' }]);
+    const token = await new SignJWT({ role: 'teacher', sv: 1, username: 'e2e-preparation', displayName: '备课验收教师' }).setProtectedHeader({ alg: 'HS256' }).setSubject('e2e-teacher').setIssuer('openpbl').setAudience(authTokenAudience()).setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
+    await page.context().addCookies([{ name: authCookieName('teacher'), value: token, domain: new URL(baseURL).hostname, path: '/', secure: isSecureCookieDeployment(), httpOnly: true, sameSite: 'Lax' }]);
   }
   const course = { id: courseId, version: 1, name: '未命名课程', subject: '', grade: '', hours: 1, status: 'draft', summary: '', drivingQuestion: '', stages: DEFAULT_STAGES, currentStageIndex: 0, students: [], resources: [], groups: [], createdAt: date, updatedAt: date, content: { pblOutline: '', knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: '' } } };
   let session: PreparationSessionSnapshot | null = options.initialSession ?? null;
   let completedSession: PreparationSessionSnapshot | null = null;
   let job: Record<string, unknown> | null = null;
+  let classroomJob: Record<string, unknown> | null = null;
   const generationRequests: Record<string, unknown>[] = [];
   const discussionRequests: PreparationMutationInput[] = [];
   const errors: string[] = [];
@@ -153,6 +155,8 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
     if (pathname.endsWith('/presence')) return json({ members: [], degraded: false });
     if (pathname === '/api/textbooks') return json({ textbooks: [] });
     if (pathname.endsWith('/resource-package')) return json({ job: null });
+    if (pathname.endsWith('/design-workspace') || pathname.endsWith('/resource-repair')) return json({});
+    if (pathname.endsWith('/generation')) return json({ backgroundEnabled: true, job: classroomJob });
     if (pathname.endsWith('/collaborative-preparation')) {
       if (request.method() === 'GET') return json({ session });
       const body = request.postDataJSON() as PreparationMutationInput;
@@ -162,9 +166,9 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
       if (body.action === 'confirm') {
         expect(session?.readyToConfirm).toBe(true);
         session = { ...session!, status: 'confirmed', revision: session!.revision + 1, confirmed: { sessionId: session!.id, revision: session!.revision + 1, confirmedAt: date, confirmedBy: 'e2e-teacher', plan: preparationPlanFixture(), referenceIds: [], textbookSelections: [] } };
-      } else if (options.continueDiscussion && session) {
+      } else if ((options.continueDiscussion || body.action === 'continue') && session) {
         const question = discussionQuestion(`next-${session.revision}`, nextPrompt);
-        const answering: PreparationSessionSnapshot = { ...session, revision: session.revision + 1, status: 'processing', currentQuestion: null,
+        const answering: PreparationSessionSnapshot = { ...session, revision: session.revision + 1, status: 'processing', currentQuestion: null, readyToConfirm: false,
           turns: [...session.turns, { id: `new-user-${session.revision}`, role: 'user', content: body.message ?? '', createdAt: date }] };
         completedSession = { ...answering, revision: answering.revision + 1, status: 'discussing', currentQuestion: question,
           turns: [...answering.turns, { id: `new-assistant-${session.revision}`, role: 'assistant', content: '已保留你补充的案例，接下来讨论怎样检查学生理解。', createdAt: date, question }] };
@@ -188,7 +192,25 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
     unexpected.push(`${request.method()} ${pathname}`);
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Unexpected endpoint"}' });
   });
-  return { generationRequests, discussionRequests, errors, unexpected, completeProcessing: () => { if (completedSession) session = completedSession; } };
+  return {
+    generationRequests, discussionRequests, errors, unexpected,
+    completeProcessing: () => { if (completedSession) session = completedSession; },
+    showSavedStages: () => {
+      job = { ...job, status: 'running', step: 'lessonOutline', progress: 66, message: '正在编排完整教学大纲', trace: [{
+        artifacts: [
+          { id: 'course-positioning', kind: 'facts', accent: 'orange', eyebrow: '课前分析', title: '课程定位', summary: '对象、课时与情境已经明确。',
+            items: [{ label: '课程主题', value: '水的蒸发' }, { label: '授课时间', value: '45 分钟' }, { label: '教学情境', value: '比较湿手帕在不同条件下的变化' }] },
+          { id: 'knowledge-plan', kind: 'facts', accent: 'blue', eyebrow: '知识规划', title: '知识范围', summary: '先观察蒸发，再用证据解释影响因素。',
+            items: [{ label: '核心概念', value: '蒸发与温度、通风、表面积的关系' }, { label: '方法', value: '用控制变量比较实验结果' }] },
+        ],
+      }] };
+    },
+    finishGeneration: () => {
+      job = { ...job, status: 'completed', step: 'completed', progress: 100, message: '课程设计已保存' };
+      classroomJob = { id: 'classroom-generation-1', status: 'completed', step: 'completed', progress: 100,
+        message: '课程已生成', scenesGenerated: 5, totalScenes: 5, events: [], result: { id: 'saved-classroom', scenesCount: 5 } };
+    },
+  };
 }
 
 async function openDiscussion(page: Page) {
@@ -252,7 +274,7 @@ async function expectUnifiedNavigation(page: Page) {
 }
 
 for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 }, { width: 844, height: 390 }, { width: 1024, height: 576 }]) {
-  test(`collaborative preparation starts from the entry idea and requires reviewed confirmation at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+  test(`collaborative preparation lets the teacher pause and review generation settings at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const result = await mockPreparation(page);
     await page.goto(`/teacher/prepare/${courseId}/verify`);
@@ -317,7 +339,10 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     await page.getByRole('radio', { name: /小学四年级/ }).check();
     await page.getByLabel('备课想法').fill(followup);
     await page.getByRole('button', { name: '提交回答' }).click();
-    await page.getByRole('button', { name: '查看完整方案' }).click();
+    const actionBar = page.getByRole('region', { name: '课程生成操作' });
+    await expect(actionBar.getByRole('timer')).toBeInViewport();
+    await actionBar.getByRole('button', { name: '方案与设置' }).click();
+    await expect(actionBar.getByRole('timer')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: '确认课程方案' })).toBeVisible();
     const review = page.getByLabel('完整课程方案', { exact: true });
     await expect(review).toContainText('45 分钟');
@@ -376,6 +401,76 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     expect(result.unexpected).toEqual([]);
   });
 }
+
+test('continuing discussion cancels the pending generation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  const result = await mockPreparation(page, { initialSession: longDiscussion() });
+  await openDiscussion(page);
+  await page.getByLabel('备课想法').fill(draft);
+  await page.getByRole('button', { name: '提交回答' }).click();
+  const actionBar = page.getByRole('region', { name: '课程生成操作' });
+  await expect(actionBar.getByRole('timer')).toBeInViewport();
+  await expect(actionBar.getByRole('button', { name: '继续讨论' })).toBeInViewport();
+  await expect(actionBar.getByRole('button', { name: '开始生成' })).toBeInViewport();
+  await actionBar.getByRole('button', { name: '继续讨论' }).click();
+  await expect(page.getByRole('heading', { name: nextPrompt })).toBeVisible();
+  await page.clock.runFor(16_000);
+  expect(result.discussionRequests).toHaveLength(2);
+  expect(result.discussionRequests[1].action).toBe('continue');
+  expect(result.generationRequests).toHaveLength(0);
+  expect(result.errors).toEqual([]);
+  expect(result.unexpected).toEqual([]);
+});
+
+test('automatically starts, browses saved cards, and opens the finished course overview', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.clock.install();
+  const result = await mockPreparation(page, { initialSession: longDiscussion() });
+  await openDiscussion(page);
+  await page.getByLabel('备课想法').fill(draft);
+  await page.getByRole('button', { name: '提交回答' }).click();
+  await expect(page.getByRole('timer')).toContainText('秒后自动开始生成');
+  expect(result.generationRequests).toHaveLength(0);
+  await page.screenshot({ path: info.outputPath('generation-countdown.png'), animations: 'disabled' });
+  await page.clock.runFor(16_000);
+  await expect(page.getByRole('heading', { name: '正在生成课程' })).toBeVisible();
+  expect(result.discussionRequests.at(-1)).toMatchObject({ action: 'confirm', revision: 16 });
+  expect(result.generationRequests).toHaveLength(1);
+  expect(result.generationRequests[0]).toMatchObject({ preparationSessionId: 'preparation-1', preparationRevision: 17 });
+
+  result.showSavedStages();
+  await page.clock.runFor(2_100);
+  const card = page.getByTestId('quick-generation-main-card-stage');
+  await expect(card.getByRole('heading', { name: '正在编排页面大纲' })).toBeVisible();
+  const previous = card.getByRole('button', { name: '查看上一张：知识范围' });
+  await previous.click();
+  await expect(card.getByRole('heading', { name: '知识范围' })).toBeVisible();
+  await page.clock.runFor(2_400);
+  await expect(card.getByRole('heading', { name: '知识范围' })).toBeVisible();
+  await page.screenshot({ path: info.outputPath('generation-carousel-desktop.png'), animations: 'disabled' });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await card.evaluate((target) => {
+    const start = new Touch({ identifier: 1, target, clientX: 280, clientY: 420 });
+    const end = new Touch({ identifier: 1, target, clientX: 100, clientY: 418 });
+    target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [start] }));
+    target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, changedTouches: [end] }));
+  });
+  await expect(card.getByRole('heading', { name: '正在编排页面大纲' })).toBeVisible();
+  await expect(card.getByRole('button', { name: '查看上一张：知识范围' })).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.clock.runFor(400);
+  await page.screenshot({ path: info.outputPath('generation-carousel-mobile.png'), animations: 'disabled' });
+
+  result.finishGeneration();
+  await page.clock.runFor(4_200);
+  await expect(page).toHaveURL(`/teacher/prepare/${courseId}/preview?view=overview&classroomId=saved-classroom`);
+  await expect(page.getByRole('heading', { name: '课程总览', exact: true })).toBeVisible();
+  expect(result.generationRequests).toHaveLength(1);
+  expect(result.errors).toEqual([]);
+  expect(result.unexpected).toEqual([]);
+});
 
 test('an existing server discussion restores an entry idea without automatically adding another turn', async ({ page }) => {
   const result = await mockPreparation(page, { initialSession: longDiscussion() });

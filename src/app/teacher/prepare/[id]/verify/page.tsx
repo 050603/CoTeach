@@ -56,6 +56,7 @@ export default function VerifyCoursePage() {
       variant="bare"
     >
       {teacherId === undefined ? <p className="py-10 text-center text-sm text-slate-500">正在读取备课身份…</p> : <FastCourseGenerator
+        key={course.id}
         course={course}
         teacherId={teacherId ?? undefined}
         onOpenDetailed={() => router.push(courseDetailedEditHref(course.id))}

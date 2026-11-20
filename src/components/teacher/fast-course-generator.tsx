@@ -2,6 +2,7 @@
 
 import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
 import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT } from "@/lib/classroom/knowledge-lecture-budget";
+import { courseDetailHref } from "@/lib/courses/preparation-navigation";
 import type { GenerationRecoveryCapability } from '@/lib/course-generation/recovery-policy';
 import { GENERATION_SUPPORT_MESSAGE, teacherCourseRequestError, teacherGenerationFailureMessage } from '@/lib/course-generation/teacher-generation-feedback';
 
@@ -410,6 +411,8 @@ export function FastCourseGenerator({
   const [classroomRetrying, setClassroomRetrying] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const openedCourseHref = useRef<string | undefined>(undefined);
+  const leavingGeneration = useRef(false);
   const [knowledgePreview, setKnowledgePreview] = useState<{
     knowledgePoints: KnowledgePoint[];
     knowledgeGraph: KnowledgeGraph;
@@ -712,6 +715,7 @@ export function FastCourseGenerator({
       applyPayload(payload);
       setSourceReviewOpen(false);
     } catch (cause) {
+      if (preparation) throw cause;
       setError(cause instanceof Error ? cause.message : "无法启动快速生成");
     } finally {
       setSubmitting(false);
@@ -968,7 +972,8 @@ export function FastCourseGenerator({
     [artifacts, classroomJob, simplified],
   );
 
-  const classroomCompleted = classroomJob?.status === "completed" && Boolean(classroomJob.result?.id);
+  const completedClassroomId = job?.status === "completed" && classroomJob?.status === "completed" ? classroomJob.result?.id : undefined;
+  const classroomCompleted = Boolean(completedClassroomId);
   const classroomFailed = job?.status === "completed" && classroomJob?.status === "failed";
   const failedJob = job?.status === "failed" ? job : classroomFailed ? classroomJob : null;
   const failureMessage = failedJob ? teacherGenerationFailureMessage(failedJob.recovery) : undefined;
@@ -1005,6 +1010,15 @@ export function FastCourseGenerator({
   const tokenUsage = Math.max(0, job?.tokenUsage?.totalTokens ?? 0)
     + Math.max(0, classroomJob?.tokenUsage?.totalTokens ?? 0);
   const showGenerationCanvas = !sourceReviewOpen && (running || job?.status === "completed" || classroomRunning || classroomCompleted);
+  const completedCourseHref = showGenerationCanvas && completedClassroomId
+    ? courseDetailHref(course.id, { view: "overview", classroomId: completedClassroomId })
+    : undefined;
+  useEffect(() => {
+    if (!completedCourseHref || leavingGeneration.current || openedCourseHref.current === completedCourseHref) return;
+    openedCourseHref.current = completedCourseHref;
+    router.replace(completedCourseHref);
+  }, [completedCourseHref, router]);
+
   const outlineDetailsAvailable = outlinePreview.length > 0 || Boolean(blueprintPreview?.sections.length);
   const configurationHref = `${teacherSettingsHref(`/teacher/prepare/${encodeURIComponent(course.id)}/verify`)}&section=ai&tab=llm`;
   function openSourceConfirmation() {
@@ -1055,9 +1069,12 @@ export function FastCourseGenerator({
         onReturnToPreparation={classroomFailed ? () => setSourceReviewOpen(true) : undefined}
         message={scopedActiveMessage}
         onCancel={() => void cancelGeneration()}
-        onLeave={() => router.push("/teacher/templates")}
+        onLeave={() => {
+          leavingGeneration.current = true;
+          router.push("/teacher/templates");
+        }}
         onOpenCourse={() => {
-          if (classroomJob?.result?.id) router.push(`/teacher/prepare/${encodeURIComponent(course.id)}/preview?view=overview&classroomId=${encodeURIComponent(classroomJob.result.id)}`);
+          if (completedCourseHref) router.replace(completedCourseHref);
         }}
         onPreviewGenerated={() => {
           if (!classroomJob?.preview) return;
@@ -1251,6 +1268,7 @@ export function FastCourseGenerator({
       <div hidden={!modeChosen}>
       {preparationMode === "collaborative-preparation" ? <CollaborativePreparation
         key={`${teacherId ?? "teacher"}:${course.id}`} courseId={course.id} teacherId={teacherId}
+        autoStartEnabled={jobLoaded && !sourceReviewOpen && !failedJob && !designSync.error}
         disabled={submitting || uploadingReference} referenceMaterials={collaborativeReferences} textbookSelections={collaborativeTextbooks}
         textbookControls={collaborativeTextbookSelector} onRestoreSources={restoreCollaborativeSources} onConfirmed={start}
         initialMessage={initialMessage} onInitialMessageConsumed={consumeInitialMessage} generationSettings={generationSettings}

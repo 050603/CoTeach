@@ -1,6 +1,34 @@
 .workspace { display: grid; align-items: start; gap: 20px; min-width: 0; }
 .main { min-width: 0; }
+.decision {
+  position: sticky;
+  top: 84px;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  padding: 14px 16px;
+  scroll-margin-top: 84px;
+  border: 1px solid var(--pbl-teacher-border);
+  border-radius: 14px;
+  background: linear-gradient(105deg, var(--pbl-teacher-soft), var(--pbl-surface) 74%);
+  box-shadow: 0 5px 18px #1c20300a;
+}
+.decision:focus { outline: none; }
+.decision:focus-visible { outline: 2px solid var(--pbl-teacher); outline-offset: 2px; }
+.decisionHeading { display: flex; flex: 1 1 210px; min-width: 0; align-items: center; gap: 12px; }
+.decisionIcon { display: grid; width: 42px; height: 42px; flex-shrink: 0; place-items: center; border: 1px solid var(--pbl-teacher-border); border-radius: 10px; background: white; color: var(--pbl-teacher); }
+.decisionIcon svg { width: 20px; height: 20px; }
+.decisionHeading h2 { font-size: 17px; font-weight: 600; color: var(--pbl-text-strong); }
+.decisionHeading p { margin-top: 2px; font-size: 13px; color: var(--pbl-text-muted); }
+.decisionHeading .countdown { color: var(--pbl-teacher); }
+.countdown strong { font-variant-numeric: tabular-nums; }
+.decisionActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.decisionActions button { white-space: nowrap; }
 .conversation { display: flex; flex-direction: column; height: min(760px, calc(100dvh - 96px)); min-height: 440px; min-width: 0; overflow: hidden; border: 1px solid var(--pbl-border); border-radius: 14px; background: white; scroll-margin-top: 84px; }
+.conversation[data-ready] { height: auto; min-height: 0; max-height: clamp(360px, calc(100dvh - 180px), 640px); }
 .heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 14px 20px; border-bottom: 1px solid var(--pbl-border); flex-shrink: 0; }
 .heading h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; color: var(--pbl-text-strong); }
 .heading h2 svg { color: var(--pbl-teacher); }
@@ -39,7 +67,6 @@
 .lastAnswer { margin-top: 20px; border-left: 3px solid var(--pbl-teacher-border); padding-left: 14px; font-size: 13px; line-height: 1.8; white-space: pre-wrap; color: var(--pbl-text-muted); }
 .ready h3 { font-size: 19px; font-weight: 600; }
 .ready p { margin-top: 10px; white-space: pre-wrap; font-size: 14px; line-height: 1.8; color: var(--pbl-text-muted); }
-.readyActions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
 .textbookSources { margin-bottom: 16px; border-bottom: 1px solid var(--pbl-border); padding-bottom: 8px; font-size: 13px; }
 .textbookSources summary { min-height: 44px; padding-block: 12px; color: var(--pbl-teacher); cursor: pointer; font-weight: 600; }
 .textbookSources summary span { margin-left: 6px; color: var(--pbl-text-muted); font-weight: 400; }
@@ -76,7 +103,14 @@
   .historyList { padding: 12px; }
   .historyTurn { max-width: 98%; padding: 12px; }
 }
+@media (max-width: 639px) {
+  .decision { gap: 10px; padding: 10px; }
+  .decisionHeading { flex-basis: 100%; }
+  .decisionActions { width: 100%; gap: 6px; }
+  .decisionActions button { flex: 1; padding-inline: 9px; font-size: 13px; }
+}
 @media (max-height: 650px) {
+  .decision { top: 8px; scroll-margin-top: 8px; }
   .conversation { height: calc(100dvh - 24px); min-height: 0; scroll-margin-top: 12px; }
   .heading { padding-block: 4px; }
   .current { padding-block: 12px; }

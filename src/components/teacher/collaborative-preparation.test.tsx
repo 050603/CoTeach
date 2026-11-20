@@ -40,7 +40,7 @@ function props() {
 
 describe("CollaborativePreparation", () => {
   beforeEach(() => { vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); });
-  afterEach(() => { vi.unstubAllGlobals(); });
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
   it("starts from natural language and saves the submitted intent without starting generation", async () => {
     const calls: Record<string, unknown>[] = [];
@@ -139,7 +139,7 @@ describe("CollaborativePreparation", () => {
     expect(calls[1]).not.toHaveProperty("selectedOptionId");
   });
 
-  it("requires viewing the complete plan and an explicit confirmation before generation", async () => {
+  it("lets the teacher review and start a restored plan without starting it on load", async () => {
     const ready = snapshot({ status: "ready", readyToConfirm: true, currentQuestion: null });
     const confirmed = { sessionId: ready.id, revision: 3, confirmedAt: "2026-10-23T01:00:00Z", confirmedBy: "teacher-1", plan: plan(), referenceIds: [], textbookSelections: [] };
     const mutations: Record<string, unknown>[] = [];
@@ -149,10 +149,11 @@ describe("CollaborativePreparation", () => {
       return Response.json({ session: { ...ready, revision: 3, status: "confirmed", confirmed } });
     }));
     const input = props(); render(<CollaborativePreparation {...input} />);
-    await screen.findByRole("button", { name: "查看完整方案" });
+    await screen.findByRole("button", { name: "方案与设置" });
     expect(input.onConfirmed).not.toHaveBeenCalled();
+    expect(screen.queryByRole("timer")).toBeNull();
     expect(screen.queryByRole("button", { name: "确认方案并开始生成" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "查看完整方案" }));
+    fireEvent.click(screen.getByRole("button", { name: "方案与设置" }));
     expect(screen.getByLabelText("完整课程方案")).toHaveTextContent("45 分钟");
     expect(screen.getByLabelText("完整课程方案")).toHaveTextContent("图表与数据一致，解释有依据");
     expect(screen.getByLabelText("完整课程方案")).toHaveTextContent("校园用水图表");
@@ -160,6 +161,61 @@ describe("CollaborativePreparation", () => {
     fireEvent.click(screen.getByRole("button", { name: "确认方案并开始生成" }));
     await waitFor(() => expect(input.onConfirmed).toHaveBeenCalledWith(confirmed));
     expect(mutations).toEqual([expect.objectContaining({ action: "confirm", revision: 2 })]);
+  });
+
+  it("starts once after fifteen visible seconds when a saved discussion finishes", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const discussing = snapshot();
+    const processing = snapshot({ revision: 3, status: "processing", currentQuestion: null });
+    const ready = { ...processing, status: "ready" as const, readyToConfirm: true, turns: [
+      ...processing.turns, { id: "ready-assistant", role: "assistant" as const, content: "方案已整理好。", createdAt: "2026-10-23T00:01:00Z" },
+    ] };
+    const confirmed = { sessionId: ready.id, revision: 4, confirmedAt: "2026-10-23T00:02:00Z", confirmedBy: "teacher-1", plan: plan(), referenceIds: [], textbookSelections: [] };
+    const confirm = vi.fn();
+    let session = discussing;
+    vi.stubGlobal("fetch", vi.fn(async (_url, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        session = ready;
+        return Response.json({ session: processing }, { status: 202 });
+      }
+      if (init?.method === "PATCH") {
+        confirm(JSON.parse(String(init.body)));
+        return Response.json({ session: { ...ready, revision: 4, status: "confirmed", confirmed } });
+      }
+      return Response.json({ session });
+    }));
+
+    const input = props();
+    input.onConfirmed.mockRejectedValueOnce(new Error("课程生成暂不可用"));
+    render(<CollaborativePreparation {...input} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    fireEvent.change(screen.getByLabelText("备课想法"), { target: { value: "保留学校用水案例" } });
+    fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.queryByRole("timer")).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    const actions = screen.getByRole("region", { name: "课程生成操作" });
+    expect(within(actions).getByRole("timer")).toHaveTextContent("15 秒后自动开始生成");
+    expect(within(screen.getByRole("region", { name: "当前备课问题" })).queryByRole("button", { name: "开始生成" })).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(14_000); });
+    visibility.mockReturnValue("hidden");
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(within(actions).getByRole("timer")).toHaveTextContent("1 秒后自动开始生成");
+    expect(confirm).not.toHaveBeenCalled();
+
+    visibility.mockReturnValue("visible");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: "confirm", revision: 3 }));
+    expect(input.onConfirmed).toHaveBeenCalledExactlyOnceWith(confirmed);
+    expect(screen.getByRole("alert")).toHaveTextContent("课程生成暂不可用");
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(input.onConfirmed).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(actions).getByRole("button", { name: "开始生成" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(input.onConfirmed).toHaveBeenCalledTimes(2);
   });
 
   it("locks generation settings while confirmation is pending and preserves the selection after failure", async () => {
@@ -177,7 +233,7 @@ describe("CollaborativePreparation", () => {
       <label><input type="radio" name="test-generation-scope" value="full-course" defaultChecked />完整课程</label>
       <label><input type="radio" name="test-generation-scope" value="test-lesson" />测试首小节</label>
     </fieldset>} />);
-    fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
+    fireEvent.click(await screen.findByRole("button", { name: "方案与设置" }));
     const fullCourse = screen.getByRole("radio", { name: "完整课程" });
     const testLesson = screen.getByRole("radio", { name: "测试首小节" });
     expect(testLesson).toBeEnabled();
@@ -333,9 +389,9 @@ describe("CollaborativePreparation", () => {
     render(<CollaborativePreparation {...props()}
       referenceMaterials={[{ id: "ref-a", fileName: "A.md" }, { id: "ref-b", fileName: "B.md" }]}
       textbookSelections={[{ revisionId: "book-a", primary: false, sectionIds: [] }, { revisionId: "book-b", primary: true, sectionIds: ["s1", "s2"] }]} />);
-    expect(await screen.findByRole("button", { name: "查看完整方案" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "方案与设置" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "根据新资料更新方案" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "查看完整方案" }));
+    fireEvent.click(screen.getByRole("button", { name: "方案与设置" }));
     expect(screen.getByRole("button", { name: "确认方案并开始生成" })).toBeEnabled();
   });
 
@@ -349,7 +405,7 @@ describe("CollaborativePreparation", () => {
     }));
     const changed = change === "primary" ? selections.map(book => ({ ...book, primary: !book.primary })) : selections.map(book => book.revisionId === "book-a" ? { ...book, sectionIds: ["s1", "s3"] } : book);
     render(<CollaborativePreparation {...props()} textbookSelections={changed} />);
-    expect(await screen.findByRole("button", { name: "查看完整方案" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "方案与设置" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "根据新资料更新方案" }));
     await waitFor(() => expect(mutations).toHaveLength(1));
     expect(mutations[0]).toMatchObject({ action: "revise", textbookSelections: changed });
@@ -363,7 +419,7 @@ describe("CollaborativePreparation", () => {
       return Response.json({ session: ready });
     }));
     render(<CollaborativePreparation {...props()} referenceMaterials={[{ id: "new-source", fileName: "新增资料.md" }]} />);
-    expect(await screen.findByRole("button", { name: "查看完整方案" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "方案与设置" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "根据新资料更新方案" }));
     await waitFor(() => expect(mutations).toHaveLength(1));
     expect(mutations[0]).toMatchObject({ action: "revise", referenceIds: ["new-source"] });
@@ -440,7 +496,7 @@ describe("FastCourseGenerator collaborative entry", () => {
     const first = render(<FastCourseGenerator {...input} />);
     await screen.findByRole("button", { name: "开始生成课程" });
     fireEvent.click(screen.getByRole("button", { name: "AI 协同备课" }));
-    fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
+    fireEvent.click(await screen.findByRole("button", { name: "方案与设置" }));
     const settings = screen.getByRole("region", { name: "生成设置" });
     expect(settings.closest("details")).toBeNull();
     for (const label of ["生成范围", "课堂检测", "交互方式"]) expect(within(settings).getByRole("radiogroup", { name: label })).toBeVisible();
@@ -461,13 +517,13 @@ describe("FastCourseGenerator collaborative entry", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "学生机动时间" }), { target: { value: "0" } });
     fireEvent.click(screen.getByRole("button", { name: "开启深度作答模式" }));
     fireEvent.click(screen.getByRole("button", { name: "AI 协同备课" }));
-    fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
+    fireEvent.click(await screen.findByRole("button", { name: "方案与设置" }));
     expect(screen.getByRole("region", { name: "生成设置" })).toHaveTextContent("测试首小节 · 普通检测 · 深度交互");
     expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue("10");
     first.unmount();
     window.sessionStorage.clear();
     render(<FastCourseGenerator {...input} />);
-    fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
+    fireEvent.click(await screen.findByRole("button", { name: "方案与设置" }));
     expect(screen.getByRole("region", { name: "生成设置" })).toHaveTextContent("测试首小节 · 普通检测 · 深度交互");
     expect(screen.getByRole("radio", { name: "测试首小节" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "深度交互" })).toBeChecked();
@@ -491,7 +547,7 @@ describe("FastCourseGenerator collaborative entry", () => {
       return Response.json({ job: null, textbooks: [] });
     }));
     render(<FastCourseGenerator course={{ id: "source-course", content: { preparationSource: "collaborative-preparation" } } as Course} teacherId="teacher-1" onOpenDetailed={vi.fn()} simplified />);
-    fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
+    fireEvent.click(await screen.findByRole("button", { name: "方案与设置" }));
     expect(screen.getByRole("button", { name: "AI 协同备课" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("region", { name: "生成设置" })).toHaveTextContent("完整课程 · 普通检测 · 讲授模式");
   });
@@ -513,7 +569,7 @@ describe("FastCourseGenerator collaborative entry", () => {
     course.content.confirmedPreparation = confirmed;
     render(<FastCourseGenerator course={course} teacherId="teacher-1" onOpenDetailed={vi.fn()} simplified />);
     const resume = await screen.findByRole("button", { name: "恢复生成" });
-    await screen.findByRole("button", { name: "查看完整方案" });
+    await screen.findByRole("button", { name: "方案与设置" });
     expect(screen.getByRole("button", { name: "修改已有理解" })).toBeEnabled();
     fireEvent.click(resume);
     await waitFor(() => expect(mutations).toEqual([{ url: "/api/courses/resume-course/design-generation", method: "PATCH", body: { action: "recover", requestId: expect.any(String), expectedVersion: 3 } }]));
@@ -540,10 +596,10 @@ describe("FastCourseGenerator collaborative entry", () => {
     expect(requests.some((request) => request.url.endsWith("/collaborative-preparation"))).toBe(false);
     fireEvent.change(await screen.findByLabelText("课程想法"), { target: { value: "从校园生活开始讨论" } });
     fireEvent.click(screen.getByRole("button", { name: "开始协同备课" }));
-    await screen.findByRole("button", { name: "查看完整方案" });
+    await screen.findByRole("button", { name: "方案与设置" });
     expect(screen.getByLabelText("备课想法")).toHaveValue("从校园生活开始讨论");
     expect(requests.some((request) => request.url.endsWith("/collaborative-preparation") && request.method === "POST")).toBe(false);
-    fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
+    fireEvent.click(await screen.findByRole("button", { name: "方案与设置" }));
     const sources = screen.getByRole("region", { name: "采用资料" });
     expect(sources).toHaveTextContent("主参考 数据实践");
     expect(sources).toHaveTextContent("补充参考 图表案例");

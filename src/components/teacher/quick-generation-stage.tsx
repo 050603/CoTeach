@@ -20,12 +20,13 @@ import {
   Square,
 } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CourseDesignGenerationArtifact } from "@/lib/session/types";
 import type { GenerationRecoveryCapability } from "@/lib/course-generation/recovery-policy";
 import { GENERATION_SUPPORT_MESSAGE, teacherGenerationFailureMessage } from "@/lib/course-generation/teacher-generation-feedback";
 import { cn } from "@/lib/utils";
 import { userFacingStageLabel } from "@/lib/user-facing-labels";
+import styles from "./quick-generation-stage.module.css";
 
 const ICONS: Record<CourseDesignGenerationArtifact["kind"], typeof Sparkles> = {
   facts: BookOpenCheck,
@@ -150,56 +151,45 @@ export function QuickGenerationStage({
   syncing?: boolean;
 }) {
   const reducedMotion = useReducedMotion();
-  const artifactIds = artifacts.map((item) => item.id).join("|");
-  const [activeIndex, setActiveIndex] = useState(() => artifacts.length - 1);
+  const [{ activeIndex, direction }, setSelectedCard] = useState(() => ({ activeIndex: artifacts.length - 1, direction: 0 }));
+  const setActiveIndex = useCallback((index: number) => {
+    setSelectedCard((current) => index === current.activeIndex ? current
+      : { activeIndex: index, direction: Math.sign(index - current.activeIndex) });
+  }, []);
   const [now, setNow] = useState(() => Date.now());
-  const activeIndexRef = useRef(activeIndex);
   const cardShownAt = useRef<number | null>(null);
-  const browsingHistory = useRef(false);
+  const browsedArtifactId = useRef<string | undefined>(undefined);
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
+  const artifactList = useRef<HTMLOListElement>(null);
 
   useEffect(() => {
-    activeIndexRef.current = activeIndex;
+    cardShownAt.current = Date.now();
   }, [activeIndex]);
 
   useEffect(() => {
-    cardShownAt.current ??= Date.now();
-  }, []);
-
-  useEffect(() => {
-    if (!activeArtifactId) return;
-    const preferredIndex = artifacts.findIndex((item) => item.id === activeArtifactId);
-    if (preferredIndex < 0) return;
-    if (browsingHistory.current && activeIndexRef.current < artifacts.length - 1) return;
-    cardShownAt.current = Date.now();
-    queueMicrotask(() => setActiveIndex(preferredIndex));
-  }, [activeArtifactId, artifactIds, artifacts]);
-
-  useEffect(() => {
-    if (!artifacts.length) {
-      browsingHistory.current = false;
-      queueMicrotask(() => setActiveIndex(-1));
+    const browsedIndex = artifacts.findIndex((item) => item.id === browsedArtifactId.current);
+    const liveIndex = artifacts.findIndex((item) => item.id === activeArtifactId);
+    if (browsedIndex < 0) browsedArtifactId.current = undefined;
+    const preferredIndex = browsedIndex >= 0 ? browsedIndex : liveIndex;
+    const lastIndex = artifacts.length - 1;
+    if (preferredIndex >= 0 || activeIndex > lastIndex) {
+      const target = preferredIndex >= 0 ? preferredIndex : lastIndex;
+      if (activeIndex !== target) {
+        queueMicrotask(() => setActiveIndex(target));
+      }
       return;
     }
-    if (activeIndex >= artifacts.length) {
-      browsingHistory.current = false;
-      queueMicrotask(() => setActiveIndex(artifacts.length - 1));
-    }
-  }, [activeIndex, artifactIds, artifacts.length]);
-
-  useEffect(() => {
-    if (!artifacts.length || activeIndex >= artifacts.length - 1) return;
-    if (browsingHistory.current) return;
-    if (activeArtifactId && artifacts[activeIndex]?.id === activeArtifactId) return;
+    if (activeIndex >= lastIndex) return;
     const visibleFor = cardShownAt.current === null ? 0 : Date.now() - cardShownAt.current;
     const delay = activeIndex < 0 || reducedMotion
       ? 100
       : Math.max(900, MIN_CARD_DISPLAY_MS - visibleFor);
     const timer = window.setTimeout(() => {
-      cardShownAt.current = Date.now();
-      setActiveIndex((current) => Math.min(current + 1, artifacts.length - 1));
+      if (browsedArtifactId.current) return;
+      setActiveIndex(activeIndex + 1);
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [activeArtifactId, activeIndex, artifactIds, artifacts, artifacts.length, reducedMotion]);
+  }, [activeArtifactId, activeIndex, artifacts, reducedMotion, setActiveIndex]);
 
   useEffect(() => {
     if (!startedAt && !reviewAvailableUntil) return;
@@ -225,6 +215,20 @@ export function QuickGenerationStage({
     : 0;
   const previousArtifact = safeActiveIndex > 0 ? artifacts[safeActiveIndex - 1] : null;
   const nextArtifact = safeActiveIndex >= 0 && safeActiveIndex < artifacts.length - 1 ? artifacts[safeActiveIndex + 1] : null;
+  useEffect(() => {
+    const list = artifactList.current;
+    const item = list?.children[safeActiveIndex];
+    if (!list || !item) return;
+    const viewport = list.getBoundingClientRect();
+    const selected = item.getBoundingClientRect();
+    if (list.scrollWidth > list.clientWidth) {
+      list.scrollLeft += Math.max(0, selected.right - viewport.right + 3) + Math.min(0, selected.left - viewport.left - 3);
+    }
+    if (list.scrollHeight > list.clientHeight) {
+      list.scrollTop += Math.max(0, selected.bottom - viewport.bottom + 3) + Math.min(0, selected.top - viewport.top - 3);
+    }
+  }, [current?.id, safeActiveIndex, artifacts.length]);
+
   const activeReviewKind = reviewKind ?? "outline";
   const firstSectionTest = testMode && testLessonPlanning === "first-section-v1";
   const reviewCountdown = reviewAvailableUntil
@@ -236,31 +240,24 @@ export function QuickGenerationStage({
       ? "查看时间冲突并决定"
       : firstSectionTest ? "查看首小节大纲" : testMode ? "选择测试小节" : "查看课程大纲并确认";
 
-  function showPreviousArtifact() {
-    if (safeActiveIndex <= 0) return;
-    browsingHistory.current = true;
-    cardShownAt.current = Date.now();
-    setActiveIndex(safeActiveIndex - 1);
-  }
-
-  function showNextArtifact() {
-    if (safeActiveIndex < 0 || safeActiveIndex >= artifacts.length - 1) return;
-    const nextIndex = safeActiveIndex + 1;
-    browsingHistory.current = nextIndex < artifacts.length - 1;
-    cardShownAt.current = Date.now();
-    setActiveIndex(nextIndex);
+  function selectArtifact(index: number) {
+    if (!artifacts[index]) return;
+    const liveIndex = artifacts.findIndex((item) => item.id === activeArtifactId);
+    const following = index === (liveIndex >= 0 ? liveIndex : artifacts.length - 1);
+    browsedArtifactId.current = following ? undefined : artifacts[index].id;
+    setActiveIndex(index);
   }
 
   const safeProgress = Number.isFinite(progress) ? Math.min(100, Math.max(0, progress)) : 0;
   const statusLabel = completed ? "课程已保存" : failed ? "课程生成未完成" : recovering ? "正在自动恢复" : cancelling ? "正在中断" : paused ? "等待教师确认" : "正在生成课程";
-  const controlClass = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-[var(--pbl-border)] bg-white px-4 text-sm font-medium text-[var(--pbl-text)] transition-colors hover:bg-[var(--pbl-surface-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)] disabled:cursor-default disabled:opacity-50";
+  const controlClass = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-[var(--pbl-border)] bg-white px-2.5 text-xs font-medium text-[var(--pbl-text)] transition-colors hover:bg-[var(--pbl-surface-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)] disabled:cursor-default disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-sm";
   const primaryClass = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-4 text-sm font-medium text-white transition-colors hover:bg-[var(--pbl-teacher-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)] disabled:cursor-default disabled:opacity-50";
 
   return (
     <div className="fixed inset-0 z-[70] overflow-y-auto bg-[var(--pbl-bg)] text-[var(--pbl-text)]">
-      <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col gap-6 px-4 py-4 sm:px-6 sm:py-6">
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--pbl-border)] pb-4" data-testid="quick-generation-command-bar">
-          <div className="flex flex-wrap items-center gap-4">
+      <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col gap-4 px-4 py-4 sm:gap-5 sm:px-6 sm:py-6">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--pbl-border)] pb-3 sm:gap-4 sm:pb-4" data-testid="quick-generation-command-bar">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
             {onLeave ? <button className={controlClass} onClick={onLeave} type="button"><ArrowLeft className="size-4" />返回课程库</button> : null}
             <span className="text-sm text-[var(--pbl-text-muted)]"
               aria-label={tokenUsage > 0 ? `本次课程生成约使用 ${Math.round(tokenUsage)} tokens` : completed ? "本次课程生成未产生新的 token 用量" : "正在统计本次课程生成 token 用量"}
@@ -268,7 +265,7 @@ export function QuickGenerationStage({
               AI 用量 <span className="ml-2 tabular-nums">{formatTokenUsage(tokenUsage, completed)}</span>
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             {onViewOutline ? <button className={controlClass} disabled={!outlineDetailsAvailable} onClick={onViewOutline} type="button"><BookOpenCheck className="size-4" />查看大纲与蓝图</button> : null}
             {(previewScenesCount > 0 || !completed && !failed) ? <button className={controlClass} disabled={previewScenesCount <= 0 || !onPreviewGenerated} onClick={onPreviewGenerated} type="button"><Eye className="size-4" />{previewScenesCount > 0 ? `预览已生成 ${previewScenesCount} 页` : "预览生成"}</button> : null}
             {failed ? <>
@@ -281,14 +278,14 @@ export function QuickGenerationStage({
           </div>
         </header>
 
-        <main className="flex min-h-0 flex-1 flex-col gap-6">
-          <section aria-label="课程生成状态" className="space-y-3">
+        <main className="flex min-h-0 flex-1 flex-col gap-4 sm:gap-5">
+          <section aria-label="课程生成状态" className="space-y-2 rounded-2xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-4 sm:space-y-3 sm:p-5">
             <div className="flex flex-wrap items-baseline justify-between gap-3"><h1 className="text-2xl font-medium text-[var(--pbl-text-strong)]">{statusLabel}</h1><span className="text-sm tabular-nums text-[var(--pbl-text-muted)]">已用时 {formatElapsed(elapsedSeconds)}</span></div>
             <p className="text-sm leading-6 text-[var(--pbl-text-muted)]">{message}</p>
             <div className="flex items-center gap-4"><div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--pbl-border)]" role="progressbar" aria-label="课程生成总进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={safeProgress}>
               <div className={cn("h-full origin-left rounded-full bg-[var(--pbl-teacher)]", (failed || recovering) && "bg-amber-600")} style={{ transform: `scaleX(${safeProgress / 100})` }} data-testid="quick-generation-progress-flow" />
             </div><span className="text-sm font-medium tabular-nums">{safeProgress}%</span></div>
-            <div className="flex flex-wrap justify-between gap-2 text-sm leading-6 text-[var(--pbl-text-muted)]"><span>{recovering ? "正在重新连接后台生成任务" : paused ? "预计剩余时间将在继续后更新" : remainingLabel}</span><span>{completed ? "课程已保存，可进入课程总览继续准备。" : backgroundEnabled ? "离开页面不会中断生成，可从课程库继续查看。" : backgroundEnabled === false ? "当前环境请保持页面打开；任务和已完成内容已保存。" : "任务和已完成内容已保存，可从课程库重新进入查看进度。"}</span></div>
+            <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs leading-5 text-[var(--pbl-text-muted)] sm:text-sm sm:leading-6"><span>{recovering ? "正在重新连接后台生成任务" : paused ? "预计剩余时间将在继续后更新" : remainingLabel}</span><span>{completed ? <span role="status">正在打开课程总览</span> : backgroundEnabled ? "离开页面不会中断生成，可从课程库继续查看。" : backgroundEnabled === false ? "当前环境请保持页面打开；任务和已完成内容已保存。" : "任务和已完成内容已保存，可从课程库重新进入查看进度。"}</span></div>
             {syncError ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3" role="status"><div className="text-sm leading-6 text-amber-950"><p>暂时无法同步生成进度，请重新同步。如果仍无法同步，{GENERATION_SUPPORT_MESSAGE}</p>{lastSyncedAt ? <p>最后同步 {new Date(lastSyncedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</p> : null}</div>{onRefreshSync ? <button className={controlClass} disabled={syncing} onClick={onRefreshSync} type="button">{syncing ? "正在同步" : "重新同步"}</button> : null}</div> : null}
             {recovering && !failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950" role="status">任务心跳暂时中断，系统正在重新连接后台生成任务。已完成内容已经保存。</p> : null}
             {failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950" role="alert">{failureMessage || teacherGenerationFailureMessage()}</p> : null}
@@ -296,21 +293,69 @@ export function QuickGenerationStage({
             {reviewAvailable ? <div className="flex flex-wrap items-center gap-3"><button className={primaryClass} onClick={firstSectionTest && activeReviewKind === "outline" && onViewOutline ? onViewOutline : onReview} type="button">{reviewButtonLabel}<ArrowRight className="size-4" /></button>{!paused && reviewCountdown !== null ? <span className="text-sm tabular-nums text-[var(--pbl-text-muted)]">{reviewCountdown > 0 ? `${reviewCountdown} 秒后自动继续` : "正在自动继续"}</span> : null}</div> : null}
           </section>
 
-          <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
-            <nav aria-label="已保存生成内容" className="min-w-0 lg:sticky lg:top-4">
-              <h2 className="mb-3 text-sm font-medium">已保存内容</h2>
-              {artifacts.length ? <ol className="flex gap-2 overflow-x-auto pb-2 lg:max-h-[640px] lg:flex-col lg:overflow-y-auto lg:overflow-x-hidden">{artifacts.map((artifact, index) => <li className="min-w-[180px] lg:min-w-0" key={artifact.id}><button
-                className={cn("flex min-h-11 w-full items-start gap-3 rounded-lg border px-3 py-3 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)]", index === safeActiveIndex ? "border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]" : "border-transparent hover:bg-[var(--pbl-surface)]")}
-                aria-current={index === safeActiveIndex ? "step" : undefined} onClick={() => { browsingHistory.current = index < artifacts.length - 1; cardShownAt.current = Date.now(); setActiveIndex(index); }} type="button"><span className="shrink-0 tabular-nums text-[var(--pbl-text-muted)]">{index + 1}</span><span>{artifact.title}</span></button></li>)}</ol> : <p className="text-sm leading-6 text-[var(--pbl-text-muted)]">生成的内容将在这里保留，方便随时回看。</p>}
-            </nav>
-            <section className="min-w-0 rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)]">
-              <div className="h-[580px] min-h-[420px] p-4 sm:h-[min(680px,calc(100dvh-300px))] sm:p-6" aria-label={safeActiveIndex >= 0 ? `第 ${safeActiveIndex + 1} 张，共 ${artifacts.length} 张` : "课程生成内容"} data-testid="quick-generation-main-card-stage">
-                <ArtifactCard key={displayed.id} artifact={displayed} active={!paused && !completed && !failed && !recovering && !cancelling} suspendedLabel={failed ? "等待重试" : recovering ? "正在恢复" : cancelling ? "正在中断" : paused ? "已暂停" : undefined} />
+          <div className={styles.artifacts} data-has-directory={artifacts.length > 1 || undefined}>
+            {artifacts.length > 1 ? (
+              <nav aria-label="生成卡片目录" className={styles.directory}>
+                <h2>生成记录</h2>
+                <ol ref={artifactList}>{artifacts.map((artifact, index) => (
+                  <li key={artifact.id}>
+                    <button aria-current={index === safeActiveIndex ? "step" : undefined} onClick={() => selectArtifact(index)} type="button">
+                      <span>{index + 1}</span>{artifact.title}
+                    </button>
+                  </li>
+                ))}</ol>
+              </nav>
+            ) : null}
+            <section
+              aria-label={safeActiveIndex >= 0 ? `第 ${safeActiveIndex + 1} 张，共 ${artifacts.length} 张` : "课程生成内容"}
+              aria-roledescription={artifacts.length > 1 ? "卡片轮播" : undefined}
+              className={styles.deck}
+              data-paged={artifacts.length > 1 || undefined}
+              data-testid="quick-generation-main-card-stage"
+              onTouchStart={(event) => {
+                const touch = event.touches[0];
+                touchStart.current = event.touches.length === 1 ? { x: touch.clientX, y: touch.clientY } : null;
+              }}
+              onTouchCancel={() => { touchStart.current = null; }}
+              onTouchEnd={(event) => {
+                const start = touchStart.current;
+                const end = event.changedTouches[0];
+                touchStart.current = null;
+                if (!start || !end) return;
+                const dx = end.clientX - start.x;
+                const dy = end.clientY - start.y;
+                if (Math.abs(dx) >= 52 && Math.abs(dx) > 1.4 * Math.abs(dy)) {
+                  selectArtifact(safeActiveIndex - Math.sign(dx));
+                }
+              }}
+              onKeyDown={(event) => {
+                if (!(event.target instanceof HTMLButtonElement && event.target.dataset.side)) return;
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                event.preventDefault();
+                selectArtifact(safeActiveIndex + (event.key === "ArrowLeft" ? -1 : 1));
+              }}
+            >
+              {previousArtifact ? <div aria-hidden="true" className={styles.backCard} data-side="previous" data-accent={previousArtifact.accent} /> : null}
+              {nextArtifact ? <div aria-hidden="true" className={styles.backCard} data-side="next" data-accent={nextArtifact.accent} /> : null}
+              {artifacts.length > 1 ? (
+                <button className={styles.turn} data-side="previous" aria-disabled={!previousArtifact}
+                  aria-label={previousArtifact ? `查看上一张：${previousArtifact.title}` : "查看上一张"}
+                  onClick={() => selectArtifact(safeActiveIndex - 1)} type="button"><ArrowLeft aria-hidden="true" size={18} /></button>
+              ) : null}
+              <div className={styles.cardViewport} data-accent={displayed.accent}>
+                <motion.article key={displayed.id} className={styles.slide}
+                  initial={reducedMotion || direction === 0 ? false : { opacity: 0.5, x: 72 * direction }}
+                  animate={{ opacity: 1, x: 0 }} transition={{ duration: .32, ease: [0.22, 1, 0.36, 1] }}>
+                  <ArtifactCard artifact={displayed} active={!paused && !completed && !failed && !recovering && !cancelling}
+                    suspendedLabel={failed ? "等待重试" : recovering ? "正在恢复" : cancelling ? "正在中断" : paused ? "已暂停" : undefined} />
+                </motion.article>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--pbl-border)] px-4 py-3 sm:px-6">
-                <div className="flex flex-wrap gap-2">{previousArtifact ? <button className={controlClass} aria-label={`查看上一张：${previousArtifact.title}`} onClick={showPreviousArtifact} type="button"><ArrowLeft className="size-4" />上一项</button> : null}{nextArtifact ? <button className={controlClass} aria-label={`查看下一张：${nextArtifact.title}`} onClick={showNextArtifact} type="button">下一项<ArrowRight className="size-4" /></button> : null}</div>
-                {displayed.kind === "pages" && onViewOutline && outlineDetailsAvailable && !failed && !recovering && !reviewAvailable ? <button className={controlClass} onClick={onViewOutline} type="button">{firstSectionTest ? "查看首小节大纲" : "查看详细大纲与蓝图"}<ArrowRight className="size-4" /></button> : null}
-              </div>
+              {artifacts.length > 1 ? <>
+                <button className={styles.turn} data-side="next" aria-disabled={!nextArtifact}
+                  aria-label={nextArtifact ? `查看下一张：${nextArtifact.title}` : "查看下一张"}
+                  onClick={() => selectArtifact(safeActiveIndex + 1)} type="button"><ArrowRight aria-hidden="true" size={18} /></button>
+                <span className={styles.count} aria-hidden="true"><strong>{safeActiveIndex + 1}</strong> / {artifacts.length}</span>
+              </> : null}
             </section>
           </div>
         </main>
@@ -366,7 +411,7 @@ function ArtifactCard({ artifact, active, suspendedLabel }: { artifact: CourseDe
           <h2 className={cn("line-clamp-2 font-medium leading-tight text-[var(--pbl-text-strong)]", isPageProduction ? "mt-1.5 text-[24px] sm:text-[27px]" : "mt-2 text-[26px] sm:text-[30px]")}>{artifact.title}</h2>
           <p className={cn("max-w-[650px] text-sm leading-5 text-[var(--pbl-text-muted)]", isPageProduction ? "mt-1 line-clamp-1" : "mt-1.5 line-clamp-2")}>{artifact.summary}</p>
         </div>
-        <span className="grid size-10 shrink-0 place-items-center text-[var(--pbl-text-muted)]"><Icon className="size-5" /></span>
+        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[var(--pbl-surface-soft)] text-[var(--pbl-teacher)]"><Icon className="size-5" /></span>
       </div>
 
       <div className={cn("relative min-h-0 flex-1", isPageProduction ? "mt-3" : "mt-4")}>
