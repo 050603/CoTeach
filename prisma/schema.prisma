@@ -40,6 +40,7 @@ model User {
   invitationsCreated            CourseInvitation[]            @relation("InvitationCreator")
   enrollments                   Enrollment[]
   templateOwners                ClassroomTemplate[]
+  courseLibraryEntries          TeacherCourseLibraryEntry[]
   groupMemberships              GroupMember[]
   workPlanItems                 WorkPlanItem[]
   announcementReplies           AnnouncementReply[]
@@ -392,19 +393,35 @@ model CoursePreparationTurn {
 }
 
 model ClassroomTemplateVersion {
-  id         String   @id @default(uuid())
-  templateId String
-  version    Int
-  status     String   @default("DRAFT")
-  snapshot   Json
-  mediaRefs  Json?
-  createdAt  DateTime @default(now())
+  id              String    @id @default(uuid())
+  templateId      String
+  version         Int
+  status          String    @default("DRAFT")
+  snapshot        Json
+  mediaRefs       Json?
+  createdAt       DateTime  @default(now())
+  librarySharedAt DateTime?
+  libraryAssets   Json?
 
-  template  ClassroomTemplate   @relation(fields: [templateId], references: [id], onDelete: Cascade)
-  instances ClassroomInstance[]
+  template       ClassroomTemplate           @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  instances      ClassroomInstance[]
+  libraryEntries TeacherCourseLibraryEntry[]
 
   @@unique([templateId, version])
   @@index([templateId, status])
+}
+
+model TeacherCourseLibraryEntry {
+  teacherId     String
+  templateId    String
+  versionNumber Int
+  addedAt       DateTime @default(now())
+
+  teacher User                     @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  version ClassroomTemplateVersion @relation(fields: [templateId, versionNumber], references: [templateId, version], onDelete: Cascade)
+
+  @@id([teacherId, templateId])
+  @@index([templateId, versionNumber])
 }
 
 model ClassroomInstance {
@@ -414,6 +431,7 @@ model ClassroomInstance {
   status            String    @default("SCHEDULED")
   runNo             Int       @default(1)
   runtimeConfig     Json?
+  libraryReuse      Boolean   @default(false)
   startedAt         DateTime?
   endedAt           DateTime?
   createdAt         DateTime  @default(now())

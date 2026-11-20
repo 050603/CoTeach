@@ -32,6 +32,7 @@ import type {
 } from './outline-types.js';
 import { DEFAULT_LANGUAGE_DIRECTIVE } from './outline-generator.js';
 import { postProcessInteractiveHtml } from './interactive-post-processor.js';
+import { extractInteractiveHtml } from './interactive-html.js';
 import {
   INTERACTIVE_GENERATION_POLICY,
   isInteractiveGenerationPolicy,
@@ -2148,46 +2149,6 @@ async function generatePBLSceneContent(
   }
 }
 
-/**
- * Extract HTML document from AI response.
- * Tries to find <!DOCTYPE html>...</html> first, then falls back to code block extraction.
- */
-function extractHtml(
-  response: string,
-  log: GenerationLogger = noopGenerationLogger,
-): string | null {
-  // Strategy 1: Find complete HTML document
-  const doctypeStart = response.indexOf('<!DOCTYPE html>');
-  const htmlTagStart = response.indexOf('<html');
-  const start = doctypeStart !== -1 ? doctypeStart : htmlTagStart;
-
-  if (start !== -1) {
-    const htmlEnd = response.lastIndexOf('</html>');
-    if (htmlEnd !== -1) {
-      return response.substring(start, htmlEnd + 7);
-    }
-  }
-
-  // Strategy 2: Extract from code block
-  const codeBlockMatch = response.match(/```(?:html)?\s*([\s\S]*?)```/);
-  if (codeBlockMatch) {
-    const content = codeBlockMatch[1].trim();
-    if (content.includes('<html') || content.includes('<!DOCTYPE')) {
-      return content;
-    }
-  }
-
-  // Strategy 3: If response itself looks like HTML
-  const trimmed = response.trim();
-  if (trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html')) {
-    return trimmed;
-  }
-
-  log.error('Could not extract HTML from response');
-  log.error('Response preview:', response.substring(0, 200));
-  return null;
-}
-
 // ==================== Ultra Mode Widget Generation ====================
 
 /**
@@ -2344,7 +2305,7 @@ export async function generateWidgetContent(
 
   log.info(`Generating ${widgetType} widget for: ${outline.title}`);
   const response = await aiCall(prompts.system, prompts.user);
-  const html = extractHtml(response, log);
+  const html = extractInteractiveHtml(response);
 
   if (!html) {
     log.error(`Failed to extract HTML from ${widgetType} response for: ${outline.title}`);

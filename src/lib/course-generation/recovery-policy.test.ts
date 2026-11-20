@@ -22,6 +22,27 @@ function next(previous: CourseGenerationJob, snapshots: SavedGenerationCheckpoin
 }
 
 describe('durable generation recovery policy', () => {
+  it('matches a parallel failure to its own paid response before choosing a recovery method', () => {
+    const attempt = (pageKey: string, stage: string) => ({ pageKey, stage, attemptsStarted: 1,
+      inputFingerprint: `request:${pageKey}:${stage}`, outlineFingerprint: `outline:${pageKey}`, modelFingerprint: 'original-model' });
+    const interaction = attempt('interaction', 'content');
+    const sibling = attempt('quiz', 'content');
+    const parallelActions = attempt('interaction', 'actions');
+    const snapshots = saved({
+      failureMetadata: { artifactId: 'interaction', stage: 'content', code: 'COURSE_GENERATION_INTERACTIVE_RUNTIME_INVALID' },
+      stageAttempts: [interaction, sibling, parallelActions],
+      authoringResponses: [{ ...interaction, complete: true, text: '<html>已保存互动</html>' }],
+    });
+    expect(planGenerationRecovery('content', job(), snapshots)).toMatchObject({
+      artifactId: 'interaction', stage: 'content', strategy: 'recompile', requestState: 'complete',
+    });
+    snapshots.authoringResponses = [{ ...sibling, complete: true, text: '{"saved":"quiz"}' },
+      { ...parallelActions, complete: true, text: '{"saved":"actions"}' }];
+    expect(planGenerationRecovery('content', job(), snapshots)).toMatchObject({
+      artifactId: 'interaction', stage: 'content', strategy: 'targeted-repair', requestState: 'unknown',
+    });
+  });
+
   it('resumes resource validation from the saved full classroom without replacing paid page content', () => {
     const snapshots = attempted();
     snapshots.failureMetadata = { code: 'COURSE_REQUIRED_RESOURCES_INCOMPLETE' };

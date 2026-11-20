@@ -21,7 +21,7 @@ vi.mock("@/lib/db/client", () => ({ prisma: {
 } }));
 
 import { COURSE_SOURCE_CONTEXT_POLICY_VERSION, hydrateCourseEvidenceFigureReferences, resolveCourseEvidenceSnapshot, resolveCourseTextbookFigures } from "./course-evidence";
-import { formatCourseEvidenceContext, type CourseEvidenceItem } from './course-evidence-types';
+import { formatCourseEvidenceContext, formatCourseTextbookSectionOrder, type CourseEvidenceItem } from './course-evidence-types';
 import { SOURCE_SEQUENCE_POLICY_VERSION } from './figure-sequence';
 import { bindRequiredTextbookFiguresToOutlines } from "./course-visual-binding";
 import type { SceneOutline } from "@/lib/openmaic/types/generation";
@@ -694,6 +694,29 @@ describe("course textbook evidence", () => {
       },
     });
     expect(snapshot.warnings.join(" ")).toContain("语义检索暂不可用");
+  });
+
+  it("retains the selected primary chapter's real directory order through sections without retrieval hits", async () => {
+    const [revision] = await mocks.revisions();
+    const section = revision.sections[1];
+    mocks.revisions.mockResolvedValue([{ ...revision, sections: [
+      { ...section, id: "application", title: "应用", position: 10 },
+      { ...section, id: "background", parentId: null, title: "其他单元", position: 2 },
+      section, revision.sections[0],
+      { ...section, id: "conditions", parentId: section.id, title: "适用条件", position: 8 },
+    ] }]);
+    const snapshot = await resolveCourseEvidenceSnapshot({
+      courseId: "course-1",
+      selections: [{ revisionId: revision.id, primary: true, sectionIds: ["chapter-3"] }],
+      includeDescendantSections: true,
+      upstreamKnowledgePoints: [{ id: "kp-1", name: "具身认知", description: "解释身体与环境的作用" }],
+    });
+    expect(mocks.search).toHaveBeenCalledWith(expect.objectContaining({ sectionIds: ["chapter-3"], includeDescendantSections: true }));
+    expect(snapshot.primarySectionOrder?.map(({ id }) => id)).toEqual(["chapter-3", "section-1", "conditions", "application"]);
+    expect(snapshot.items[0].source.sectionId).toBe("section-1");
+    const order = formatCourseTextbookSectionOrder(snapshot);
+    expect(order).toContain("教师明确安排优先");
+    expect(order.indexOf("具身认知")).toBeLessThan(order.indexOf("适用条件"));
   });
 
   it("retrieves a child concept together with its substantive parent context", async () => {

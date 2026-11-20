@@ -13,7 +13,7 @@
 .theme :global(.pbl-teacher-search input:focus-visible) { outline: none; }
 .theme :global(.pbl-template-toolbar) { flex-wrap: nowrap; gap: 12px; min-height: 0; padding: 0; margin-bottom: 24px; }
 .theme :global(.pbl-template-toolbar .pbl-teacher-search) { flex: 1 1 280px; width: auto; min-width: 160px; max-width: 360px; margin-right: auto; }
-.theme :global(.pbl-template-status-filters), .theme :global(.pbl-template-scope) { flex-shrink: 0; white-space: nowrap; }
+.theme :global(.pbl-template-status-filters) { flex-shrink: 0; white-space: nowrap; }
 .theme :global(.pbl-template-status-filters button) { gap: 6px; padding-inline: 10px; }
 .theme :global(.pbl-template-status-select) { display: none; min-height: 46px; max-width: 144px; border: 1px solid var(--pbl-border); border-radius: 10px; background: var(--pbl-surface); padding-inline: 10px; font-size: 14px; color: var(--pbl-text); }
 @media (max-width: 1023px) {
@@ -23,7 +23,6 @@
 }
 @media (max-width: 479px) {
   .theme :global(.pbl-template-toolbar) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-  .theme :global(.pbl-template-scope) { grid-column: 1 / -1; justify-self: end; }
 }
 .theme :global(.pbl-teacher-class-body h2), .theme :global(.pbl-template-card-title) { white-space: normal; overflow-wrap: anywhere; }
 .theme :global(.pbl-template-card-main:focus-visible) { outline: 2px solid var(--pbl-teacher); outline-offset: -3px; }

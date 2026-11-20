@@ -11,6 +11,7 @@ import { startCourseGenerationWorker, stopCourseGenerationWorker } from './job-r
 import { startCourseDesignWorker, stopCourseDesignWorker } from '@/lib/course-design/job-runner';
 import { startCourseQualityReviewWorker, stopCourseQualityReviewWorker } from '@/lib/course-quality-review/job-runner';
 import { initializeGenerationScheduling, stopGenerationScheduling } from './scheduling-controller';
+import { sweepAbandonedCourseProviderQuota } from './provider-quota-reconciliation';
 
 /** PostgreSQL owns leader lifetime, not a filesystem PID or process-local
  * flag. The transaction connection is dedicated to the leader lock; ordinary
@@ -27,6 +28,8 @@ export async function runCourseGenerationWorker(signal: AbortSignal): Promise<vo
       const [lock] = await leader.$queryRaw<Array<{ acquired: boolean }>>`
         SELECT pg_try_advisory_xact_lock(${COURSE_WORKER_LEADER_LOCK.namespace}::integer, ${COURSE_WORKER_LEADER_LOCK.key}::integer) AS acquired`;
       if (!lock?.acquired) throw Object.assign(new Error('Another course generation worker owns this database'), { code: 'COURSE_WORKER_ALREADY_RUNNING' });
+      let sweep: Promise<void> | undefined;
+      let nextSweep = 0;
       try {
         await initializeEventBus();
         schedulingStarted = true;
@@ -37,6 +40,13 @@ export async function runCourseGenerationWorker(signal: AbortSignal): Promise<vo
         await startCourseResourceRepairWorker();
         console.info('Course generation worker ready; durable design/content queues are active');
         while (!signal.aborted) {
+          if (!sweep && Date.now() >= nextSweep) {
+            nextSweep = Date.now() + 30_000;
+            sweep = sweepAbandonedCourseProviderQuota().then(released => {
+              if (released) console.info(`[generation-quota] Reconciled ${released} unowned course admissions`);
+            }).catch(error => console.warn('[generation-quota] Could not reconcile unowned course admissions', error))
+              .finally(() => { sweep = undefined; });
+          }
           await new Promise<void>(resolve => {
             const finish = () => { clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); };
             const timer = setTimeout(finish, 1_000);
@@ -48,7 +58,7 @@ export async function runCourseGenerationWorker(signal: AbortSignal): Promise<vo
       } finally {
         // Both unregister synchronously before waiting, so one source cannot
         // claim new work while the other's cancellation checkpoints flush.
-        await Promise.all([stopCourseGenerationWorker(), stopCourseDesignWorker(), stopCourseQualityReviewWorker(), stopCourseResourceRepairWorker()]);
+        await Promise.all([stopCourseGenerationWorker(), stopCourseDesignWorker(), stopCourseQualityReviewWorker(), stopCourseResourceRepairWorker(), sweep]);
       }
     }, { maxWait: 10_000, timeout: 24 * 60 * 60_000 });
   } finally {

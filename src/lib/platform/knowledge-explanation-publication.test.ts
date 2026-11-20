@@ -72,9 +72,10 @@ describe('V2 publication and classroom start enqueue explanations atomically', (
     }), 'teacher');
     mocks.tx.activity.findUnique.mockResolvedValue({ id: 'activity', chapter: { offeringId: 'offering' } });
     mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({ templateId: 'copied-template', status: 'PUBLISHED',
-      snapshot: copied, template: { ownerId: 'teacher', status: 'ACTIVE' } });
+      snapshot: copied, libraryEntries: [], template: { ownerId: 'teacher', status: 'ACTIVE' } });
     mocks.tx.classroomInstance.findFirst.mockResolvedValue(null);
     mocks.tx.classroomInstance.aggregate.mockResolvedValue({ _max: { runNo: 0 } });
+    mocks.tx.classroomInstance.create.mockResolvedValue({ templateVersion: { snapshot: copied } });
     await createClassroomInstance(claims, 'activity', 'audio-version');
     expect(mocks.review).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'copied-template',
       content: expect.objectContaining({ teacherReview: { courseId: 'source-course', signature: 'source-signature' } }),

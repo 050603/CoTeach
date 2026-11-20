@@ -13,7 +13,7 @@ export const maxDuration = 1_800;
 const QuerySchema = z.object({
   q: z.string().max(200).optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
-  status: z.enum(["PENDING", "PARSING", "WAITING_EMBEDDING", "WAITING_OCR", "NEEDS_REVIEW", "READY", "FAILED"]).optional(),
+  status: z.enum(["PENDING", "PARSING", "WAITING_EMBEDDING", "WAITING_OCR", "NEEDS_REVIEW", "READY", "FAILED", "USABLE"]).optional(),
 });
 
 export async function GET(request: Request) {

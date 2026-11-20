@@ -2,11 +2,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { recordGenerationTiming } from './performance';
 import { courseGenerationSchedulingKey } from './llm-concurrency';
-import { boundedQuotaEval, ensureProviderQuotaEpoch, providerQuotaEpochMatches, PROVIDER_QUOTA_EPOCH_KEY } from './provider-quota-bootstrap';
+import { boundedQuotaEval, ensureProviderQuotaEpoch, PROVIDER_QUOTA_EPOCH_KEY } from './provider-quota-bootstrap';
 import type { ProviderResourceKind, ProviderQuotaGroup, GenerationSchedulingConfig } from './scheduling-config';
 import { currentGenerationSchedulingConfig, generationCapacitySnapshot, refreshGenerationScheduling,
   reportGenerationResourceCompletion, withGenerationResource } from './scheduling-controller';
 import { providerShortWindow } from './provider-short-windows';
+import { providerAdmissionDeadline } from './provider-admission-wait';
 
 export type ProviderQuotaRequest = {
   kind: ProviderResourceKind; providerId: string; modelId?: string;
@@ -35,9 +36,43 @@ export class SharedProviderQuotaUnavailable extends Error {
   constructor(cause?: unknown) { super('共享供应商额度暂不可用，尚未发送新的生成请求', { cause }); this.name = 'SharedProviderQuotaUnavailable'; }
 }
 
-// A lost worker never implies that a paid request stopped at the vendor. Active
-// receipts deliberately do not expire. Recovery releases them only after the
-// request ledger has established that the call completed or was never sent.
+const LOCAL_WORK_LEASE_MS = 45_000;
+const REDIS_CLOCK = `
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+`;
+const READ_LOCAL_WORK = `
+local function readLocalWork(activeKey, localKey)
+  local prefix = string.sub(activeKey, 1, -8)
+  local models = {}
+  local rows = redis.call('HGETALL', localKey)
+  for i = 1, #rows, 2 do
+    local id = rows[i]
+    local work = cjson.decode(rows[i + 1])
+    if not redis.call('ZSCORE', activeKey, id) or work.expiresAt <= now then
+      redis.call('HDEL', localKey, id)
+      if work.phase == 'pending' then
+        -- A pending reservation cannot send without advancing this exact
+        -- record first. A dead caller between Redis and the ledger is safe to release.
+        redis.call('ZREM', activeKey, id)
+        redis.call('ZREM', work.model, id)
+        redis.call('ZREM', prefix .. ':kind:' .. work.kind .. ':active', id)
+        redis.call('ZREM', prefix .. ':llm-core:active', id)
+        redis.call('ZREM', string.sub(work.model, 1, -8) .. ':llm-core:active', id)
+        redis.call('HDEL', prefix .. ':active-teachers', id)
+      end
+    else
+      local model = models[work.model] or {count=0, exclusive=false}
+      model.count = model.count + 1; model.exclusive = model.exclusive or work.oversized
+      models[work.model] = model
+    end
+  end
+  return models
+end
+`;
+
+// Local pacing uses live owners. Hard capacity still includes unresolved paid
+// receipts until settlement or exact, durable admission reconciliation.
 export const ACQUIRE_PROVIDER_QUOTA_SCRIPT = `
 if ARGV[10] and redis.call('GET', KEYS[11]) ~= ARGV[10] then return {-1, 0} end
 if ARGV[15] then
@@ -46,8 +81,9 @@ if ARGV[15] then
   if not binding then redis.call('SET', KEYS[16], ARGV[15], 'NX'); binding = redis.call('GET', KEYS[16]) end
   if binding ~= ARGV[15] then return {-3, 0} end
 end
-local clock = redis.call('TIME')
-local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+${REDIS_CLOCK}
+${READ_LOCAL_WORK}
+local liveModels = KEYS[31] and readLocalWork(KEYS[1], KEYS[31]) or {}
 local id = ARGV[1]
 local accountLimit = tonumber(ARGV[2])
 local modelLimit = tonumber(ARGV[3])
@@ -185,8 +221,13 @@ end
 local function nonCoreLimit(limit, reserved)
   return limit - math.max(0, math.min(reserved, limit - 1))
 end
+local function oversized(candidate)
+  return candidate.windowTokens > 0 and candidate.pacingInput + candidate.pacingOutput > candidate.windowTokens
+end
 local pacing = {}
-local function paced(candidate, modelActive)
+local function paced(candidate)
+  local live = liveModels[candidate.model]
+  if live and live.exclusive then return false end
   if not candidate.windowMs or candidate.windowMs == 0 then return true end
   local edge = '(' .. (now - candidate.windowMs)
   local snapshot = pacing[candidate.requests]
@@ -214,13 +255,11 @@ local function paced(candidate, modelActive)
   if candidate.windowRequests > 0 and (snapshot.starts >= candidate.windowRequests
     or (snapshot.latest >= 0 and now - snapshot.latest < math.ceil(candidate.windowMs / candidate.windowRequests))) then return false end
   if candidate.windowTokens == 0 then return true end
-  local standalone = candidate.pacingInput + candidate.pacingOutput
-  -- A soft planning budget must not reject a valid large request. Send it
-  -- alone after ordinary traffic in this model's window has drained.
-  if standalone > candidate.windowTokens then return modelActive == 0 and snapshot.starts == 0 and snapshot.used == 0 end
-  return snapshot.used + standalone + modelActive * candidate.pacingOutput <= candidate.windowTokens
+  local active = live and live.count or 0
+  if oversized(candidate) then return active == 0 and snapshot.starts == 0 and snapshot.used == 0 end
+  return snapshot.used + candidate.pacingInput + (active + 1) * candidate.pacingOutput <= candidate.windowTokens
 end
-local function dispatchable(candidate)
+local function withinQuota(candidate)
   local accountActive = redis.call('ZCARD', KEYS[1])
   local modelActive = redis.call('ZCARD', candidate.model)
   local index = ({llm=17, image=18, video=19, tts=20})[candidate.kind]
@@ -232,8 +271,8 @@ local function dispatchable(candidate)
   trim(candidate.requests, candidate.tokens, candidate.pacingInputs)
   return permitted(KEYS[3], KEYS[4], candidate.accountRpm, candidate.accountTpm, candidate.estimatedTokens)
     and permitted(candidate.requests, candidate.tokens, candidate.modelRpm, candidate.modelTpm, candidate.estimatedTokens)
-    and paced(candidate, modelActive)
 end
+local exclusive = false
 if fair then
   local candidate = {teacher=teacher, class=requestClass, reserve=coreReserved, model=KEYS[2], modelCore=KEYS[22],
     modelLimit=modelLimit, kind=ARGV[16], kindLimit=kindLimit, requests=KEYS[5], tokens=KEYS[6],
@@ -247,32 +286,45 @@ if fair then
   redis.call('HSET', KEYS[23], id, cjson.encode(candidate))
   redis.call('PEXPIRE', KEYS[23], 120000); redis.call('PEXPIRE', KEYS[24], 120000)
   if cooldown > now then return {0, cooldown - now} end
-  if not dispatchable(candidate) then redis.call('HSET', KEYS[8], 'backloggedAt', now); return {0, 250} end
+  if not withinQuota(candidate) or not paced(candidate) then redis.call('HSET', KEYS[8], 'backloggedAt', now); return {0, 250} end
   local teacherActive = {}
   for _, entry in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
     local owner = redis.call('HGET', KEYS[25], entry)
     if owner then teacherActive[owner] = (teacherActive[owner] or 0) + 1 end
   end
-  local winner = nil
+  local function precedes(a, b)
+    return not b or a.active < b.active or (a.active == b.active and (a.turn < b.turn
+      or (a.turn == b.turn and (a.arrival < b.arrival or (a.arrival == b.arrival and a.id < b.id)))))
+  end
+  local candidates = {}
+  local draining = {}
   local waitingTeachers = {}
-  local winningActive = 0; local winningTurn = 0; local winningArrival = 0
   for _, entry in ipairs(redis.call('ZRANGE', KEYS[24], 0, -1)) do
     local encoded = redis.call('HGET', KEYS[23], entry)
     if encoded and redis.call('ZSCORE', KEYS[14], entry) then
       local waiting = cjson.decode(encoded)
       waitingTeachers[waiting.teacher] = true
-      if waiting.revision == revision and dispatchable(waiting) then
-        local active = teacherActive[waiting.teacher] or 0
-        local turn = tonumber(redis.call('ZSCORE', KEYS[26], waiting.teacher) or '0')
-        local arrival = tonumber(redis.call('ZSCORE', KEYS[24], entry))
-        if not winner or active < winningActive or (active == winningActive and (turn < winningTurn
-          or (turn == winningTurn and (arrival < winningArrival or (arrival == winningArrival and entry < winner))))) then
-          winner = entry; winningActive = active; winningTurn = turn; winningArrival = arrival
-        end
+      if waiting.revision == revision and withinQuota(waiting) then
+        waiting.id = entry
+        waiting.active = teacherActive[waiting.teacher] or 0
+        waiting.turn = tonumber(redis.call('ZSCORE', KEYS[26], waiting.teacher) or '0')
+        waiting.arrival = tonumber(redis.call('ZSCORE', KEYS[24], entry))
+        table.insert(candidates, waiting)
+        -- Honor the next large request's fair turn even before its short
+        -- window clears. Small requests on this model would otherwise starve it.
+        if oversized(waiting) and precedes(waiting, draining[waiting.model]) then draining[waiting.model] = waiting end
       end
     end
   end
-  if winner ~= id then return {0, 250} end
+  local winner = nil
+  for _, waiting in ipairs(candidates) do
+    local nextLarge = draining[waiting.model]
+    if (not nextLarge or not precedes(nextLarge, waiting)) and precedes(waiting, winner) and paced(waiting) then
+      winner = waiting
+    end
+  end
+  if not winner or winner.id ~= id then return {0, 250} end
+  exclusive = oversized(candidate)
   redis.call('HSET', KEYS[25], id, teacher)
   redis.call('ZADD', KEYS[26], redis.call('INCR', KEYS[27]), teacher)
   -- A continuously busy account can retain unknown calls indefinitely. Bound
@@ -303,7 +355,23 @@ if KEYS[28] and tonumber(ARGV[24] or '0') > 0 then
   redis.call('HSET', KEYS[28], id, ARGV[25])
   redis.call('PEXPIRE', KEYS[28], 120000)
 end
+if KEYS[31] then
+  redis.call('HSET', KEYS[31], id, cjson.encode({model=KEYS[2], kind=ARGV[16],
+    phase='pending', oversized=exclusive, expiresAt=now + ${LOCAL_WORK_LEASE_MS}}))
+end
 return {1, 0}
+`;
+const TOUCH_LOCAL_WORK_SCRIPT = `
+${REDIS_CLOCK}
+if redis.call('GET', KEYS[4]) ~= ARGV[2] or not redis.call('ZSCORE', KEYS[1], ARGV[1])
+  or not redis.call('ZSCORE', KEYS[2], ARGV[1]) then return 0 end
+local encoded = redis.call('HGET', KEYS[3], ARGV[1])
+if not encoded then return 0 end
+local work = cjson.decode(encoded)
+if work.phase ~= ARGV[3] or work.expiresAt <= now then return 0 end
+work.phase = 'running'; work.expiresAt = now + ${LOCAL_WORK_LEASE_MS}
+redis.call('HSET', KEYS[3], ARGV[1], cjson.encode(work))
+return 1
 `;
 export const RELEASE_PROVIDER_QUOTA_SCRIPT = `
 redis.call('ZREM', KEYS[1], ARGV[1]); redis.call('ZREM', KEYS[2], ARGV[1])
@@ -313,6 +381,7 @@ if KEYS[12] then
   redis.call('ZREM', KEYS[12], ARGV[1]); redis.call('HDEL', KEYS[13], ARGV[1]); redis.call('ZREM', KEYS[14], ARGV[1])
   if redis.call('ZCARD', KEYS[1]) == 0 and redis.call('ZCARD', KEYS[12]) == 0 then redis.call('DEL', KEYS[15], KEYS[16]) end
 end
+if KEYS[17] then redis.call('HDEL', KEYS[17], ARGV[1]) end
 if #KEYS >= 4 and tonumber(ARGV[2] or '-1') >= 0 then
   local clock = redis.call('TIME')
   local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
@@ -329,8 +398,8 @@ if redis.call('ZSCORE', KEYS[2], id) then
   local window = tonumber(ARGV[5])
   local allowance = tonumber(ARGV[6])
   local duration = tonumber(ARGV[7])
-  if input >= 0 and redis.call('HEXISTS', KEYS[17], id) == 1 then
-    redis.call('HSET', KEYS[17], id, input)
+  if input >= 0 and redis.call('HEXISTS', KEYS[18], id) == 1 then
+    redis.call('HSET', KEYS[18], id, input)
   end
   local charge = allowance
   if output >= 0 then
@@ -339,8 +408,8 @@ if redis.call('ZSCORE', KEYS[2], id) then
   if charge > 0 then
     local clock = redis.call('TIME')
     local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
-    redis.call('ZADD', KEYS[18], now, id); redis.call('HSET', KEYS[19], id, charge)
-    redis.call('PEXPIRE', KEYS[18], 120000); redis.call('PEXPIRE', KEYS[19], 120000)
+    redis.call('ZADD', KEYS[19], now, id); redis.call('HSET', KEYS[20], id, charge)
+    redis.call('PEXPIRE', KEYS[19], 120000); redis.call('PEXPIRE', KEYS[20], 120000)
   end
 end
 ${RELEASE_PROVIDER_QUOTA_SCRIPT}`;
@@ -360,6 +429,7 @@ export const PROVIDER_QUOTA_ACCOUNTS_KEY = 'openpbl:provider-quota:v1:accounts';
 const BINDING_GATE_KEY = 'openpbl:provider-quota:v1:binding-migration';
 const BINDING_VERSION_KEY = 'openpbl:provider-quota:v1:binding-version';
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const localWorkKey = (account: string) => `openpbl:provider-quota:v1:{${account}}:local-work`;
 function keys(receipt: Pick<ProviderQuotaLeaseReceipt, 'account' | 'model'>) {
   const prefix = `openpbl:provider-quota:v1:{${receipt.account}}`;
   return [`${prefix}:active`, `${prefix}:${receipt.model}:active`, `${prefix}:requests`, `${prefix}:tokens`,
@@ -380,7 +450,7 @@ function releaseKeys(receipt: ProviderQuotaLeaseReceipt) {
   const priority = priorityKeys(receipt);
   return [...keys(receipt).slice(0, 2), ...keys(receipt).slice(8, 10), ...kindKeys(receipt.account),
     ...priority.slice(0, 2), priority[4]!, `openpbl:provider-quota:v1:{${receipt.account}}:waiters`,
-    priority[2]!, priority[3]!, priority[5]!, priority[6]!];
+    priority[2]!, priority[3]!, priority[5]!, priority[6]!, localWorkKey(receipt.account)];
 }
 function resolveQuota(request: ProviderQuotaRequest) {
   const config = currentGenerationSchedulingConfig();
@@ -442,15 +512,18 @@ function retryAfter(error: unknown): number | undefined {
   return Number.isFinite(seconds) ? Math.max(0, seconds * 1_000) : Math.max(0, Date.parse(raw) - Date.now()) || undefined;
 }
 /** Explicit recovery hook; never call merely because a process lease expired. */
-export async function releaseProviderQuotaReceipt(receipt: ProviderQuotaLeaseReceipt, authority?: { epoch: string; bindingFingerprint: string }) {
+export async function releaseProviderQuotaReceipt(receipt: ProviderQuotaLeaseReceipt, authority?: {
+  epoch: string; bindingFingerprint: string; requireUnowned?: boolean;
+}) {
   const client = await getClient();
   const script = authority ? `
-if redis.call('GET', KEYS[17]) ~= ARGV[3] or redis.call('GET', KEYS[18]) ~= ARGV[4]
-  or redis.call('EXISTS', KEYS[19]) == 1 then return -1 end
+if redis.call('GET', KEYS[18]) ~= ARGV[3] or redis.call('GET', KEYS[19]) ~= ARGV[4]
+  or redis.call('EXISTS', KEYS[20]) == 1 then return -1 end
+if ARGV[5] == 'unowned' and redis.call('HEXISTS', KEYS[17], ARGV[1]) == 1 then return 0 end
 ${RELEASE_PROVIDER_QUOTA_SCRIPT}` : RELEASE_PROVIDER_QUOTA_SCRIPT;
   const result = await boundedQuotaEval(client, script, { keys: [...releaseKeys(receipt),
     ...(authority ? [PROVIDER_QUOTA_EPOCH_KEY, BINDING_VERSION_KEY, BINDING_GATE_KEY] : [])],
-  arguments: [receipt.leaseId, '-1', ...(authority ? [authority.epoch, authority.bindingFingerprint] : [])] });
+  arguments: [receipt.leaseId, '-1', ...(authority ? [authority.epoch, authority.bindingFingerprint, authority.requireUnowned ? 'unowned' : ''] : [])] });
   if (Number(result) !== 1) throw new Error('Provider quota authority changed; no admission was released');
 }
 type ProviderUsage = { inputTokens?: number; outputTokens?: number };
@@ -469,6 +542,7 @@ function settledPacingTokens(count?: number): string {
 }
 
 export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest, work: () => Promise<T>): Promise<T> {
+  const admission = providerAdmissionDeadline(request.signal);
   const queuedAt = performance.now(); let queueRecorded = false;
   const recordQueue = () => {
     if (!queueRecorded) { queueRecorded = true; recordGenerationTiming('resource-queue', Math.max(0, performance.now() - queuedAt)); }
@@ -487,7 +561,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
   const requestClass = request.kind === 'llm' ? request.llmClass ?? 'core' : 'other';
   try {
   for (;;) {
-    if (request.signal?.aborted) throw abortReason(request.signal);
+    admission.signal.throwIfAborted();
     // Capture identity and its binding version together before queueing. A
     // refresh while queued cannot pair a new fingerprint with an old account.
     quota = resolveQuota(request); receipt.account = quota.account; identity = `${quota.account}:${model}:${request.kind}`;
@@ -499,7 +573,8 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
       const client = await getClient();
       let values: unknown;
       try {
-        values = await boundedQuotaEval(client, ACQUIRE_PROVIDER_QUOTA_SCRIPT, { keys: [...keys(receipt), PROVIDER_QUOTA_EPOCH_KEY, PROVIDER_QUOTA_ACCOUNTS_KEY, `openpbl:provider-quota:v1:{${receipt.account}}:metadata`, `openpbl:provider-quota:v1:{${receipt.account}}:waiters`, BINDING_GATE_KEY, BINDING_VERSION_KEY, ...kindKeys(receipt.account), ...priorityKeys(receipt), ...pacingKeys(receipt)], arguments: [receipt.leaseId,
+        admission.signal.throwIfAborted();
+        values = await boundedQuotaEval(client, ACQUIRE_PROVIDER_QUOTA_SCRIPT, { keys: [...keys(receipt), PROVIDER_QUOTA_EPOCH_KEY, PROVIDER_QUOTA_ACCOUNTS_KEY, `openpbl:provider-quota:v1:{${receipt.account}}:metadata`, `openpbl:provider-quota:v1:{${receipt.account}}:waiters`, BINDING_GATE_KEY, BINDING_VERSION_KEY, ...kindKeys(receipt.account), ...priorityKeys(receipt), ...pacingKeys(receipt), localWorkKey(receipt.account)], arguments: [receipt.leaseId,
           String(quota.accountQuota.concurrency), String(quota.modelQuota.concurrency),
           String(quota.accountQuota.requestsPerMinute ?? 0), String(quota.accountQuota.tokensPerMinute ?? 0),
           String(quota.modelQuota.requestsPerMinute ?? 0), String(quota.modelQuota.tokensPerMinute ?? 0), String(quota.tokens), providerCanIncrease(quota.group) ? '1' : '0', epoch, receipt.account, request.providerId, quota.group?.id ?? '', request.kind, dispatchBinding, request.kind, String(quota.kindConcurrency), String(dispatchRevision), requestClass, String(quota.coreReserved), teacher,
@@ -511,6 +586,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
         // this exact receipt instead of leaking capacity or buying a retry.
         try { await request.onSettled?.(receipt, 'not-sent'); } catch { /* Original error remains authoritative. */ }
         await boundedQuotaEval(client, RELEASE_PROVIDER_QUOTA_SCRIPT, { keys: releaseKeys(receipt), arguments: [receipt.leaseId] }).catch(() => {});
+        admission.signal.throwIfAborted();
         throw error instanceof SharedProviderQuotaUnavailable ? error : new SharedProviderQuotaUnavailable(error);
       }
       if (Number(values[0]) === -2 || Number(values[0]) === -3) {
@@ -536,6 +612,11 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
       if (Number(values[0]) !== 1) return { admitted: false, waitMs: Math.max(50, Math.min(1_000, Number(values[1]) || 250)) };
       let started = false;
       let startedAt = 0;
+      let heartbeat: ReturnType<typeof setInterval> | undefined;
+      const touch = (phase: 'pending' | 'running') => boundedQuotaEval(client, TOUCH_LOCAL_WORK_SCRIPT, {
+        keys: [...keys(receipt).slice(0, 2), localWorkKey(receipt.account), PROVIDER_QUOTA_EPOCH_KEY],
+        arguments: [receipt.leaseId, epoch, phase],
+      });
       let pacedUsage: ProviderUsage | undefined;
       let outcome: 'response' | 'rejected' | 'unknown' | 'not-sent' = 'not-sent';
       let early = false;
@@ -544,12 +625,16 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
       const published = new Promise<void>(resolve => { signalResult = resolve; });
       const released = new Promise<void>(resolve => { releaseResult = resolve; });
       try {
-        if (request.signal?.aborted) throw abortReason(request.signal);
+        admission.signal.throwIfAborted();
         await request.onLease?.(receipt);
-        if (request.signal?.aborted) throw abortReason(request.signal);
-        if (!(await providerQuotaEpochMatches(client, epoch))) {
-          throw new SharedProviderQuotaUnavailable(new Error('供应商额度代际在派发前变更'));
+        admission.signal.throwIfAborted();
+        if (Number(await touch('pending').catch(error => { throw new SharedProviderQuotaUnavailable(error); })) !== 1) {
+          throw new SharedProviderQuotaUnavailable(new Error('供应商额度身份或派发许可在发送前失效'));
         }
+        admission.signal.throwIfAborted();
+        admission.stop();
+        heartbeat = setInterval(() => { void touch('running').catch(() => {}); }, LOCAL_WORK_LEASE_MS / 3);
+        heartbeat.unref?.();
         recordQueue(); started = true; startedAt = performance.now();
         const pending = Promise.resolve(held.run({ identities: new Set([...(held.getStore()?.identities ?? []), identity]), request,
           recordUsage: window?.tokens ? usage => { pacedUsage = usage; } : undefined,
@@ -573,6 +658,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
         }
         throw error;
       } finally {
+        if (heartbeat) clearInterval(heartbeat);
         const elapsed = started ? Math.max(0, performance.now() - startedAt) : 0;
         if (started) recordGenerationTiming(request.kind === 'llm' ? 'model' : request.kind, elapsed);
         // DB settlement precedes deletion. Bootstrap holds a row lock while
@@ -599,12 +685,18 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
           catch (error) {
             console.error('[generation-quota] release requires reconciliation', { receipt, message: error instanceof Error ? error.message : 'Redis unavailable' });
           }
+        } else {
+          // The transport has left this host. Keep uncertain accounting and
+          // remove it from the live, short-window pacing lane immediately.
+          await boundedQuotaEval(client, "return redis.call('HDEL', KEYS[1], ARGV[1])", {
+            keys: [localWorkKey(receipt.account)], arguments: [receipt.leaseId],
+          }).catch(() => {});
         }
         if (early) releaseResult();
       }
-    }, { signal: request.signal, key: request.key, llmClass: request.kind === 'llm' ? request.llmClass ?? 'core' : undefined, recordCompletion: false, recordQueue: false });
+    }, { signal: admission.signal, key: request.key, llmClass: request.kind === 'llm' ? request.llmClass ?? 'core' : undefined, recordCompletion: false, recordQueue: false });
     if (result.admitted) return result.value;
-    await wait(result.waitMs, request.signal);
+    await wait(result.waitMs, admission.signal);
   }
   } finally {
     try {
@@ -619,12 +711,35 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
       }
     } catch { /* Waiting metadata expires; active permits never do. */ }
   }
-  } finally { recordQueue(); }
+  } finally { admission.stop(); recordQueue(); }
 }
 
 /** Resolve the configured group for diagnostics without exposing account keys. */
 export function configuredProviderQuotaGroup(kind: ProviderResourceKind, providerId: string): ProviderQuotaGroup | undefined {
   return currentGenerationSchedulingConfig().providerQuotas.find(group => group.providerIds.includes(providerId) && group.kinds.includes(kind));
+}
+
+/** List only exact current occupancy, pruning reservations that never crossed
+ * the dispatch fence. An absent owner alone does not settle a paid request. */
+export async function readUnownedProviderQuotaAdmissions(): Promise<Array<{ account: string; leaseId: string }>> {
+  const client = await getClient();
+  const rows = await boundedQuotaEval(client, `
+    ${REDIS_CLOCK}
+    ${READ_LOCAL_WORK}
+    local unowned = {}
+    for _, account in ipairs(redis.call('SMEMBERS', KEYS[1])) do
+      local prefix = 'openpbl:provider-quota:v1:{' .. account .. '}'
+      local active = prefix .. ':active'
+      local ownership = prefix .. ':local-work'
+      readLocalWork(active, ownership)
+      for _, id in ipairs(redis.call('ZRANGE', active, 0, -1)) do
+        if redis.call('HEXISTS', ownership, id) == 0 then table.insert(unowned, {account, id}) end
+      end
+    end
+    return unowned
+  `, { keys: [PROVIDER_QUOTA_ACCOUNTS_KEY], arguments: [] });
+  if (!Array.isArray(rows)) throw new SharedProviderQuotaUnavailable(new Error('无效的名额占用状态'));
+  return rows.map(([account, leaseId]) => ({ account, leaseId }));
 }
 
 function providerCanIncrease(group?: ProviderQuotaGroup): boolean {

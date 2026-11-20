@@ -1552,7 +1552,7 @@ export type Course = {
   /** Classroom stage/timing token, independent of student progress writes. */
   stageVersion?: number;
   /** Navigation context of a projected platform classroom; never part of a template snapshot. */
-  platformContext?: { offeringId: string; activityId: string; templateId: string; templateVersionId: string };
+  platformContext?: { offeringId: string; activityId: string; templateId: string; templateVersionId: string; libraryReuse?: boolean };
   experimentPosttestSummary?: {
     enabled: boolean;
     openedAt?: string;

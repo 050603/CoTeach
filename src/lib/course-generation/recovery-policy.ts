@@ -4,6 +4,7 @@ import { fingerprintGenerationValue, type SceneGenerationCheckpointStage } from 
 import { fingerprintStageAuthoringInput } from './authoring-checkpoints';
 import { INVALID_SPOKEN_SECTION_STRUCTURE, spokenSectionPagesIssue } from '@/lib/course-design/spoken-section-response';
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
+import { PROVIDER_ADMISSION_STAGE, PROVIDER_ADMISSION_TIMEOUT, PROVIDER_ADMISSION_TIMEOUT_MESSAGE } from './provider-admission-wait';
 
 export type RecoveryStrategy = 'recompile' | 'targeted-repair' | 'alternate-generation' | 'resume';
 export type GenerationFailureCategory = 'configuration' | 'source-conflict' | 'diagram' | 'capacity'
@@ -63,7 +64,7 @@ const DATABASE_FAILURE_CODE = /^P(?:1001|1002|1017|2024|2028|2034)$/u;
 
 function failureCategoryFromCode(code: unknown): GenerationFailureCategory | undefined {
   if (typeof code !== 'string') return;
-  if (DATABASE_FAILURE_CODE.test(code)) return 'infrastructure';
+  if (code === PROVIDER_ADMISSION_TIMEOUT || DATABASE_FAILURE_CODE.test(code)) return 'infrastructure';
   if (code === 'COURSE_REQUIRED_RESOURCES_INCOMPLETE') return 'finalization';
   if (/^(?:PREPARATION_SOURCE_CHANGED|SOURCE_CHANGED|GENERATION_JOB_EXECUTION_LOST|ANIMATION_REPAIR_SOURCE_CHANGED|TEST_LESSON_PLANNING_CONFLICT|TEST_LESSON_REUSE_IDENTITY_CHANGED)$/u.test(code)) return 'source-conflict';
   if (/^(?:IMAGE_PROVIDER_NOT_CONFIGURED|VIDEO_PROVIDER_NOT_CONFIGURED|INVALID_API_KEY|INSUFFICIENT_BALANCE|UNAUTHORIZED|FORBIDDEN)$/u.test(code)) return 'configuration';
@@ -74,6 +75,10 @@ function failureCategoryFromCode(code: unknown): GenerationFailureCategory | und
   if (/^(?:LLM_STREAM_(?:INCOMPLETE|TRUNCATED)|INVALID_GENERATED_CONTENT|INVALID_CONTENT)$/u.test(code)) return 'invalid-output';
   if (/^(?:LLM_RETRY_BUDGET_EXHAUSTED|GENERATION_RECOVERY_BUDGET_EXHAUSTED|REVIEW_AUTHORING_RESULT_UNKNOWN)$/u.test(code)) return 'unknown-result';
   if (/^(?:SERVICE_BUSY|SERVICE_UNAVAILABLE|COURSE_GENERATION_PROMPT_UNAVAILABLE|LLM_(?:STREAM_IDLE_TIMEOUT|REQUEST_TIMEOUT|EXECUTION_BUDGET_EXCEEDED)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|P1001|P1002|P2024)$/u.test(code)) return 'infrastructure';
+}
+
+export function failureIsProviderAdmissionTimeout(error: string | null, code = structuredFailure(error).code): boolean {
+  return code === PROVIDER_ADMISSION_TIMEOUT || error === PROVIDER_ADMISSION_TIMEOUT_MESSAGE;
 }
 
 export function classifyGenerationRecoveryFailure(error: string | null, code?: unknown): GenerationFailureCategory {
@@ -107,7 +112,7 @@ export function generationRecoverySourceFingerprint(request: unknown): string {
 }
 
 function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCheckpoints,
-  job: CourseGenerationJob): { artifactId: string; stage: string; response: Record<string, unknown>; started: boolean } {
+  job: CourseGenerationJob, metadata: Record<string, unknown>): { artifactId: string; stage: string; response: Record<string, unknown>; started: boolean } {
   if (kind === 'design') {
     const sections = new Map<number, { response?: Record<string, unknown>; compiled?: Record<string, unknown>; started?: boolean }>();
     for (const row of saved.spokenSections ?? []) {
@@ -137,16 +142,23 @@ function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCh
       started: Number(recoveryRecord(candidate[3]).attemptsStarted) > 0 };
     return { artifactId: `design-stage:${job.stepIndex}`, stage: 'finalization', response: {}, started: false };
   }
+  const artifactId = typeof metadata.artifactId === 'string' ? metadata.artifactId : undefined;
+  const stage = artifactId && typeof metadata.stage === 'string'
+    ? metadata.stage === 'diagram' ? 'content' : metadata.stage : undefined;
   const auxiliary = (saved.auxiliaryAuthoringStates ?? []).map(recoveryRecord).find((row) =>
-    typeof row.key === 'string' && job.error?.includes(`辅助阶段 ${row.key}`));
+    typeof row.key === 'string' && (!artifactId || artifactId === `aux:${row.key}`)
+    && job.error?.includes(`辅助阶段 ${row.key}`));
   if (auxiliary && typeof auxiliary.key === 'string') return { artifactId: `aux:${auxiliary.key}`,
     stage: auxiliary.key, response: auxiliary, started: Number(auxiliary.attemptsStarted) > 0 };
   const accepted = (saved.stages ?? []).map(recoveryRecord);
   const attempts = (saved.stageAttempts ?? []).map(recoveryRecord);
-  const failed = attempts.findLast((row) => Number(row.attemptsStarted) > 0 && !accepted.some((stage) =>
-    stage.pageKey === row.pageKey && stage.stage === row.stage && stage.outlineFingerprint === row.outlineFingerprint
-    && stage.modelFingerprint === row.modelFingerprint && stage.inputFingerprint === row.inputFingerprint
-    && recoveryRecord(recoveryRecord(stage.payload).teachingAnimationGeneration).stage !== 'first-draft'));
+  // The reported failure can belong to a different page from the most
+  // recent attempt when generation runs several pages concurrently.
+  const failed = attempts.findLast((row) => (!artifactId || row.pageKey === artifactId) && (!stage || row.stage === stage)
+    && Number(row.attemptsStarted) > 0 && !accepted.some((checkpoint) =>
+      checkpoint.pageKey === row.pageKey && checkpoint.stage === row.stage && checkpoint.outlineFingerprint === row.outlineFingerprint
+      && checkpoint.modelFingerprint === row.modelFingerprint && checkpoint.inputFingerprint === row.inputFingerprint
+      && recoveryRecord(recoveryRecord(checkpoint.payload).teachingAnimationGeneration).stage !== 'first-draft'));
   const responses = (saved.authoringResponses ?? []).map(recoveryRecord);
   const requestedOutlines = recoveryRecord(job.request).sceneOutlines;
   const outlines = [...(Array.isArray(requestedOutlines) ? requestedOutlines : []),
@@ -164,9 +176,11 @@ function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCh
     && row.outlineFingerprint === failed.outlineFingerprint && row.modelFingerprint === failed.modelFingerprint
     && (row.inputFingerprint === failed.inputFingerprint || authoringInput !== undefined
       && row.inputFingerprint === authoringInput)) ?? {} : {};
-  return { artifactId: typeof failed?.pageKey === 'string' ? failed.pageKey : 'course-finalization',
-    stage: typeof failed?.stage === 'string' ? failed.stage : 'finalization', response,
-    started: Boolean(failed) };
+  return {
+    artifactId: artifactId ?? (typeof failed?.pageKey === 'string' ? failed.pageKey : 'course-finalization'),
+    stage: stage ?? (typeof failed?.stage === 'string' ? failed.stage : 'finalization'),
+    response, started: Boolean(failed),
+  };
 }
 
 function cannotRecompileSpokenSection(response: Record<string, unknown>, metadata: Record<string, unknown>,
@@ -187,24 +201,16 @@ export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGe
   if (job.status !== 'failed' && job.status !== 'cancelled') return { ...unavailable, action: 'wait', reason: job.status === 'completed'
     ? '课程生成已完成；具体资源可在预览中单独修复。' : '当前任务正在处理，请等待当前操作完成。' };
   const metadata = recoveryRecord(saved.failureMetadata);
+  const failureCode = metadata.code ?? structuredFailure(job.error).code;
+  if (failureIsProviderAdmissionTimeout(job.error, failureCode)) {
+    const cycleId = fingerprintGenerationValue({ kind, source: generationRecoverySourceFingerprint(job.request), stage: PROVIDER_ADMISSION_STAGE });
+    return { available: true, action: 'recover', category: 'infrastructure', strategy: 'resume', cycleId, artifactId: PROVIDER_ADMISSION_STAGE,
+      stage: PROVIDER_ADMISSION_STAGE, requestState: 'not-started', remainingContentCalls: 0, reason: PROVIDER_ADMISSION_TIMEOUT_MESSAGE };
+  }
   const category = classifyGenerationRecoveryFailure(job.error, metadata.code);
   if (category === 'source-conflict') return { ...unavailable, action: 'confirm-source', category,
     reason: '已确认来源或任务版本发生变化，请先核对并确认当前资料。' };
-  const target = unfinishedArtifact(kind, saved, job);
-  if (kind === 'content' && typeof metadata.artifactId === 'string') {
-    target.artifactId = metadata.artifactId;
-    target.stage = metadata.stage === 'diagram' ? 'content' : typeof metadata.stage === 'string' ? metadata.stage : target.stage;
-    // Speech alignment runs after authoring. Older native-content attempts may
-    // have a pre-compilation input hash; they do not turn this local service
-    // failure into permission to replace a paid content request. Retain every
-    // checkpoint and let the existing media request identities guard resume.
-    if (metadata.stage === 'assembling'
-      && (metadata.code === 'SERVICE_BUSY' || metadata.code === 'SERVICE_UNAVAILABLE')) {
-      target.response = {};
-      target.started = false;
-    }
-  }
-  const failureCode = metadata.code ?? structuredFailure(job.error).code;
+  const target = unfinishedArtifact(kind, saved, job, metadata);
   if (kind === 'content' && typeof failureCode === 'string' && DATABASE_FAILURE_CODE.test(failureCode)) {
     // A failed storage operation says nothing about the quality of a paid
     // draft. Resume its exact checkpoints; never reset an authoring identity.

@@ -4,7 +4,8 @@ import type { Course, TeachingBlueprint } from "@/lib/session/types";
 import type { SceneOutline } from "@/lib/openmaic/types/generation";
 
 const push = vi.fn();
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+const replace = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace }) }));
 vi.mock("@/components/teacher/resource-package-form", () => ({ ResourcePackageForm: () => null }));
 vi.mock("@/components/teacher/course-textbook-selector", () => ({ CourseTextbookSelector: () => null }));
 
@@ -54,7 +55,7 @@ describe("saved course outline and blueprint details", () => {
 
   it.each([
     ["running", null], ["paused", null], ["completed", "running"], ["completed", "failed"],
-    ["completed", "completed"], ["failed", null], ["cancelled", null], [null, null],
+    ["failed", null], ["cancelled", null], [null, null],
   ])("reopens details with design=%s and classroom=%s using only reads", async (designStatus, classroomStatus) => {
     const requests: string[] = [];
     let designReads = 0;
@@ -67,7 +68,6 @@ describe("saved course outline and blueprint details", () => {
       }
       if (String(input).endsWith("/generation")) return Response.json({ backgroundEnabled: true, job: {
         id: "classroom-job", status: classroomStatus, progress: 60, message: "制作课堂页面", events: [], totalScenes: 2, scenesGenerated: 1,
-        ...(classroomStatus === "completed" ? { result: { id: "classroom-1", scenesCount: 2 } } : {}),
       } });
       throw new Error(`Unexpected request: ${input}`);
     }));
@@ -83,6 +83,7 @@ describe("saved course outline and blueprint details", () => {
     expect(within(dialog).getByText("验证集不得参与模型训练。")).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     expect(push).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "返回生成进度" }));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "查看大纲与蓝图" })); });
     expect(screen.getByRole("dialog", { name: "查看课程大纲与教学蓝图" })).toBeTruthy();

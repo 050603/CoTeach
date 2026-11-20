@@ -3,8 +3,9 @@ import { Prisma } from '@prisma/client';
 import { contentGenerationJobs, designGenerationJobs, type CourseGenerationJob } from './job-storage';
 import { loadGenerationCheckpoints } from './checkpoint-storage';
 import { isBackgroundCourseGenerationEnabled } from './capability';
+import { PROVIDER_ADMISSION_STAGE } from './provider-admission-wait';
 import { failedCourseDesignAuthoringSteps } from '@/lib/course-design/failed-stage-regeneration';
-import { advanceGenerationRecovery, generationRecoveryState, planGenerationRecovery, recoveryRecord,
+import { advanceGenerationRecovery, failureIsProviderAdmissionTimeout, generationRecoveryState, planGenerationRecovery, recoveryRecord,
   type GenerationRecoveryCapability, type GenerationRecoveryState } from './recovery-policy';
 
 export class GenerationRecoveryError extends Error {
@@ -14,7 +15,8 @@ export class GenerationRecoveryError extends Error {
 export async function courseGenerationRecoveryCapability(kind: 'design' | 'content', job: CourseGenerationJob): Promise<GenerationRecoveryCapability> {
   if (job.status !== 'failed' && job.status !== 'cancelled') return { available: false, action: 'wait', remainingContentCalls: 0,
     reason: job.status === 'completed' ? '课程已完成，具体资源可在预览中修复。' : '任务正在处理。' };
-  if (kind === 'content' && recoveryRecord(recoveryRecord(job.request).updateTarget).kind === 'teaching-animation') {
+  if (!failureIsProviderAdmissionTimeout(job.error)
+    && kind === 'content' && recoveryRecord(recoveryRecord(job.request).updateTarget).kind === 'teaching-animation') {
     const { teachingAnimationResourceRecoveryCapability } = await import('./teaching-animation-resource-repair');
     return teachingAnimationResourceRecoveryCapability(job);
   }
@@ -38,21 +40,20 @@ function targetedDesignSteps(steps: string[], artifactId: string): string[] {
   return steps.filter((step) => names[artifactId]?.some((name) => step.includes(name)));
 }
 
-async function replaceDesignFailure(job: CourseGenerationJob, recovery: GenerationRecoveryState) {
-  const saved = await loadGenerationCheckpoints(job.id);
+async function replaceDesignFailure(job: CourseGenerationJob, recovery: GenerationRecoveryState, admissionResume = false) {
   const current = recovery.current!;
-  const reset = current.strategy === 'resume' || current.strategy === 'recompile' ? []
-    : targetedDesignSteps(failedCourseDesignAuthoringSteps(saved, job.trace), current.artifactId);
-  if (current.strategy !== 'resume' && current.strategy !== 'recompile' && !reset.length) {
-    throw new GenerationRecoveryError('GENERATION_RECOVERY_SOURCE_REQUIRED', '无法定位需要替换的失败稿件，已保留当前内容与诊断。');
+  const reset: string[] = [];
+  if (!admissionResume && current.strategy !== 'resume' && current.strategy !== 'recompile') {
+    reset.push(...targetedDesignSteps(failedCourseDesignAuthoringSteps(await loadGenerationCheckpoints(job.id), job.trace), current.artifactId));
+    if (!reset.length) throw new GenerationRecoveryError('GENERATION_RECOVERY_SOURCE_REQUIRED', '无法定位需要替换的失败稿件，已保留当前内容与诊断。');
   }
   const request: Record<string, unknown> = { ...recoveryRecord(job.request), generationRecovery: recovery };
   // A replacement grants exactly the selected source stage a fresh identity.
   // Earlier accepted sections remain bound to their original response hashes.
-  delete request.savedFirstDraftReplay;
+  if (!admissionResume) delete request.savedFirstDraftReplay;
   return designGenerationJobs.replace({ where: { id: job.id, status: job.status, version: job.version, executionId: job.executionId },
     checkpointPolicy: { steps: reset }, data: { status: 'queued', step: 'recovering',
-      message: current.strategy === 'recompile' ? '正在复用已保存首稿重新编译'
+      message: admissionResume ? '正在从已保存阶段继续等待模型名额' : current.strategy === 'recompile' ? '正在复用已保存首稿重新编译'
         : '正在使用替代方法修复失败部分',
       request: request as unknown as Prisma.InputJsonValue, currentCall: Prisma.JsonNull,
       error: null, completedAt: null, retryAt: null, executionId: null, executionOwner: null,
@@ -72,7 +73,8 @@ async function recoverCourseGenerationCommand(kind: 'design' | 'content', course
   if (Object.values(previous.cycles).some((cycle) => cycle.attempts.some((attempt) => attempt.requestId === input.requestId))) return job;
   if (job.version !== input.expectedVersion) throw new GenerationRecoveryError('GENERATION_JOB_CONFLICT', '任务已更新，请重新读取生成状态。');
   if (job.status !== 'failed' && job.status !== 'cancelled') return job;
-  if (kind === 'content' && recoveryRecord(recoveryRecord(job.request).updateTarget).kind === 'teaching-animation') {
+  if (!failureIsProviderAdmissionTimeout(job.error)
+    && kind === 'content' && recoveryRecord(recoveryRecord(job.request).updateTarget).kind === 'teaching-animation') {
     const { teachingAnimationResourceRecoveryCapability, recoverTeachingAnimationResource } = await import('./teaching-animation-resource-repair');
     const capability = await teachingAnimationResourceRecoveryCapability(job);
     if (!capability.available) throw new GenerationRecoveryError('GENERATION_RECOVERY_UNAVAILABLE', capability.reason);
@@ -90,8 +92,10 @@ async function recoverCourseGenerationCommand(kind: 'design' | 'content', course
     assertRequestedClassroomMediaProviders(kind === 'design' ? recoveryRecord(request.options) : request);
   }
   let recovery = advanceGenerationRecovery(job, capability, input.requestId, automatic);
+  const admissionResume = capability.stage === PROVIDER_ADMISSION_STAGE;
+  if (admissionResume && previous.current) recovery = { ...recovery, current: previous.current };
   if (kind === 'design') {
-    if (capability.strategy === 'recompile' && job.stepIndex === 2) {
+    if (!admissionResume && capability.strategy === 'recompile' && job.stepIndex === 2) {
       const { resumeSavedCourseDesignFirstDraft, SavedCourseDesignFirstDraftResumeError } = await import('@/lib/course-design/saved-first-draft-resume');
       try { return await resumeSavedCourseDesignFirstDraft(courseId, actorId, { expectedVersion: job.version, state: recovery }); }
       catch (error) {
@@ -104,7 +108,7 @@ async function recoverCourseGenerationCommand(kind: 'design' | 'content', course
         recovery = advanceGenerationRecovery(withReplay, capability, input.requestId, automatic);
       }
     }
-    return replaceDesignFailure(job, recovery);
+    return replaceDesignFailure(job, recovery, admissionResume);
   }
   const { requeueCourseGenerationFromCheckpoints } = await import('./job-runner');
   return requeueCourseGenerationFromCheckpoints(courseId, { expectedVersion: job.version,
@@ -151,7 +155,7 @@ async function retainAuthorizedRecovery(kind: 'design' | 'content', courseId: st
 export async function continueAuthorizedGenerationRecovery(kind: 'design' | 'content', courseId: string): Promise<void> {
   const storage = kind === 'design' ? designGenerationJobs : contentGenerationJobs;
   const job = await storage.findUnique({ where: { courseId } });
-  if (!job || job.status !== 'failed') return;
+  if (!job || job.status !== 'failed' || failureIsProviderAdmissionTimeout(job.error)) return;
   if (kind === 'content' && recoveryRecord(recoveryRecord(job.request).updateTarget).kind === 'teaching-animation') {
     const { continueTeachingAnimationResourceRecovery } = await import('./teaching-animation-resource-repair');
     await retainAuthorizedRecovery(kind, courseId, await continueTeachingAnimationResourceRecovery(courseId));
@@ -161,7 +165,7 @@ export async function continueAuthorizedGenerationRecovery(kind: 'design' | 'con
   if (!current || current.trigger === 'invalid-spoken-section-structure') return;
   const capability = await courseGenerationRecoveryCapability(kind, job);
   if (!capability.available || capability.category === 'configuration' || capability.category === 'source-conflict'
-    || capability.artifactId !== current.artifactId || capability.stage !== current.stage) return;
+    || capability.stage === PROVIDER_ADMISSION_STAGE || capability.artifactId !== current.artifactId || capability.stage !== current.stage) return;
   const queued = await recoverCourseGeneration(kind, courseId, { requestId: `automatic:${randomUUID()}`, expectedVersion: job.version }, job.requestedBy ?? undefined, true);
   await retainAuthorizedRecovery(kind, courseId, queued);
 }

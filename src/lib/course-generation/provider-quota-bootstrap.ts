@@ -166,4 +166,3 @@ export async function ensureProviderQuotaEpoch(hasDurableLedger: boolean, force 
   if (!client) throw new Error('共享供应商额度服务不可用');
   return readOnlyProviderQuotaEpoch(readOnlyMarker.value, client as RedisQuota);
 }
-export async function providerQuotaEpochMatches(client: RedisQuota, epoch: string) { return (await readEpoch(client)) === epoch; }

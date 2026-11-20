@@ -21,7 +21,8 @@ test(`${hostPath}: repairs a persisted Python interaction that omitted the Pyodi
   // browser engine. Bypassing CSP can make a broken production widget pass.
   await page.goto(hostPath);
 
-  const generatedHtml = `<!doctype html><html><head></head><body><script>
+  const generatedHtml = `<!doctype html><!-- The widget documentation shows <head> --><html>
+    <head data-expression="x > 0"></head><body><script>
     (async function () {
       try {
         window.parent.postMessage({ runtimeStage: 'before-load' }, '*');

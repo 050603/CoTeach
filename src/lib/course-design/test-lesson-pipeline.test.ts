@@ -14,6 +14,7 @@ vi.mock('@/lib/course-generation/usage-ledger', () => ({ createCourseGenerationU
   onCallUsage: vi.fn(), flush: async () => {},
 }) }));
 vi.mock('@/lib/course-generation/failure-metadata', () => ({ saveGenerationFailureMetadata: vi.fn() }));
+vi.mock('@/lib/db/client', () => ({ prisma: { classroomTemplate: { findUnique: async () => ({ status: 'DRAFT' }) } } }));
 vi.mock('@/lib/openmaic/server/resolve-model', () => ({ resolveModel: async () => ({ model: {},
   modelString: 'fixture:course-model', modelInfo: { outputWindow: 32000, contextWindow: 128000 } }) }));
 vi.mock('@/lib/openmaic/generation/teaching-page-preflight', async (original) => ({

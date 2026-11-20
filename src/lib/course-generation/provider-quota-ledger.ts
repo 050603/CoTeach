@@ -1,4 +1,4 @@
-import { currentGenerationExecution } from './execution-context';
+import { assertGenerationCourseActive, currentGenerationExecution } from './execution-context';
 import type { ProviderQuotaLeaseReceipt, ProviderQuotaRequest } from './shared-provider-quota';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isProviderQuotaAdmissionReleased, providerQuotaAdmissionReleaseName, validProviderQuotaReceipt } from './provider-quota-admission';
@@ -28,6 +28,7 @@ export function generationProviderQuotaLedger(identity: QuotaIdentity):
     };
     const step = `provider-quota:v1:${receipt.leaseId}`;
     if (outcome === 'reserved') {
+      await assertGenerationCourseActive(execution.courseId);
       const { saveGenerationCheckpoint } = await import('./checkpoint-storage');
       await saveGenerationCheckpoint(execution.jobId, step, state, { executionId: execution.executionId });
       return;

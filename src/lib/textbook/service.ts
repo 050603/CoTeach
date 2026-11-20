@@ -106,7 +106,8 @@ export async function listTextbooks(input: { query?: string; includeArchived?: b
     where: {
       ...(input.maintainerId ? { maintainerId: input.maintainerId } : {}),
       ...(input.includeArchived ? {} : { status: { not: "ARCHIVED" } }),
-      ...(input.revisionStatus ? { currentRevision: { is: { status: input.revisionStatus } } } : {}),
+      ...(input.revisionStatus ? { currentRevision: { is: { status: input.revisionStatus === "USABLE"
+        ? { in: ["READY", "WAITING_EMBEDDING"] } : input.revisionStatus } } } : {}),
       ...(query ? { OR: [{ title: { contains: query, mode: "insensitive" } }, { author: { contains: query, mode: "insensitive" } }] } : {}),
     },
     include: detailInclude,
@@ -263,6 +264,18 @@ export async function getTextbookDetails(id: string, viewerId?: string, requeste
     figures: figures.map((figure) => ({ ...figure, assetId: figure.fileAssetId, url: `/api/uploads/${figure.fileAssetId}`, conceptIds: figure.concepts.map((item) => item.conceptId), createdAt: figure.createdAt.toISOString() })),
     job: jobSnapshot(job),
   };
+}
+
+export async function getTextbookSections(textbookId: string, revisionId: string) {
+  const revision = await prisma.textbookRevision.findFirst({
+    where: { id: revisionId, textbookId, textbook: { status: { not: "ARCHIVED" } } },
+    select: { sections: {
+      orderBy: { position: "asc" },
+      select: { id: true, title: true, level: true, parentId: true },
+    } },
+  });
+  if (!revision) throw new TextbookError("TEXTBOOK_REVISION_NOT_FOUND", "教材版本不存在。", 404);
+  return revision;
 }
 
 export async function updateTextbook(id: string, maintainerId: string, patch: { title?: string; author?: string | null; archived?: boolean }) {
@@ -434,6 +447,7 @@ async function waitForSearch(work: Promise<unknown>, signal?: AbortSignal): Prom
 export async function searchTextbookEvidence(input: {
   revisionIds: string[];
   sectionIds?: string[];
+  includeDescendantSections?: boolean;
   query: string;
   limit?: number;
 } & TextbookSearchOptions): Promise<TextbookEvidenceSearchResult> {
@@ -444,6 +458,8 @@ export async function searchTextbookEvidence(input: {
 export async function searchLibraryTextbookEvidence(input: {
   query: string;
   limit?: number;
+  lexicalQuery?: string;
+  maxSemanticDistance?: number;
 } & TextbookSearchOptions): Promise<TextbookEvidenceSearchResult> {
   return searchTextbookEvidenceWithScope({ ...input, revisionIds: [], library: true });
 }
@@ -451,9 +467,12 @@ export async function searchLibraryTextbookEvidence(input: {
 async function searchTextbookEvidenceWithScope(input: {
   revisionIds: string[];
   sectionIds?: string[];
+  includeDescendantSections?: boolean;
   query: string;
   limit?: number;
   library?: boolean;
+  lexicalQuery?: string;
+  maxSemanticDistance?: number;
 } & TextbookSearchOptions): Promise<TextbookEvidenceSearchResult> {
   const revisionIds = [...new Set(input.revisionIds)].slice(0, 20);
   const sectionIds = [...new Set(input.sectionIds ?? [])].slice(0, 200);
@@ -466,8 +485,18 @@ async function searchTextbookEvidenceWithScope(input: {
     : input.signal ?? input.searchContext?.signal;
   const limit = Math.min(100, Math.max(1, input.limit ?? 20));
   if ((!input.library && !revisionIds.length) || !query) return { query, degraded: true, degradationReason: "没有可检索的教材版本或查询内容。", hits: [] };
-  const queryExpression = tsQuery(query);
-  const sectionFilter = sectionIds.length ? Prisma.sql`AND ri."sectionId" IN (${Prisma.join(sectionIds)})` : Prisma.empty;
+  const queryExpression = tsQuery(input.lexicalQuery ?? query);
+  const sectionFilter = !sectionIds.length ? Prisma.empty : input.includeDescendantSections
+    ? Prisma.sql`AND ri."sectionId" IN (
+      WITH RECURSIVE scope AS (
+        SELECT "id", "revisionId" FROM "TextbookSection" WHERE "id" IN (${Prisma.join(sectionIds)})
+        UNION
+        SELECT child."id", child."revisionId" FROM "TextbookSection" child
+        JOIN scope parent ON child."parentId" = parent."id" AND child."revisionId" = parent."revisionId"
+      )
+      SELECT "id" FROM scope
+    )`
+    : Prisma.sql`AND ri."sectionId" IN (${Prisma.join(sectionIds)})`;
   const revisionFilter = input.library
     ? Prisma.sql`ri."revisionId" IN (
       SELECT revision."id" FROM "TextbookRevision" revision
@@ -518,6 +547,8 @@ async function searchTextbookEvidenceWithScope(input: {
       throw new TextbookEmbeddingUnavailableError("当前向量配置尚未完成全库索引和原子切换。");
     }
     const literal = vectorSqlLiteral(embedded.vectors[0]);
+    const distanceFilter = input.maxSemanticDistance === undefined ? Prisma.empty
+      : Prisma.sql`AND embedding.embedding <=> ${literal}::vector <= ${input.maxSemanticDistance}`;
     semantic = await prisma.$queryRaw<RankedRow[]>(Prisma.sql`
       SELECT ri."id", ri."revisionId", ri."sectionId", ri."sourceBlockId", ri."conceptId", ri."exampleId",
         ri."kind", ri."title", ri."content",
@@ -525,11 +556,11 @@ async function searchTextbookEvidenceWithScope(input: {
       FROM "TextbookEmbedding" embedding
       JOIN "TextbookRetrievalItem" ri ON ri."id" = embedding."retrievalItemId"
       WHERE embedding."profileId" = ${profile.id} AND embedding."status" = 'READY'
-        AND ${revisionFilter} AND ${eligible} ${sectionFilter}
+        AND ${revisionFilter} AND ${eligible} ${sectionFilter} ${distanceFilter}
       ORDER BY rank
       LIMIT 30
     `);
-    if (!semantic.length) throw new TextbookEmbeddingUnavailableError("所选教材版本尚未完成当前模型的向量索引。");
+    if (!semantic.length && input.maxSemanticDistance === undefined) throw new TextbookEmbeddingUnavailableError("所选教材版本尚未完成当前模型的向量索引。");
   })().catch((error: unknown) => {
     degraded = true;
     degradationReason = error instanceof Error ? error.message.slice(0, 500) : "向量检索暂不可用。";

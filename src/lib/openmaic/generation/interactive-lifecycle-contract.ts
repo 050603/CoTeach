@@ -3,6 +3,12 @@ import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 
 type Node = { type: string; [key: string]: unknown };
 type Signal = 'ready' | 'complete' | 'reset';
+const classicScriptTypes = new Set([
+  'application/ecmascript', 'application/javascript', 'application/x-ecmascript', 'application/x-javascript',
+  'text/ecmascript', 'text/javascript', 'text/javascript1.0', 'text/javascript1.1', 'text/javascript1.2',
+  'text/javascript1.3', 'text/javascript1.4', 'text/javascript1.5', 'text/jscript', 'text/livescript',
+  'text/x-ecmascript', 'text/x-javascript',
+]);
 const node = (value: unknown): value is Node => Boolean(value && typeof value === 'object' && 'type' in value && typeof value.type === 'string');
 const identifier = (value: unknown, name?: string): boolean => node(value) && value.type === 'Identifier' && (name === undefined || value.name === name);
 const property = (value: Node): unknown => value.computed ? node(value.property) && value.property.type === 'Literal' ? value.property.value : undefined
@@ -143,8 +149,10 @@ export function inspectInteractiveDocument(html: string): {
       elements.push(current);
       if (current.tagName === 'script') {
         const attributes = new Map(current.attrs.map(attribute => [attribute.name, attribute.value]));
-        const type = attributes.get('type')?.trim().toLowerCase();
-        if (!attributes.has('src') && (!type || ['module', 'text/javascript', 'application/javascript'].includes(type))) {
+        const language = attributes.get('language');
+        const type = (attributes.get('type') ?? (language ? `text/${language}` : '')).trim().toLowerCase();
+        const executable = type === 'module' || (!attributes.has('nomodule') && (!type || classicScriptTypes.has(type)));
+        if (!attributes.has('src') && executable) {
           parseScript(current.childNodes.flatMap(child => 'value' in child ? [child.value] : []).join(''), type === 'module');
         }
       } else {
@@ -160,7 +168,7 @@ export function inspectInteractiveDocument(html: string): {
   return { programs, elements, issues: [...new Set(issues)] };
 }
 
-function directSignals(programs: unknown[]): Set<Signal> {
+function inspectHostBindings(programs: unknown[]) {
   type Binding = { initializers: unknown[]; mutated: boolean };
   type Scope = { parent?: Scope; functionScope: boolean; bindings: Map<string, Binding> };
   const scope = (parent?: Scope, functionScope = false): Scope => ({ parent, functionScope, bindings: new Map() });
@@ -221,11 +229,13 @@ function directSignals(programs: unknown[]): Set<Signal> {
   for (const program of programs) visit(program, node(program) && program.sourceType === 'module' ? scope(root, true) : root);
   const realHost = (value: unknown): value is Node => host(value)
     && !resolve('window', locations.get(value));
-  const emptyFunction = (fn: unknown): boolean => node(fn) && fn.type === 'FunctionExpression'
+  const emptyFunction = (fn: unknown): boolean => node(fn) && ['FunctionExpression', 'ArrowFunctionExpression'].includes(fn.type)
     && fn.async !== true && fn.generator !== true && Array.isArray(fn.params) && fn.params.length === 0
     && node(fn.body) && fn.body.type === 'BlockStatement' && Array.isArray(fn.body.body) && fn.body.body.length === 0;
   const emptyFallback = (value: unknown): boolean => {
-    if (!node(value) || value.type !== 'ObjectExpression' || !Array.isArray(value.properties) || value.properties.length !== 3) return false;
+    if (!node(value) || value.type !== 'ObjectExpression' || !Array.isArray(value.properties)) return false;
+    if (!value.properties.length) return true;
+    if (value.properties.length !== 3) return false;
     const names = new Set<string>();
     for (const entry of value.properties) {
       if (!node(entry) || entry.type !== 'Property' || entry.kind !== 'init' || entry.computed === true || !node(entry.key)) return false;
@@ -264,10 +274,11 @@ function directSignals(programs: unknown[]): Set<Signal> {
     // patchHtmlForIframe injects a complete API before authored scripts run.
     // These standalone defaults preserve that same object and all its methods;
     // they are not evidence of signals on their own. Keep rejecting real writes.
-    if (value.type === 'AssignmentExpression' && value.operator === '=' && realHost(value.left)
-      && node(value.right) && value.right.type === 'LogicalExpression' && ['||', '??'].includes(String(value.right.operator))
-      && realHost(value.right.left) && node(value.right.right) && value.right.right.type === 'ObjectExpression'
-      && Array.isArray(value.right.right.properties) && value.right.right.properties.length === 0) {
+    if (value.type === 'AssignmentExpression' && realHost(value.left) && (
+      ['||=', '??='].includes(String(value.operator)) && emptyFallback(value.right)
+      || value.operator === '=' && node(value.right) && value.right.type === 'LogicalExpression'
+      && ['||', '??'].includes(String(value.right.operator)) && realHost(value.right.left) && emptyFallback(value.right.right)
+    )) {
       guardedFallbacks.add(value);
       hostPreservingAssignments.add(value);
     }
@@ -290,6 +301,26 @@ function directSignals(programs: unknown[]): Set<Signal> {
   // that exact guarded empty fallback leaves its injected API intact.
   const hostAliases = new Set<Binding>();
   for (const value of nodes) {
+    // Hosts are complete before the widget runs. Permit individual standalone
+    // defaults through the same lexical alias as the method check.
+    if (value.type === 'IfStatement') {
+      let alias: Binding | undefined;
+      const assignment = guardedMethodDefault(value, target => {
+        if (!node(target) || target.type !== 'MemberExpression' || !node(target.object) || !identifier(target.object)) return;
+        const name = property(target);
+        if (typeof name !== 'string' || !['ready', 'complete', 'reset'].includes(name)) return;
+        const binding = resolve(String(target.object.name), locations.get(target));
+        if (!binding || (alias && alias !== binding) || binding.initializers.length !== 1
+          || !pureHostExpression(binding.initializers[0])) return;
+        alias = binding;
+        return name;
+      });
+      if (assignment && alias) {
+        guardedFallbacks.add(assignment);
+        hostAliases.add(alias);
+      }
+      continue;
+    }
     if (value.type !== 'CallExpression' || value.optional === true
       || !node(value.callee) || value.callee.type !== 'MemberExpression' || value.callee.optional === true
       || property(value.callee) !== 'forEach' || !node(value.callee.object) || value.callee.object.type !== 'ArrayExpression'
@@ -333,7 +364,7 @@ function directSignals(programs: unknown[]): Set<Signal> {
         const binding = resolve(String(owner.name), current);
         if (binding) {
           binding.mutated = true;
-          if (hostAliases.has(binding)) hostChanged = true;
+          if (hostAliases.has(binding) || binding.initializers.some(pureHostExpression)) hostChanged = true;
         }
       }
     } else {
@@ -384,15 +415,15 @@ function directSignals(programs: unknown[]): Set<Signal> {
     const signal = property(value.callee);
     if (signal === 'ready' || signal === 'complete' || signal === 'reset') signals.add(signal);
   }
-  return signals;
+  return { signals, hostChanged, guardedFallbacks };
 }
 
 export function inspectInteractiveLifecycle(html: string) {
   const document = inspectInteractiveDocument(html);
-  const signals = document.issues.length ? new Set<Signal>() : directSignals(document.programs);
-  if (!document.issues.length) {
-    for (const signal of forwardedSignals(document.programs)) signals.add(signal);
-  }
+  if (document.issues.length) return { ...document, signals: new Set<Signal>() };
+  const bindings = inspectHostBindings(document.programs);
+  const { signals } = bindings;
+  for (const signal of forwardedSignals(document.programs, bindings)) signals.add(signal);
   return { ...document, signals };
 }
 
@@ -400,10 +431,11 @@ export function inspectInteractiveLifecycle(html: string) {
  * executing model HTML, inventing lifecycle calls, or accepting dynamic names. */
 export function forwardedActivitySignals(html: string): Set<Signal> {
   const document = inspectInteractiveDocument(html);
-  return document.issues.length ? new Set() : forwardedSignals(document.programs);
+  return document.issues.length ? new Set() : forwardedSignals(document.programs, inspectHostBindings(document.programs));
 }
 
-function forwardedSignals(programs: unknown[]): Set<Signal> {
+function forwardedSignals(programs: unknown[], bindings: ReturnType<typeof inspectHostBindings>): Set<Signal> {
+  if (bindings.hostChanged) return new Set();
   const declarations = new Map<string, number>(), functions: Node[] = [], writes = new Set<string>();
   let unsafeGlobal = false;
   const declare = (value: unknown) => bindingNames(value).forEach(name => declarations.set(name, (declarations.get(name) ?? 0) + 1));
@@ -415,7 +447,7 @@ function forwardedSignals(programs: unknown[]): Set<Signal> {
     }
     if (value.type === 'VariableDeclarator') declare(value.id);
     if (value.type === 'ClassDeclaration' || value.type === 'CatchClause') declare(value.id ?? value.param);
-    if (value.type === 'AssignmentExpression' || value.type === 'UpdateExpression') {
+    if ((value.type === 'AssignmentExpression' || value.type === 'UpdateExpression') && !bindings.guardedFallbacks.has(value)) {
       const target = value.left ?? value.argument;
       if (identifier(target)) writes.add(String((target as Node).name));
       if (node(target) && target.type === 'MemberExpression' && identifier(target.object, 'window') && typeof property(target) === 'string') writes.add(String(property(target)));

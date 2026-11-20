@@ -14,6 +14,10 @@
     "./diagram": {
       "types": "./dist/diagram-compiler.d.ts",
       "import": "./dist/diagram-compiler.js"
+    },
+    "./interactive-html": {
+      "types": "./dist/interactive-html.d.ts",
+      "default": "./dist/interactive-html.js"
     }
   },
   "files": [

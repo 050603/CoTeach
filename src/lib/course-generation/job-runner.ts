@@ -6,7 +6,7 @@ import { activeCourseResourcePackage, assertCurrentPreparationSource, hasCurrent
 import path from "node:path";
 import { bindTeachingManuscript, teachingManuscripts, type TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
 import { randomUUID } from "node:crypto";
-import { runWithGenerationExecution } from './execution-context';
+import { assertGenerationCourseActive, CourseGenerationInactiveError, runWithGenerationExecution } from './execution-context';
 import { withGenerationResource } from './scheduling-controller';
 import { reconcileKnownGenerationProviderQuota } from './provider-quota-ledger';
 import { runWithGenerationPerformance, markGenerationMilestone } from './performance';
@@ -2018,18 +2018,22 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     serializeWorkerWrite(() => persistProgress(job, progress, scenePhaseStartedAt, scenePhaseInitialGenerated)));
   const heartbeatTimer = setInterval(() => {
     const now = new Date();
-    void contentGenerationJobs.updateMany({
+    void assertGenerationCourseActive(courseId).then(() => contentGenerationJobs.updateMany({
       where: { id: job.id, status: "running", executionId },
       data: { lastHeartbeatAt: now, leaseExpiresAt: leaseDeadline(now.getTime()) },
-    }).then(({ count }) => {
+    })).then(({ count }) => {
       if (count === 0 && !controller.signal.aborted) {
         controller.abort(new CourseGenerationExecutionLostError());
       }
-    }).catch((error) => log.warn("Unable to renew course-generation lease", error));
+    }).catch((error) => {
+      if (error instanceof CourseGenerationInactiveError) controller.abort(error);
+      else log.warn("Unable to renew course-generation lease", error);
+    });
   }, HEARTBEAT_INTERVAL_MS);
   heartbeatTimer.unref?.();
 
   try {
+    await assertGenerationCourseActive(courseId);
     if (request.updateTarget?.kind === 'teaching-animation') {
       await import('./teaching-animation-resource-repair').then(({ runTeachingAnimationResourceRepair }) =>
         runTeachingAnimationResourceRepair(job, controller.signal));
@@ -2865,14 +2869,15 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     }
     await progressWriter.flush().catch(progressError => log.warn('Could not drain generation display progress', progressError));
     const currentStatus = await contentGenerationJobs.findUnique({ where: { id: job.id } });
-    if (currentStatus?.status === "cancelling"
+    const inactive = error instanceof CourseGenerationInactiveError || controller.signal.reason instanceof CourseGenerationInactiveError;
+    if (inactive || currentStatus?.status === "cancelling"
       || currentStatus?.status === "cancelled") {
       await contentGenerationJobs.updateMany({
         where: { id: job.id, status: { in: ["running", "cancelling"] }, executionId },
         data: {
           status: "cancelled",
           step: "cancelled",
-          message: "课程生成已中断",
+          message: inactive ? "课程已归档或删除，生成已停止" : "课程生成已中断",
           error: null,
           estimatedRemainingSeconds: null,
           completedAt: new Date(),

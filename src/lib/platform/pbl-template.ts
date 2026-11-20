@@ -2,6 +2,8 @@ import type { Course, CourseContent, CourseResource } from "@/lib/session/types"
 import { TEACHER_FINAL_EVALUATION_FLOWS } from "@/lib/session/types";
 import { getStagesForSystemMode } from "@/lib/system-mode";
 import { normalizePblCourseConfig } from "@/lib/pbl-course-config";
+import { getEnabledResourcePackageStages } from "@/lib/resource-package/types";
+import type { TemplateContent } from "./template-content";
 
 const designFields = ["name", "subject", "grade", "hours", "summary", "drivingQuestion", "learningObjectives", "expectedOutcome", "learnerProfile", "stages", "pblConfig", "stageWorkspacePolicies", "coverImageUrl", "aiLearningClassroomId", "teacherClassroomId"] as const;
 const resourceFields = ["id", "title", "type", "size", "description", "stageKey", "url", "previewUrl", "previewType", "displayMode"] as const;
@@ -23,6 +25,18 @@ export function decodePblTemplate(snapshot: unknown): PblTemplateDesign | null {
   if (typeof design.name !== "string" || !design.content || typeof design.content !== "object" || !Array.isArray(design.stages)) return null;
   return { ...pick(design, designFields), content: pick(design.content, contentFields), resources: (design.resources ?? []).map((resource) => pick(resource, resourceFields)) };
 }
+
+export function getTemplateStages(pbl: PblTemplateDesign | null, plan: TemplateContent | null): Array<{ title: string; minutes?: number | null; description?: string }> {
+  const stagePlan = pbl?.content.stagePlan;
+  if (stagePlan && Array.isArray(stagePlan.stages)) {
+    return getEnabledResourcePackageStages(stagePlan).map(({ title, durationMin, requirements }) => ({
+      title, minutes: durationMin, description: requirements,
+    }));
+  }
+  if (pbl) return pbl.stages.map(({ label, description }) => ({ title: label, description }));
+  return plan?.outline.map(({ title, durationMinutes, description }) => ({ title, minutes: durationMinutes, description })) ?? [];
+}
+
 export function createPblTemplateCourse(id: string, input: Partial<PblTemplateDesign> = {}, timestamps?: { createdAt: string; updatedAt: string }): Course {
   const now = new Date().toISOString();
   return {

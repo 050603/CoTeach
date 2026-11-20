@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
+import { resolveCourseExecutionBudgetOptions } from '@openmaic/lib/generation/course-output-budget';
 import { isProviderQuotaAdmissionReleased, providerQuotaAdmissionReleaseName, sameProviderQuotaReceipt,
   validProviderQuotaReceipt, type ProviderQuotaAdmissionRelease } from './provider-quota-admission';
 import type { ProviderQuotaLeaseReceipt } from './shared-provider-quota';
@@ -15,17 +16,21 @@ type Authority = { epoch: string; settingsFingerprint: string; bindingFingerprin
 type Checkpoint = NonNullable<ProviderQuotaAdmissionRelease['checkpoint']>;
 type Target = { receipt: ProviderQuotaLeaseReceipt; checkpoint: Checkpoint | null; job: {
   status: string; executionId: string | null; version: number | null;
-} | null };
+} | null; lifecycle?: { observedAt: number; outcome: string; heartbeatAt: number; templateStatus: string | null } };
+const OWNER_STALE_MS = 120_000;
+const ABANDONED_QUOTA_GRACE_MS = 3 * 60 * 60_000;
+const ACTIVE_JOB_STATUSES = ['RUNNING', 'REVIEW_AVAILABLE', 'PAUSED', 'CANCELLING'];
+const TERMINAL_OUTCOMES = ['response', 'rejected', 'not-sent'];
 export type ProviderQuotaRecoveryPlan = { schemaVersion: 1; createdAt: string; authority: Authority; targets: Target[] };
 type LockedStore = {
   authority(): Promise<Authority>;
-  inspect(receipt: ProviderQuotaLeaseReceipt): Promise<Target>;
+  inspect(receipt: ProviderQuotaLeaseReceipt, includeLifecycle?: boolean): Promise<Target>;
   certificate(receipt: ProviderQuotaLeaseReceipt): Promise<unknown>;
   record(release: ProviderQuotaAdmissionRelease): Promise<void>;
 };
 type Dependencies = {
   withLock<T>(work: (store: LockedStore) => Promise<T>): Promise<T>;
-  release(receipt: ProviderQuotaLeaseReceipt, authority: Authority): Promise<void>;
+  release(receipt: ProviderQuotaLeaseReceipt, authority: Authority & { requireUnowned?: boolean }): Promise<void>;
 };
 function receipts(values: readonly ProviderQuotaLeaseReceipt[]) {
   if (!values.length || values.length > 100 || values.some(value => !validProviderQuotaReceipt(value))
@@ -35,9 +40,8 @@ function assertAuthority(actual: Authority, expected: Authority) {
   if (fingerprint(actual) !== fingerprint(expected)) throw new Error('Quota epoch or scheduling configuration changed; prepare a new read-only plan');
 }
 
-/** Explicit operator confirmation is the authority for UNKNOWN remote work.
- * Neither local promise settlement, expired leases nor elapsed time qualify.
- * The original paid outcome/attempt/raw response is never changed here. */
+/** Admission certificates change local capacity. The original paid
+ * outcome, attempt count and raw response are independent evidence. */
 export function createProviderQuotaReconciliation(dependencies: Dependencies) {
   return {
     async prepare(input: readonly ProviderQuotaLeaseReceipt[]): Promise<ProviderQuotaRecoveryPlan> {
@@ -84,6 +88,44 @@ export function createProviderQuotaReconciliation(dependencies: Dependencies) {
       });
       return { released: plan.targets.map(target => target.receipt.leaseId), paidOutcomesChanged: false, retryAuthorized: false };
     },
+    async reconcileUnowned(input: readonly ProviderQuotaLeaseReceipt[], now = Date.now()) {
+      receipts(input);
+      const graceMs = Math.max(ABANDONED_QUOTA_GRACE_MS, resolveCourseExecutionBudgetOptions().maxDurationMs + 60 * 60_000);
+      const { authority, releases } = await dependencies.withLock(async store => {
+        const authority = await store.authority();
+        const releases: ProviderQuotaLeaseReceipt[] = [];
+        for (const receipt of input) {
+          if (receipt.epoch !== undefined && receipt.epoch !== authority.epoch) continue;
+          const existing = await store.certificate(receipt);
+          if (isProviderQuotaAdmissionReleased(existing, receipt)) { releases.push(receipt); continue; }
+          if (existing != null) continue;
+          const { checkpoint, job, lifecycle } = await store.inspect(receipt, true);
+          if (!checkpoint || !job || !lifecycle) continue;
+          if (TERMINAL_OUTCOMES.includes(lifecycle.outcome)) { releases.push(receipt); continue; }
+          if (!['reserved', 'unknown'].includes(lifecycle.outcome)
+            || !(lifecycle.observedAt <= now - graceMs)) continue;
+          const hasOwner = job.executionId === checkpoint.executionId && ACTIVE_JOB_STATUSES.includes(job.status)
+            && lifecycle.heartbeatAt > now - OWNER_STALE_MS;
+          if (hasOwner) continue;
+          const reason = lifecycle.templateStatus === 'ARCHIVED' || lifecycle.templateStatus === 'DELETED' || lifecycle.templateStatus === null
+            ? 'Course archived or deleted; owning execution ended or lost its lease'
+            : 'Owning course execution ended, was replaced or lost its lease';
+          await store.record({ schemaVersion: 1, disposition: 'released-concurrency', receipt, checkpoint,
+            confirmation: { kind: 'inactive-course-execution', at: new Date(now).toISOString(), reason },
+            authorityFingerprint: fingerprint(authority) });
+          releases.push(receipt);
+        }
+        return { authority, releases };
+      });
+      if (!releases.length) return 0;
+      // A separate transaction first commits the certificate so a crash or a
+      // Redis restore cannot resurrect the expired admission.
+      await dependencies.withLock(async store => {
+        assertAuthority(await store.authority(), authority);
+        for (const receipt of releases) await dependencies.release(receipt, { ...authority, requireUnowned: true });
+      });
+      return releases.length;
+    },
   };
 }
 
@@ -92,7 +134,7 @@ function object(value: unknown): Record<string, unknown> {
 }
 const selector = { ownerId: null, provider: 'scheduler' } as const;
 
-/** Production operator entry: never called by authoring or automatic retry. */
+/** Used by the worker's admission sweep and the explicit operator tool. */
 export const providerQuotaReconciliation = createProviderQuotaReconciliation({
   async withLock(work) {
     const { runMutationTransaction } = await import('@/lib/db/transaction-retry');
@@ -122,7 +164,7 @@ export const providerQuotaReconciliation = createProviderQuotaReconciliation({
           if (Number(matches) !== 1) throw new Error('Quota authority unavailable or binding migration pending');
           return { epoch: marker.epoch, settingsFingerprint: fingerprint({ settings, marker }), bindingFingerprint };
         },
-        async inspect(receipt) {
+        async inspect(receipt, includeLifecycle) {
           const step = `provider-quota:v1:${receipt.leaseId}`;
           const found = await tx.generationCheckpoint.findMany({ where: { step }, select: { id: true, jobId: true } });
           if (found.length > 1) throw new Error('Duplicate receipt ledger identity');
@@ -130,15 +172,25 @@ export const providerQuotaReconciliation = createProviderQuotaReconciliation({
           const row = found[0]!;
           // Follow ordinary checkpoint writers' job-before-checkpoint lock order.
           await tx.$queryRaw`SELECT id FROM "GenerationJob" WHERE id = ${row.jobId} FOR UPDATE`;
-          const locked = await tx.$queryRaw<Array<{ state: Prisma.JsonValue }>>`SELECT state FROM "GenerationCheckpoint" WHERE id = ${row.id} FOR UPDATE`;
+          const locked = await tx.$queryRaw<Array<{ state: Prisma.JsonValue; createdAt: Date }>>`
+            SELECT state, "createdAt" FROM "GenerationCheckpoint" WHERE id = ${row.id} FOR UPDATE`;
           const state = object(locked[0]?.state);
           if (!validProviderQuotaReceipt(state.receipt) || !sameProviderQuotaReceipt(state.receipt, receipt)
             || typeof state.executionId !== 'string') throw new Error('Receipt or historical execution identity does not match checkpoint');
-          const job = await tx.generationJob.findUniqueOrThrow({ where: { id: row.jobId }, select: { status: true, trace: true } });
+          const job = await tx.generationJob.findUniqueOrThrow({ where: { id: row.jobId },
+            select: { status: true, trace: true, targetType: true, targetId: true, heartbeatAt: true } });
           const execution = object(object(job.trace).state);
+          const template = includeLifecycle && job.targetType === 'CLASSROOM_TEMPLATE'
+            ? await tx.classroomTemplate.findUnique({ where: { id: job.targetId }, select: { status: true } }) : undefined;
+          const observedAt = typeof state.at === 'string' ? Date.parse(state.at) : 0;
           return { receipt, checkpoint: { id: row.id, jobId: row.jobId, executionId: state.executionId, stateFingerprint: fingerprint(state) },
             job: { status: job.status, executionId: typeof execution.executionId === 'string' ? execution.executionId : null,
-              version: typeof execution.version === 'number' ? execution.version : null } };
+              version: typeof execution.version === 'number' ? execution.version : null },
+            ...(template !== undefined ? { lifecycle: {
+              observedAt: Math.max(locked[0]!.createdAt.getTime(), observedAt || 0),
+              outcome: String(state.outcome), heartbeatAt: job.heartbeatAt?.getTime() ?? 0,
+              templateStatus: template?.status.toUpperCase() ?? null,
+            } } : {}) };
         },
         async certificate(receipt) {
           const row = await tx.providerCredential.findFirst({ where: { ...selector, name: providerQuotaAdmissionReleaseName(receipt) }, select: { config: true } });
@@ -156,3 +208,24 @@ export const providerQuotaReconciliation = createProviderQuotaReconciliation({
     await releaseProviderQuotaReceipt(receipt, authority);
   },
 });
+
+/** Bound database work to IDs that currently hold capacity in Redis. */
+export async function sweepAbandonedCourseProviderQuota(): Promise<number> {
+  const { readUnownedProviderQuotaAdmissions } = await import('./shared-provider-quota');
+  const unowned = await readUnownedProviderQuotaAdmissions();
+  if (!unowned.length) return 0;
+  const { prisma } = await import('@/lib/db/client');
+  let released = 0;
+  for (let index = 0; index < unowned.length; index += 100) {
+    const byStep = new Map(unowned.slice(index, index + 100).map(({ account, leaseId }) => [`provider-quota:v1:${leaseId}`, account]));
+    const rows = await prisma.generationCheckpoint.findMany({ where: { step: { in: [...byStep.keys()] },
+      job: { targetType: 'CLASSROOM_TEMPLATE' } }, select: { state: true, step: true } });
+    const exact = rows.flatMap(row => {
+      const { receipt } = object(row.state);
+      return validProviderQuotaReceipt(receipt) && row.step === `provider-quota:v1:${receipt.leaseId}`
+        && byStep.get(row.step) === receipt.account ? [receipt] : [];
+    });
+    if (exact.length) released += await providerQuotaReconciliation.reconcileUnowned(exact);
+  }
+  return released;
+}

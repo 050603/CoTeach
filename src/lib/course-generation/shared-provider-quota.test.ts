@@ -19,12 +19,10 @@ vi.mock('./provider-quota-bootstrap', () => ({
     await client?.eval?.("redis.call('SET', KEYS[1], ARGV[1], 'NX'); return 1", { keys: ['openpbl:provider-quota:v1:epoch'], arguments: ['fixture-epoch'] });
     return 'fixture-epoch';
   },
-  providerQuotaEpochMatches: async (client: { eval: (script: string, options: unknown) => Promise<unknown> }, epoch: string) =>
-    await client.eval("return redis.call('GET', KEYS[1])", { keys: ['openpbl:provider-quota:v1:epoch'], arguments: [] }) === epoch,
 }));
 import { ACQUIRE_PROVIDER_QUOTA_SCRIPT, RELEASE_PROVIDER_QUOTA_SCRIPT, BACKOFF_PROVIDER_QUOTA_SCRIPT,
   beginProviderQuotaBindingMigration, finishProviderQuotaBindingMigration, activatePersistedProviderQuotaBindingMigration, schedulingAccountBindingFingerprint,
-  publishCurrentProviderResult, readSharedProviderQuotaSnapshots, recordCurrentProviderUsage, releaseProviderQuotaReceipt,
+  publishCurrentProviderResult, readSharedProviderQuotaSnapshots, readUnownedProviderQuotaAdmissions, recordCurrentProviderUsage, releaseProviderQuotaReceipt,
   withScheduledProviderCall, type ProviderQuotaLeaseReceipt } from './shared-provider-quota';
 const hasRedis=spawnSync('redis-server',['--version'],{stdio:'ignore'}).status===0;
 const gate=()=>{let release!:()=>void;return{promise:new Promise<void>(done=>{release=done;}),release:()=>release()};};
@@ -450,6 +448,90 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     ]));
     await expect(withScheduledProviderCall({ kind: 'llm', providerId: 'paced', modelId: 'large-input',
       pacingInputTokens: 200 }, async () => 'complete response')).resolves.toBe('complete response');
+  });
+  it('drains toward an oversized waiter despite continuous small arrivals and an orphaned admission', async () => {
+    vi.stubEnv('COURSE_GENERATION_PROVIDER_SHORT_WINDOWS', JSON.stringify([
+      { kind: 'llm', modelId: 'large-input', windowMs: 700, tokens: 100, outputTokensPerSecond: 2 },
+    ]));
+    const request = { kind: 'llm', providerId: 'paced', modelId: 'large-input', pacingInputTokens: 12 } as const;
+    const finishOrdinary = gate(), finishLarge = gate();
+    const ordinaryStarted = gate(), largeStarted = vi.fn();
+    let receipt!: ProviderQuotaLeaseReceipt;
+    const first = withScheduledProviderCall({ ...request, key: 'ordinary', onLease: value => { receipt = value; } },
+      async () => { ordinaryStarted.release(); await finishOrdinary.promise; });
+    await ordinaryStarted.promise;
+    const account = `openpbl:provider-quota:v1:{${receipt.account}}`;
+    const active = `${account}:${receipt.model}:active`;
+    for (const key of [`${account}:active`, active]) await client.zAdd(key, { value: 'old-orphan', score: 0 });
+    const large = withScheduledProviderCall({ ...request, key: 'large', pacingInputTokens: 250 },
+      async () => { largeStarted(); await finishLarge.promise; });
+    void large.catch(() => {});
+    const finish = new AbortController();
+    const smallWork = vi.fn(async () => 'small');
+    let small: Promise<string> | undefined;
+    try {
+      await vi.waitFor(async () => expect(await client.zCard(`${account}:waiters`)).toBe(1));
+      small = withScheduledProviderCall({ ...request, key: 'ordinary', signal: finish.signal }, smallWork);
+      void small.catch(() => {});
+      await vi.waitFor(async () => expect(await client.zCard(`${account}:waiters`)).toBe(2));
+      expect(smallWork).not.toHaveBeenCalled();
+      finishOrdinary.release();
+      await vi.waitFor(() => expect(largeStarted).toHaveBeenCalledOnce(), { timeout: 2500 });
+      expect(smallWork).not.toHaveBeenCalled();
+      expect(await client.zScore(active, 'old-orphan')).toBe(0);
+      expect(await client.zCard(active)).toBe(2);
+      finishLarge.release();
+      await expect(small).resolves.toBe('small');
+    } finally {
+      finishOrdinary.release(); finishLarge.release(); finish.abort();
+      await Promise.allSettled([first, large, small]);
+    }
+  });
+  it('reclaims an expired pre-dispatch reservation and fences its delayed caller before any provider work', async () => {
+    const resolvingLease = gate(), suspended = gate();
+    let receipt!: ProviderQuotaLeaseReceipt;
+    const provider = vi.fn(async () => undefined);
+    const settled = vi.fn();
+    const waiting = withScheduledProviderCall({ kind: 'llm', providerId: 'pending', onSettled: settled,
+      onLease: async value => { receipt = value; suspended.release(); await resolvingLease.promise; } }, provider);
+    void waiting.catch(() => {});
+    await suspended.promise;
+    const account = `openpbl:provider-quota:v1:{${receipt.account}}`;
+    try {
+      const local = `${account}:local-work`;
+      const work = JSON.parse((await client.hGet(local, receipt.leaseId))!);
+      await client.hSet(local, receipt.leaseId, JSON.stringify({ ...work, expiresAt: 0 }));
+      await expect(readUnownedProviderQuotaAdmissions()).resolves.toEqual([]);
+      expect(await client.zCard(`${account}:active`)).toBe(0);
+      expect(await client.zCard(`${account}:${receipt.model}:active`)).toBe(0);
+      expect(await client.zCard(`${account}:kind:llm:active`)).toBe(0);
+      resolvingLease.release();
+      await expect(waiting).rejects.toMatchObject({ code: 'PROVIDER_QUOTA_UNAVAILABLE' });
+      expect(provider).not.toHaveBeenCalled();
+      expect(settled).toHaveBeenCalledWith(receipt, 'not-sent');
+    } finally { resolvingLease.release(); await Promise.allSettled([waiting]); }
+  });
+  it('cleans expired queue metadata without buying an attempt or interrupting a live admitted request', async () => {
+    vi.stubEnv('COURSE_GENERATION_PROVIDER_ADMISSION_TIMEOUT_MS', '650');
+    const request = { kind: 'llm', providerId: 'queue-timeout', maxConcurrency: 1 } as const;
+    const release = gate(), started = gate();
+    let receipt!: ProviderQuotaLeaseReceipt;
+    const first = withScheduledProviderCall({ ...request, onLease: value => { receipt = value; } },
+      async () => { started.release(); await release.promise; return 'completed'; });
+    await started.promise;
+    const onLease = vi.fn(), startProvider = vi.fn(async () => undefined);
+    try {
+      await expect(withScheduledProviderCall({ ...request, onLease }, startProvider))
+        .rejects.toMatchObject({ code: 'PROVIDER_ADMISSION_TIMEOUT' });
+      expect(onLease).not.toHaveBeenCalled();
+      expect(startProvider).not.toHaveBeenCalled();
+      const account = `openpbl:provider-quota:v1:{${receipt.account}}`;
+      expect(await client.zCard(`${account}:waiters`)).toBe(0);
+      expect(await client.hLen(`${account}:waiter-metadata`)).toBe(0);
+      expect(await client.zCard(`${account}:active`)).toBe(1);
+      release.release();
+      await expect(first).resolves.toBe('completed');
+    } finally { release.release(); await Promise.allSettled([first]); }
   });
   it('does not claim the same account/model twice when wrappers and transport are nested',async()=>{
     const request={kind:'llm',providerId:'vendor',accountKey:'actual-account',modelId:'model'} as const;

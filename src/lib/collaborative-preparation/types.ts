@@ -35,6 +35,7 @@ export type PreparationTurn = {
   createdAt: string;
   question?: PreparationQuestion | null;
 };
+export type PreparationTextbook = CourseTextbookSelection & { title: string; sectionTitles?: string[] };
 export type PreparationSessionSnapshot = {
   id: string;
   revision: number;
@@ -47,7 +48,10 @@ export type PreparationSessionSnapshot = {
   missingFields: string[];
   suggestions: string[];
   referenceIds: string[];
+  /** Explicit teacher selection. Empty allows library matching. */
   textbookSelections: CourseTextbookSelection[];
+  /** Sources used in the last completed round, including any automatic matches. */
+  resolvedTextbooks?: PreparationTextbook[];
   confirmed: ConfirmedPreparation | null;
   referenceMaterials: Array<{ id: string; fileName: string; mimeType?: string }>;
   error: string | null;

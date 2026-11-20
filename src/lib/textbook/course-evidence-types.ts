@@ -4,8 +4,15 @@ export type CourseTextbookSelection = {
   revisionId: string;
   /** The primary textbook wins when selected books disagree. Exactly one selected revision must be primary. */
   primary: boolean;
-  /** Empty means every parsed body section in this immutable revision. */
+  /** Directory section IDs. An empty selection searches the chosen revision without a section filter. */
   sectionIds: string[];
+};
+
+export type CourseTextbookSectionHeading = {
+  id: string;
+  parentId: string | null;
+  title: string;
+  position: number;
 };
 
 export type TextbookEvidenceKind = "source-block" | "concept" | "example";
@@ -108,6 +115,8 @@ export type CourseEvidenceSnapshot = {
   createdAt: string;
   retrievalMode: "hybrid" | "lexical-degraded";
   selections: CourseTextbookSelection[];
+  /** Directory order of the selected primary scope, including headings without retrieval hits. */
+  primarySectionOrder?: CourseTextbookSectionHeading[];
   items: CourseEvidenceItem[];
   mappings: CourseEvidenceMapping[];
   warnings: string[];
@@ -269,6 +278,14 @@ export type TextbookListItem = {
     status: string;
   } | null;
 };
+
+export function formatCourseTextbookSectionOrder(snapshot?: CourseEvidenceSnapshot): string {
+  if (!snapshot?.primarySectionOrder?.length) return "";
+  return [
+    "所选主教材的目录顺序供编排参考。依据原文核对各小节的前后衔接。教师明确安排优先，再依据课程目标、学情和可用时间组织实际讲授。目录只提供位置，定义、条件和真实流程以对应完整原文为准。",
+    JSON.stringify({ primarySectionOrder: snapshot.primarySectionOrder }),
+  ].join("\n");
+}
 
 export function formatCourseEvidenceContext(
   snapshot?: CourseEvidenceSnapshot,

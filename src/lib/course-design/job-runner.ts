@@ -6,7 +6,7 @@ import { activeCourseResourcePackage, activeConfirmedPreparation, assertCurrentP
 import { randomUUID } from "node:crypto";
 import { projectGenerationReferenceMaterials } from './reference-source-context';
 import { coursePackageReferenceMaterials } from './resource-package-reference-sources';
-import { runWithGenerationExecution } from '@/lib/course-generation/execution-context';
+import { assertGenerationCourseActive, CourseGenerationInactiveError, runWithGenerationExecution } from '@/lib/course-generation/execution-context';
 import { runWithGenerationPerformance } from '@/lib/course-generation/performance';
 import { Prisma } from "@prisma/client";
 import type { CourseDesignGenerationJob, GenerationCheckpointPolicy } from "@/lib/course-generation/job-storage";
@@ -30,7 +30,7 @@ import {
   type KnowledgeStructureGenerationContext,
 } from "@/lib/knowledge-structure-generation";
 import { resourcePackageTeachingPoints } from "./resource-package-knowledge";
-import { prepareKnowledgePlanningPrompt } from './knowledge-planning-prompt';
+import { prepareDurationPlanningPrompt, prepareKnowledgePlanningPrompt } from './knowledge-planning-prompt';
 import { groupKnowledgePointsBySection } from "./learning-boundary";
 import {
   buildCourseTeachingRequirements,
@@ -890,7 +890,8 @@ async function createDesignStreamingAiCall(input: {
   });
   const base = createCourseGenerationAiCall({
     model: resolved.model, modelContextWindow: resolved.modelInfo?.contextWindow,
-    ...(input.stage === 'knowledgePoints' ? { preparePrompt: prepareKnowledgePlanningPrompt } : {}),
+    ...(input.stage === 'knowledgePoints' ? { preparePrompt: prepareKnowledgePlanningPrompt }
+      : input.stage === 'aiDurationPlanning' ? { preparePrompt: prepareDurationPlanningPrompt } : {}),
     vision: false,
     source: input.source,
     signal: input.signal,
@@ -4674,29 +4675,34 @@ async function runCourseDesignJobWithGenerationContext(job: CourseDesignGenerati
   activeControllers.set(executionId, { courseId: request.courseId, controller });
   const heartbeatTimer = setInterval(() => {
     const now = new Date();
-    void designGenerationJobs.updateMany({
+    void assertGenerationCourseActive(job.courseId).then(() => designGenerationJobs.updateMany({
       where: {
         id: job.id,
         status: { in: ["running", "review_available", "paused"] },
         executionId,
       },
       data: { lastHeartbeatAt: now, leaseExpiresAt: designLeaseDeadline(now.getTime()) },
-    }).then(({ count }) => {
+    })).then(({ count }) => {
       if (count === 0 && !controller.signal.aborted) {
         controller.abort(new CourseDesignExecutionLostError());
       }
-    }).catch((error) => log.warn("Unable to renew course-design lease", error));
+    }).catch((error) => {
+      if (error instanceof CourseGenerationInactiveError) controller.abort(error);
+      else log.warn("Unable to renew course-design lease", error);
+    });
   }, HEARTBEAT_INTERVAL_MS);
   heartbeatTimer.unref?.();
   try {
+    await assertGenerationCourseActive(job.courseId);
     await runNewSystemCourseDesign(job, { ...request, systemMode: "new" }, controller);
   } catch (error) {
     if (error instanceof CourseDesignReviewPendingError) {
       return;
     }
     const currentStatus = await designGenerationJobs.findUnique({ where: { id: job.id } });
+    const inactive = error instanceof CourseGenerationInactiveError || controller.signal.reason instanceof CourseGenerationInactiveError;
     if (
-      error instanceof CourseDesignCancelledError
+      inactive || error instanceof CourseDesignCancelledError
       || currentStatus?.status === "cancelling"
       || currentStatus?.status === "cancelled"
       || (controller.signal.aborted && !stopping)
@@ -4706,7 +4712,7 @@ async function runCourseDesignJobWithGenerationContext(job: CourseDesignGenerati
         data: {
           status: "cancelled",
           step: "cancelled",
-          message: "课程生成已中断",
+          message: inactive ? "课程已归档或删除，生成已停止" : "课程生成已中断",
           error: null,
           estimatedRemainingSeconds: null,
           completedAt: new Date(),

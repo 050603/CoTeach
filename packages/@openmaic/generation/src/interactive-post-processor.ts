@@ -1,3 +1,5 @@
+import { insertInteractiveBodyMarkup } from './interactive-html.js';
+
 /** Add a math runtime without rewriting authored HTML, attributes, or scripts.
  * KaTeX's own delimiter parser handles both dollar and backslash notation. */
 export function postProcessInteractiveHtml(
@@ -25,8 +27,7 @@ export function postProcessInteractiveHtml(
   const insertion = resources.join('\n');
   // Append after existing loaders so both authored blocking/deferred scripts
   // and the added deferred scripts have executed by DOMContentLoaded.
-  const offset = /<\/body\s*>/i.exec(html)?.index ?? /<\/html\s*>/i.exec(html)?.index ?? html.length;
-  return html.slice(0, offset) + '\n' + insertion + '\n' + html.slice(offset);
+  return insertInteractiveBodyMarkup(html, '\n' + insertion + '\n');
 }
 
 // Rendering disconnects observation temporarily, preventing the renderer's own

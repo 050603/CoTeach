@@ -13,6 +13,7 @@ export async function hasSnapshotReference(tx: Prisma.TransactionClient, fileId:
     UNION ALL SELECT 1 FROM "ActivitySubmission" WHERE "payload"::text LIKE ${needle} OR "activitySnapshot"::text LIKE ${needle}
     UNION ALL SELECT 1 FROM "ClassroomSubmission" WHERE "payload"::text LIKE ${needle}
     UNION ALL SELECT 1 FROM "ClassroomTemplateVersion" WHERE "snapshot"::text LIKE ${needle} OR "mediaRefs"::text LIKE ${needle}
+      OR "libraryAssets" -> 'uploads' @> jsonb_build_array(${fileId}::text)
     UNION ALL SELECT 1 FROM "StudentProjectWorkspace" WHERE "projectState"::text LIKE ${needle}
     UNION ALL SELECT 1 FROM "GenerationJob" WHERE "request"::text LIKE ${needle} OR "result"::text LIKE ${needle}
     UNION ALL SELECT 1 FROM "TextbookRevision" WHERE "fileAssetId" = ${fileId}

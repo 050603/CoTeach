@@ -110,6 +110,27 @@ describe('lexically bound activity API calls', () => {
     expect(signals(`${defaults} api.complete = other; window.__maicActivity.complete();`)).toEqual(new Set());
   });
 
+  it('recognizes authored calls after guarded defaults through a single lexical alias', () => {
+    const initialize = 'var api = window.__maicActivity = window.__maicActivity || {};';
+    const defaults = `if (typeof api.ready !== 'function') { api.ready = function () {}; }
+      if (typeof api['complete'] !== 'function') { api.complete = () => {}; }
+      if (typeof api.reset !== 'function') api.reset = function () {};`;
+
+    for (const source of [
+      initialize,
+      'if (!window.__maicActivity) { window.__maicActivity = {}; } const api = window.__maicActivity;',
+      'const api = (window.__maicActivity ||= {});',
+      'const api = (window.__maicActivity ??= {});',
+    ]) expect(signals(source + defaults + calls)).toEqual(new Set(['ready', 'complete', 'reset']));
+    expect(signals(initialize + defaults)).toEqual(new Set());
+    for (const unsafe of [
+      defaults.replace('typeof api.ready', 'typeof other.ready'),
+      defaults.replace('typeof api.ready', 'typeof api.reset'),
+      defaults.replace('api.ready = function () {};', 'api.ready = function () { alterState(); };'),
+      defaults + 'api.ready = () => {};',
+    ]) expect(signals(initialize + unsafe + calls)).toEqual(new Set());
+  });
+
   it.each(['const', 'let', 'var'])('recognizes an unchanged %s host binding captured by DOM callbacks', keyword => {
     const source = `function initialize() {
       try {
@@ -248,6 +269,34 @@ describe('static activity lifecycle forwarding', () => {
     } catch (e) {}
   }`;
   const html = (source: string) => `<script>${source}</script>`;
+
+  it('accepts a guarded standalone default followed by real ready, complete and reset calls', () => {
+    const fallback = `window.__maicActivity = window.__maicActivity || {
+      ready: function () {}, complete: function () {}, reset: function () {}
+    };`;
+    const wrapper = `function callHost(method, payload) {
+      var api = window.__maicActivity;
+      if (api && typeof api[method] === 'function') {
+        try { api[method](payload); } catch (error) {}
+      }
+    }
+    callHost('ready');
+    button.addEventListener('click', () => callHost('complete', {responses: collectResponses()}));
+    reset.addEventListener('click', () => callHost('reset'));`;
+    const page = (script: string) => html(`(function () { 'use strict'; ${script} }());`);
+    expect(forwardedActivitySignals(page(fallback + wrapper))).toEqual(new Set(['ready', 'complete', 'reset']));
+    expect(findInteractiveRuntimeContractIssues(page(fallback + wrapper), { requireReady: true })).toEqual([]);
+    expect(forwardedActivitySignals(page(fallback))).toEqual(new Set());
+    for (const mutation of [
+      fallback.replace('window.__maicActivity ||', 'otherActivity ||'),
+      fallback.replace('complete: function () {}', 'complete: function () { reportFakeAnswer(); }'),
+      fallback + 'window.__maicActivity.reset = () => {};',
+      fallback + 'const activity = window.__maicActivity; activity.reset = () => {};',
+      fallback + 'delete window.__maicActivity;',
+      fallback + 'eval("window.__maicActivity = {}");',
+    ]) expect(forwardedActivitySignals(page(mutation + wrapper))).toEqual(new Set());
+    expect(forwardedActivitySignals(html(`(function (window) { ${fallback}${wrapper} })(unrelatedWindow);`))).toEqual(new Set());
+  });
 
   it('accepts literal calls through the same guarded host forwarder', () => {
     const source = html(`${forwarder}
@@ -393,6 +442,22 @@ describe('static activity lifecycle forwarding', () => {
     const source = `${forwarder} safeActivity('complete'); safeActivity('reset');`;
     expect(forwardedActivitySignals(`<script type="application/json">${source}</script>`)).toEqual(new Set());
     expect(forwardedActivitySignals(`<script src="ignored.js">${source}</script>`)).toEqual(new Set());
+  });
+
+  it.each([
+    ['type="text/javascript1.5"', true],
+    ['type="text/ecmascript"', true],
+    ['type="application/x-javascript"', true],
+    ['language="JavaScript"', true],
+    ['type="module"', true],
+    ['type="text/javascript; charset=utf-8"', false],
+    ['language="VBScript"', false],
+    ['nomodule', false],
+  ] as const)('uses the player browser’s executable script types for %s', (attributes, executable) => {
+    const html = `<script ${attributes}>
+      window.__maicActivity.ready(); window.__maicActivity.complete(); window.__maicActivity.reset();
+    </script>`;
+    expect(inspectInteractiveLifecycle(html).signals).toEqual(new Set(executable ? ['ready', 'complete', 'reset'] : []));
   });
 
   it('rejects a script swallowed by an unclosed textarea attribute', () => {

@@ -121,6 +121,24 @@ describe("collaborative preparation model", () => {
     expect(result.readyToConfirm).toBe(true);
     expect(result.question).toBeNull();
   });
+  it("shares repeated textbook evidence in the source message and retains each complete step", async () => {
+    mocks.call.mockResolvedValue(JSON.stringify({ message: "方案可供确认。", plan: preparationPlanFixture(),
+      question: null, fieldOrigins: {}, readyToConfirm: true, suggestions: [] }));
+    const sequence = ["建立相同的实验初始条件", "只改变一个变量并记录数据", "依据全部记录确定变量的影响"];
+    const evidence = { id: "original-1", revisionId: "book-v1", sectionId: "method",
+      original: "同一实验的完整原文需要反复核对实验条件和观察记录。".repeat(15), sequence };
+    const orderedDirectory = { primarySectionOrder: ["提出问题", "建立条件", "实验验证"] };
+    const original = [orderedDirectory, ...Array.from({ length: 6 }, (_, index) => ({ point: index, evidence }))].map(record => JSON.stringify(record)).join("\n");
+    await generatePreparationTurn({ snapshot, sourceContext: original });
+    const messages = mocks.call.mock.calls.at(-1)![0];
+    const sent = JSON.parse(messages[1].content).sourceMaterials as string;
+    expect(sent.length).toBeLessThan(original.length);
+    const [, catalog, body] = sent.split("\n\n");
+    const { inputRecords } = JSON.parse(catalog) as { inputRecords: Record<string, typeof evidence> };
+    const [directory, ...mappings] = body.split("\n").map(line => JSON.parse(line));
+    expect(directory).toEqual(orderedDirectory);
+    expect(mappings.map(({ evidence: reference }) => inputRecords[reference.$courseInputRecord])).toEqual(Array(6).fill(evidence));
+  });
   it("accepts misplaced response metadata from the first saved response without another model call", async () => {
     mocks.call.mockClear();
     const plan = preparationPlanFixture();

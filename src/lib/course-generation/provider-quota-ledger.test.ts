@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ execution: vi.fn(), save: vi.fn(), find: vi.fn(), findOne: vi.fn(), update: vi.fn(), release: vi.fn(), certificates: vi.fn() }));
-vi.mock('./execution-context', () => ({ currentGenerationExecution: mocks.execution }));
+const mocks = vi.hoisted(() => ({ active: vi.fn(), execution: vi.fn(), save: vi.fn(), find: vi.fn(), findOne: vi.fn(), update: vi.fn(), release: vi.fn(), certificates: vi.fn() }));
+vi.mock('./execution-context', () => ({ assertGenerationCourseActive: mocks.active, currentGenerationExecution: mocks.execution }));
 vi.mock('./checkpoint-storage', () => ({ saveGenerationCheckpoint: mocks.save }));
 vi.mock('./shared-provider-quota', () => ({ releaseProviderQuotaReceipt: mocks.release }));
 vi.mock('@/lib/db/client', () => ({ prisma: { generationCheckpoint: { findMany: mocks.find, findUnique: mocks.findOne, updateMany: mocks.update }, providerCredential: { findMany: mocks.certificates } } }));
@@ -31,6 +31,12 @@ describe('durable provider permit evidence', () => {
     const ledger = generationProviderQuotaLedger({ source: 'page' });
     await expect(ledger.onSettled?.(receipt, 'response')).rejects.toThrow('identity');
     await expect(ledger.onSettled?.(receipt, 'not-sent')).resolves.toBeUndefined();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+  it('rejects a newly admitted call for an inactive course before recording a provider attempt', async () => {
+    mocks.execution.mockReturnValue({ jobId: 'job-a', courseId: 'course-a', executionId: 'old-execution' });
+    mocks.active.mockRejectedValueOnce(new Error('Course archived'));
+    await expect(generationProviderQuotaLedger({ source: 'page' }).onLease?.(receipt)).rejects.toThrow('Course archived');
     expect(mocks.save).not.toHaveBeenCalled();
   });
   it('does not call an external acceptance observer a PostgreSQL recovery ledger', async () => {

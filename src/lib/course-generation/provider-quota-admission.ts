@@ -8,7 +8,7 @@ export type ProviderQuotaAdmissionRelease = {
   schemaVersion: 1;
   disposition: 'released-concurrency';
   receipt: ProviderQuotaLeaseReceipt;
-  confirmation: { kind: 'operator-confirmed-stopped'; at: string; reason: string };
+  confirmation: { kind: 'operator-confirmed-stopped' | 'inactive-course-execution'; at: string; reason: string };
   /** An immutable audit fact, separate from the original unknown paid outcome. */
   checkpoint: { id: string; jobId: string; executionId: string; stateFingerprint: string } | null;
   authorityFingerprint: string;
@@ -35,7 +35,8 @@ export function isProviderQuotaAdmissionReleased(value: unknown, receipt: Provid
   const release = value as ProviderQuotaAdmissionRelease;
   return release.schemaVersion === 1 && release.disposition === 'released-concurrency'
     && validProviderQuotaReceipt(release.receipt) && sameProviderQuotaReceipt(release.receipt, receipt)
-    && release.confirmation?.kind === 'operator-confirmed-stopped'
+    && (release.confirmation?.kind === 'operator-confirmed-stopped'
+      || release.confirmation?.kind === 'inactive-course-execution' && !!release.checkpoint)
     && typeof release.confirmation.reason === 'string' && release.confirmation.reason.trim().length > 0
     && typeof release.confirmation.at === 'string' && Number.isFinite(Date.parse(release.confirmation.at))
     && typeof release.authorityFingerprint === 'string' && /^[a-f0-9]{64}$/u.test(release.authorityFingerprint);

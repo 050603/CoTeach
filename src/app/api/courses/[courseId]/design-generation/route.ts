@@ -357,14 +357,6 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       ...(resourcePackage ? { resourcePackage, supplementalAnswers: { brief: supplementalBrief || teacherBrief } } : {}),
       referenceMaterials,
       textbookSelections,
-      ...(textbookSelections.length ? {
-        textbookEvidence: await resolveCourseEvidenceSnapshot({
-          courseId,
-          selections: textbookSelections,
-          upstreamKnowledgePoints: confirmedPreparation ? preparationTeachingPoints(confirmedPreparation) : resourcePackageTeachingPoints(resourcePackage),
-          teacherBrief,
-        }),
-      } : {}),
       generationScope: body?.generationScope === "test-lesson"
         ? "test-lesson"
         : "full-course",
@@ -390,6 +382,22 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
         enableInteractiveWhiteboard: body?.options?.enableInteractiveWhiteboard !== false,
       },
     };
+    const sameSubmittedRequest = previousRequest
+      && isSameCourseDesignRequest({ ...previousRequest, textbookEvidence: undefined }, quickRequest);
+    if (sameSubmittedRequest) {
+      quickRequest.textbookSelections = previousRequest.textbookSelections;
+      quickRequest.textbookEvidence = previousRequest.textbookEvidence;
+    } else if (job && ["queued", "running", "review_available", "paused", "cancelling"].includes(job.status)) {
+      return Response.json({ error: "GENERATION_REQUEST_CONFLICT", detail: "当前生成仍在使用已确认的课程要求，请先中断当前任务后再应用新来源或新要求。" }, { status: 409 });
+    } else if ((resourcePackage || confirmedPreparation) && textbookSelections.length) {
+      quickRequest.textbookEvidence = await resolveCourseEvidenceSnapshot({
+        courseId,
+        selections: textbookSelections,
+        upstreamKnowledgePoints: confirmedPreparation ? preparationTeachingPoints(confirmedPreparation) : resourcePackageTeachingPoints(resourcePackage),
+        teacherBrief,
+        includeDescendantSections: true,
+      });
+    }
     // Server default changes never turn an unchanged teacher request into a
     // new purchase or discard the model identity of its saved responses.
     if (!isSameCourseDesignRequest(previousRequest, quickRequest)) {
@@ -421,10 +429,6 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
         quickRequest.testLessonPlanning = 'first-section-v1';
         quickRequest.generationContractVersion = 3;
       }
-    }
-    if (job && ["queued", "running", "review_available", "paused", "cancelling"].includes(job.status)
-      && !isSameCourseDesignRequest(job.request, quickRequest)) {
-      return Response.json({ error: "GENERATION_REQUEST_CONFLICT", detail: "当前生成仍在使用已确认的课程要求，请先中断当前任务后再应用新来源或新要求。" }, { status: 409 });
     }
     try {
       assertRequestedClassroomMediaProviders(quickRequest.options ?? {});

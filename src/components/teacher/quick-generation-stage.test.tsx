@@ -100,10 +100,6 @@ describe("QuickGenerationStage", () => {
     fireEvent.click(within(screen.getByTestId("quick-generation-command-bar")).getByRole("button", { name: "查看大纲与蓝图" }));
     expect(onViewOutline).toHaveBeenCalledTimes(1);
     expect(onReview).not.toHaveBeenCalled();
-    if (!state.failed && !state.recovering) {
-      fireEvent.click(screen.getByRole("button", { name: "查看详细大纲与蓝图" }));
-      expect(onViewOutline).toHaveBeenCalledTimes(2);
-    }
   });
 
   it("waits for saved design data before enabling the details entry", () => {
@@ -351,7 +347,7 @@ describe("QuickGenerationStage", () => {
 
     expect(screen.getByRole("heading", { name: "课程大纲" })).toBeTruthy();
     expect(screen.getByTestId("quick-generation-main-card-stage").getAttribute("aria-label")).toBe("第 3 张，共 3 张");
-    expect(screen.queryByRole("button", { name: /查看下一张/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "查看下一张" })).toHaveAttribute("aria-disabled", "true");
 
     fireEvent.click(screen.getByRole("button", { name: "查看上一张：构建知识图谱" }));
     expect(screen.getByRole("heading", { name: "构建知识图谱" })).toBeTruthy();
@@ -379,7 +375,7 @@ describe("QuickGenerationStage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "查看上一张：确认课程定位" }));
     expect(screen.getByRole("heading", { name: "确认课程定位" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /查看上一张/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "查看上一张" })).toHaveAttribute("aria-disabled", "true");
 
     fireEvent.click(screen.getByRole("button", { name: "查看下一张：构建知识图谱" }));
     fireEvent.click(screen.getByRole("button", { name: "查看下一张：课程大纲" }));
@@ -387,6 +383,12 @@ describe("QuickGenerationStage", () => {
     fireEvent.click(screen.getByRole("button", { name: "查看下一张：制作课堂页面" }));
     expect(screen.getByRole("heading", { name: "制作课堂页面" })).toBeTruthy();
     expect(screen.getByTestId("quick-generation-main-card-stage").getAttribute("aria-label")).toBe("第 4 张，共 4 张");
+
+    const next = screen.getByRole("button", { name: "查看下一张" });
+    fireEvent.keyDown(next, { key: "ArrowLeft" });
+    expect(screen.getByRole("heading", { name: "课程大纲" })).toBeTruthy();
+    fireEvent.keyDown(next, { key: "ArrowRight" });
+    expect(screen.getByRole("heading", { name: "制作课堂页面" })).toBeTruthy();
   });
 
   it("updates real stage counters without decorative live effects across recovery and reduced motion", () => {

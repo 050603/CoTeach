@@ -18,13 +18,15 @@ export async function getCourses(request: Request) {
     const claims = auth.claims;
     const requested = new URL(request.url).searchParams.get("courseId");
     if (isTeacherRole(claims.role)) {
+      const scopeTeachingCourse = (course: Course) => course.platformContext?.libraryReuse ? scopeCourseForClaims(course, claims) : course;
       if (requested) {
         if (!await timeProgress("courses-scope", () => canAccessLegacyCourse(claims, requested))) return Response.json({ code: "FORBIDDEN" }, { status: 403 });
         const bootstrap = await captureBootstrap(requested);
         const course = await timeProgress("courses-read", () => loadCourse(requested));
-        return noStore({ ...stateFor(course ? [course] : []), ...(course && bootstrap ? { bootstrap } : {}), user: { role: "teacher", name: claims.displayName } });
+        return noStore({ ...stateFor(course ? [scopeTeachingCourse(course)] : []), ...(course && bootstrap ? { bootstrap } : {}), user: { role: "teacher", name: claims.displayName } });
       }
-      return noStore({ ...await timeProgress("courses-read", () => loadSessionState(isAdminRole(claims.role) && new URL(request.url).searchParams.get("scope") !== "mine" ? undefined : claims.sub)), user: { role: "teacher", name: claims.displayName } });
+      const state = await timeProgress("courses-read", () => loadSessionState(isAdminRole(claims.role) && new URL(request.url).searchParams.get("scope") !== "mine" ? undefined : claims.sub));
+      return noStore({ ...state, courses: state.courses.map(scopeTeachingCourse), user: { role: "teacher", name: claims.displayName } });
     }
     const participations = await timeProgress("courses-scope", () => prisma.classroomParticipation.findMany({ where: { ...(requested ? { instanceId: requested } : {}), enrollment: { userId: claims.sub, status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } }, orderBy: { lastEnteredAt: "desc" }, select: { instanceId: true } }));
     const bootstrap = requested && participations.some(p => p.instanceId === requested)

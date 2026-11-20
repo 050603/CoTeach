@@ -153,13 +153,13 @@ pnpm sync:update
 ```bash
 pnpm build
 node scripts/run-next-production.mjs prepare
-systemctl --user restart openpbl.service
+systemctl --user restart openpbl.service openpbl-course-generation.service
 curl --fail http://127.0.0.1:3000/api/health/live
 ```
 
 逐步执行，前一步失败时停止后续切换。构建或准备失败保留当前运行版本；健康检查失败不能宣称页面已更新。纯文档和不进入运行产物的工具修改无需重启。
 
-上述手动命令适用于没有显式固定运行版本的实例。已有 `OPENPBL_RUNTIME_BUILD_ID` 时，应使用上节的 `sync:update` 同步切换 Web/worker pin，或按[固定运行版本](#固定运行版本)显式更新；仅重新构建和重启仍可能继续运行旧版本。
+上述手动命令适用于 Web 和课程生成 worker 均未固定运行版本的实例。有任一服务设置了 `OPENPBL_RUNTIME_BUILD_ID` 时，使用上节的 `sync:update`，或按[固定运行版本](#固定运行版本)把两项服务切到同一构建后重启。验收时同时核对两个服务的 MainPID 工作目录、网页健康及生成 worker 的就绪日志。
 
 学生草稿在发送前保留按账号与课堂隔离的本机待确认请求，刷新后先验证身份，再以原请求编号和原内容取得回执。退出或切课不会删除未确认请求，返回原账号与课堂后继续恢复；不要通过清空整站浏览器存储处理保存异常。真实版本冲突保留本机与服务器两份内容，页面提供对比、选择和下载入口。浏览器存储不可用时明确显示未保存状态，须保留页面并导出当前内容，不能将另一项操作的成功视作全部草稿已确认。
 
@@ -177,27 +177,16 @@ PDF.js 主模块与 worker 使用 `src/lib/browser/pdf-runtime-version.json` 固
 
 需要人工恢复明确的上一可用构建时，`openpbl.service` 支持 `OPENPBL_RUNTIME_BUILD_ID`。它只选择现有 `.openpbl-runtime/releases/<BUILD_ID>`，校验非空安全字符、真实目录与可读 `server.js`，以及 `.release-ready` 和内嵌 `.next-build/BUILD_ID` 都与指定编号一致；新版本同时核对资源清单，旧版本至少检查文档解析入口与 PDF.js 主模块、worker。缺资源或坏 pin 会在读取密钥、连接依赖或执行迁移前失败，不会悄悄选择别的构建。它不要求旧版本具备新的 Monaco 清单，不创建构建、不自动回滚。未设置时选择已完成且校验通过的运行目录；显式空值会拒绝。CI 部署在重启前核对显式 pin 与本次构建是否一致，不一致时保留运行服务并明确报错。
 
-先确认旧代码与当前数据库迁移、已接收后台任务的格式兼容，并保留配套备份。以下从仓库根执行：先只读检查指定版本，成功后才写入固定版本配置并重启应用。子 shell 中任一步失败即停止后续操作，不退出当前终端。
+先确认目标代码与当前数据库迁移、已接收后台任务的格式兼容，并保留配套备份。已部署独立生成 worker 的实例应先核对两个服务现有的 drop-in 与环境文件，保存原配置，再同步设置同一个构建编号。正式更新使用 `sync:update` 自带的有效配置检查。以下从仓库根只读核验已准备构建及其 worker 产物。
 
 ```bash
-(
-set -e
-runtime_build_id="${OPENPBL_RUNTIME_BUILD_ID:?设置已经检查的现有BUILD_ID}"
-node scripts/lib/production-runtime-release.mjs "$PWD" "$runtime_build_id"
-install -d -m 0755 ~/.config/systemd/user/openpbl.service.d
-cat > ~/.config/systemd/user/openpbl.service.d/40-runtime-build.conf <<EOF
-[Service]
-Environment=OPENPBL_RUNTIME_BUILD_ID=$runtime_build_id
-EOF
-systemctl --user daemon-reload
-systemctl --user restart openpbl.service
-curl --fail http://127.0.0.1:3000/api/health/live
-)
+runtime_server=$(node scripts/lib/production-runtime-release.mjs "$PWD" "${OPENPBL_RUNTIME_BUILD_ID:?设置要校验的 BUILD_ID}") &&
+test -s "${runtime_server%/*}/workers/course-generation-worker.mjs"
 ```
 
-逐步执行，任一步失败即停止后续步骤；核对实际 Next 子进程的运行目录与 `BUILD_ID`，完成关键保存和任务恢复检查。pin 仍通过原 launcher 加载密钥、等待依赖、执行已提交迁移，并保留端口、长连接、文件目录和后台执行器配置；它不绕过迁移兼容性检查，也不会修复不兼容 schema。不要用直接运行旧 `server.js` 代替该流程。
+校验通过后，手动切换时更新两个服务各自生效的版本配置。常规部署管理的是两个 `90-openpbl-release.conf`。执行 `systemctl --user daemon-reload`，核实两项服务的有效版本相同，再执行 `systemctl --user restart openpbl.service openpbl-course-generation.service`。检查网页健康、worker 就绪和两个进程的运行目录，完成任务恢复检查。服务继续通过原 launcher 加载配置、等待依赖并应用已提交迁移。
 
-解除这次 pin 时，先确认要恢复的当前构建已经验收并运行 `node scripts/run-next-production.mjs prepare`；再仅删除本次创建的 `40-runtime-build.conf`，执行 `systemctl --user daemon-reload`、重启 `openpbl.service` 并重新核对构建与健康状态。保留其他 drop-in（例如 edge 日志路径）。后续部署前也要明确解除或更新 pin，否则新构建不会自动取代被固定的版本。隔离回归入口为 `node --test scripts/lib/production-runtime-release.test.mjs`。
+解除固定版本前先验收待运行构建。同步恢复两项服务的原版本配置，再重新加载、重启并核对运行目录和健康。保留原有的其他 drop-in。隔离回归入口为 `node --test scripts/lib/production-runtime-release.test.mjs scripts/lib/course-generation-worker-runtime.test.mjs`。
 
 ### 静态资源与流式代理
 
@@ -322,6 +311,8 @@ AI 模式复用 AI 服务设置中的默认语言模型及连接配置。第一�
 
 当前生产服务模板设置 `OPENPBL_ALIGNMENT_FORCE_CPU=1`、隐藏 CUDA 设备并限制 CPU 推理为八线程，使用固定模型、普通 attention 和 FP32 精度。CPU 模式在设备选择阶段不探测 CUDA。切换 GPU 前核对宿主驱动、实际模型兼容性和资源，再调整环境并执行真实对齐验收；服务健康不能替代触发时间误差验证。
 
+服务启动时只检查本地模型文件并打开 HTTP 端口。首个有效对齐请求在独立子进程中加载模型，连续请求复用同一进程。最后一次对齐结束后默认空闲 300 秒，子进程退出并归还模型及原生推理内存。可通过服务环境的 `OPENPBL_ALIGNMENT_IDLE_SECONDS` 设置正整数秒数。加载和推理期间保留子进程，下一次冷请求在原有请求时限内等待加载。`/health/live` 在模型未加载时返回 `device: null`，轮询健康接口不会唤醒模型或重置空闲计时。
+
 可选的 TITAN Xp GPU 路径使用 PyTorch CUDA 11.8 wheel 中与 `sm_61` 二进制兼容的 Pascal `sm_60` 内核。安装校验会执行真实 FP32 CUDA 运算并加载固定模型；可抛出的 CUDA 异常、wheel 不支持当前架构或模型加载失败时自动改用 CPU。推理严格单并发，应用侧按音频内容、讲稿、语言和对齐版本写入 `.openpbl-data/speech-alignment-cache`。可用 `OPENPBL_SPEECH_ALIGNMENT_CACHE_DIR` 更换缓存目录。同一应用进程按服务地址串行准入不同页面的对齐请求，排队支持取消且不消耗该片段的执行超时；跨进程遇到明确 `503/SERVICE_BUSY` 时，按 `Retry-After` 或有界延迟等待，并受既有总超时约束，不消耗技术故障的三次请求额度。其他可重试技术故障仍最多请求三次，请求、响应读取和退避共用总超时。组装阶段的对齐服务繁忙或不可达沿保存检查点继续，保留模型、语音及已验证的时间线，不授权重发结果未知的模型或 TTS 请求；同步修复仅处理未完成或指纹失效的语音。
 
 真实课程验收使用 `pnpm exec tsx scripts/evaluate-speech-alignment.ts <人工标注.json> --no-cache`。JSON 包含 `audioPath`、原始 `text`、可选 `language`，以及至少 20 个 `{ "quote", "occurrence", "expectedStartMs" }` 人工听音标注。命令输出每个触发误差、P95、推理耗时和实时率；P95 超过 300 毫秒时以失败状态退出。
@@ -411,17 +402,21 @@ worker 构建将模块入口交给独立依赖追踪，保留 ESM 导出元数�
 
 默认 20 门课程可参与持久调度，每位教师最多一门；资料准备与重图内容节点初始 4，模型初始／已验证上限 4，统一浏览器初始 1／上限 2，图片、视频初始 1，TTS 初始 2，下载初始 4。等待某类资源不占其他资源许可。管理员从“个人中心 → 课程生成”（`/teacher/settings?section=generation`）配置固定／自动模式、池范围、核心预留、共享账号组、模型子额度与压力阈值，保存采用版本 CAS；worker 每 10 秒刷新并报告实际目标、在途、等待和调整原因。`COURSE_GENERATION_ACTIVE_COURSES` 提供 worker 启动时的课程数默认值，持久调度配置载入后由其中的参与课程数覆盖；各池 `COURSE_GENERATION_<KIND>_VERIFIED_MAX_CONCURRENCY` 提供部署保护上限，资源并发另受代码最大值 64、参与课程数受代码最大值 20 约束。页面分别显示可编辑调度值、各实例实际目标与只读部署上限，并标注环境变量／系统默认来源；Web 与 worker 上限不一致时，页面按已报告的较低上限校验并提示同步。修改环境上限需重启两个服务，不能靠保存页面突破；未知供应商额度不自动扩容。不得通过把环境上限直接改为 20 代替压测。CPU、可用内存、事件循环和数据库等待共同控制新派发；供应商 429 遵守 Retry-After，缺省退让 30 秒，503 单独有界退让；指标缺失不升额。设计与内容仍共用单个数据库 leader，租约与请求账本不变。
 
-可通过本机 `COURSE_GENERATION_PROVIDER_SHORT_WINDOWS` 为经验证的供应商模型配置短窗额度。值为 JSON 数组，每条配置含 `kind`、`modelId`、`windowMs`，以及 `requests` 或文本模型的 `tokens` 和 `outputTokensPerSecond`。Web 和 worker 使用同一配置，短窗和现有账户、模型额度共同约束派发。
+可通过本机 `COURSE_GENERATION_PROVIDER_SHORT_WINDOWS` 为经验证的供应商模型配置短窗额度。值为 JSON 数组，每条配置含 `kind`、`modelId`、`windowMs`，以及 `requests` 或文本模型的 `tokens` 和 `outputTokensPerSecond`。Web 和 worker 使用同一配置。估算超过文本短窗时，调度器按教师轮转为该请求等出同模型的空窗，使用完整输入独占该模型的短窗派发。同账号其他模型仍可在共享配额内派发。短窗依据仍有执行者的请求和近期用量，账号、模型并发与 RPM/TPM 继续分别检查。
 
-共享供应商许可需要 `REDIS_URL`，Redis 不可用时暂停新派发并保存在途结果，不能回退进程私有额度。Compose 的 Redis 使用持久 `/data`、`appendonly yes`、`appendfsync always` 与 `maxmemory-policy noeviction`；许可未知状态不按时间自动过期。已有匿名卷升级前通过 `docker inspect` 确认 `/data` 卷，设置 `OPENPBL_REDIS_VOLUME` 为该卷实际名称后再重建容器，避免切到空卷；迁移与维护须保留在途账本，不能 `FLUSHDB`。可先在线启用 AOF、always fsync 与 noeviction，不中断已有模型请求，再核对 AOF write/rewrite 状态。账号实际共享关系通过管理员额度组明确配置，不能根据模型名猜测。有在途（包含结果未知）或排队请求时禁止迁移账号绑定身份；空闲迁移使用 Redis 栅栏与配置 CAS，旧缓存不能在新命名空间重复领取额度。普通额度、速率及压力更新仍可热保存。
+共享供应商许可需要 `REDIS_URL`，Redis 不可用时暂停新派发并保存在途结果，不能回退进程私有额度。Compose 的 Redis 使用持久 `/data`、`appendonly yes`、`appendfsync always` 与 `maxmemory-policy noeviction`。已有匿名卷升级前通过 `docker inspect` 确认 `/data` 卷，设置 `OPENPBL_REDIS_VOLUME` 为该卷实际名称后再重建容器，避免切到空卷；迁移与维护须保留在途账本，不能 `FLUSHDB`。可先在线启用 AOF、always fsync 与 noeviction，不中断已有模型请求，再核对 AOF write/rewrite 状态。账号实际共享关系通过管理员额度组明确配置，不能根据模型名猜测。有在途或排队请求持有名额时禁止迁移账号绑定身份；空闲迁移使用 Redis 栅栏与配置 CAS，旧缓存不能在新命名空间重复领取额度。普通额度、速率及压力更新仍可热保存。
 
-Redis 额度代际与 PostgreSQL 标记共同核对。额度状态遗失时，从既有请求许可账本恢复已持久保存的 reserved/unknown 在途项，明确结束项释放；有未被持久账本覆盖的 Web 请求历史时暂停并要求对账，不能假定空 Redis 表示供应商空闲。供应商明确 finish（包括 length 截断）证明执行已结束，但内容仍按失败保存且不可自动重购；真正断流未知请求保留占位。
+Redis 额度代际与 PostgreSQL 标记共同核对。额度状态遗失时，从请求许可账本恢复仍持有名额的 reserved/unknown 项，有退还凭据或已明确结束的项释放。存在未被持久账本覆盖的 Web 请求历史时暂停并要求对账。供应商明确 finish（包括 length 截断）证明执行已结束，内容能否采用仍由生成流程校验。
 
-已由操作员确认停止的孤儿请求可独立归还并发，未知付费账目、原响应、创作次数与禁止自动重购的约束不变。使用服务的 `DATABASE_URL`、`REDIS_URL`，将明确授权的完整 receipt 数组写入忽略目录；不要用运行时所有 active 项作为清理范围。先运行 `pnpm exec tsx scripts/reconcile-provider-quota-admissions.ts --receipts <exact-receipts.json> --out <plan.json>`，默认只读取并生成计划；核对后执行 `pnpm exec tsx scripts/reconcile-provider-quota-admissions.ts --plan <plan.json> --execute --confirm-stopped "停止确认依据与授权范围" --out <result.json>`。工具核对完整 account/model/lease/epoch/kind、原检查点与任务执行身份、当前额度代际和调度配置，不清理仍处于 RUNNING 的所属任务；配置或检查点变化须重新干跑。请求只是超时、进程消失或本地 promise 结束不构成远端停止证据，不按 TTL 自动释放。
+排队等待本地资源池与共享名额合计默认最多 5 分钟，可用 `COURSE_GENERATION_PROVIDER_ADMISSION_TIMEOUT_MS` 配置。超时结束本次等待，使用已保存检查点响应下一次主动恢复。拿到派发许可后使用独立的输出空闲与总执行时限。归档或删除课程后，worker 在领取任务、续约或发送前核对课程状态，停止等待和活动执行。发送前的临时 Redis 预留在 45 秒内未获得正式派发许可即可回收，过期持有者无法继续发送。
 
-确认事实保存在内部 `ProviderCredential`（`provider=scheduler`、`status=INTERNAL`、`name=course-generation-quota-admission-release:<leaseId>`）的独立不可变 JSON 证书中，不覆盖原 unknown 账本，也不出现在供应商设置列表。证书先持久提交，再在与 Redis 重建相同的数据库额度锁下逐项归还并发；中断后可幂等重执行同一计划，已不在 Redis 的旧 receipt 也可补记证书。重建和任务对账使用同一完整身份判定，有证书的项不再恢复为在途；无证据的历史 unknown 继续占位。该操作不改变 epoch、`hasUntrackedCalls`、账号绑定或并发上限，不清空 Redis，也不授权重发。
+独立 worker 每 30 秒核对仍占名额且无本机执行者的凭据。确认响应、拒绝或未发送后归还并发。课程请求的远端结果仍未知时，需要精确匹配账本、确认原执行已结束、被替换或失去租约，且超过默认 3 小时观察期，才为本地调度记录退还凭据。部署的模型最大执行时限超过 2 小时时，观察期至少为该时限加 1 小时。退还仅改变本地并发占用，远端结果仍保留为未知。没有课程账本的请求由操作员单独对账。
 
-管理员可用 `llmCoreReserved` 设置正文、讲稿和检测的模型预留，默认 1，设为 0 关闭。该值在本地派发与共享账号／模型额度同时生效，并随额度缩到最多“当前额度减 1”，单额度不会因预留死锁；纯动画阶段可能留一个槽空闲。请求按宿主提供的首段创作合同分类，来源正文中的标记不会改变类别。共享队列以教师散列身份公平派发，不保存明文教师编号；等待任务只清理失效的排队元数据，在途许可不按时间过期。此保护覆盖接入共享许可的课程请求，尚未接入的历史前台模型客户端不能据此声称具备完整账号保护。
+已由操作员确认停止的孤儿请求可独立归还并发，未知付费账目、原响应、创作次数与禁止自动重购的约束不变。使用服务的 `DATABASE_URL`、`REDIS_URL`，将明确授权的完整 receipt 数组写入忽略目录；不要用运行时所有 active 项作为清理范围。先运行 `pnpm exec tsx scripts/reconcile-provider-quota-admissions.ts --receipts <exact-receipts.json> --out <plan.json>`，默认只读取并生成计划；核对后执行 `pnpm exec tsx scripts/reconcile-provider-quota-admissions.ts --plan <plan.json> --execute --confirm-stopped "停止确认依据与授权范围" --out <result.json>`。工具核对完整 account/model/lease/epoch/kind、原检查点与任务执行身份、当前额度代际和调度配置，不清理仍处于 RUNNING 的所属任务；配置或检查点变化须重新干跑。
+
+退还凭据保存在内部 `ProviderCredential`（`provider=scheduler`、`status=INTERNAL`、`name=course-generation-quota-admission-release:<leaseId>`）的独立不可变 JSON 证书中，分别记录操作员确认停止或课程执行已失活。证书先持久提交，再在与 Redis 重建相同的数据库额度锁下逐项归还并发。中断后可重试，重建和任务对账使用同一完整身份跳过已退还项。原请求账本依旧用于付费对账和恢复时核对历史调用次数。
+
+管理员可用 `llmCoreReserved` 设置正文、讲稿和检测的模型预留，默认 1，设为 0 关闭。该值在本地派发与共享账号／模型额度同时生效，并随额度缩到最多“当前额度减 1”，单额度不会因预留死锁；纯动画阶段可能留一个槽空闲。请求按宿主提供的首段创作合同分类，来源正文中的标记不会改变类别。共享队列以教师散列身份公平派发，不保存明文教师编号。此保护覆盖接入共享许可的课程请求，尚未接入的历史前台模型客户端不能据此声称具备完整账号保护。
 
 失败任务状态不等于请求已经结束。明确响应、拒绝或未发送的许可按账本释放；未知请求保留原响应与已消耗次数。运维在核对真实在途、请求来源与恢复机制后，可按明确清理授权定点解除孤儿容量并记录依据；不得把未知结果改成成功、删除请求预算或通过清空全部 Redis 释放占用。解除容量本身不授权重新购买原请求。
 

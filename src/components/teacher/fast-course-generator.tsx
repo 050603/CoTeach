@@ -2,6 +2,7 @@
 
 import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
 import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT } from "@/lib/classroom/knowledge-lecture-budget";
+import { courseDetailHref } from "@/lib/courses/preparation-navigation";
 import type { GenerationRecoveryCapability } from '@/lib/course-generation/recovery-policy';
 import { GENERATION_SUPPORT_MESSAGE, teacherCourseRequestError, teacherGenerationFailureMessage } from '@/lib/course-generation/teacher-generation-feedback';
 
@@ -366,6 +367,21 @@ export function FastCourseGenerator({
   const [collaborativeReferences, setCollaborativeReferences] = useState<UploadedKnowledgeReference[]>([]);
   const [collaborativeTextbooks, setCollaborativeTextbooks] = useState<CourseTextbookSelection[]>([]);
   const collaborativeSourcesRestored = useRef(false);
+  const textbookDraftKey = teacherId ? `openpbl:preparation-textbooks:v1:${encodeURIComponent(teacherId)}:${encodeURIComponent(course.id)}` : "";
+  useEffect(() => {
+    if (!textbookDraftKey) return;
+    try {
+      const saved = JSON.parse(window.sessionStorage.getItem(textbookDraftKey) ?? "null") as CourseTextbookSelection[] | null;
+      if (Array.isArray(saved)) queueMicrotask(() => {
+        if (!collaborativeSourcesRestored.current) setCollaborativeTextbooks(saved);
+      });
+    } catch { /* Browser draft is optional. */ }
+  }, [textbookDraftKey]);
+  function changeCollaborativeTextbooks(value: CourseTextbookSelection[]) {
+    collaborativeSourcesRestored.current = true;
+    setCollaborativeTextbooks(value);
+    if (textbookDraftKey) try { window.sessionStorage.setItem(textbookDraftKey, JSON.stringify(value)); } catch { /* Browser draft is optional. */ }
+  }
   const modeStorageKey = teacherId ? `openpbl:preparation-mode:v1:${encodeURIComponent(teacherId)}:${encodeURIComponent(course.id)}` : "";
   const modeSettings = useRef<Partial<Record<PreparationMode, CourseGenerationSettings>>>({});
   const [confirmedPackage, setConfirmedPackage] = useState<CourseResourcePackage | null>(null);
@@ -395,6 +411,8 @@ export function FastCourseGenerator({
   const [classroomRetrying, setClassroomRetrying] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const openedCourseHref = useRef<string | undefined>(undefined);
+  const leavingGeneration = useRef(false);
   const [knowledgePreview, setKnowledgePreview] = useState<{
     knowledgePoints: KnowledgePoint[];
     knowledgeGraph: KnowledgeGraph;
@@ -577,10 +595,7 @@ export function FastCourseGenerator({
       const savedBrief = payload.job?.requestPreview?.teacherBrief;
       if (savedBrief && !payload.job?.requestPreview?.preparationSessionId) setBrief(savedBrief);
       const savedReferences = payload.job?.requestPreview?.referenceMaterials;
-      if (payload.job?.requestPreview?.preparationSessionId) {
-        setCollaborativeReferences(savedReferences ?? []);
-        setCollaborativeTextbooks(payload.job.requestPreview.textbookSelections ?? []);
-      } else {
+      if (!payload.job?.requestPreview?.preparationSessionId) {
         if (savedReferences?.length) setReferenceMaterials((current) => current.length > 0 ? current : savedReferences);
         if (payload.job?.requestPreview?.textbookSelections?.length) setTextbookSelections((current) => current.length ? current : payload.job!.requestPreview!.textbookSelections!);
       }
@@ -700,6 +715,7 @@ export function FastCourseGenerator({
       applyPayload(payload);
       setSourceReviewOpen(false);
     } catch (cause) {
+      if (preparation) throw cause;
       setError(cause instanceof Error ? cause.message : "无法启动快速生成");
     } finally {
       setSubmitting(false);
@@ -956,7 +972,8 @@ export function FastCourseGenerator({
     [artifacts, classroomJob, simplified],
   );
 
-  const classroomCompleted = classroomJob?.status === "completed" && Boolean(classroomJob.result?.id);
+  const completedClassroomId = job?.status === "completed" && classroomJob?.status === "completed" ? classroomJob.result?.id : undefined;
+  const classroomCompleted = Boolean(completedClassroomId);
   const classroomFailed = job?.status === "completed" && classroomJob?.status === "failed";
   const failedJob = job?.status === "failed" ? job : classroomFailed ? classroomJob : null;
   const failureMessage = failedJob ? teacherGenerationFailureMessage(failedJob.recovery) : undefined;
@@ -993,6 +1010,15 @@ export function FastCourseGenerator({
   const tokenUsage = Math.max(0, job?.tokenUsage?.totalTokens ?? 0)
     + Math.max(0, classroomJob?.tokenUsage?.totalTokens ?? 0);
   const showGenerationCanvas = !sourceReviewOpen && (running || job?.status === "completed" || classroomRunning || classroomCompleted);
+  const completedCourseHref = showGenerationCanvas && completedClassroomId
+    ? courseDetailHref(course.id, { view: "overview", classroomId: completedClassroomId })
+    : undefined;
+  useEffect(() => {
+    if (!completedCourseHref || leavingGeneration.current || openedCourseHref.current === completedCourseHref) return;
+    openedCourseHref.current = completedCourseHref;
+    router.replace(completedCourseHref);
+  }, [completedCourseHref, router]);
+
   const outlineDetailsAvailable = outlinePreview.length > 0 || Boolean(blueprintPreview?.sections.length);
   const configurationHref = `${teacherSettingsHref(`/teacher/prepare/${encodeURIComponent(course.id)}/verify`)}&section=ai&tab=llm`;
   function openSourceConfirmation() {
@@ -1043,9 +1069,12 @@ export function FastCourseGenerator({
         onReturnToPreparation={classroomFailed ? () => setSourceReviewOpen(true) : undefined}
         message={scopedActiveMessage}
         onCancel={() => void cancelGeneration()}
-        onLeave={() => router.push("/teacher/templates")}
+        onLeave={() => {
+          leavingGeneration.current = true;
+          router.push("/teacher/templates");
+        }}
         onOpenCourse={() => {
-          if (classroomJob?.result?.id) router.push(`/teacher/prepare/${encodeURIComponent(course.id)}/preview?view=overview&classroomId=${encodeURIComponent(classroomJob.result.id)}`);
+          if (completedCourseHref) router.replace(completedCourseHref);
         }}
         onPreviewGenerated={() => {
           if (!classroomJob?.preview) return;
@@ -1190,6 +1219,8 @@ export function FastCourseGenerator({
   );
 
   const modeChosen = hasChosenMode || Boolean(course.content?.preparationSource || course.content?.resourcePackage || packageSnapshot || job || outlineDetailsAvailable);
+  const collaborativeTextbookSelector = <CourseTextbookSelector disabled={submitting} value={collaborativeTextbooks}
+    onChange={changeCollaborativeTextbooks} returnTo={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`} />;
   const effectiveInputStep = sourceReviewOpen ? sourceReviewStep : inputStep;
   function changeInputStep(step: number) { setSourceReviewStep(step); setInputStep(step); }
 
@@ -1217,7 +1248,11 @@ export function FastCourseGenerator({
               <form className={styles.ideaForm} onSubmit={(event) => { event.preventDefault(); if (!initialIdea.trim() || submitting) return; setInitialMessage(initialIdea.trim()); changePreparationMode("collaborative-preparation"); }}>
                 <label htmlFor={ideaInputId}>这次想和学生一起学什么？</label>
                 <textarea id={ideaInputId} aria-label="课程想法" maxLength={12000} value={initialIdea} onChange={(event) => updateInitialIdea(event.target.value)} placeholder="例如：给初一学生上一节 45 分钟的课，让他们用校园用水数据理解平均数，最后提出节水建议。" />
-                <div className={styles.entryAction}><button type="submit" className={styles.entryPrimary} disabled={!initialIdea.trim() || submitting}><Sparkles aria-hidden="true" />开始协同备课<ArrowRight aria-hidden="true" /></button><p>不必写完整教案，之后可以继续补充资料。</p></div>
+                <details className={styles.entryTextbooks}>
+                  <summary>选择参考教材 <span>{collaborativeTextbooks.length ? `已选 ${collaborativeTextbooks.length} 本` : "未选时自动匹配"}</span></summary>
+                  {collaborativeTextbookSelector}
+                </details>
+                <div className={styles.entryAction}><button type="submit" className={styles.entryPrimary} disabled={!initialIdea.trim() || submitting}><Sparkles aria-hidden="true" />开始协同备课<ArrowRight aria-hidden="true" /></button></div>
               </form>
             </section>
           </>}
@@ -1231,7 +1266,17 @@ export function FastCourseGenerator({
       </section> : null}
       {/* Keep package recovery mounted while the teacher chooses a starting point. */}
       <div hidden={!modeChosen}>
-      {preparationMode === "collaborative-preparation" ? <CollaborativePreparation key={`${teacherId ?? "teacher"}:${course.id}`} courseId={course.id} teacherId={teacherId} disabled={submitting || uploadingReference} referenceMaterials={collaborativeReferences} textbookSelections={collaborativeTextbooks} onRestoreSources={restoreCollaborativeSources} onConfirmed={start} initialMessage={initialMessage} onInitialMessageConsumed={consumeInitialMessage} generationSettings={generationSettings} sourceControls={<section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 sm:p-6"><h2 className="text-base font-semibold text-slate-900">教材与参考资料（可选）</h2><p className="text-sm leading-7 text-slate-600">可以先讨论，再按需要补充。新增资料后，AI 会据此更新方案。</p><CompactKnowledgeUpload disabled={submitting || collaborativeReferences.length >= MAX_GENERATION_REFERENCE_FILES} uploading={uploadingReference} onFiles={(files) => void uploadKnowledgeReferences(files)} />{collaborativeReferences.length ? <ul aria-label="已上传知识资料" className="flex flex-wrap gap-2">{collaborativeReferences.map((item) => <li key={item.id} className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 pl-3 text-sm"><span className="max-w-60 truncate">{item.fileName}</span><button className="grid size-11 shrink-0 place-items-center" aria-label={`移除知识资料 ${item.fileName}`} disabled={submitting || uploadingReference} type="button" onClick={() => void removeKnowledgeReference(item)}><X className="size-4" /></button></li>)}</ul> : null}<details><summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">选用教材（可选）</summary><CourseTextbookSelector disabled={submitting} value={collaborativeTextbooks} onChange={(value) => { collaborativeSourcesRestored.current = true; setCollaborativeTextbooks(value); }} returnTo={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`} /></details></section>} /> : <>
+      {preparationMode === "collaborative-preparation" ? <CollaborativePreparation
+        key={`${teacherId ?? "teacher"}:${course.id}`} courseId={course.id} teacherId={teacherId}
+        autoStartEnabled={jobLoaded && !sourceReviewOpen && !failedJob && !designSync.error}
+        disabled={submitting || uploadingReference} referenceMaterials={collaborativeReferences} textbookSelections={collaborativeTextbooks}
+        textbookControls={collaborativeTextbookSelector} onRestoreSources={restoreCollaborativeSources} onConfirmed={start}
+        initialMessage={initialMessage} onInitialMessageConsumed={consumeInitialMessage} generationSettings={generationSettings}
+        sourceControls={<section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+          <CompactKnowledgeUpload disabled={submitting || collaborativeReferences.length >= MAX_GENERATION_REFERENCE_FILES} uploading={uploadingReference} onFiles={(files) => void uploadKnowledgeReferences(files)} />
+          {collaborativeReferences.length ? <ul aria-label="已上传知识资料" className="flex flex-wrap gap-2">{collaborativeReferences.map((item) => <li key={item.id} className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 pl-3 text-sm"><span className="max-w-60 truncate">{item.fileName}</span><button className="grid size-11 shrink-0 place-items-center" aria-label={`移除知识资料 ${item.fileName}`} disabled={submitting || uploadingReference} type="button" onClick={() => void removeKnowledgeReference(item)}><X className="size-4" /></button></li>)}</ul> : null}
+        </section>}
+      /> : <>
       <ol aria-label="备课步骤" className="mb-6 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-white p-2">
         {["上传资源包", "核对解析结果", "补充要求与生成"].map((label, index) => <li key={label}>
           <button aria-current={effectiveInputStep === index ? "step" : undefined} className={cn("flex min-h-14 w-full items-center gap-2 rounded-lg px-2 py-3 text-left text-xs font-medium transition sm:px-4 sm:text-sm disabled:cursor-not-allowed disabled:opacity-45", effectiveInputStep === index ? "bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]" : "text-slate-500 hover:bg-slate-50")}

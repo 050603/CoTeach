@@ -232,10 +232,15 @@ export function buildAuthoringExcerptCatalog(evidence?: CourseEvidenceSnapshot):
   const items = (evidence?.items ?? []).filter((item) => !evidence?.mappings.length || referenced.has(item.id));
   const sourceBlocks = new Map<string, { sourceBlockId: string; source: CourseEvidenceSource;
     excerpts: Map<string, AuthoringExcerpt> }>();
+  const excerptsByText = new Map<string, AuthoringExcerpt[]>();
   const evidenceItems = items.map((item) => ({ evidenceItemId: item.id,
     textbookId: item.source.textbookId, revisionId: item.source.revisionId,
     blocks: authoringEvidenceBlocks(item).flatMap((block) => {
-      const excerpts = blockExcerpts(block.content);
+      let excerpts = excerptsByText.get(block.content);
+      if (!excerpts) {
+        excerpts = blockExcerpts(block.content);
+        excerptsByText.set(block.content, excerpts);
+      }
       if (!excerpts.length) return [];
       const key = JSON.stringify([block.source.textbookId, block.source.revisionId, block.id]);
       const entry = sourceBlocks.get(key) ?? { sourceBlockId: block.id,

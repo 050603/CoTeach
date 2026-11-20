@@ -69,7 +69,7 @@ for (const viewport of [
       }
       await expect(page.getByRole("article")).toHaveCount(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      if (viewport.width === 1024) await expect(page.getByRole("group", { name: "课程范围" })).toBeVisible();
+      if (viewport.width === 1024) await expect(page.getByRole("navigation", { name: "课程范围" }).getByRole("link", { name: "管理课程" })).toBeVisible();
       if (action === "archive") await page.screenshot({ path: info.outputPath("course-library-toolbar.png"), animations: "disabled" });
       const openConfirmation = async () => {
         await page.getByRole("button", { name: new RegExp(`更多操作 ${title}`) }).click();

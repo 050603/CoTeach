@@ -100,7 +100,7 @@ describe("offering cover media access", () => {
           userId: "student-1",
           status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] },
         },
-        instance: { templateVersion: { templateId: "template-1" } },
+        instance: { libraryReuse: false, templateVersion: { templateId: "template-1" } },
       },
       select: { id: true },
     });
@@ -117,6 +117,7 @@ describe("offering cover media access", () => {
     )).resolves.toBe(true);
     expect(mocks.instance).toHaveBeenCalledWith({
       where: {
+        libraryReuse: false,
         templateVersion: { templateId: "template-1" },
         activity: {
           archivedAt: null,

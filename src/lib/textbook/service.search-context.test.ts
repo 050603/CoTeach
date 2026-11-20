@@ -56,6 +56,25 @@ describe("bounded shared textbook retrieval", () => {
     context.dispose();
   });
 
+  it("supports a focused lexical query and a semantic relevance floor for library matching", async () => {
+    const result = await searchLibraryTextbookEvidence({ query: "我想给学生讲控制变量", lexicalQuery: "控制变量", maxSemanticDistance: 0.4 });
+    const queries = mocks.queryRaw.mock.calls.map(([query]) => query as { sql: string; values: unknown[] });
+    expect(queries[0].values).toContain("'控制' | '制变' | '变量'");
+    expect(queries[1].sql).toContain("embedding.embedding <=> ?::vector <= ?");
+    expect(queries[1].values).toContain(0.4);
+    expect(result.hits).toHaveLength(2);
+  });
+
+  it("limits both retrieval branches to the selected same-version chapter tree", async () => {
+    await searchTextbookEvidence({ query: "控制变量", revisionIds: ["revision-1"],
+      sectionIds: ["chapter-1"], includeDescendantSections: true });
+    for (const [query] of mocks.queryRaw.mock.calls) {
+      expect(query.sql).toContain('WITH RECURSIVE scope');
+      expect(query.sql).toContain('child."revisionId" = parent."revisionId"');
+      expect(query.values).toContain("chapter-1");
+    }
+  });
+
   it("keeps lexical evidence at the shared deadline and aborts the in-flight embedding", async () => {
     let receivedSignal: AbortSignal | undefined;
     mocks.embed.mockImplementation((_inputs: string[], options: { signal: AbortSignal }) => new Promise((_resolve, reject) => {

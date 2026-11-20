@@ -30,7 +30,15 @@ it('grants student access to the launch resource while excluding raw package met
   expect(await canReadTemplateAsset('student', asset('zip'))).toBe(false);
   expect(await canReadTemplateAsset('student', asset('knowledge'))).toBe(false);
   expect(await canReadTemplateAsset('student', asset('lesson'))).toBe(false);
-  expect(mocks.participations).toHaveBeenCalledWith(expect.objectContaining({ where: { enrollment: { userId: 'student', status: { in: ['ACTIVE', 'COMPLETED'] } }, instance: { templateVersion: { status: { in: ['PUBLISHED', 'published', 'SUPERSEDED', 'superseded'] } } } } }));
+  expect(mocks.participations).toHaveBeenCalledWith(expect.objectContaining({
+    where: {
+      enrollment: { userId: 'student', status: { in: ['ACTIVE', 'COMPLETED'] } },
+      instance: {
+        libraryReuse: false,
+        templateVersion: { status: { in: ['PUBLISHED', 'published', 'SUPERSEDED', 'superseded'] } },
+      },
+    },
+  }));
 });
 it('serves shared textbook figures only when embedded in the enrolled student classroom', async () => {
   mocks.participations.mockResolvedValue([{ instance: { templateVersion: {

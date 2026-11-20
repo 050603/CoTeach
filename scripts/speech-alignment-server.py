@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import json
 import math
+import multiprocessing
+from multiprocessing.connection import Connection
 import os
 from pathlib import Path
 import socket
 import threading
+from time import monotonic
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Iterable
 import unicodedata
@@ -23,6 +26,8 @@ MAX_AUDIO_BYTES = 256 * 1024 * 1024
 MAX_TEXT_CHARACTERS = 20_000
 MAX_PATH_CHARACTERS = 4_096
 MAX_BODY_BYTES = 96_000
+DEFAULT_IDLE_SECONDS = 300
+WORKER_REQUEST_TIMEOUT_SECONDS = 600
 SUPPORTED_LANGUAGES = {
     "Chinese", "Cantonese", "English", "German", "Spanish", "French",
     "Italian", "Portuguese", "Russian", "Korean", "Japanese",
@@ -30,6 +35,8 @@ SUPPORTED_LANGUAGES = {
 
 Decoder = Callable[[Path], tuple[Any, int, float]]
 Aligner = Callable[[tuple[Any, int], str, str], Iterable[Any]]
+ModelLoader = Callable[[], tuple[Aligner, Decoder, str]]
+Alignment = tuple[int, list[dict[str, Any]]]
 
 
 class InvalidRequest(ValueError):
@@ -150,34 +157,125 @@ def validate_payload(payload: object) -> tuple[Path, str, str]:
     return resolved, text, language
 
 
-class AlignmentRuntime:
-    def __init__(self, aligner: Aligner, decoder: Decoder, *, device: str):
-        self.aligner = aligner
-        self.decoder = decoder
-        self.device = device
-        self.inference_lane = threading.BoundedSemaphore(1)
+def align_audio(aligner: Aligner, decoder: Decoder, audio_path: Path, text: str, language: str) -> Alignment:
+    waveform, sample_rate, duration_seconds = decoder(audio_path)
+    if (sample_rate != SAMPLE_RATE or not math.isfinite(duration_seconds)
+            or duration_seconds <= 0 or duration_seconds > MAX_AUDIO_SECONDS):
+        raise InvalidRequest("UNSUPPORTED_AUDIO_DURATION")
+    duration_ms = round(duration_seconds * 1000)
+    raw_tokens = []
+    for item in aligner((waveform, sample_rate), text, language):
+        if isinstance(item, dict):
+            raw_tokens.append(item)
+        else:
+            raw_tokens.append({
+                "text": getattr(item, "text", None),
+                "start_time": getattr(item, "start_time", None),
+                "end_time": getattr(item, "end_time", None),
+            })
+    return duration_ms, map_tokens_to_source(text, raw_tokens, duration_ms)
 
-    def align(self, audio_path: Path, text: str, language: str) -> tuple[int, list[dict[str, Any]]]:
+
+def serve_model(connection: Connection, load_model: ModelLoader) -> None:
+    # Only this child imports and holds the model runtime. Process exit
+    # releases the native PyTorch and decoder allocations as well.
+    with connection:
+        try:
+            aligner, decoder, device = load_model()
+        except Exception as error:
+            print(f"Speech alignment model load failed: {type(error).__name__}", flush=True)
+            return
+        try:
+            connection.send(device)
+            while True:
+                request = connection.recv()
+                try:
+                    outcome = (None, align_audio(aligner, decoder, *request))
+                except InvalidRequest as error:
+                    outcome = (400, str(error))
+                except (ValueError, UnicodeError, OSError, RecursionError):
+                    outcome = (400, "INVALID_REQUEST")
+                except InvalidAlignment as error:
+                    outcome = (422, str(error))
+                except Exception:
+                    outcome = (500, "ALIGNMENT_FAILED")
+                connection.send(outcome)
+        except (EOFError, OSError):
+            return
+
+
+class AlignmentRuntime:
+    def __init__(self, worker_target: Callable[[Connection], None], *, idle_seconds: float = DEFAULT_IDLE_SECONDS):
+        self.worker_target = worker_target
+        self.idle_seconds = idle_seconds
+        self.context = multiprocessing.get_context("spawn")
+        self.connection: Connection | None = None
+        self.worker = None
+        self.device: str | None = None
+        self.last_finished = 0.0
+        self.inference_lane = threading.Lock()
+
+    def _start_worker(self) -> None:
+        connection, child_connection = self.context.Pipe()
+        worker = self.context.Process(target=self.worker_target, args=(child_connection,), daemon=True)
+        try:
+            worker.start()
+        except BaseException:
+            connection.close()
+            raise
+        finally:
+            child_connection.close()
+        self.connection = connection
+        self.worker = worker
+
+    def _stop_worker(self) -> None:
+        if self.worker is None:
+            return
+        assert self.connection is not None
+        self.connection.close()
+        self.worker.join(timeout=1)
+        if self.worker.is_alive():
+            self.worker.kill()
+            self.worker.join()
+        self.worker.close()
+        self.connection = None
+        self.worker = None
+        self.device = None
+
+    def expire_worker(self, *, force: bool = False) -> None:
+        if not self.inference_lane.acquire(blocking=False):
+            return
+        try:
+            if self.worker is not None and (force or not self.worker.is_alive()
+                                            or monotonic() - self.last_finished >= self.idle_seconds):
+                self._stop_worker()
+        finally:
+            self.inference_lane.release()
+
+    def _receive(self, deadline: float):
+        assert self.connection is not None
+        if not self.connection.poll(max(0, deadline - monotonic())):
+            raise RuntimeError("ALIGNMENT_WORKER_TIMEOUT")
+        return self.connection.recv()
+
+    def align(self, audio_path: Path, text: str, language: str) -> tuple[str | None, int | None, Alignment | str]:
         if not self.inference_lane.acquire(blocking=False):
             raise ServiceBusy("SERVICE_BUSY")
         try:
-            waveform, sample_rate, duration_seconds = self.decoder(audio_path)
-            if (sample_rate != SAMPLE_RATE or not math.isfinite(duration_seconds)
-                    or duration_seconds <= 0 or duration_seconds > MAX_AUDIO_SECONDS):
-                raise InvalidRequest("UNSUPPORTED_AUDIO_DURATION")
-            duration_ms = round(duration_seconds * 1000)
-            raw_tokens = []
-            for item in self.aligner((waveform, sample_rate), text, language):
-                if isinstance(item, dict):
-                    raw_tokens.append(item)
-                else:
-                    raw_tokens.append({
-                        "text": getattr(item, "text", None),
-                        "start_time": getattr(item, "start_time", None),
-                        "end_time": getattr(item, "end_time", None),
-                    })
-            return duration_ms, map_tokens_to_source(text, raw_tokens, duration_ms)
+            deadline = monotonic() + WORKER_REQUEST_TIMEOUT_SECONDS
+            if self.worker is None or not self.worker.is_alive():
+                self._stop_worker()
+                self._start_worker()
+                self.device = self._receive(deadline)
+            assert self.connection is not None
+            self.connection.send((audio_path, text, language))
+            error_status, outcome = self._receive(deadline)
+            return self.device, error_status, outcome
+        except (OSError, EOFError, RuntimeError):
+            self._stop_worker()
+            raise
         finally:
+            self.last_finished = monotonic()
             self.inference_lane.release()
 
 
@@ -185,16 +283,24 @@ class SpeechAlignmentServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 8
 
+    def __init__(self, address, handler, runtime: AlignmentRuntime):
+        self.runtime = runtime
+        super().__init__(address, handler)
+
     def get_request(self):
         connection, address = super().get_request()
         connection.settimeout(15)
         return connection, address
 
+    def service_actions(self):
+        self.runtime.expire_worker()
 
-def create_server(aligner: Aligner, decoder: Decoder, *, device: str = "cpu", port: int = 3004) -> SpeechAlignmentServer:
-    """Create the loopback server; injected functions and port=0 support tests."""
-    runtime = AlignmentRuntime(aligner, decoder, device=device)
+    def server_close(self):
+        super().server_close()
+        self.runtime.expire_worker(force=True)
 
+
+def create_server(runtime: AlignmentRuntime, *, port: int = 3004) -> SpeechAlignmentServer:
     class Handler(BaseHTTPRequestHandler):
         server_version = "SpeechAlignment"
         sys_version = ""
@@ -249,32 +355,34 @@ def create_server(aligner: Aligner, decoder: Decoder, *, device: str = "cpu", po
                 if len(raw) != length:
                     raise InvalidRequest("INVALID_REQUEST")
                 audio_path, text, language = validate_payload(json.loads(raw.decode("utf-8")))
-                duration_ms, spans = runtime.align(audio_path, text, language)
             except InvalidRequest as error:
                 self.send_json(400, {"error": str(error)})
                 return
             except (ValueError, UnicodeError, OSError, RecursionError):
                 self.send_json(400, {"error": "INVALID_REQUEST"})
                 return
+            try:
+                device, error_status, outcome = runtime.align(audio_path, text, language)
             except ServiceBusy:
                 self.send_json(503, {"error": "SERVICE_BUSY"})
-                return
-            except InvalidAlignment as error:
-                self.send_json(422, {"error": str(error)})
                 return
             except Exception:
                 self.send_json(500, {"error": "ALIGNMENT_FAILED"})
                 return
+            if error_status is not None:
+                self.send_json(error_status, {"error": outcome})
+                return
+            duration_ms, spans = outcome
             self.send_json(200, {
                 "model": MODEL_ID,
                 "revision": MODEL_REVISION,
                 "version": ALIGNMENT_VERSION,
-                "device": runtime.device,
+                "device": device,
                 "durationMs": duration_ms,
                 "spans": spans,
             })
 
-    return SpeechAlignmentServer(("127.0.0.1", port), Handler)
+    return SpeechAlignmentServer(("127.0.0.1", port), Handler, runtime)
 
 
 def select_torch_device(torch) -> str:
@@ -299,6 +407,16 @@ def select_torch_device(torch) -> str:
         return "cpu"
 
 
+def local_model_directory() -> Path:
+    model_path = os.environ.get("OPENPBL_ALIGNMENT_MODEL_PATH", "")
+    if not model_path or not Path(model_path).is_dir():
+        raise RuntimeError("LOCAL_MODEL_REQUIRED")
+    model_directory = Path(model_path).resolve()
+    if not all((model_directory / name).is_file() for name in ("config.json", "model.safetensors")):
+        raise RuntimeError("LOCAL_MODEL_INCOMPLETE")
+    return model_directory
+
+
 def load_local_runtime() -> tuple[Aligner, Decoder, str]:
     """Load the pinned local model in FP32, falling back to CPU on GPU failure."""
     os.environ.update({
@@ -308,12 +426,7 @@ def load_local_runtime() -> tuple[Aligner, Decoder, str]:
         "HF_HUB_DISABLE_TELEMETRY": "1",
         "TOKENIZERS_PARALLELISM": "false",
     })
-    model_path = os.environ.get("OPENPBL_ALIGNMENT_MODEL_PATH", "")
-    if not model_path or not Path(model_path).is_dir():
-        raise RuntimeError("LOCAL_MODEL_REQUIRED")
-    model_directory = Path(model_path).resolve()
-    if not all((model_directory / name).is_file() for name in ("config.json", "model.safetensors")):
-        raise RuntimeError("LOCAL_MODEL_INCOMPLETE")
+    model_directory = local_model_directory()
 
     import librosa
     import numpy
@@ -358,17 +471,24 @@ def load_local_runtime() -> tuple[Aligner, Decoder, str]:
     return align, decode, device
 
 
+def run_model_worker(connection: Connection) -> None:
+    serve_model(connection, load_local_runtime)
+
+
 def main() -> int:
     try:
-        aligner, decoder, device = load_local_runtime()
+        local_model_directory()
         port = int(os.environ.get("OPENPBL_ALIGNMENT_PORT", "3004"))
         if not 1 <= port <= 65535:
             raise ValueError("INVALID_PORT")
-        server = create_server(aligner, decoder, device=device, port=port)
+        idle_seconds = int(os.environ.get("OPENPBL_ALIGNMENT_IDLE_SECONDS", str(DEFAULT_IDLE_SECONDS)))
+        if idle_seconds <= 0:
+            raise ValueError("INVALID_IDLE_TIMEOUT")
+        server = create_server(AlignmentRuntime(run_model_worker, idle_seconds=idle_seconds), port=port)
     except Exception as error:
         print(f"Speech alignment startup failed: {type(error).__name__}", flush=True)
         return 1
-    print(f"Speech alignment ready: {ALIGNMENT_VERSION} on 127.0.0.1:{port} ({device})", flush=True)
+    print(f"Speech alignment ready: {ALIGNMENT_VERSION} on 127.0.0.1:{port} (on demand, idle {idle_seconds}s)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

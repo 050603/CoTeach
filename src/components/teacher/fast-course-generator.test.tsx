@@ -15,9 +15,10 @@ function confirmedPackageJob() {
 }
 
 const push = vi.fn();
+const replace = vi.fn();
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push }),
+  useRouter: () => ({ push, replace }),
 }));
 
 describe("FastCourseGenerator knowledge references", () => {
@@ -136,6 +137,7 @@ describe("FastCourseGenerator knowledge references", () => {
       }
       if (url === "/api/uploads") return Response.json(init?.body instanceof FormData && init.body.get("purpose") === "course-resource-package"
         ? { id: "replacement-upload", fileName: "新的课程资料.zip" } : { id: "reference-1", fileName: "教师案例.md" });
+      if (url.startsWith("/api/textbooks/book-1?view=sections")) return Response.json({ sections: [{ id: "book-section-1", title: "分类模型评估" }] });
       if (url.startsWith("/api/textbooks")) return Response.json({ textbooks: [{ id: "book-1", title: "课程教材", currentRevision: { id: "book-revision-1", version: 1, status: "READY" } }] });
       return Response.json({ backgroundEnabled: true, job: null });
     }));
@@ -151,7 +153,8 @@ describe("FastCourseGenerator knowledge references", () => {
     fireEvent.change(screen.getByLabelText("上传知识资料"), { target: { files: [new File(["案例"], "教师案例.md")] } });
     await screen.findByText("教师案例.md");
     fireEvent.click(screen.getByText("选用教材（可选）", { selector: "summary", exact: false }));
-    fireEvent.click(await screen.findByRole("checkbox", { name: "选择教材：课程教材" }));
+    fireEvent.click(await screen.findByRole("button", { name: /课程教材/ }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "分类模型评估" }));
     fireEvent.click(screen.getByRole("button", { name: "查看或修改资料" }));
     if (replacement) {
       fireEvent.change(screen.getByLabelText("上传课堂资源包"), { target: { files: [new File(["archive"], "新的课程资料.zip")] } });
@@ -168,7 +171,7 @@ describe("FastCourseGenerator knowledge references", () => {
       sourceKey: replacement ? "replacement-package:2" : "package-1:4", brief: expectedBrief,
       generationMode: replacement ? "standard" : "deep-interaction", options: { enableTTS: replacement },
       referenceMaterials: replacement ? [] : [expect.objectContaining({ id: "reference-1" })],
-      textbookSelections: replacement ? [] : [{ revisionId: "book-revision-1", primary: true, sectionIds: [] }],
+      textbookSelections: replacement ? [] : [{ revisionId: "book-revision-1", primary: true, sectionIds: ["book-section-1"] }],
     }));
     first.unmount();
     render(<FastCourseGenerator {...props} />);
@@ -449,8 +452,9 @@ describe("FastCourseGenerator knowledge references", () => {
     expect(requests.every((init) => !init.method || init.method === "GET")).toBe(true);
   });
 
-  it("opens the finished test lesson for teacher preview without starting the rest of the course", async () => {
+  it.each(["full-course", "test-lesson"])("opens the course overview once %s content is saved", async (scope) => {
     vi.useFakeTimers();
+    let completed = false;
     const requests: Array<{ url: string; method: string }> = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -459,23 +463,26 @@ describe("FastCourseGenerator knowledge references", () => {
       if (url.endsWith("/resource-package")) return Response.json({ job: confirmedPackageJob() });
       if (url.endsWith("/design-generation")) return Response.json({ backgroundEnabled: true, job: {
         id: "design-test", status: "completed", step: "completed", progress: 100,
-        trace: [], requestPreview: { generationScope: "test-lesson" },
+        trace: [], requestPreview: { generationScope: scope },
       } });
       if (url.endsWith("/generation")) return Response.json({ backgroundEnabled: true, job: {
-        id: "content-test", status: "completed", step: "completed", progress: 100,
-        message: "测试小节已完成", events: [], scenesGenerated: 4, totalScenes: 4,
-        result: { id: "classroom-test", scenesCount: 4 },
+        id: "content-test", status: completed ? "completed" : "running", step: completed ? "completed" : "saving",
+        progress: completed ? 100 : 99, message: completed ? "课程已完成" : "正在保存课程",
+        events: [], scenesGenerated: 4, totalScenes: 4,
+        result: completed ? { id: "classroom-test", scenesCount: 4 } : null,
       } });
       throw new Error(`Unexpected request: ${method} ${url}`);
     }));
 
-    render(<FastCourseGenerator course={{ id: "test-preview-course" } as Course} onOpenDetailed={vi.fn()} simplified />);
-    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    const course = { id: "test-preview-course" } as Course;
+    const { rerender } = render(<FastCourseGenerator course={course} onOpenDetailed={vi.fn()} simplified />);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    const overview = screen.getByRole("button", { name: "查看课程总览" });
-    expect(push).not.toHaveBeenCalled();
-    fireEvent.click(overview);
-    expect(push).toHaveBeenCalledWith("/teacher/prepare/test-preview-course/preview?view=overview&classroomId=classroom-test");
+    expect(replace).not.toHaveBeenCalled();
+
+    completed = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    rerender(<FastCourseGenerator course={course} onOpenDetailed={vi.fn()} simplified />);
+    expect(replace).toHaveBeenCalledExactlyOnceWith("/teacher/prepare/test-preview-course/preview?view=overview&classroomId=classroom-test");
     expect(requests.every(({ method }) => method === "GET")).toBe(true);
   });
 });

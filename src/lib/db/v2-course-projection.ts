@@ -179,7 +179,10 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
     aiInteractionEvents,
     projectDocumentVersions: documentVersions,
     activityLog: studentId ? [] : (await db.domainEvent.findMany({ where: { classroomInstanceId: id, eventType: "CLASSROOM_ACTIVITY" }, orderBy: { createdAt: "desc" }, take: 300 })).map(e => view<NonNullable<Course["activityLog"]>[number]>(e.payload)),
-    platformContext: { offeringId, activityId: instance.activityId, templateId: instance.templateVersion.templateId, templateVersionId: instance.templateVersionId },
+    platformContext: {
+      offeringId, activityId: instance.activityId, templateId: instance.templateVersion.templateId,
+      templateVersionId: instance.templateVersionId, ...(instance.libraryReuse ? { libraryReuse: true } : {}),
+    },
     classroomPopulation: { enrolledCount, enteredCount: instance.participations.length },
     aiLearningTimingByStudent,
     experimentPosttestSummary: {

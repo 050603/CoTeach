@@ -1,4 +1,5 @@
 import { findCourseContextCapacityFailure, formatCourseContextCapacityErrorForTeacher } from '@/lib/course-generation/failure-policy';
+import { isProviderAdmissionTimeout, PROVIDER_ADMISSION_TIMEOUT_MESSAGE } from '@/lib/course-generation/provider-admission-wait';
 
 export const MAX_TRANSIENT_INFRASTRUCTURE_RECOVERIES = 0;
 
@@ -99,6 +100,7 @@ export function createManagedRecoveryRequest<T extends RecoverableRequest>(
 }
 
 export function formatFatalCourseDesignError(error: unknown): string {
+  if (isProviderAdmissionTimeout(error)) return PROVIDER_ADMISSION_TIMEOUT_MESSAGE;
   const contextCapacityMessage = formatCourseContextCapacityErrorForTeacher(error);
   if (contextCapacityMessage) return contextCapacityMessage;
   const chain = errorChain(error);

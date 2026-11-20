@@ -346,6 +346,7 @@ export function createCourseGenerationAiCall(options: {
         : prompt;
       let outcome: 'response' | 'failed' | 'aborted' = 'failed';
       try {
+        signal?.throwIfAborted();
         providerCallStarted = true;
         if (options.streamResponse) {
           const response = await callStreamingLLMText({

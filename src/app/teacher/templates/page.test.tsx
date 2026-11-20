@@ -1,9 +1,14 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPblTemplateCourse, encodePblTemplate } from "@/lib/platform/pbl-template";
+import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
 import TeacherTemplatesPage from "./page";
-const navigation = vi.hoisted(() => ({ push: vi.fn() }));
-vi.mock("next/navigation", () => ({ useRouter: () => navigation, usePathname: () => "/teacher/templates" }));
+const navigation = vi.hoisted(() => ({ push: vi.fn(), scope: "" }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => navigation,
+  usePathname: () => "/teacher/templates",
+  useSearchParams: () => new URLSearchParams({ scope: navigation.scope }),
+}));
 const content = { schemaVersion: 1, title: "雨水收集", subject: "科学", grade: "七年级", durationMinutes: 45, summary: "设计校园雨水收集装置。", learningObjectives: ["计算集水面积"], outline: [{ title: "调查与设计", durationMinutes: 45, description: "测量集水区并提出方案。" }], resources: [] };
 const template = { id: "template-1", title: content.title, description: content.summary, status: "ACTIVE", createdAt: "2026-09-20T01:02:03.000Z", updatedAt: "2026-09-21T04:05:06.000Z", versions: [{ id: "version-1", version: 1, status: "PUBLISHED", snapshot: content }] };
 const fetchMock = vi.fn();
@@ -20,7 +25,7 @@ function completedPblSnapshot(id: string, input: { name: string; coverImageUrl?:
 }
 
 describe("teacher course library", () => {
-  beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("fetch", fetchMock); fetchMock.mockResolvedValue({ ok: true, json: async () => ({ templates: [template] }) }); });
+  beforeEach(() => { vi.clearAllMocks(); navigation.scope = ""; vi.stubGlobal("fetch", fetchMock); fetchMock.mockResolvedValue({ ok: true, json: async () => ({ templates: [template] }) }); });
   afterEach(() => vi.unstubAllGlobals());
   it("counts and filters actual preparation states separately from archived courses", async () => {
     const incomplete = encodePblTemplate(createPblTemplateCourse("draft", { name: "备课草稿" }));
@@ -63,28 +68,89 @@ describe("teacher course library", () => {
     fireEvent.click(filters.getByRole("button", { name: "全部课程" }));
     expect(screen.getByRole("combobox", { name: "筛选课程状态" })).toHaveValue("all");
   });
-  it("lets administrators switch between all courses and their own while displaying ownership", async () => {
+  it("keeps the administrator's management scope separate from the open course catalog", async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url === "/api/auth/me") return Response.json({ user: { role: "admin", displayName: "管理员", username: "admin" } });
-      return Response.json({ templates: url.includes("scope=mine") ? [] : [{ ...template, owner: { id: "teacher-2", displayName: "林老师", username: "lin" } }] });
+      return Response.json({ templates: url.includes("scope=manage") ? [{ ...template, owner: { id: "teacher-2", displayName: "林老师", username: "lin" } }] : [] });
     });
-    render(<TeacherTemplatesPage />);
-    await screen.findByRole("heading", { name: "雨水收集" });
-    expect(screen.getByRole("group", { name: "课程范围" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "全站" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByText("林老师")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "我的" }));
+    const { rerender } = render(<TeacherTemplatesPage />);
     await screen.findByText("课程库为空");
-    expect(fetchMock).toHaveBeenCalledWith("/api/platform/templates?scope=mine", expect.objectContaining({ cache: "no-store" }));
-    expect(screen.getByRole("button", { name: "我的" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "全站" }));
+    expect(screen.getByRole("link", { name: "我的课程库" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "管理课程" })).toHaveAttribute("href", "/teacher/templates?scope=manage");
+    navigation.scope = "manage";
+    rerender(<TeacherTemplatesPage />);
     await screen.findByRole("heading", { name: "雨水收集" });
-    expect(fetchMock).toHaveBeenCalledWith("/api/platform/templates", expect.objectContaining({ cache: "no-store" }));
+    expect(screen.getByText("林老师")).toBeVisible();
+    navigation.scope = "site";
+    rerender(<TeacherTemplatesPage />);
+    await screen.findByText("暂无开放课程");
+    expect(screen.getByRole("link", { name: "全站课程库" })).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByRole("heading", { name: "雨水收集" })).toBeNull();
+  });
+  it("shows the enabled stage count in course cards and archived arrangements", async () => {
+    const course = createPblTemplateCourse("configured", { name: "自定义流程" });
+    const draft = emptyResourcePackageDraft();
+    course.content.stagePlan = {
+      schemaVersion: 2,
+      source: "teacher-input",
+      stageMode: "configurable",
+      totalMinutes: 40,
+      lessonCount: null,
+      minutesPerLesson: null,
+      stages: draft.stages.map((stage) => ({ ...stage, enabled: stage.key !== "showcase", durationMin: 10 })),
+      evaluationCriteria: "",
+      reflectionQuestions: [],
+    };
+    const configured = { ...template, id: course.id, title: course.name, versions: [{ ...template.versions[0], snapshot: encodePblTemplate(course) }] };
+    const standard = encodePblTemplate(createPblTemplateCourse("standard", { name: "完整流程" }));
+    fetchMock.mockImplementation(async () => Response.json({ templates: [
+      template,
+      configured,
+      { ...configured, id: "archived", title: "归档流程", status: "ARCHIVED" },
+      { ...template, id: "standard", title: "完整流程", versions: [{ ...template.versions[0], snapshot: standard }] },
+      { ...template, id: "blank", title: "空白课程", versions: [] },
+    ] }));
+    render(<TeacherTemplatesPage />);
+    const card = (title: string) => within(screen.getByRole("heading", { name: title }).closest("article")!);
+    await screen.findByRole("heading", { name: "自定义流程" });
+    expect(card("自定义流程").getByText("4 阶段")).toBeVisible();
+    expect(card("完整流程").getByText("5 阶段")).toBeVisible();
+    expect(card("雨水收集").getByText("1 阶段")).toBeVisible();
+    expect(card("空白课程").queryByText(/^\d+ 阶段$/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "已归档" }));
+    expect(card("归档流程").getByText("4 阶段")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /打开课程 归档流程/ }));
+    const preview = within(screen.getByRole("dialog"));
+    expect(preview.getByRole("heading", { name: "4 阶段课堂安排" })).toBeVisible();
+    expect(preview.queryByText(/成果展示/)).toBeNull();
+  });
+  it("browses opened courses by author and links a saved version from my library", async () => {
+    const shared = {
+      templateId: "shared", version: { id: "published", number: 2 }, title: "土壤观察",
+      summary: "比较不同土壤", subject: "科学", grade: "三年级", minutes: 40, stageCount: 3, author: "林老师", added: true,
+    };
+    fetchMock.mockImplementation(async (url: string) => Response.json(url.endsWith("mine")
+      ? { templates: [template], sharedCourses: [shared] }
+      : { sharedCourses: [shared] }));
+    navigation.scope = "site";
+    const { rerender } = render(<TeacherTemplatesPage />);
+    expect(await screen.findByRole("link", { name: "浏览课程 土壤观察" })).toHaveAttribute("href", "/teacher/templates/shared/shared");
+    expect(screen.getByText("3 阶段")).toBeVisible();
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索课程" }), { target: { value: "林老师" } });
+    expect(screen.getByRole("heading", { name: "土壤观察" })).toBeVisible();
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索课程" }), { target: { value: "" } });
+    navigation.scope = "mine";
+    rerender(<TeacherTemplatesPage />);
+    expect(await screen.findByRole("link", { name: "浏览课程 土壤观察" })).toHaveAttribute("href", "/teacher/templates/shared/shared?scope=mine");
+    expect(screen.getByText("3 阶段")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "雨水收集" })).toBeVisible();
   });
   it("shows course contents and keeps the existing published version when editing", async () => {
     render(<TeacherTemplatesPage />);
     await screen.findByRole("heading", { name: "雨水收集" });
-    expect(screen.queryByRole("group", { name: "课程范围" })).toBeNull();
+    expect(screen.getByRole("navigation", { name: "课程范围" })).toBeVisible();
+    expect(screen.queryByRole("link", { name: "管理课程" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "查看课程" }));
     expect(screen.getByText("计算集水面积")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "编辑课程内容" }));
@@ -255,5 +321,102 @@ describe("teacher course library", () => {
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/platform/templates/template-1")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/platform/templates/template-1", { method: "DELETE" }));
+  });
+
+  it("archives only the selected search results and deletes only the selected archived courses", async () => {
+    let courses = [
+      { ...template, id: "rain-1", title: "雨水收集一" },
+      { ...template, id: "rain-2", title: "雨水收集二" },
+      { ...template, id: "soil", title: "土壤观察", description: null },
+    ];
+    const shared = { templateId: "shared", version: { id: "published", number: 1 }, title: "雨水共享课", author: "林老师", added: true };
+    const mutations = vi.fn();
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/platform/templates/batch") {
+        const { action, templateIds } = JSON.parse(String(init?.body)) as { action: string; templateIds: string[] };
+        mutations(action, templateIds);
+        courses = action === "archive"
+          ? courses.map((item) => templateIds.includes(item.id) ? { ...item, status: "ARCHIVED" } : item)
+          : courses.filter((item) => !templateIds.includes(item.id));
+        return Response.json({ count: templateIds.length });
+      }
+      return Response.json({ templates: courses, sharedCourses: [shared] });
+    });
+
+    render(<TeacherTemplatesPage />);
+    await screen.findByRole("heading", { name: "土壤观察" });
+    fireEvent.click(screen.getByRole("button", { name: "批量管理" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /选择 土壤观察/ }));
+    expect(screen.getByText("已选 1 门")).toBeVisible();
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索课程" }), { target: { value: "雨水" } });
+    expect(screen.getByRole("button", { name: "批量归档" })).toBeDisabled();
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "全选当前结果" }));
+    expect(screen.getByText("已选 2 门")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "批量归档" }));
+    const archive = screen.getByRole("alertdialog", { name: "归档所选 2 门课程？" });
+    expect(within(archive).getByRole("list", { name: "所选课程" })).toHaveTextContent("雨水收集二");
+    fireEvent.click(within(archive).getByRole("button", { name: "取消" }));
+    expect(mutations).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "批量归档" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认归档" }));
+    await screen.findByText(/2 门课程已归档/);
+    expect(mutations).toHaveBeenNthCalledWith(1, "archive", ["rain-1", "rain-2"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "已归档" }));
+    await screen.findByRole("checkbox", { name: /选择 雨水收集二/ });
+    expect(screen.getByRole("button", { name: "批量删除" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "全选当前结果" }));
+    fireEvent.click(screen.getByRole("button", { name: "批量删除" }));
+    expect(screen.getByRole("alertdialog", { name: "删除所选 2 门课程？" })).toHaveTextContent("删除后无法从课程库恢复");
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await screen.findByText(/2 门课程已从课程库删除/);
+    expect(mutations).toHaveBeenNthCalledWith(2, "delete", ["rain-1", "rain-2"]);
+    expect(mutations).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "雨水收集二" })).toBeNull());
+  });
+
+  it("refreshes a stale archive selection after a rejected batch deletion", async () => {
+    let courses = [{ ...template, status: "ARCHIVED" }, { ...template, id: "second", title: "土壤观察", status: "ARCHIVED" }];
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/platform/templates/batch") {
+        courses = [courses[0], { ...courses[1], status: "ACTIVE" }];
+        return Response.json({ message: "部分课程已不在归档库，请重新选择。" }, { status: 409 });
+      }
+      return Response.json({ templates: courses });
+    });
+    render(<TeacherTemplatesPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "已归档" }));
+    await screen.findByRole("heading", { name: "土壤观察" });
+    fireEvent.click(screen.getByRole("button", { name: "批量管理" }));
+    fireEvent.click(screen.getByRole("button", { name: "全选当前结果" }));
+    fireEvent.click(screen.getByRole("button", { name: "批量删除" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("部分课程已不在归档库，请重新选择。");
+    expect(await screen.findByRole("checkbox", { name: /选择 雨水收集/ })).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: /选择 土壤观察/ })).toBeNull();
+  });
+
+  it("keeps the current library visible when a batch finishes after changing scope", async () => {
+    let finishBatch!: (response: Response) => void;
+    const mutation = new Promise<Response>((resolve) => { finishBatch = resolve; });
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/platform/templates/batch") return mutation;
+      return Response.json({ templates: url.endsWith("scope=mine") ? [template] : [] });
+    });
+    const { rerender } = render(<TeacherTemplatesPage />);
+    await screen.findByRole("heading", { name: "雨水收集" });
+    fireEvent.click(screen.getByRole("button", { name: "批量管理" }));
+    fireEvent.click(screen.getByRole("button", { name: "全选当前结果" }));
+    fireEvent.click(screen.getByRole("button", { name: "批量归档" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认归档" }));
+
+    navigation.scope = "site";
+    rerender(<TeacherTemplatesPage />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/platform/templates?scope=site", expect.anything()));
+    await act(async () => finishBatch(Response.json({ count: 1 })));
+    expect(screen.getByRole("heading", { name: "暂无开放课程" })).toBeVisible();
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/platform/templates?scope=mine")).toHaveLength(1);
   });
 });
