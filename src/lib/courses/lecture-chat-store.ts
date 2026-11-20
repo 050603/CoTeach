@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { AiMessage, AiTask, Prisma } from '@prisma/client';
-import { notifyProcessEvaluation } from '@/lib/evaluation/process-notifications';
 import { prisma } from '@/lib/db/client';
 import { lockProjectedCourse } from '@/lib/db/session-repository';
 import { runMutationTransaction } from '@/lib/db/transaction-retry';
@@ -211,7 +210,7 @@ export async function retainLectureChatAnswer(input: LectureChatRequest, token: 
 export async function finishLectureChatRequest(input: LectureChatRequest, token: string,
   answer: string, citations: LectureChatCitation[], raw: string, guard: LectureChatWriteGuard): Promise<LectureChatThread> {
   if (!answer.trim()) throw new PlatformError('LECTURE_CHAT_EMPTY_OUTPUT', '没有生成完整答复，请重新提问。', 502);
-  const thread = await runMutationTransaction(async tx => {
+  return runMutationTransaction(async tx => {
     await lockProjectedCourse(tx, input.courseId);
     const id = taskId(input);
     const task = await tx.aiTask.findUnique({ where: { id } });
@@ -227,8 +226,6 @@ export async function finishLectureChatRequest(input: LectureChatRequest, token:
     await tx.aiConversation.update({ where: { id: task.conversationId! }, data: { updatedAt: new Date() } });
     return readThread(tx, input);
   }, { lowPriorityCourseId: input.courseId });
-  if (!input.teacherPreview) notifyProcessEvaluation(input.courseId, input.studentId);
-  return thread;
 }
 
 /** Partial output is retained as a failure diagnostic, never as an assistant message. */

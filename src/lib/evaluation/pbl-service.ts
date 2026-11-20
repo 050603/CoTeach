@@ -8,7 +8,6 @@ import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { getPlatformUser, type PlatformDb } from "@/lib/platform/access";
 import { isActivityOpen, PlatformError } from "@/lib/platform/repository";
 import { pblAssignmentPairs, pblCommandSchema, pblConfig, pblObject, pblReportView, validatePblAnswers } from "./pbl-policy";
-import { notifyProcessEvaluation } from "./process-notifications";
 import { pblWeightedScore, type PblArtifact, type PblEvaluationCommand, type PblEvaluationRecord, type PblEvaluationSnapshot, type PblParticipantDossier } from "./pbl-contract";
 const json = (value: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(value));
 const humanTypes = ["PBL_SELF", "PBL_PEER", "PBL_TEACHER"];
@@ -104,7 +103,6 @@ function targetParticipant(ctx: Context, id: string) {
 }
 export async function mutatePblEvaluation(claims: AuthClaims, instanceId: string, raw: PblEvaluationCommand): Promise<PblEvaluationSnapshot> {
   const input = pblCommandSchema.parse(raw);
-  let selfChangedStudentId: string | undefined;
   await runMutationTransaction(async tx => {
     await lockCourseMutation(tx, instanceId);
     const ctx = await pblContext(tx, claims, instanceId);
@@ -130,7 +128,6 @@ export async function mutatePblEvaluation(claims: AuthClaims, instanceId: string
       const previous = record(row); if (!row || !previous) throw new PlatformError("NOT_FOUND", "评价不存在", 404);
       assertVersion(previous.version, input.version);
       if (previous.status !== "submitted") throw new PlatformError("EVALUATION_LOCKED", "只有已提交评价可退回", 409);
-      if (previous.source === "self") selfChangedStudentId = targetParticipant(ctx, previous.participationId).enrollment.userId;
       const now = new Date().toISOString();
       await tx.evaluation.update({ where: { id: row.id }, data: { result: json({ ...previous, version: previous.version + 1, status: "returned", returnedReason: input.reason, updatedAt: now,
         history: [...previous.history, { version: previous.version, status: previous.status, answers: previous.answers, at: now }] }) } });
@@ -138,13 +135,11 @@ export async function mutatePblEvaluation(claims: AuthClaims, instanceId: string
       requireTeacher(ctx); await publish(tx, ctx, input);
     } else {
       await saveEvaluation(tx, ctx, input);
-      if (input.action === "submit" && input.source === "self") selfChangedStudentId = targetParticipant(ctx, input.participationId).enrollment.userId;
     }
     if (["submit", "return", "assign", "config"].includes(input.action)) await updateEvaluationProgress(tx, ctx);
     await tx.domainEvent.create({ data: { idempotencyKey: receiptKey, actorId: ctx.user.id, offeringId: ctx.offeringId, classroomInstanceId: instanceId,
       eventType: `PBL_EVALUATION_${input.action.toUpperCase()}`, payload: json({ requestHash, action: input.action }) } });
   });
-  if (selfChangedStudentId) notifyProcessEvaluation(instanceId, selfChangedStudentId, true);
   return getPblEvaluation(claims, instanceId);
 }
 async function cancelUnsubmittedAssignments(tx: Prisma.TransactionClient, instanceId: string, keep: string[] = []) {

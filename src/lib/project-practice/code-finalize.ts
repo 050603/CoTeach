@@ -5,6 +5,8 @@ import { lockProjectedCourse } from "@/lib/db/session-repository";
 import { parseCodeArtifact } from "@/lib/ai-collaboration/code-artifact";
 import { PlatformError } from "@/lib/platform/repository";
 import { assertEarlyProjectWriteAccess } from "@/lib/courses/early-project-write-scope";
+import { recordProcessCheckpoint } from "@/lib/evaluation/process-checkpoints";
+import { evaluationContractVersion } from "@/lib/platform/experiment";
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -51,7 +53,8 @@ export async function finalizeCodeArtifact(tx: Prisma.TransactionClient, claims:
   const artifact = await tx.artifact.upsert({ where: { id: artifactId }, create: { id: artifactId, participationId: participation.id, title, type: "CODE_ARCHIVE", status: "SUBMITTED" }, update: { title, status: "SUBMITTED" } });
   const latest = await tx.artifactVersion.findFirst({ where: { artifactId: artifact.id }, orderBy: { sequence: "desc" }, select: { sequence: true } });
   const now = new Date();
-  const version = await tx.artifactVersion.create({ data: { id: randomUUID(), artifactId: artifact.id, sequence: (latest?.sequence ?? 0) + 1, sourceHtml, mimeType: "text/html", sha256: hash(sourceHtml), size: BigInt(Buffer.byteLength(sourceHtml)), status: "SUBMITTED", submittedAt: now } });
+  const sourceDigest = hash(sourceHtml);
+  const version = await tx.artifactVersion.create({ data: { id: randomUUID(), artifactId: artifact.id, sequence: (latest?.sequence ?? 0) + 1, sourceHtml, mimeType: "text/html", sha256: sourceDigest, size: BigInt(Buffer.byteLength(sourceHtml)), status: "SUBMITTED", submittedAt: now } });
   const nextDraft = { ...draft, version: input.expectedVersion + 1, status: "submitted", submittedAt: now.toISOString(), ...(input.revisionNote ? { revisionNote: input.revisionNote } : {}) };
   // A new formal version without a note must not inherit the previous version's note.
   if (!input.revisionNote) delete nextDraft.revisionNote;
@@ -62,5 +65,10 @@ export async function finalizeCodeArtifact(tx: Prisma.TransactionClient, claims:
   await tx.domainEvent.create({ data: { idempotencyKey: receiptKey, actorId: claims.sub, offeringId: enrollment.offeringId, classroomInstanceId: input.courseId, participationId: participation.id, researchKey: enrollment.researchKey, eventType: "code_version_submitted", payload: receipt } });
   await tx.aiInteractionEvent.create({ data: { idempotencyKey: `ai:${receiptKey}`, userId: claims.sub, offeringId: enrollment.offeringId, participationId: participation.id, researchKey: enrollment.researchKey, eventType: "submit", actor: "student", requestId: input.requestId, content: `提交项目代码第 ${version.sequence} 版`, payload: { schemaVersion: 1, legacy: { stageKey: "make", source: "submission", actorId: claims.sub }, detail: receipt } } });
   await tx.classroomInstance.update({ where: { id: input.courseId }, data: { runtimeConfig: { ...runtime, version: mutationVersion } as Prisma.InputJsonValue } });
+  if (evaluationContractVersion(runtime) === 2) await recordProcessCheckpoint(tx, {
+    instanceId: input.courseId, offeringId: enrollment.offeringId, actorId: claims.sub, participationId: participation.id,
+    kind: "practice-submission", occurredAt: now, triggerKey: receiptKey,
+    submissionKey: hash(JSON.stringify(["CODE_ARCHIVE", artifactId, sourceDigest, input.revisionNote ?? ""])),
+  });
   return receipt;
 }

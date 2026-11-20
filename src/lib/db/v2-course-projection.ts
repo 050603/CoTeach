@@ -7,6 +7,7 @@ import { prisma } from "./client";
 import { projectGroupStorageId, projectGroupViewId } from "@/lib/platform/group-identity";
 import { normalizeCourse } from "@/lib/session/actions";
 import { nextClassroomStageVersion } from "@/lib/classroom/stage-version";
+import { completedProcessStage, recordProcessCheckpoint } from "@/lib/evaluation/process-checkpoints";
 import { createPblTemplateCourse, encodePblTemplate } from "@/lib/platform/pbl-template";
 import { loadShowcaseState } from "@/lib/showcase/state";
 import { aggregateCommonIssues } from "@/lib/learning-analytics/analyzer";
@@ -314,7 +315,14 @@ export async function persistInstanceCourse(db: Prisma.TransactionClient, before
     }
   }
   const opensPosttest = evaluationContractVersion(current) !== 2 && after.stages[after.currentStageIndex]?.key === "reflection" && after.status === "teaching";
-  await db.classroomInstance.update({ where: { id: instance.id }, data: { runtimeConfig: json({ ...current, earlyProjectAccess, ...(opensPosttest && !posttestOpenedAt(current) ? { posttestOpenedAt: transitionAt.toISOString() } : {}), version: (before.version ?? 1) + 1, stageVersion: nextClassroomStageVersion({ ...before, stageVersion: Number(current.stageVersion ?? 1) }, after), currentStageIndex: after.currentStageIndex, classConfig: after.classConfig, makeArtifactMode: after.pblConfig?.makeArtifactMode, practiceWebSearchEnabled: after.pblConfig?.practiceWebSearchEnabled, documentPasteMonitoringEnabled: after.pblConfig?.documentPasteMonitoringEnabled === true, uiState: after.uiState, presentingStudentId: after.presentingStudentId, presentingGroupId: after.presentingGroupId, resolvedInterventionSignalIds: after.resolvedInterventionSignalIds, courseSummaryPresentation: after.content.courseSummaryPresentation }), status: after.status === "teaching" ? "TEACHING" : after.status === "finished" ? "FINISHED" : "SCHEDULED", ...(after.status === "teaching" && !instance.startedAt ? { startedAt: transitionAt } : {}), ...(after.status === "finished" && !instance.endedAt ? { endedAt: transitionAt } : {}) } });
+  const stageVersion = nextClassroomStageVersion({ ...before, stageVersion: Number(current.stageVersion ?? 1) }, after);
+  await db.classroomInstance.update({ where: { id: instance.id }, data: { runtimeConfig: json({ ...current, earlyProjectAccess, ...(opensPosttest && !posttestOpenedAt(current) ? { posttestOpenedAt: transitionAt.toISOString() } : {}), version: (before.version ?? 1) + 1, stageVersion, currentStageIndex: after.currentStageIndex, classConfig: after.classConfig, makeArtifactMode: after.pblConfig?.makeArtifactMode, practiceWebSearchEnabled: after.pblConfig?.practiceWebSearchEnabled, documentPasteMonitoringEnabled: after.pblConfig?.documentPasteMonitoringEnabled === true, uiState: after.uiState, presentingStudentId: after.presentingStudentId, presentingGroupId: after.presentingGroupId, resolvedInterventionSignalIds: after.resolvedInterventionSignalIds, courseSummaryPresentation: after.content.courseSummaryPresentation }), status: after.status === "teaching" ? "TEACHING" : after.status === "finished" ? "FINISHED" : "SCHEDULED", ...(after.status === "teaching" && !instance.startedAt ? { startedAt: transitionAt } : {}), ...(after.status === "finished" && !instance.endedAt ? { endedAt: transitionAt } : {}) } });
+  if (evaluationContractVersion(current) === 2 && actor && actor.role !== "student") {
+    const checkpoint = completedProcessStage(before, after);
+    if (checkpoint) await recordProcessCheckpoint(db, {
+      instanceId: instance.id, offeringId, actorId: actor.id, kind: checkpoint, occurredAt: transitionAt, triggerKey: String(stageVersion),
+    });
+  }
   const closesContentMonitoring = before.pblConfig?.documentPasteMonitoringEnabled === true && (
     after.pblConfig?.documentPasteMonitoringEnabled !== true
     || (before.status === "teaching" && after.status !== "teaching")

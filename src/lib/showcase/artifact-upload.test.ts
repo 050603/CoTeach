@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   admitted: true, stagePlan: undefined as CourseStagePlan | undefined, receipt: vi.fn(), event: vi.fn(), version: vi.fn(), scope: vi.fn(), row: vi.fn(), query: vi.fn(), execute: vi.fn(),
+  processEvaluationEnabled: false, makeArtifactMode: 'document', checkpoint: vi.fn(),
 }));
 const earlyGuard = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/courses/early-project-write-scope', () => ({ assertEarlyProjectWriteAccess: earlyGuard }));
+vi.mock('@/lib/evaluation/process-checkpoints', () => ({ recordProcessCheckpoint: mocks.checkpoint }));
 vi.mock('@/lib/db/client', () => {
   const db = { domainEvent: { findUnique: mocks.receipt }, artifactVersion: { findUnique: mocks.version },
     $queryRaw: mocks.query, $executeRaw: mocks.execute };
@@ -45,6 +47,7 @@ describe('local artifact upload persistence', () => {
   });
   beforeEach(() => {
     vi.resetAllMocks(); mocks.admitted = true; mocks.stagePlan = undefined;
+    mocks.processEvaluationEnabled = false; mocks.makeArtifactMode = 'document';
     mocks.receipt.mockResolvedValue(null);
     mocks.scope.mockResolvedValue([activeScope()]);
     mocks.row.mockResolvedValue([{ id: 'course' }]);
@@ -55,7 +58,9 @@ describe('local artifact upload persistence', () => {
       if (sql.includes('openpbl_external_artifact_scope_v1')) return mocks.scope(...values);
       if (sql.includes('FOR UPDATE')) return mocks.row(...values);
       if (sql.includes('AS "runtimeStages"')) return mocks.scope(...values);
-      if (sql.includes('AS "stagePlan"')) return [{ stagePlan: mocks.stagePlan }];
+      if (sql.includes('AS "stagePlan"')) return [{
+        stagePlan: mocks.stagePlan, processEvaluationEnabled: mocks.processEvaluationEnabled, makeArtifactMode: mocks.makeArtifactMode,
+      }];
       if (sql.includes('WITH asset')) return mocks.event(...values);
       if (sql.includes('FROM "ArtifactVersion" v')) return mocks.version(...values);
       throw new Error('Unexpected database query');
@@ -88,6 +93,46 @@ describe('local artifact upload persistence', () => {
     expect(result.duplicate).toBe(true);
     expect(result.response).toMatchObject({ versionId: 'version', uploadId: 'file', kind: 'file', mimeType: 'text/plain' });
     expect(mocks.event).not.toHaveBeenCalled();
+    expect(mocks.checkpoint).not.toHaveBeenCalled();
+  });
+  it.each([true, false])('records the primary external project file in its commit transaction (admitted: %s)', async admitted => {
+    mocks.admitted = admitted;
+    mocks.processEvaluationEnabled = true;
+    mocks.makeArtifactMode = 'other';
+    await persistArtifactUpload(input);
+    expect(mocks.checkpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ $queryRaw: mocks.query }), {
+      instanceId: 'course', offeringId: 'offering', actorId: 'student', participationId: 'participation',
+      kind: 'practice-submission', occurredAt: expect.any(Date), triggerKey: 'file-artifact:course:student:request',
+      submissionKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(mocks.event.mock.invocationCallOrder[0]).toBeLessThan(mocks.checkpoint.mock.invocationCallOrder[0]);
+    const first = mocks.checkpoint.mock.lastCall![1];
+    await persistArtifactUpload({ ...input, title: 'Renamed', originalName: 'renamed.txt', versionId: 'new-version', requestId: 'new-request' });
+    const renamed = mocks.checkpoint.mock.lastCall![1];
+    expect(renamed.submissionKey).toBe(first.submissionKey);
+    expect(renamed.triggerKey).not.toBe(first.triggerKey);
+    await persistArtifactUpload({ ...input, sha256: 'updated', requestId: 'updated-content' });
+    expect(mocks.checkpoint.mock.lastCall![1].submissionKey).not.toBe(first.submissionKey);
+  });
+  it.each([
+    { v2: false, mode: 'other', stage: 2 },
+    { v2: true, mode: 'document', stage: 2 },
+    { v2: true, mode: 'other', stage: 3 },
+  ])('keeps permitted supplemental or older uploads outside process evaluation (%j)', async ({ v2, mode, stage }) => {
+    mocks.processEvaluationEnabled = v2;
+    mocks.makeArtifactMode = mode;
+    mocks.scope.mockResolvedValue([{ ...activeScope(), currentStageIndex: stage }]);
+    await persistArtifactUpload(input);
+    expect(mocks.event).toHaveBeenCalledOnce();
+    expect(mocks.checkpoint).not.toHaveBeenCalled();
+  });
+  it('recognizes approved early project entry as a primary external submission', async () => {
+    mocks.processEvaluationEnabled = true;
+    mocks.makeArtifactMode = 'other';
+    mocks.scope.mockResolvedValue([{ ...activeScope(), currentStageIndex: 1 }]);
+    earlyGuard.mockResolvedValueOnce(true);
+    await persistArtifactUpload(input);
+    expect(mocks.checkpoint).toHaveBeenCalledOnce();
   });
   it.each([{ sha256: 'changed' }, { title: 'Changed title' }, { originalName: 'other.txt' }, { size: 4 }])('rejects changed inputs against a historical receipt: %j', async changed => {
     legacyReceipt();

@@ -6,10 +6,11 @@ import { canAccessLegacyCourse, getPlatformUser } from "@/lib/platform/access";
 import { PlatformError } from "@/lib/platform/repository";
 import { readProcessEvidence, processHash, processObject } from "./process-evidence";
 import type { ProcessEvaluationSnapshot, RawPblProcessReport } from "./process-contract";
+import { PROCESS_CHECKPOINT_QUEUE, type ProcessCheckpoint } from "./process-checkpoints";
 
 export const PROCESS_QUEUE = "pbl-process-evaluation";
 export const PROCESS_REPORT_TYPE = "PBL_PROCESS_REPORT";
-export const PROCESS_INTERVAL_MS = 5 * 60_000;
+export const PROCESS_EXECUTION_VERSION = 1;
 export const processJson = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 
 export async function requireProcessTeacher(claims: AuthClaims, instanceId: string) {
@@ -39,35 +40,56 @@ export async function getProcessEvaluation(claims: AuthClaims, instanceId: strin
 }
 
 /** Only committed records are loaded. No client-provided Course or evidence can reach a model. */
-export async function enqueueProcessEvaluation(instanceId: string, options: { participationId?: string; studentId?: string; immediate?: boolean; retryFailed?: boolean } = {}) {
+export async function enqueueProcessEvaluation(instanceId: string, options: {
+  participationId?: string; immediate?: boolean; retryFailed?: boolean; checkpoint?: ProcessCheckpoint;
+} = {}) {
   const instance = await prisma.classroomInstance.findUnique({ where: { id: instanceId }, select: { status: true, runtimeConfig: true } });
   if (!instance || processObject(instance.runtimeConfig).evaluationContractVersion !== 2 || !["TEACHING", "FINISHED"].includes(instance.status.toUpperCase())) return 0;
+  const checkpoint = options.checkpoint;
+  const participationId = checkpoint?.participationId ?? options.participationId;
   const participants = await prisma.classroomParticipation.findMany({ where: { instanceId,
-    ...(options.participationId ? { id: options.participationId } : {}), ...(options.studentId ? { enrollment: { userId: options.studentId } } : {}) }, select: { id: true } });
-  if (options.participationId && !participants.length) throw new PlatformError("NOT_FOUND", "学生不属于本场课堂", 404);
+    ...(participationId ? { id: participationId } : {}) }, select: { id: true } });
+  if (!checkpoint && participationId && !participants.length) throw new PlatformError("NOT_FOUND", "学生不属于本场课堂", 404);
+  // A formal submission already supplies the student's practice checkpoint.
+  // The classroom-wide close covers learners who didn't formally submit.
+  const submitted = checkpoint?.kind === "practice-complete" ? new Set((await prisma.aiTask.findMany({
+    where: { queueKey: PROCESS_CHECKPOINT_QUEUE, status: { not: "CANCELLED" }, AND: [
+      { input: { path: ["instanceId"], equals: instanceId } },
+      { input: { path: ["kind"], equals: "practice-submission" } },
+    ] }, select: { input: true },
+  })).map(row => processObject(row.input).participationId)) : undefined;
   let queued = 0;
   for (const p of participants) {
-    const snapshot = await readProcessEvidence(p.id);
+    if (submitted?.has(p.id)) continue;
+    const snapshot = await readProcessEvidence(p.id, checkpoint ? {
+      at: checkpoint.occurredAt, stageKey: checkpoint.kind === "learning-complete" ? "ai-learning" : "make",
+    } : undefined);
     if (snapshot.contractVersion !== 2) continue;
     const id = `pbl-process:${processHash([p.id, snapshot.fingerprint])}`;
     await prisma.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`process-evaluation:${p.id}`}, 0))`;
+      const scope = [{ input: { path: ["participationId"], equals: p.id } },
+        ...(checkpoint ? [{ input: { path: ["stageKey"], equals: snapshot.stageKey } }] : [])];
       const newerTask = await tx.aiTask.findFirst({ where: { queueKey: PROCESS_QUEUE, status: { in: ["PENDING", "RUNNING", "COMPLETED"] },
-        AND: [{ input: { path: ["participationId"], equals: p.id } }, { input: { path: ["snapshotAt"], gt: snapshot.snapshotAt } }] }, select: { id: true } });
+        AND: [...scope, { input: { path: ["snapshotAt"], gt: snapshot.snapshotAt } }] }, select: { id: true } });
       if (newerTask) return;
       const existing = await tx.aiTask.findUnique({ where: { id } });
       if (existing && existing.status !== "CANCELLED" && !(existing.status === "FAILED" && options.retryFailed)) {
-        if (options.immediate && existing.status === "PENDING") await tx.aiTask.update({ where: { id }, data: { availableAt: new Date() } });
+        if (options.immediate && existing.status === "PENDING") await tx.aiTask.updateMany({
+          where: { id, status: "PENDING" }, data: { availableAt: new Date() },
+        });
         return;
       }
-      const latest = await tx.aiTask.findFirst({ where: { queueKey: PROCESS_QUEUE, createdById: snapshot.studentId,
-        input: { path: ["participationId"], equals: p.id }, startedAt: { not: null } }, orderBy: { startedAt: "desc" }, select: { startedAt: true } });
-      const availableAt = new Date(options.immediate ? Date.now() : Math.max(Date.now(), (latest?.startedAt?.getTime() ?? 0) + PROCESS_INTERVAL_MS));
-      await tx.aiTask.updateMany({ where: { queueKey: PROCESS_QUEUE, status: "PENDING", input: { path: ["participationId"], equals: p.id }, id: { not: id } },
-        data: { status: "CANCELLED", error: "PROCESS_SUPERSEDED", completedAt: new Date() } });
+      // An interrupted legacy task with a start time might already have called the provider.
+      if (existing?.status === "CANCELLED" && existing.startedAt && !options.retryFailed
+        && processObject(existing.input).executionVersion !== PROCESS_EXECUTION_VERSION) return;
+      const availableAt = new Date();
+      await tx.aiTask.updateMany({ where: { queueKey: PROCESS_QUEUE, status: "PENDING", AND: scope, id: { not: id } },
+        data: { status: "CANCELLED", error: "PROCESS_SUPERSEDED", completedAt: availableAt } });
+      const input = processJson({ ...snapshot, executionVersion: PROCESS_EXECUTION_VERSION, ...(options.retryFailed ? { allowPaidRetry: true } : {}) });
       await tx.aiTask.upsert({ where: { id }, create: { id, createdById: snapshot.studentId, offeringId: snapshot.offeringId,
-        taskType: "PBL_PROCESS_EVALUATION", queueKey: PROCESS_QUEUE, status: "PENDING", availableAt, input: processJson(snapshot) },
-        update: { status: "PENDING", availableAt, completedAt: null, error: null, ...(options.retryFailed ? { attemptCount: 0 } : {}) } });
+        taskType: "PBL_PROCESS_EVALUATION", queueKey: PROCESS_QUEUE, status: "PENDING", availableAt, input },
+        update: { status: "PENDING", availableAt, startedAt: null, leaseUntil: null, completedAt: null, error: null, attemptCount: 0, input, output: {} } });
       queued++;
     });
   }

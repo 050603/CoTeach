@@ -1,6 +1,5 @@
 import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import { enqueueKnowledgeExplanationWarmup } from "./knowledge-explanation-warmup";
-import { notifyProcessEvaluation } from "@/lib/evaluation/process-notifications";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
@@ -267,9 +266,6 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
     admissionTimeoutError: () => new CourseActionError("COURSE_BUSY", "课堂保存繁忙，请稍后重试", 503),
   } : undefined);
   await publishRealtimeEvent(result.event);
-  if (["UPSERT_SUBMISSION", "SET_STAGE", "ADVANCE_STAGE", "END_TEACHING", "UPDATE_COURSE", "UPSERT_REFLECTION", "UPDATE_STUDENT_PROGRESS"].includes(envelope.action.type)) {
-    notifyProcessEvaluation(courseId, claims.role === "student" ? claims.sub : undefined, ["SET_STAGE", "ADVANCE_STAGE", "END_TEACHING"].includes(envelope.action.type));
-  }
   return result.ack;
 }
 

@@ -5,7 +5,9 @@ import type { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
+import { recordProcessCheckpoint } from "@/lib/evaluation/process-checkpoints";
 import { type PlatformDb } from "./access";
+import { evaluationContractVersion } from "./experiment";
 import { requireParticipation } from "./participation";
 import { isActivityOpen, PlatformError } from "./repository";
 
@@ -89,11 +91,19 @@ export async function saveClassroomOutcome(claims: AuthClaims, participationId: 
         artifact = await tx.artifact.create({ data: { participationId, title: input.title, type: input.type, status: "SUBMITTED" } });
       }
       const latest = await tx.artifactVersion.aggregate({ where: { artifactId: artifact.id }, _max: { sequence: true } });
+      const sourceDigest = createHash("sha256").update(input.sourceHtml).digest("hex");
       const version = await tx.artifactVersion.create({ data: {
         artifactId: artifact.id, sequence: (latest._max.sequence ?? 0) + 1,
         sourceHtml: input.sourceHtml, mimeType: input.type === "HTML" ? "text/html" : "text/plain",
-        size: BigInt(Buffer.byteLength(input.sourceHtml)), sha256: createHash("sha256").update(input.sourceHtml).digest("hex"), status: "SUBMITTED", submittedAt: now,
+        size: BigInt(Buffer.byteLength(input.sourceHtml)), sha256: sourceDigest, status: "SUBMITTED", submittedAt: now,
       } });
+      if (evaluationContractVersion(instance.runtimeConfig) === 2 && input.sourceHtml.trim()) {
+        await recordProcessCheckpoint(tx, {
+          instanceId: instance.id, offeringId, actorId: user.id, participationId, kind: "practice-submission",
+          occurredAt: now, triggerKey: receiptKey,
+          submissionKey: createHash("sha256").update(JSON.stringify([input.type, artifact.id, input.title, sourceDigest])).digest("hex"),
+        });
+      }
       result = { ...artifact, version };
     } else if (input.action === "reflect") {
       result = await tx.reflection.create({ data: { participationId, activityId: activity.id, authorId: user.id, content: input.content } });

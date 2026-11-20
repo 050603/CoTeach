@@ -3,9 +3,12 @@ import type { Prisma } from "@prisma/client";
 import type { Course, LearningSignal } from "@/lib/session/types";
 import { applySessionAction, initialSessionState, normalizeCourse } from "@/lib/session/actions";
 import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
-const { cancelContentMonitorChecks } = vi.hoisted(() => ({ cancelContentMonitorChecks: vi.fn() }));
+const { cancelContentMonitorChecks, recordProcessCheckpoint } = vi.hoisted(() => ({ cancelContentMonitorChecks: vi.fn(), recordProcessCheckpoint: vi.fn() }));
 vi.mock("@/lib/companion/server-store", () => ({ loadCompanionState: vi.fn(async () => ({})), persistCompanionState: vi.fn(async () => undefined) }));
 vi.mock("@/lib/project-practice/content-monitor-cancellation", () => ({ cancelContentMonitorChecks }));
+vi.mock("@/lib/evaluation/process-checkpoints", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/evaluation/process-checkpoints")>(), recordProcessCheckpoint,
+}));
 import { assertImmutableClassroomDesign, persistInstanceCourse, projectStoredCourseResource } from "./v2-course-projection";
 function fixture() {
   const course = createPblTemplateCourse("instance", { name: "Project" }); course.status = "teaching"; course.version = 1;
@@ -18,11 +21,31 @@ let delegates: Record<string, { findUnique: ReturnType<typeof vi.fn>; findUnique
 let db: Prisma.TransactionClient;
 beforeEach(() => {
   cancelContentMonitorChecks.mockReset().mockResolvedValue(0);
+  recordProcessCheckpoint.mockReset();
   delegates = Object.fromEntries(["user", "classroomInstance", "classroomParticipation", "studentProjectWorkspace", "classroomSubmission", "reflection", "evaluation", "aiSupportRecord", "intervention", "projectGroup", "groupBoard", "groupMember", "announcement", "announcementReply", "todo", "todoCompletion", "resource", "workPlanItem", "domainEvent", "learningSignal", "teacherAgentDirective", "fileAsset"].map(name => [name, { findUnique: vi.fn(async () => null), findUniqueOrThrow: vi.fn(), update: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() }]));
   delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ id: "instance", activityId: "activity", status: "TEACHING", startedAt: new Date(), runtimeConfig: {}, activity: { chapter: { offeringId: "offering", offering: { status: "OPEN", teachers: [{ userId: "teacher-1" }, { userId: "teacher-2" }] } } }, participations: ["a", "b"].map(id => ({ id: `p-${id}`, enrollmentId: `e-${id}`, enrollment: { userId: id, offeringId: "offering", status: "ACTIVE" } })) });
   db = delegates as unknown as Prisma.TransactionClient;
 });
 describe("V2 classroom projection writes", () => {
+  it.each([
+    [2, "ai-learning", "make", "teaching", "learning-complete"],
+    [2, "make", "showcase", "teaching", "practice-complete"],
+    [2, "make", "make", "finished", "practice-complete"],
+    [2, "make", "ai-learning", "teaching", undefined],
+    [2, "make", "make", "teaching", undefined],
+    [1, "ai-learning", "make", "teaching", undefined],
+  ] as const)("records a durable V%s checkpoint for %s → %s (%s) only when appropriate", async (contract, from, to, status, kind) => {
+    const stored = await db.classroomInstance.findUniqueOrThrow({ where: { id: "instance" } });
+    delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ ...stored, runtimeConfig: { evaluationContractVersion: contract, stageVersion: 7 } });
+    const before = fixture();
+    before.currentStageIndex = before.stages.findIndex(stage => stage.key === from);
+    const after = { ...before, currentStageIndex: before.stages.findIndex(stage => stage.key === to), status };
+    await persistInstanceCourse(db, before, after, teacher);
+    if (!kind) expect(recordProcessCheckpoint).not.toHaveBeenCalled();
+    else expect(recordProcessCheckpoint).toHaveBeenCalledWith(db, {
+      instanceId: "instance", offeringId: "offering", actorId: teacher.id, occurredAt: expect.any(Date), kind, triggerKey: "8",
+    });
+  });
   it("rotates the personal entry window only when the classroom returns to knowledge lecture, retaining its permanent lock", async () => {
     const before = fixture(); before.currentStageIndex = 2;
     before.earlyProjectAccess = { enabled: true, windowId: "previous", lockedAt: "2026-11-09T01:00:00Z" };
