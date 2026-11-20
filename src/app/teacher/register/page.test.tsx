@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ search: new URLSearchParams() }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => mocks.search }));
@@ -8,6 +8,7 @@ import TeacherRegisterPage from "./page";
 import { applicationPath, registerPath, registerCheckPath } from "./registration-request";
 
 const fetcher = vi.fn();
+const scrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
 const application = { id: "application-1", version: 1, status: "PENDING", displayName: "王老师", school: "示例学校", contact: "teacher@example.test", history: [] };
 const organization = { id: "00000000-0000-4000-8000-000000000001", name: "北区", acceptsJoinKey: true };
 const manualOnly = { id: "00000000-0000-4000-8000-000000000002", name: "南区", acceptsJoinKey: false };
@@ -32,8 +33,18 @@ function fillProfile(values = details) {
 }
 function click(label: string) { fireEvent.click(screen.getByRole("button", { name: label })); }
 async function selectOrganization(id = organization.id) {
-  fireEvent.change(await screen.findByRole("combobox", { name: "加入组织" }), { target: { value: id } });
+  const selector = await screen.findByRole("combobox", { name: "加入组织" });
+  fireEvent.keyDown(selector, { key: "ArrowDown" });
+  const option = await screen.findByRole("option", { name: id === organization.id ? organization.name : manualOnly.name });
+  fireEvent.click(option);
 }
+
+beforeAll(() => {
+  if (!scrollIntoView) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+});
+afterAll(() => {
+  if (!scrollIntoView) Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+});
 
 beforeEach(() => {
   mocks.search = new URLSearchParams();

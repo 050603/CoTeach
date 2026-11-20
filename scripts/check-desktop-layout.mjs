@@ -121,8 +121,9 @@ fixtures['/api/course-quality-review/settings'] = { settings: {} };
     ['student-register', '/student/register?code=A7B9C2', '.pbl-student-code-cell'],
     ['student-register-account', '/student/register?code=A7B9C2', '.pbl-student-code-cell', async (page) => { await page.getByRole('button', { name: /验证|下一步|查找课程/ }).click(); await page.locator('.pbl-auth-register-fields').waitFor(); }],
     ['teacher-login', '/teacher/login?reason=layout-check', '.pbl-auth-input'],
-    ['teacher-register', '/teacher/register', '.pbl-auth-content select', async (page) => {
-      await page.getByRole('combobox', { name: '加入组织' }).selectOption(registrationOrganization.id);
+    ['teacher-register', '/teacher/register', '.pbl-auth-content [role="combobox"]', async (page) => {
+      await page.getByRole('combobox', { name: '加入组织' }).click();
+      await page.getByRole('option', { name: registrationOrganization.name, exact: true }).click();
       await page.getByLabel('组织加入密钥', { exact: true }).waitFor();
     }],
     ['student-courses', '/student?all=1', '.pbl-student-course-card'],

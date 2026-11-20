@@ -27,6 +27,17 @@ async function credentials(page: Page, login = false) {
   await page.getByLabel(login ? "密码" : "登录密码", { exact: true }).fill(password);
 }
 
+async function expectCenteredRegistrationSteps(page: Page) {
+  const steps = page.getByRole("list", { name: "注册步骤" });
+  const offset = await steps.evaluate((list) => {
+    const bounds = list.getBoundingClientRect();
+    const first = list.firstElementChild!.getBoundingClientRect();
+    const last = list.lastElementChild!.getBoundingClientRect();
+    return Math.abs((first.left + last.right - bounds.left - bounds.right) / 2);
+  });
+  expect(offset).toBeLessThanOrEqual(1);
+}
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 }]) {
   test(`teacher application, rejection, resubmission and approval at ${viewport.width}x${viewport.height}`, async ({ page, browser, context }, info) => {
     test.setTimeout(90_000);
@@ -124,12 +135,15 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
       await expect(registerTab).toBeFocused();
       await expect(registerTab).toHaveAttribute("aria-selected", "true");
       await expect(page.getByLabel("学校或单位", { exact: true })).toHaveCount(0);
-      await page.getByRole("combobox", { name: "加入组织" }).selectOption(organization.id);
+      await expectCenteredRegistrationSteps(page);
+      await page.getByRole("combobox", { name: "加入组织" }).click();
+      await page.getByRole("option", { name: organization.name, exact: true }).click();
       await expect(page.getByRole("radio", { name: "密钥验证" })).toBeChecked();
       await page.getByText("管理员审核", { exact: true }).click();
       await expect(page.getByLabel("组织加入密钥", { exact: true })).toHaveCount(0);
       await page.getByRole("button", { name: "下一步" }).click();
       await expect(page.getByLabel("学校或单位", { exact: true })).toBeVisible();
+      await expectCenteredRegistrationSteps(page);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: info.outputPath("application-register-panel.png"), fullPage: true });
       await credentials(page);
@@ -222,7 +236,20 @@ test("key verification and account availability guide the teacher on a narrow ph
   });
 
   await page.goto("/teacher/register");
-  await page.getByRole("combobox", { name: "加入组织" }).selectOption(organization.id);
+  const organizationSelect = page.getByRole("combobox", { name: "加入组织" });
+  const triggerBounds = await organizationSelect.boundingBox();
+  await organizationSelect.focus();
+  await page.keyboard.press("ArrowDown");
+  const option = page.getByRole("option", { name: organization.name, exact: true });
+  await expect(option).toBeFocused();
+  const menuBounds = await page.getByRole("listbox").boundingBox();
+  expect(Math.abs(triggerBounds!.width - menuBounds!.width)).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Escape");
+  await expect(organizationSelect).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(option).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(organizationSelect).toHaveText(organization.name);
   const keyField = page.getByLabel("组织加入密钥", { exact: true });
   await expect(page.getByRole("radio", { name: "密钥验证" })).toBeChecked();
   expect((await keyField.boundingBox())!.height).toBeGreaterThanOrEqual(60);

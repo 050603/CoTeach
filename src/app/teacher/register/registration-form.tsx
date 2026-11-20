@@ -1,5 +1,6 @@
-import { ArrowLeft, ArrowRight, Building2, Check, ClipboardCheck, KeyRound } from "lucide-react";
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { ArrowLeft, ArrowRight, Building2, Check, ChevronDown, ChevronUp, ClipboardCheck, KeyRound } from "lucide-react";
+import { Select } from "radix-ui";
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { PASSWORD_LENGTH_HINT, PASSWORD_MAX_LENGTH } from "@/lib/auth/password-policy";
 import { TEACHER_USERNAME_HINT, TeacherRegistrationSchema, TeacherUsernameSchema } from "@/lib/auth/teacher-registration";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
@@ -35,6 +36,7 @@ export function RegistrationForm({ username, onUsernameChange, busy, onBusyChang
   const [profile, setProfile] = useState(initialProfile);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<Field, string>>>({});
   const [usernameCheck, setUsernameCheck] = useState<UsernameCheck | null>(null);
+  const organizationFieldId = useId();
   const steps = useRef<HTMLOListElement>(null);
   const focusNextStep = useRef(false);
   const keyInput = useRef<HTMLInputElement>(null);
@@ -231,16 +233,33 @@ export function RegistrationForm({ username, onUsernameChange, busy, onBusyChang
         ) : (
           <form className={styles.form} onSubmit={verifyOrganization}>
             {organizations.length > 0 ? (
-              <label className="pbl-auth-field">
-                <span>加入组织</span>
-                <select className={styles.select} value={organizationId} required disabled={busy} onChange={(event) => {
-                  setOrganizationId(event.target.value);
+              <div className="pbl-auth-field">
+                <label htmlFor={organizationFieldId} id={`${organizationFieldId}-label`}>加入组织</label>
+                <Select.Root value={organizationId} required disabled={busy} onValueChange={(id) => {
+                  setOrganizationId(id);
                   changeMethod(false);
                 }}>
-                  <option value="" disabled>请选择组织</option>
-                  {organizations.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}
-                </select>
-              </label>
+                  <Select.Trigger id={organizationFieldId} aria-labelledby={`${organizationFieldId}-label`} className={styles.selectTrigger}>
+                    <Building2 size={18} className={styles.selectIcon} aria-hidden="true"/>
+                    <span className={styles.selectValue}><Select.Value placeholder="请选择组织"/></span>
+                    <Select.Icon asChild><ChevronDown size={18} className={styles.selectChevron} aria-hidden="true"/></Select.Icon>
+                  </Select.Trigger>
+                  <Select.Portal>
+                    <Select.Content className={styles.selectMenu} position="popper" sideOffset={6} collisionPadding={12}>
+                      <Select.ScrollUpButton className={styles.selectScroll}><ChevronUp size={16} aria-hidden="true"/></Select.ScrollUpButton>
+                      <Select.Viewport className={styles.selectOptions}>
+                        {organizations.map(({ id, name }) => (
+                          <Select.Item key={id} value={id} data-selected={id === organizationId} className={`pbl-choice ${styles.selectOption}`}>
+                            <Select.ItemText>{name}</Select.ItemText>
+                            <Select.ItemIndicator><Check size={16} aria-hidden="true"/></Select.ItemIndicator>
+                          </Select.Item>
+                        ))}
+                      </Select.Viewport>
+                      <Select.ScrollDownButton className={styles.selectScroll}><ChevronDown size={16} aria-hidden="true"/></Select.ScrollDownButton>
+                    </Select.Content>
+                  </Select.Portal>
+                </Select.Root>
+              </div>
             ) : <p className={styles.stepNote}>当前没有可加入的组织，注册申请将由管理员审核。</p>}
             {selectedOrganization?.acceptsJoinKey ? (
               <fieldset className={styles.methodGroup}>

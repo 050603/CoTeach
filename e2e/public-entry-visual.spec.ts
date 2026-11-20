@@ -24,7 +24,7 @@ async function isolateAuth(page: Page) {
 async function expectUsableForm(page: Page, mobile: boolean) {
   await expect(page.locator(".pbl-auth-content")).toBeVisible();
   await expect(page.locator(".pbl-auth-content input:not(.sr-only)").first()).toBeVisible();
-  const controls = page.locator(".pbl-auth-content input:not(.sr-only), .pbl-auth-content button, .pbl-auth-content select");
+  const controls = page.locator(".pbl-auth-content input:not(.sr-only), .pbl-auth-content button, .pbl-auth-content select:not([aria-hidden=true])");
   const geometry = await controls.evaluateAll((elements) => elements.filter((element) => {
     const rect = element.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
@@ -32,7 +32,7 @@ async function expectUsableForm(page: Page, mobile: boolean) {
     name: element.getAttribute("aria-label") || element.textContent || element.tagName,
     height: element.getBoundingClientRect().height,
     fontSize: Number.parseFloat(getComputedStyle(element).fontSize),
-    input: ["INPUT", "SELECT"].includes(element.tagName),
+    input: ["INPUT", "SELECT"].includes(element.tagName) || element.getAttribute("role") === "combobox",
   })));
   for (const control of geometry) {
     expect(control.height, `${control.name} touch target`).toBeGreaterThanOrEqual(44);
@@ -79,7 +79,8 @@ for (const viewport of [
         await expect(page.locator("#community [data-coteach-animation]")).toHaveCount(0);
       } else {
         if (route === "/teacher/register") {
-          await page.getByRole("combobox", { name: "加入组织" }).selectOption(layoutOrganization.id);
+          await page.getByRole("combobox", { name: "加入组织" }).click();
+          await page.getByRole("option", { name: layoutOrganization.name, exact: true }).click();
           await page.getByLabel("组织加入密钥", { exact: true }).fill("123456");
         }
         await expectUsableForm(page, viewport.width < 900);
