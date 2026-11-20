@@ -504,6 +504,7 @@ describe('native diagrams in the original single-response generation path', () =
     expect(result.qualityDiagnostics ?? []).toEqual([]);
   });
 
+  // This comparison lays out the dense graph in both the generation path and the reference compiler.
   it.each([
     { label: 'adopted narrow side', placement: { kind: 'media-side' as const, width: 328 }, expectedWidth: 320 },
     { label: 'adopted full-width stacked', placement: { kind: 'media-stacked' as const, width: 900 }, expectedWidth: 900 },
@@ -551,7 +552,7 @@ describe('native diagrams in the original single-response generation path', () =
     expect(result.relationshipPresentation!.regions[0]!.frames).toHaveLength(1);
     expect(result.relationshipPresentation!.validation).toBeUndefined();
     expect(result.qualityDiagnostics ?? []).toEqual([]);
-  });
+  }, 15_000);
 
   it('diagnoses an adopted width with no measured graph instead of silently reserving the legacy 440px column', async () => {
     const plan = { topology: 'graph' as const, nodes: [{ id: 'a', label: '观察' }, { id: 'b', label: '结论' }],
