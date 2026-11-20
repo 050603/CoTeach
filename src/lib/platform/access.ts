@@ -169,14 +169,14 @@ export async function canReadTemplateCover(
         userId: user.id,
         status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] },
       },
-      instance: { templateVersion: { templateId } },
+      instance: { libraryReuse: false, templateVersion: { templateId } },
     },
     select: { id: true },
   });
   if (participation) return true;
   return Boolean(await database.classroomInstance.findFirst({
     where: {
-      templateVersion: { templateId },
+      libraryReuse: false, templateVersion: { templateId },
       activity: {
         archivedAt: null,
         chapter: {
@@ -212,7 +212,7 @@ export function preferredMediaAuthRole(request: Request): AuthRole | undefined {
 }
 
 /** OpenMAIC classrooms are content references of owned templates or enrolled runs. */
-export async function authorizeLegacyClassroomRead(request: Request, classroomId: string): Promise<Response | null> {
+export async function authorizeLegacyClassroomRead(request: Request, classroomId: string, options: { media?: boolean } = {}): Promise<Response | null> {
   if (!isAuthConfigured()) return null;
   const auth = await authenticateRequest(request, preferredMediaAuthRole(request)); if ("response" in auth) return auth.response;
   if (classroomId.startsWith(OFFERING_COVER_MEDIA_PREFIX)) {
@@ -243,10 +243,14 @@ export async function authorizeLegacyClassroomRead(request: Request, classroomId
     { snapshot: { path: ["design", "aiLearningClassroomId"], equals: classroomId } },
     { snapshot: { path: ["design", "teacherClassroomId"], equals: classroomId } },
     { snapshot: { path: ["design", "content", "_openmaicClassroomId"], equals: classroomId } },
-  ] }, select: { template: { select: { ownerId: true } }, instances: { select: { id: true } } } });
+  ] }, select: { template: { select: { ownerId: true } }, instances: { where: { libraryReuse: false }, select: { id: true } } } });
   for (const reference of references) {
     if (isTeacherRole(auth.claims.role) && (isAdminRole(auth.claims.role) || reference.template.ownerId === auth.claims.sub)) return null;
     for (const instance of reference.instances) if (await canAccessLegacyCourse(auth.claims, instance.id)) return null;
+  }
+  if (!options.media) {
+    const { canReadCourseLibraryAsset } = await import("./course-library-access");
+    if (await canReadCourseLibraryAsset(auth.claims, "classrooms", classroomId)) return null;
   }
   if (auth.claims.role === "student" && auth.claims.sub) {
     const resourceReference = JSON.stringify([{ classroomId }]);

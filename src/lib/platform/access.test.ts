@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({ auth: vi.fn(), preview: vi.fn(), versions: vi.
 vi.mock('@/lib/auth/request-guards', () => ({ authenticateRequest: mocks.auth }));
 vi.mock('@/lib/auth/session', async original => ({ ...await original<typeof import('@/lib/auth/session')>(), isAuthConfigured: () => true }));
 vi.mock('@/lib/course-generation/generation-preview', () => ({ findCourseGenerationPreviewCourseId: mocks.preview }));
-vi.mock('@/lib/db/client', () => ({ prisma: { $queryRaw: mocks.raw, classroomTemplateVersion: { findMany: mocks.versions } } }));
+vi.mock('@/lib/db/client', () => ({ prisma: { $queryRaw: mocks.raw, classroomTemplateVersion: { findMany: mocks.versions, findFirst: async () => null }, classroomInstance: { findMany: async () => [] } } }));
 
 import { authorizeLegacyClassroomRead, canAccessLegacyCourse, getPlatformUser, resolveLegacyCourseAccess } from './access';
 

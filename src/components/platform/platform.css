@@ -773,8 +773,8 @@
 .pbl-platform-theme .pbl-teacher-toolbar-actions > span { color: var(--pbl-text-muted); font-size: 12px; }
 .pbl-platform-theme .pbl-teacher-filter-select { min-height: 46px; padding: 0 38px 0 14px; border: 1px solid #d4deea; border-radius: 10px; background-color: white; font-size: 13px; }
 .pbl-platform-theme .pbl-teacher-segmented { display: flex; gap: 4px; padding: 4px; border: 1px solid #d8e2ef; border-radius: 11px; background: #eaf0f8; }
-.pbl-platform-theme .pbl-teacher-segmented button { display: flex; min-height: 44px; align-items: center; gap: 8px; padding: 0 14px; border-radius: 8px; color: var(--pbl-text-muted); font-size: 14px; }
-.pbl-platform-theme .pbl-teacher-segmented button[aria-pressed=true] { background: white; color: var(--pbl-teacher); font-weight: 600; box-shadow: 0 1px 3px #29394f14; }
+.pbl-platform-theme .pbl-teacher-segmented :is(button, a) { display: flex; min-height: 44px; align-items: center; gap: 8px; padding: 0 14px; border-radius: 8px; color: var(--pbl-text-muted); font-size: 14px; }
+.pbl-platform-theme .pbl-teacher-segmented :is(button[aria-pressed=true], a[aria-current=page]) { background: white; color: var(--pbl-teacher); font-weight: 600; box-shadow: 0 1px 3px #29394f14; }
 .pbl-platform-theme .pbl-teacher-segmented span { min-width: 21px; padding: 2px 6px; border-radius: 6px; background: #dfe8f6; color: var(--pbl-teacher); font-size: 10px; text-align: center; }
 .pbl-platform-theme .pbl-teacher-card-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 24px; }
 .pbl-platform-theme .pbl-teacher-card-grid .pbl-teacher-class-card { display: flex; overflow: hidden; flex-direction: column; border: 1px solid #ced9e6; border-radius: 14px; background: white; transition: border-color .18s, box-shadow .18s, transform .18s; }
@@ -808,7 +808,9 @@
 .pbl-platform-theme .pbl-template-card-main { display: block; width: 100%; min-height: 0; flex: 1; }
 .pbl-platform-theme .pbl-template-card .pbl-library-art { height: 154px; margin: 0 0 16px; border-radius: 13px 13px 0 0; }
 .pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-learning-art { width: 62%; right: 3%; top: -8%; }
-.pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-status-badge { top: 14px; right: 14px; bottom: auto; left: auto; padding: 5px 9px; border: 1px solid #ffffffa8; border-radius: 7px; background: #fffffff0; color: var(--pbl-text-muted); font-size: 11px; font-weight: 650; letter-spacing: 0; backdrop-filter: blur(6px); }
+.pbl-platform-theme .pbl-template-card .pbl-library-art :is(.pbl-template-stage-badge, .pbl-template-status-badge) { top: 14px; bottom: auto; padding: 5px 9px; border: 1px solid #ffffffa8; border-radius: 7px; background: #fffffff0; color: var(--pbl-text-muted); font-weight: 650; letter-spacing: 0; backdrop-filter: blur(6px); }
+.pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-status-badge { right: 14px; left: auto; }
+.pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-stage-badge { left: 14px; color: var(--pbl-teacher); }
 .pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-status-badge[data-status=published] { color: var(--pbl-success); }
 .pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-status-badge[data-status=completed-unpublished] { color: var(--pbl-teacher); }
 .pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-status-badge[data-status=incomplete] { color: var(--pbl-warning); }
@@ -827,7 +829,7 @@
 .pbl-platform-theme :is(.pbl-teacher-activity-meta, .pbl-teacher-activity-copy small,
   .pbl-teacher-course-status, .pbl-teacher-course-metrics dt, .pbl-teacher-course-tools > p,
   .pbl-teacher-status-badge, .pbl-teacher-segmented span, .pbl-student-filters span) { font-size: 12px; }
-.pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-status-badge { font-size: 12px; }
+.pbl-platform-theme .pbl-template-card .pbl-library-art :is(.pbl-template-stage-badge, .pbl-template-status-badge) { font-size: 12px; }
 .pbl-platform-theme :is(.pbl-teacher-overview-copy p, .pbl-student-profile dd) { font-size: 14px; line-height: 1.8; }
 .pbl-platform-theme :is(.pbl-teacher-overview-aside > p, .pbl-teacher-overview-aside > strong) { font-size: 13px; }
 .pbl-platform-theme .pbl-student-profile h2 { font-size: 18px; }

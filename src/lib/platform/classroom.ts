@@ -29,7 +29,7 @@ export async function readClassroom(claims: AuthClaims, participationId: string)
   return {
     participation: { id: participation.id, firstEnteredAt: participation.firstEnteredAt, lastEnteredAt: participation.lastEnteredAt, completedAt: participation.completedAt, stageProgress: participation.stageProgress },
     student: { id: enrollment.userId, displayName: enrollment.user.displayName },
-    instance: { id: instance.id, status: instance.status.toLowerCase(), activityId: instance.activityId, runNo: instance.runNo, title: instance.activity.title, offeringId: instance.activity.chapter.offeringId, offeringName: instance.activity.chapter.offering.name, templateVersion: instance.templateVersion.version, snapshot: isTeacher ? instance.templateVersion.snapshot : publicResourcePackageSnapshot(instance.templateVersion.snapshot), coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot), runtimeConfig: instance.runtimeConfig },
+    instance: { id: instance.id, status: instance.status.toLowerCase(), activityId: instance.activityId, runNo: instance.runNo, title: instance.activity.title, offeringId: instance.activity.chapter.offeringId, offeringName: instance.activity.chapter.offering.name, templateVersion: instance.templateVersion.version, snapshot: isTeacher && !instance.libraryReuse ? instance.templateVersion.snapshot : publicResourcePackageSnapshot(instance.templateVersion.snapshot, instance.libraryReuse), coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot), runtimeConfig: instance.runtimeConfig },
     workspace: workspace ? { version: workspace.version, projectState: workspace.projectState, updatedAt: workspace.updatedAt } : { version: 0, projectState: null, updatedAt: null },
     isTeacher,
     canWrite: !isTeacher && enrollment.status.toUpperCase() === "ACTIVE" && instance.status.toUpperCase() === "TEACHING" && instance.activity.chapter.offering.status.toUpperCase() === "OPEN",
@@ -92,7 +92,7 @@ export async function listClassroomParticipants(claims: AuthClaims, instanceId: 
     },
   });
   return {
-    instance: { id: instance.id, status: instance.status.toLowerCase(), title: instance.activity.title, offeringId: instance.activity.chapter.offeringId, snapshot: instance.templateVersion.snapshot, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) },
+    instance: { id: instance.id, status: instance.status.toLowerCase(), title: instance.activity.title, offeringId: instance.activity.chapter.offeringId, snapshot: instance.libraryReuse ? publicResourcePackageSnapshot(instance.templateVersion.snapshot, true) : instance.templateVersion.snapshot, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) },
     participants: participants.map(({ enrollment, submissions, artifacts, evaluations, ...row }) => {
       const hasFinalOutput = hasFinalClassroomOutput({ submissions, artifacts });
       return {

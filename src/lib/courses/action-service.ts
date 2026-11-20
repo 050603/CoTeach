@@ -229,13 +229,14 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
       const version = before.platformContext
         ? await tx.classroomTemplateVersion.findUnique({
             where: { id: before.platformContext.templateVersionId },
-            select: { snapshot: true },
+            select: { snapshot: true, template: { select: { ownerId: true } } },
           })
         : null;
       const reviewCourse = version
         ? courseForTeacherReviewSnapshot(before, version.snapshot)
         : before;
-      try { await assertCourseTeacherReview(reviewCourse, isAdminRole(claims.role) ? undefined : claims.sub); }
+      const reviewingTeacher = before.platformContext?.libraryReuse ? version?.template.ownerId : claims.sub;
+      try { await assertCourseTeacherReview(reviewCourse, isAdminRole(claims.role) ? undefined : reviewingTeacher); }
       catch (error) { if (error instanceof CourseReviewError) throw new CourseActionError(error.code, error.message, error.status); throw error; }
     }
     if (claims.role === "student" && before && envelope.action.type === "UPSERT_SUBMISSION") {

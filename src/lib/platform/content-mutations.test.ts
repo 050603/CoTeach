@@ -5,16 +5,20 @@ import { createPblTemplateCourse, encodePblTemplate } from "./pbl-template";
 
 const mocks = vi.hoisted(() => {
   const model = () => ({ findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), aggregate: vi.fn(), count: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() });
-  const tx = { $queryRaw: vi.fn(), courseTeacher: model(), courseOffering: model(), chapter: model(), activity: model(), activitySubmission: model(), resource: model(), classroomTemplate: model(), classroomTemplateVersion: model(), classroomInstance: model(), activityProgress: model(), courseInvitation: model(), generationJob: model() };
+  const tx = { $queryRaw: vi.fn(), courseTeacher: model(), courseOffering: model(), chapter: model(), activity: model(), activitySubmission: model(), resource: model(), classroomTemplate: { ...model(), updateManyAndReturn: vi.fn() }, classroomTemplateVersion: model(), classroomInstance: model(), activityProgress: model(), courseInvitation: model(), generationJob: model() };
   return { tx, transaction: vi.fn(), teacher: vi.fn(), student: vi.fn(), activity: vi.fn(), enrollment: vi.fn(), offerings: vi.fn(), experiments: vi.fn(), assignments: vi.fn(), participations: vi.fn(), events: vi.fn(), ensureAssignment: vi.fn() };
 });
 vi.mock("@/lib/db/client", () => ({ prisma: { classroomParticipation: { findMany: mocks.participations }, activity: { findUnique: mocks.activity }, enrollment: { findUnique: mocks.enrollment }, courseOffering: { findMany: mocks.offerings }, classroomTemplate: mocks.tx.classroomTemplate, generationJob: mocks.tx.generationJob, experimentAssessmentSubmission: { findMany: mocks.experiments }, experimentAssessmentAssignment: { findMany: mocks.assignments } } }));
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: mocks.transaction }));
 vi.mock("./learning-events", () => ({ appendValidatedLearningEvents: mocks.events }));
 vi.mock("./experiment-service", () => ({ ensureExperimentAssignment: mocks.ensureAssignment }));
+vi.mock("@/lib/course-quality-review/review-service", () => ({
+  assertCourseTeacherReview: async () => undefined,
+  CourseReviewError: class extends Error {},
+}));
 vi.mock("./access", () => ({ requireTeacherUser: mocks.teacher, requireStudentUser: mocks.student, normalizeUsername: (value: string) => value }));
 
-import { createActivity, createChapter, createClassroomInstance, createTemplateVersion, deleteArchivedPrivateTemplate, getStudentActivity, listPrivateTemplates, listTeacherOfferings, resetOfferingInvitation, restorePrivateTemplate, updateActivity, updateChapter, updateOffering } from "./repository";
+import { changePrivateTemplatesStatus, createActivity, createChapter, createClassroomInstance, createTemplateVersion, deleteArchivedPrivateTemplate, getStudentActivity, listPrivateTemplates, listTeacherOfferings, resetOfferingInvitation, restorePrivateTemplate, updateActivity, updateChapter, updateOffering } from "./repository";
 const teacherClaims = { sub: "teacher", role: "teacher" } as AuthClaims;
 const studentClaims = { sub: "student", role: "student" } as AuthClaims;
 const release = { isOpen: true, opensAt: null, archivedAt: null };
@@ -28,6 +32,7 @@ beforeEach(() => {
   mocks.teacher.mockResolvedValue({ id: "teacher" });
   mocks.student.mockResolvedValue({ id: "student" });
   mocks.tx.courseTeacher.findFirst.mockResolvedValue({ userId: "teacher" });
+  mocks.tx.classroomInstance.create.mockImplementation(async ({ data }) => ({ ...data, templateVersion: { snapshot: {} } }));
 });
 
 function expectLockedBefore(read: ReturnType<typeof vi.fn>, table: string) {
@@ -67,24 +72,31 @@ describe("serialized content changes", () => {
   it("creates classroom activity and its first run in the same transaction", async () => {
     mocks.tx.chapter.findFirst.mockResolvedValue({ id: "chapter" });
     mocks.tx.activity.aggregate.mockResolvedValue({ _max: { position: null } });
-    mocks.tx.classroomTemplateVersion.findFirst.mockResolvedValue({ id: "version" });
+    mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({
+      id: "version", status: "PUBLISHED", template: { ownerId: "teacher", status: "ACTIVE" }, libraryEntries: [],
+    });
     mocks.tx.activity.create.mockResolvedValue({ id: "activity" });
     await createActivity(teacherClaims, "offering", "chapter", { type: "Classroom", title: "Class", templateVersionId: "version" });
     expectLockedBefore(mocks.tx.activity.aggregate, "Chapter");
-    expect(mocks.tx.classroomTemplateVersion.findFirst).toHaveBeenCalledWith({ where: { id: "version", status: { in: ["PUBLISHED", "published"] }, template: { ownerId: "teacher", status: { in: ["ACTIVE", "active"] } } } });
-    expect(mocks.tx.classroomInstance.create).toHaveBeenCalledWith({ data: { activityId: "activity", templateVersionId: "version", runNo: 1, status: "SCHEDULED", runtimeConfig: { evaluationContractVersion: 2, posttestAccess: { status: "closed", version: 0 }, documentPasteMonitoringEnabled: false } } });
+    expect(mocks.tx.classroomTemplateVersion.findUnique).toHaveBeenCalledWith({
+      where: { id: "version" },
+      include: {
+        template: { select: { ownerId: true, status: true } },
+        libraryEntries: { where: { teacherId: "teacher" }, select: { teacherId: true } },
+      },
+    });
+    expect(mocks.tx.classroomInstance.create).toHaveBeenCalledWith({ data: { activityId: "activity", templateVersionId: "version", libraryReuse: false, runNo: 1, status: "SCHEDULED", runtimeConfig: { evaluationContractVersion: 2, posttestAccess: { status: "closed", version: 0 }, documentPasteMonitoringEnabled: false } } });
     expect(mocks.transaction).toHaveBeenCalledOnce();
   });
 
   it.each(["create-activity", "replace-version", "new-run"])("copies the selected published monitoring default through %s", async (entry) => {
     const course = createPblTemplateCourse("template");
     course.pblConfig!.documentPasteMonitoringEnabled = true;
-    const version = { id: "version", status: "PUBLISHED", snapshot: encodePblTemplate(course), template: { ownerId: "teacher", status: "ACTIVE" } };
+    const version = { id: "version", status: "PUBLISHED", snapshot: encodePblTemplate(course), template: { ownerId: "teacher", status: "ACTIVE" }, libraryEntries: [] };
     mocks.tx.chapter.findFirst.mockResolvedValue({ id: "chapter" });
     mocks.tx.activity.aggregate.mockResolvedValue({ _max: { position: null } });
     mocks.tx.activity.create.mockResolvedValue({ id: "activity" });
     mocks.tx.activity.findUnique.mockResolvedValue({ id: "activity", chapterId: "chapter", type: "CLASSROOM", version: 1, chapter: { offeringId: "offering" } });
-    mocks.tx.classroomTemplateVersion.findFirst.mockResolvedValue(version);
     mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue(version);
     mocks.tx.classroomInstance.findFirst.mockResolvedValue(null);
     mocks.tx.classroomInstance.aggregate.mockResolvedValue({ _max: { runNo: 1 } });
@@ -103,6 +115,31 @@ describe("serialized content changes", () => {
 
     expect(mocks.tx.activity.create).not.toHaveBeenCalled();
     expect(mocks.tx.classroomInstance.create).not.toHaveBeenCalled();
+  });
+
+  it("allows only the acquired version to be scheduled and keeps that classroom after removal", async () => {
+    mocks.tx.chapter.findFirst.mockResolvedValue({ id: "chapter" });
+    mocks.tx.activity.aggregate.mockResolvedValue({ _max: { position: null } });
+    mocks.tx.activity.create.mockResolvedValue({ id: "activity" });
+    const version = {
+      id: "selected-version", status: "PUBLISHED", snapshot: {}, libraryAssets: {},
+      template: { ownerId: "other-teacher", status: "ARCHIVED" },
+    };
+    mocks.tx.classroomTemplateVersion.findUnique
+      .mockResolvedValueOnce({ ...version, libraryEntries: [] })
+      .mockResolvedValueOnce({ ...version, libraryEntries: [{ teacherId: "teacher" }] });
+    const input = { type: "Classroom" as const, title: "Shared lesson", templateVersionId: version.id };
+    await expect(createActivity(teacherClaims, "offering", "chapter", input)).rejects.toMatchObject({ code: "TEMPLATE_NOT_READY" });
+    await createActivity(teacherClaims, "offering", "chapter", input);
+    expect(mocks.tx.classroomInstance.create).toHaveBeenCalledOnce();
+    expect(mocks.tx.classroomInstance.create).toHaveBeenCalledWith({ data: expect.objectContaining({ libraryReuse: true, templateVersionId: version.id }) });
+
+    mocks.tx.activity.findUnique.mockResolvedValue({ id: "activity", chapterId: "chapter", chapter: { offeringId: "offering" }, type: "CLASSROOM" });
+    mocks.tx.classroomInstance.findFirst.mockResolvedValue({ templateVersionId: version.id, status: "SCHEDULED" });
+    mocks.tx.classroomTemplateVersion.findUnique.mockClear();
+    await updateActivity(teacherClaims, "activity", { templateVersionId: version.id, title: "Updated classroom" });
+    expect(mocks.tx.classroomTemplateVersion.findUnique).not.toHaveBeenCalled();
+    expect(mocks.tx.classroomInstance.create).toHaveBeenCalledOnce();
   });
 
   it("binds an uploaded PDF to the reference activity", async () => {
@@ -212,7 +249,7 @@ describe("serialized content changes", () => {
     expect(mocks.tx.classroomTemplate.update).toHaveBeenCalledWith({ where: { id: "template" }, data: { updatedAt: expect.any(Date) } });
     mocks.tx.$queryRaw.mockClear();
     mocks.tx.activity.findUnique.mockResolvedValue({ id: "activity", chapter: { offeringId: "offering" } });
-    mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({ status: "PUBLISHED", template: { ownerId: "teacher", status: "ACTIVE" } });
+    mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({ status: "PUBLISHED", template: { ownerId: "teacher", status: "ACTIVE" }, libraryEntries: [] });
     mocks.tx.classroomInstance.aggregate.mockResolvedValue({ _max: { runNo: 4 } });
     await createClassroomInstance(teacherClaims, "activity", "version");
     expectLockedBefore(mocks.tx.classroomInstance.aggregate, "Activity");
@@ -221,8 +258,8 @@ describe("serialized content changes", () => {
 
   it.each(["SCHEDULED", "TEACHING"])("reuses an existing %s run on repeated entry", async (status) => {
     mocks.tx.activity.findUnique.mockResolvedValue({ id: "activity", chapter: { offeringId: "offering" } });
-    mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({ status: "PUBLISHED", template: { ownerId: "teacher", status: "ACTIVE" } });
-    const active = { id: "existing", status, runNo: 2, runtimeConfig: { documentPasteMonitoringEnabled: false } };
+    mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({ status: "PUBLISHED", template: { ownerId: "teacher", status: "ACTIVE" }, libraryEntries: [] });
+    const active = { id: "existing", status, runNo: 2, templateVersion: { snapshot: {} }, runtimeConfig: { documentPasteMonitoringEnabled: false } };
     mocks.tx.classroomInstance.findFirst.mockResolvedValue(active);
     await expect(createClassroomInstance(teacherClaims, "activity", "version")).resolves.toEqual(active);
     expectLockedBefore(mocks.tx.classroomInstance.findFirst, "Activity");
@@ -232,10 +269,10 @@ describe("serialized content changes", () => {
 
   it("never reuses an active run from a different selected course version", async () => {
     mocks.tx.activity.findUnique.mockResolvedValue({ id: "activity", chapter: { offeringId: "offering" } });
-    mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({ status: "PUBLISHED", snapshot: {}, template: { ownerId: "teacher", status: "ACTIVE" } });
+    mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({ status: "PUBLISHED", snapshot: {}, template: { ownerId: "teacher", status: "ACTIVE" }, libraryEntries: [] });
     mocks.tx.classroomInstance.findFirst.mockResolvedValue(null);
     mocks.tx.classroomInstance.aggregate.mockResolvedValue({ _max: { runNo: 3 } });
-    mocks.tx.classroomInstance.create.mockResolvedValue({ id: "new-run", templateVersionId: "selected-version" });
+    mocks.tx.classroomInstance.create.mockResolvedValue({ id: "new-run", templateVersionId: "selected-version", templateVersion: { snapshot: {} } });
 
     await createClassroomInstance(teacherClaims, "activity", "selected-version");
 
@@ -249,11 +286,10 @@ describe("serialized content changes", () => {
 
   it("rejects versions whose course has already been deleted", async () => {
     mocks.tx.activity.findUnique.mockResolvedValue({ id: "activity", chapter: { offeringId: "offering" } });
-    mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({ status: "PUBLISHED", template: { ownerId: "teacher", status: "DELETED" } });
+    mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({ status: "PUBLISHED", template: { ownerId: "teacher", status: "DELETED" }, libraryEntries: [] });
 
     await expect(createClassroomInstance(teacherClaims, "activity", "deleted-version")).rejects.toMatchObject({ code: "NOT_FOUND" });
 
-    expect(mocks.tx.classroomInstance.findFirst).not.toHaveBeenCalled();
     expect(mocks.tx.classroomInstance.create).not.toHaveBeenCalled();
   });
 
@@ -288,16 +324,37 @@ describe("course library lifecycle", () => {
   });
 
   it("restores archived templates and logically deletes only archived templates", async () => {
-    mocks.tx.classroomTemplate.findFirst.mockResolvedValueOnce({ id: "template", status: "ARCHIVED" });
-    await restorePrivateTemplate(teacherClaims, "template");
-    expect(mocks.tx.classroomTemplate.update).toHaveBeenLastCalledWith({ where: { id: "template" }, data: { status: "ACTIVE" } });
-
-    mocks.tx.classroomTemplate.findFirst.mockResolvedValueOnce({ id: "template", status: "ARCHIVED" });
-    await deleteArchivedPrivateTemplate(teacherClaims, "template");
-    expect(mocks.tx.classroomTemplate.update).toHaveBeenLastCalledWith({ where: { id: "template" }, data: { status: "DELETED" } });
-
-    mocks.tx.classroomTemplate.findFirst.mockResolvedValueOnce({ id: "active", status: "ACTIVE" });
+    mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "ARCHIVED" }]).mockResolvedValueOnce([{ status: "archived" }]).mockResolvedValueOnce([{ status: "ACTIVE" }]);
+    const updated = mocks.tx.classroomTemplate.updateManyAndReturn;
+    updated.mockResolvedValueOnce([{ id: "template", status: "ACTIVE" }]).mockResolvedValueOnce([{ id: "template", status: "DELETED" }]);
+    await expect(restorePrivateTemplate(teacherClaims, "template")).resolves.toMatchObject({ id: "template", status: "ACTIVE" });
+    await expect(deleteArchivedPrivateTemplate(teacherClaims, "template")).resolves.toMatchObject({ id: "template", status: "DELETED" });
     await expect(deleteArchivedPrivateTemplate(teacherClaims, "active")).rejects.toMatchObject({ code: "TEMPLATE_NOT_ARCHIVED" });
+    expect(updated).toHaveBeenCalledTimes(2);
+    expectLockedBefore(updated, "ClassroomTemplate");
+  });
+
+  it("archives the selected courses and removes their public sharing in one transaction", async () => {
+    const ids = ["second", "first"];
+    mocks.tx.$queryRaw.mockResolvedValue([{ status: "DRAFT" }, { status: "ACTIVE" }]);
+    const updated = ids.map((id) => ({ id, status: "ARCHIVED" }));
+    mocks.tx.classroomTemplate.updateManyAndReturn.mockResolvedValue(updated);
+
+    await expect(changePrivateTemplatesStatus(teacherClaims, [...ids, "second"], "archive")).resolves.toEqual(updated);
+    expect(mocks.transaction).toHaveBeenCalledOnce();
+    expect(mocks.tx.$queryRaw.mock.calls[0][0].join("")).toContain('ORDER BY "id" FOR UPDATE');
+    expect(mocks.tx.$queryRaw.mock.calls[0][1]).toEqual(ids);
+    expect(mocks.tx.$queryRaw.mock.calls[0][2]).toMatchObject({ values: ["teacher"] });
+    expect(mocks.tx.classroomTemplateVersion.updateMany).toHaveBeenCalledWith({ where: { templateId: { in: ids }, librarySharedAt: { not: null } }, data: { librarySharedAt: null } });
+    expect(mocks.tx.classroomTemplate.updateManyAndReturn).toHaveBeenCalledWith({ where: { id: { in: ids } }, data: { status: "ARCHIVED" } });
+  });
+
+  it("rejects an entire batch when a course is out of scope or no longer archived", async () => {
+    mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "ACTIVE" }]).mockResolvedValueOnce([{ status: "ARCHIVED" }, { status: "ACTIVE" }]);
+    await expect(changePrivateTemplatesStatus(teacherClaims, ["mine", "foreign"], "archive")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(changePrivateTemplatesStatus(teacherClaims, ["archived", "restored"], "delete")).rejects.toMatchObject({ code: "TEMPLATE_NOT_ARCHIVED" });
+    expect(mocks.tx.classroomTemplateVersion.updateMany).not.toHaveBeenCalled();
+    expect(mocks.tx.classroomTemplate.updateManyAndReturn).not.toHaveBeenCalled();
   });
 });
 
@@ -503,10 +560,11 @@ describe('administrator library and content management', () => {
   });
 
   it('keeps the archive requirement when an administrator deletes another teacher’s course', async () => {
-    mocks.tx.classroomTemplate.findFirst.mockResolvedValue({ id: 'foreign-template', ownerId: 'teacher', status: 'ACTIVE' });
+    mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: 'ACTIVE' }]).mockResolvedValueOnce([{ status: 'ARCHIVED' }]);
+    mocks.tx.classroomTemplate.updateManyAndReturn.mockResolvedValue([{ id: 'foreign-template', status: 'DELETED' }]);
     await expect(deleteArchivedPrivateTemplate(adminClaims, 'foreign-template')).rejects.toMatchObject({ code: 'TEMPLATE_NOT_ARCHIVED' });
-    mocks.tx.classroomTemplate.findFirst.mockResolvedValue({ id: 'foreign-template', ownerId: 'teacher', status: 'ARCHIVED' });
     await deleteArchivedPrivateTemplate(adminClaims, 'foreign-template');
-    expect(mocks.tx.classroomTemplate.update).toHaveBeenCalledWith({ where: { id: 'foreign-template' }, data: { status: 'DELETED' } });
+    expect(mocks.tx.$queryRaw.mock.calls[1][2]).toMatchObject({ values: [] });
+    expect(mocks.tx.classroomTemplate.updateManyAndReturn).toHaveBeenCalledWith({ where: { id: { in: ['foreign-template'] } }, data: { status: 'DELETED' } });
   });
 });

@@ -8,7 +8,8 @@ import { prisma } from "@/lib/db/client";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { assetMetadata, hasSnapshotReference, recordOfferingMutation } from "@/lib/uploads/assets";
 import { canReadTemplateAsset } from "@/lib/uploads/scope";
-import { canAccessLegacyCourse } from "@/lib/platform/access";
+import { canAccessLegacyCourse, preferredMediaAuthRole } from "@/lib/platform/access";
+import { canReadCourseLibraryAsset } from "@/lib/platform/course-library-access";
 import type { AuthClaims } from "@/lib/auth/session";
 import { readStudentOfferingDownload, type DownloadFile } from "@/lib/uploads/download-scope";
 import { parseByteRange, streamFileBytes } from "@/lib/uploads/file-stream";
@@ -29,23 +30,32 @@ async function getUpload(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
-  const auth = await authenticateRequest(request);
+  const auth = await authenticateRequest(request, preferredMediaAuthRole(request));
   if ("response" in auth) return auth.response;
   const parsed = ParamsSchema.safeParse(await context.params);
   if (!parsed.success) return new Response(null, { status: 404 });
 
   const scope = auth.claims.role === 'student' && auth.claims.sub
     ? await readStudentOfferingDownload(auth.claims.sub, parsed.data.id) : { kind: 'legacy' as const };
-  const file = scope.kind === 'allowed' ? scope.file
+  const directlyAllowed = scope.kind === 'allowed' ? scope.file
     : scope.kind === 'denied' ? await readProjectedDownloadFile(auth.claims, parsed.data.id)
       : await readLegacyDownloadFile(auth.claims, parsed.data.id);
+  const libraryAllowed = !directlyAllowed && scope.kind === "legacy"
+    && await canReadCourseLibraryAsset(auth.claims, "uploads", parsed.data.id);
+  const file = directlyAllowed ?? (libraryAllowed ? await prisma.fileAsset.findFirst({
+    where: { id: parsed.data.id, deletedAt: null, offeringId: null, artifactVersions: { none: {} } },
+    include: { resource: true },
+  }) : null);
   if (!file) return new Response(null, { status: 404 });
+  const cacheControl = libraryAllowed ? "private, no-cache, must-revalidate" : "private, max-age=3600, immutable";
   const classroomVariant = new URL(request.url).searchParams.get('variant') === 'classroom';
   const metadata = assetMetadata(file.resource?.metadata);
   const preview = classroomVariant
     ? await prisma.fileAsset.findFirst({ where: { ...(typeof metadata.previewAssetId === 'string'
       ? { id: metadata.previewAssetId } : { storageKey: `${file.id}.classroom.pdf`, uploadedById: file.uploadedById }),
-      offeringId: file.offeringId, deletedAt: null } }) : null;
+      offeringId: file.offeringId, deletedAt: null,
+      ...(libraryAllowed ? { sourceAssetId: file.id, uploadedById: file.uploadedById } : {}),
+    } }) : null;
   const selectedStoredName = classroomVariant ? preview?.storageKey : file.storageKey;
   const selectedMimeType = classroomVariant ? preview?.mimeType : file.mimeType;
   const download = new URL(request.url).searchParams.get("download") === "1";
@@ -80,7 +90,7 @@ async function getUpload(
       status: 304,
       headers: {
         ETag: etag,
-        "Cache-Control": "private, max-age=3600, immutable",
+        "Cache-Control": cacheControl,
       },
     });
   }
@@ -92,7 +102,7 @@ async function getUpload(
     )}`,
     ETag: etag,
     "Last-Modified": info.mtime.toUTCString(),
-    "Cache-Control": "private, max-age=3600, immutable",
+    "Cache-Control": cacheControl,
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; sandbox",
   };

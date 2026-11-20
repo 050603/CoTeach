@@ -2,6 +2,10 @@ export function courseDetailedEditHref(courseId: string): string {
   return `/teacher/prepare/${encodeURIComponent(courseId)}/verify/edit`;
 }
 
+export function sharedCourseHref(templateId: string, scope: "site" | "mine" = "site"): string {
+  return `/teacher/templates/shared/${encodeURIComponent(templateId)}${scope === "mine" ? "?scope=mine" : ""}`;
+}
+
 export type CourseDetailLocation = {
   view?: string;
   stage?: string;

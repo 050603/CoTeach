@@ -1,5 +1,5 @@
 import { isTeacherRole } from "@/lib/auth/roles";
-import { withoutPrivatePackageContent } from "@/lib/resource-package/privacy";
+import { reusedCourseContent, withoutPrivatePackageContent } from "@/lib/resource-package/privacy";
 import type { AuthClaims } from "@/lib/auth/session";
 import type { Course } from "@/lib/session/types";
 import { isStudentVisibleAiInteractionEvent } from "@/lib/ai-collaboration/interaction-transcript";
@@ -10,7 +10,8 @@ export function scopeCourseForClaims(course: Course, claims: AuthClaims): Course
       ? { ...stage, label: "知识讲授" }
       : stage.key === "showcase" && stage.label === "成果汇报与评价" ? { ...stage, label: "成果汇报" } : stage,
   );
-  if (isTeacherRole(claims.role)) return { ...course, stages };
+  const sharedContent = course.platformContext?.libraryReuse ? reusedCourseContent(course.content) : null;
+  if (isTeacherRole(claims.role)) return { ...course, stages, ...(sharedContent ? { content: sharedContent } : {}) };
   const studentId = claims.sub ?? "";
   const groupIds = new Set(
     (course.groups ?? [])
@@ -23,7 +24,7 @@ export function scopeCourseForClaims(course: Course, claims: AuthClaims): Course
   return {
     ...course,
     experimentPosttestSummary: course.experimentPosttestSummary ? { ...course.experimentPosttestSummary, studentRows: course.experimentPosttestSummary.studentRows.filter((row) => row.studentId === studentId) } : undefined,
-    content: withoutPrivatePackageContent(course.content),
+    content: sharedContent ?? withoutPrivatePackageContent(course.content),
     stages,
     aiLearningTimingByStudent: studentId && course.aiLearningTimingByStudent?.[studentId]
       ? { [studentId]: course.aiLearningTimingByStudent[studentId] }

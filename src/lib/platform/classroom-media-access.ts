@@ -19,7 +19,7 @@ export function classroomMediaPath(classroomId: string, parts: readonly string[]
   return PREFIX + classroomId + '/' + parts.map(encodeURIComponent).join('/');
 }
 
-function mediaPath(value: unknown): string | null {
+export function storedClassroomMediaPath(value: unknown): string | null {
   if (typeof value !== 'string' || !(value.startsWith(PREFIX) || /^https?:\/\//.test(value))) return null;
   try {
     const url = new URL(value, 'http://classroom-media.local');
@@ -49,7 +49,7 @@ function collectMediaPaths(value: unknown, paths: Set<string>, depth = 0): void 
   }
   for (const [key, item] of Object.entries(value)) {
     if (key === 'audioUrl' || key === 'src' || key === 'poster') {
-      const identity = mediaPath(item);
+      const identity = storedClassroomMediaPath(item);
       if (identity) paths.add(identity);
     }
     if (item && typeof item === 'object') collectMediaPaths(item, paths, depth + 1);
@@ -104,6 +104,10 @@ export async function generatedMediaOwners(classroomId: string, database: Platfo
             { state: { path: ['split', 'teacherClassroomId'], equals: classroomId } },
           ],
         } } },
+        { checkpoints: { some: {
+          step: { startsWith: 'adaptive-resource:v1:', endsWith: ':split' },
+          state: { path: ['value', 'studentClassroomId'], equals: classroomId },
+        } } },
       ],
     },
     select: { targetId: true },
@@ -122,7 +126,7 @@ export async function canReadReferencedClassroomMedia(
   expectedPath: string,
   db?: PlatformDb,
 ): Promise<boolean> {
-  if (mediaPath(expectedPath) !== expectedPath) return false;
+  if (storedClassroomMediaPath(expectedPath) !== expectedPath) return false;
   const database = db ?? (await import('@/lib/db/client')).prisma;
   const user = await getPlatformUser(claims, database);
   if (!user) return false;
@@ -135,9 +139,9 @@ export async function canReadReferencedClassroomMedia(
       select: { id: true, versions: { orderBy: { version: 'desc' }, take: 1, select: { snapshot: true } } },
     }) : Promise.resolve([]),
     database.classroomInstance.findMany({
-      where: isTeacherRole(user.role)
+      where: { libraryReuse: false, ...(isTeacherRole(user.role)
         ? isAdminRole(user.role) ? {} : { activity: { chapter: { offering: { teachers: { some: { userId: user.id } } } } } }
-        : { participations: { some: { enrollment: { userId: user.id, status: { in: ['ACTIVE', 'active', 'COMPLETED', 'completed'] } } } } },
+        : { participations: { some: { enrollment: { userId: user.id, status: { in: ['ACTIVE', 'active', 'COMPLETED', 'completed'] } } } } }) },
       select: { id: true, templateVersion: { select: { snapshot: true, template: { select: { ownerId: true } } } } },
     }),
   ]);
@@ -187,9 +191,11 @@ export async function canReadReferencedClassroomMedia(
 export async function authorizeClassroomMediaRead(request: Request, classroomId: string, parts: readonly string[]): Promise<Response | null> {
   const expectedPath = classroomMediaPath(classroomId, parts);
   if (!expectedPath) return new Response('Invalid classroom media path', { status: 400 });
-  const direct = await authorizeLegacyClassroomRead(request, classroomId);
+  const direct = await authorizeLegacyClassroomRead(request, classroomId, { media: true });
   if (!direct || direct.status !== 403) return direct;
   const auth = await authenticateRequest(request, preferredMediaAuthRole(request));
   if ('response' in auth) return auth.response;
-  return await canReadReferencedClassroomMedia(auth.claims, expectedPath) ? null : direct;
+  const { canReadCourseLibraryAsset } = await import('./course-library-access');
+  return await canReadCourseLibraryAsset(auth.claims, 'media', expectedPath)
+    || await canReadReferencedClassroomMedia(auth.claims, expectedPath) ? null : direct;
 }

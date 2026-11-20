@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   authenticate: vi.fn(), user: vi.fn(), versions: vi.fn(), templates: vi.fn(), template: vi.fn(),
   instances: vi.fn(), instance: vi.fn(), offering: vi.fn(), participation: vi.fn(), teacher: vi.fn(),
   stat: vi.fn(), readFile: vi.fn(), stream: vi.fn(), jobs: vi.fn(), sourceTemplates: vi.fn(),
-  scope: vi.fn(),
+  scope: vi.fn(), sharedVersion: vi.fn(), borrowedRuns: vi.fn(),
 }));
 vi.mock('@/lib/auth/request-guards', () => ({ authenticateRequest: mocks.authenticate }));
 vi.mock('@/lib/uploads/file-stream', async original => ({
@@ -17,10 +17,13 @@ vi.mock('@/lib/auth/session', async (original) => ({ ...await original<typeof im
 vi.mock('@/lib/db/client', () => ({ prisma: {
   $queryRaw: mocks.scope,
   user: { findUnique: mocks.user },
-  classroomTemplateVersion: { findMany: mocks.versions },
+  classroomTemplateVersion: { findMany: mocks.versions, findFirst: mocks.sharedVersion },
   classroomTemplate: { findMany: (args: { select?: { ownerId?: boolean } }) => args.select?.ownerId ? mocks.sourceTemplates(args) : mocks.templates(args), findUnique: mocks.template },
   generationJob: { findMany: mocks.jobs },
-  classroomInstance: { findMany: mocks.instances, findUnique: mocks.instance },
+  classroomInstance: {
+    findMany: (args: { where: { libraryReuse: boolean } }) => args.where.libraryReuse ? mocks.borrowedRuns(args) : mocks.instances(args),
+    findUnique: mocks.instance,
+  },
   courseOffering: { findUnique: mocks.offering },
   classroomParticipation: { findFirst: mocks.participation },
   courseTeacher: { findFirst: mocks.teacher },
@@ -46,6 +49,8 @@ beforeEach(() => {
   mocks.sourceTemplates.mockResolvedValue([{ ownerId: 'owner' }]);
   mocks.templates.mockResolvedValue([{ versions: [{ snapshot: adoptedSnapshot }] }]);
   mocks.instances.mockResolvedValue([]);
+  mocks.borrowedRuns.mockResolvedValue([]);
+  mocks.sharedVersion.mockResolvedValue(null);
   mocks.template.mockResolvedValue(null);
   mocks.offering.mockResolvedValue(null);
   mocks.stat.mockImplementation(async (file: string) => file.endsWith('.json')
@@ -131,6 +136,23 @@ describe('precisely adopted classroom media access', () => {
     expect((await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3']))?.status).toBe(403);
   });
 
+  it('serves only assets bound to an open or saved version and rechecks availability', async () => {
+    mocks.jobs.mockResolvedValue([]);
+    mocks.sharedVersion.mockImplementation(async ({ where }) =>
+      where.libraryAssets.path[0] === 'media' && where.libraryAssets.array_contains[0] === exact ? { id: 'shared-version' } : null);
+    expect(await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3'])).toBeNull();
+    expect((await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'private.mp3']))?.status).toBe(403);
+    expect(mocks.sharedVersion).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      libraryAssets: { path: ['media'], array_contains: [exact] },
+      OR: [
+        { status: { in: ['PUBLISHED', 'published'] }, librarySharedAt: { not: null }, template: { status: { in: ['ACTIVE', 'active'] } } },
+        { status: { in: ['PUBLISHED', 'published'] }, libraryEntries: { some: { teacherId: 'owner' } } },
+      ],
+    } }));
+    mocks.sharedVersion.mockResolvedValue(null);
+    expect((await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3']))?.status).toBe(403);
+  });
+
   it('invalidates exact references when the persisted full classroom changes, while caching unchanged parsing only', async () => {
     expect(await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3'])).toBeNull();
     expect(await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3'])).toBeNull();
@@ -185,6 +207,10 @@ describe('precisely adopted classroom media access', () => {
             { state: { path: ['split', 'studentClassroomId'], equals: 'source-test' } },
             { state: { path: ['split', 'teacherClassroomId'], equals: 'source-test' } },
           ] } } },
+          { checkpoints: { some: {
+            step: { startsWith: 'adaptive-resource:v1:', endsWith: ':split' },
+            state: { path: ['value', 'studentClassroomId'], equals: 'source-test' },
+          } } },
         ],
       },
       select: { targetId: true },

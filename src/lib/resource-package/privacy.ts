@@ -1,3 +1,6 @@
+import { decodePblTemplate } from "@/lib/platform/pbl-template";
+import { readTemplateContent } from "@/lib/platform/template-content";
+
 /** Remove private authoring input without changing the stored template. */
 export function withoutPrivatePackageContent<T extends object>(content: T): T {
   const copy = { ...content } as Record<string, unknown>;
@@ -43,11 +46,37 @@ export function withoutPrivatePackageContent<T extends object>(content: T): T {
   return copy as T;
 }
 
-export function publicResourcePackageSnapshot<T>(snapshot: T): T {
+export function reusedCourseContent<T extends object>(content: T): T {
+  const copy = withoutPrivatePackageContent(content) as Record<string, unknown>;
+  delete copy.classroomGenerationRun;
+  delete copy.teacherRequiredKnowledgePoints;
+  if (copy.adaptiveLearningPlan && typeof copy.adaptiveLearningPlan === "object") {
+    const plan = copy.adaptiveLearningPlan as Record<string, unknown>;
+    if (Array.isArray(plan.branches)) copy.adaptiveLearningPlan = {
+      ...plan,
+      branches: plan.branches.map((value) => {
+        if (!value || typeof value !== "object") return value;
+        const branch = { ...value };
+        delete branch.generationGuidance;
+        return branch;
+      }),
+    };
+  }
+  return copy as T;
+}
+
+export function publicResourcePackageSnapshot<T>(snapshot: T, libraryReuse = false): T {
+  if (libraryReuse) {
+    const design = decodePblTemplate(snapshot);
+    return (design
+      ? { schemaVersion: 2, kind: "pbl-course", design: { ...design, content: reusedCourseContent(design.content) } }
+      : readTemplateContent(snapshot)) as T;
+  }
   if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return snapshot;
   const value = snapshot as Record<string, unknown>;
   if (!value.design || typeof value.design !== "object" || Array.isArray(value.design)) return snapshot;
   const design = value.design as Record<string, unknown>;
   if (!design.content || typeof design.content !== "object" || Array.isArray(design.content)) return snapshot;
-  return { ...value, design: { ...design, content: withoutPrivatePackageContent(design.content) } } as T;
+  const content = withoutPrivatePackageContent(design.content);
+  return { ...value, design: { ...design, content } } as T;
 }

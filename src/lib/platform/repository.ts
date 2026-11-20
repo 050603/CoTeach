@@ -16,6 +16,7 @@ import { ExperimentConfigSchema, ExperimentQuestionSchema, evaluationContractVer
 import { buildSurveyAnalytics } from "./survey-analytics";
 import { classroomCoverImageUrl } from "./classroom-cover";
 import { decodePblTemplate } from "./pbl-template";
+import { LIBRARY_ACTIVE_STATUSES, LIBRARY_PUBLISHED_STATUSES } from "./course-library-access";
 import { CourseReferenceLinksSchema, type CourseReferenceLink } from "./course-reference";
 import { normalizeUsername, requireStudentUser, requireTeacherUser, type PlatformDb, type PlatformUser } from "./access";
 
@@ -359,7 +360,7 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string,
     enrollment: { id: enrollment.id },
     progress: progress ? { status: normalizedStatus(progress.status), startedAt: progress.startedAt, completedAt: progress.completedAt, lastAccessedAt: progress.lastAccessedAt, progressData: progress.progressData } : { status: "not_started", startedAt: null, completedAt: null, lastAccessedAt: null },
     instances: activity.classroomInstances.map((instance) => ({ id: instance.id, runNo: instance.runNo, status: normalizedStatus(instance.status), evaluationContractVersion: evaluationContractVersion(instance.runtimeConfig), posttestAvailable: posttestAvailable(instance), startedAt: instance.startedAt, endedAt: instance.endedAt, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot), experiment: open ? instanceExperiment(instance) : null, pretestSubmitted: submitted(instance.id, "pretest"), posttestSubmitted: submitted(instance.id, "posttest") })),
-    instance: activity.classroomInstances[0] ? { ...activity.classroomInstances[0], templateVersion: { ...activity.classroomInstances[0].templateVersion, snapshot: publicResourcePackageSnapshot(activity.classroomInstances[0].templateVersion.snapshot) }, status: normalizedStatus(activity.classroomInstances[0].status), evaluationContractVersion: evaluationContractVersion(activity.classroomInstances[0].runtimeConfig), posttestAvailable: posttestAvailable(activity.classroomInstances[0]), coverImageUrl: classroomCoverImageUrl(activity.classroomInstances[0].templateVersion.snapshot), canWrite: open && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active" && normalizedStatus(activity.classroomInstances[0].status) === "teaching", experiment: open ? instanceExperiment(activity.classroomInstances[0]) : null, pretestSubmitted: submitted(activity.classroomInstances[0].id, "pretest"), posttestSubmitted: submitted(activity.classroomInstances[0].id, "posttest") } : null,
+    instance: activity.classroomInstances[0] ? { ...activity.classroomInstances[0], templateVersion: classroomVersionResponse(activity.classroomInstances[0].templateVersion, activity.classroomInstances[0].libraryReuse, true), status: normalizedStatus(activity.classroomInstances[0].status), evaluationContractVersion: evaluationContractVersion(activity.classroomInstances[0].runtimeConfig), posttestAvailable: posttestAvailable(activity.classroomInstances[0]), coverImageUrl: classroomCoverImageUrl(activity.classroomInstances[0].templateVersion.snapshot), canWrite: open && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active" && normalizedStatus(activity.classroomInstances[0].status) === "teaching", experiment: open ? instanceExperiment(activity.classroomInstances[0]) : null, pretestSubmitted: submitted(activity.classroomInstances[0].id, "pretest"), posttestSubmitted: submitted(activity.classroomInstances[0].id, "posttest") } : null,
   };
 }
 
@@ -397,7 +398,7 @@ export async function listTeacherOfferings(claims: AuthClaims, scope?: "mine") {
     },
     orderBy: { updatedAt: "desc" },
   });
-  return offerings.map((offering) => ({ ...offering, owner: (offering.teachers?.find(link => link.role.toUpperCase() === "OWNER") ?? offering.teachers?.[0])?.user ?? null, ...courseDetails(offering.settings), courseReferences: courseReferences(offering.settings, offering.resources), resources: undefined, status: normalizedStatus(offering.status), invitation: offering.invitations[0] ?? null, invitations: undefined, studentCount: offering._count.enrollments, _count: undefined, chapters: offering.chapters.map((chapter) => ({ ...chapter, activities: chapter.activities.map((activity) => ({ ...activity, hasResponses: (activity._count?.submissions ?? 0) > 0 || (activity._count?.progress ?? 0) > 0, _count: undefined, type: activityTypeForApi(activity.type), templateId: activity.classroomInstances[0]?.templateVersion.templateId ?? null, templateVersionId: activity.classroomInstances[0]?.templateVersion.id ?? null, instances: activity.classroomInstances.map((instance) => ({ ...instance, status: normalizedStatus(instance.status), templateId: instance.templateVersion.templateId, templateVersionId: instance.templateVersion.id, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) })) })) })) }));
+  return offerings.map((offering) => ({ ...offering, owner: (offering.teachers?.find(link => link.role.toUpperCase() === "OWNER") ?? offering.teachers?.[0])?.user ?? null, ...courseDetails(offering.settings), courseReferences: courseReferences(offering.settings, offering.resources), resources: undefined, status: normalizedStatus(offering.status), invitation: offering.invitations[0] ?? null, invitations: undefined, studentCount: offering._count.enrollments, _count: undefined, chapters: offering.chapters.map((chapter) => ({ ...chapter, activities: chapter.activities.map((activity) => ({ ...activity, hasResponses: (activity._count?.submissions ?? 0) > 0 || (activity._count?.progress ?? 0) > 0, _count: undefined, type: activityTypeForApi(activity.type), templateId: activity.classroomInstances[0]?.templateVersion.templateId ?? null, templateVersionId: activity.classroomInstances[0]?.templateVersion.id ?? null, instances: activity.classroomInstances.map((instance) => ({ ...instance, templateVersion: classroomVersionResponse(instance.templateVersion, instance.libraryReuse), status: normalizedStatus(instance.status), templateId: instance.templateVersion.templateId, templateVersionId: instance.templateVersion.id, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) })) })) })) }));
 }
 
 export async function createOffering(claims: AuthClaims, input: { name: string; description?: string; term?: string; startsAt?: string; endsAt?: string; coverImageUrl?: string | null; outline?: string; referenceMaterials?: string; referenceLinks?: CourseReferenceLink[] }) {
@@ -438,17 +439,32 @@ export async function createChapter(claims: AuthClaims, offeringId: string, inpu
   });
 }
 
-async function readyTemplateVersion(claims: AuthClaims, templateVersionId: string, db: PlatformDb = prisma) {
+async function readyTemplateVersion(claims: AuthClaims, templateVersionId: string, db: PlatformDb, missingStatus = 400) {
   const teacher = await requireTeacherUser(claims, db);
-  const version = await db.classroomTemplateVersion.findFirst({
-    where: {
-      id: templateVersionId,
-      status: { in: ["PUBLISHED", "published"] },
-      template: { ...(isAdminRole(teacher.role) ? {} : { ownerId: teacher.id }), status: { in: ["ACTIVE", "active"] } },
+  const version = await db.classroomTemplateVersion.findUnique({
+    where: { id: templateVersionId },
+    include: {
+      template: { select: { ownerId: true, status: true } },
+      libraryEntries: { where: { teacherId: teacher.id }, select: { teacherId: true } },
     },
   });
-  if (!version) throw new PlatformError("TEMPLATE_NOT_READY", "请选择课程库中已发布的课堂内容", 400);
-  return version;
+  const owned = version && LIBRARY_ACTIVE_STATUSES.includes(version.template.status)
+    && (version.template.ownerId === teacher.id || isAdminRole(teacher.role));
+  const libraryReuse = Boolean(version?.libraryEntries.length && version.libraryAssets && version.template.ownerId !== teacher.id);
+  if (!version || !LIBRARY_PUBLISHED_STATUSES.includes(version.status) || (!owned && !libraryReuse)) {
+    throw new PlatformError(missingStatus === 404 ? "NOT_FOUND" : "TEMPLATE_NOT_READY", "请选择课程库中已发布的课堂内容", missingStatus);
+  }
+  return { version, libraryReuse };
+}
+
+function classroomVersionResponse<T extends { libraryAssets?: unknown; mediaRefs?: unknown; snapshot: unknown }>(version: T, libraryReuse: boolean, student = false) {
+  const { libraryAssets, mediaRefs, ...fields } = version;
+  void libraryAssets;
+  return {
+    ...fields,
+    ...(libraryReuse || mediaRefs === undefined ? {} : { mediaRefs }),
+    snapshot: student || libraryReuse ? publicResourcePackageSnapshot(version.snapshot, libraryReuse) : version.snapshot,
+  };
 }
 
 export async function createActivity(claims: AuthClaims, offeringId: string, chapterId: string, input: { type: ActivityType; title: string; description?: string; position?: number; templateVersionId?: string; config?: unknown }) {
@@ -461,9 +477,14 @@ export async function createActivity(claims: AuthClaims, offeringId: string, cha
     const position = input.position ?? ((await tx.activity.aggregate({ where: { chapterId }, _max: { position: true } }))._max.position ?? -1) + 1;
     const config = input.config === undefined && input.type !== "PostTest" ? undefined : parsedActivityConfig(input.type, input.config ?? {});
     const selectedVersion = input.templateVersionId ? await readyTemplateVersion(claims, input.templateVersionId, tx) : null;
+    if (selectedVersion?.libraryReuse) {
+      const { version } = selectedVersion;
+      await assertTemplateReviewForPublication(version.snapshot, version.template.ownerId, version.templateId);
+    }
     const created = await tx.activity.create({ data: { chapterId, type: input.type.toUpperCase(), title: input.title, description: input.description, position, isOpen: false, config: config === undefined ? undefined : jsonValue(config) } });
-    if (input.type.toUpperCase() === "CLASSROOM" && input.templateVersionId) {
-      if (selectedVersion) await tx.classroomInstance.create({ data: { activityId: created.id, templateVersionId: selectedVersion.id, runNo: 1, status: "SCHEDULED", runtimeConfig: classroomRuntimeConfigFromSnapshot(selectedVersion.snapshot) } });
+    if (input.type.toUpperCase() === "CLASSROOM" && selectedVersion) {
+      const { version, libraryReuse } = selectedVersion;
+      await tx.classroomInstance.create({ data: { activityId: created.id, templateVersionId: version.id, libraryReuse, runNo: 1, status: "SCHEDULED", runtimeConfig: classroomRuntimeConfigFromSnapshot(version.snapshot) } });
     }
     const resourceFileId = activityResourceFileId(input.type, config);
     if (resourceFileId) await bindActivityResource(tx, { activityId: created.id, fileId: resourceFileId, offeringId, teacherId: teacher.id, administrator: isAdminRole(teacher.role) });
@@ -523,7 +544,6 @@ export async function updateActivity(claims: AuthClaims, activityId: string, dat
         }
       }
     }
-    const selectedVersion = data.templateVersionId ? await readyTemplateVersion(claims, data.templateVersionId, tx) : null;
     if (data.isOpen === true && !activity.chapter.isOpen) {
       await tx.chapter.update({
         where: { id: activity.chapterId },
@@ -535,12 +555,11 @@ export async function updateActivity(claims: AuthClaims, activityId: string, dat
     if (resourceFileId) await bindActivityResource(tx, { activityId, fileId: resourceFileId, offeringId: activity.chapter.offeringId, teacherId: claims.sub!, administrator: isAdminRole(claims.role) });
     else if (activity.type.toUpperCase() === "RESOURCE" && config !== undefined) await tx.resource.updateMany({ where: { activityId }, data: { activityId: null } });
     if (data.templateVersionId) {
-      const version = selectedVersion;
-      if (version) {
-        const latest = await tx.classroomInstance.findFirst({ where: { activityId }, orderBy: { runNo: "desc" } });
-        if (!latest || latest.status.toLowerCase() === "finished" || latest.templateVersionId !== version.id) {
-          await tx.classroomInstance.create({ data: { activityId, templateVersionId: version.id, runNo: (latest?.runNo ?? 0) + 1, status: "SCHEDULED", runtimeConfig: classroomRuntimeConfigFromSnapshot(version.snapshot) } });
-        }
+      const latest = await tx.classroomInstance.findFirst({ where: { activityId }, orderBy: { runNo: "desc" } });
+      if (!latest || latest.status.toLowerCase() === "finished" || latest.templateVersionId !== data.templateVersionId) {
+        const { version, libraryReuse } = await readyTemplateVersion(claims, data.templateVersionId, tx);
+        if (libraryReuse) await assertTemplateReviewForPublication(version.snapshot, version.template.ownerId, version.templateId);
+        await tx.classroomInstance.create({ data: { activityId, templateVersionId: version.id, libraryReuse, runNo: (latest?.runNo ?? 0) + 1, status: "SCHEDULED", runtimeConfig: classroomRuntimeConfigFromSnapshot(version.snapshot) } });
       }
     }
     return updated;
@@ -656,42 +675,53 @@ export async function createTemplateVersion(claims: AuthClaims, templateId: stri
   });
 }
 
+export async function changePrivateTemplatesStatus(claims: AuthClaims, templateIds: string[], action: "archive" | "restore" | "delete") {
+  const ids = [...new Set(templateIds)];
+  return runMutationTransaction(async (tx) => {
+    const teacher = await requireTeacherUser(claims, tx);
+    const ownerFilter = isAdminRole(teacher.role) ? Prisma.empty : Prisma.sql`AND "ownerId" = ${teacher.id}`;
+    const templates = await tx.$queryRaw<Array<{ status: string }>>`
+      SELECT "status" FROM "ClassroomTemplate"
+      WHERE "id" = ANY(${ids}::text[]) ${ownerFilter}
+      ORDER BY "id" FOR UPDATE`;
+    if (templates.length !== ids.length || templates.some((template) => template.status.toUpperCase() === "DELETED")) {
+      throw new PlatformError("NOT_FOUND", "课堂模板不存在", 404);
+    }
+    if (action !== "archive" && templates.some((template) => template.status.toUpperCase() !== "ARCHIVED")) {
+      throw new PlatformError("TEMPLATE_NOT_ARCHIVED", action === "restore" ? "只有已归档课程可以恢复" : "请先归档课程，再进行删除", 409);
+    }
+    if (action === "archive") {
+      await tx.classroomTemplateVersion.updateMany({ where: { templateId: { in: ids }, librarySharedAt: { not: null } }, data: { librarySharedAt: null } });
+    }
+    const status = { archive: "ARCHIVED", restore: "ACTIVE", delete: "DELETED" }[action];
+    // Keep immutable versions for classroom instances and research records.
+    return tx.classroomTemplate.updateManyAndReturn({ where: { id: { in: ids } }, data: { status } });
+  });
+}
+
 export async function archivePrivateTemplate(claims: AuthClaims, templateId: string) {
-  const teacher = await requireTeacherUser(claims);
-  const template = await prisma.classroomTemplate.findFirst({ where: { id: templateId, ...(isAdminRole(teacher.role) ? {} : { ownerId: teacher.id }), status: { notIn: ["DELETED", "deleted"] } } });
-  if (!template) throw new PlatformError("NOT_FOUND", "课堂模板不存在", 404);
-  return prisma.classroomTemplate.update({ where: { id: templateId }, data: { status: "ARCHIVED" } });
+  return (await changePrivateTemplatesStatus(claims, [templateId], "archive"))[0];
 }
 
 export async function restorePrivateTemplate(claims: AuthClaims, templateId: string) {
-  const teacher = await requireTeacherUser(claims);
-  const template = await prisma.classroomTemplate.findFirst({ where: { id: templateId, ...(isAdminRole(teacher.role) ? {} : { ownerId: teacher.id }) } });
-  if (!template || template.status.toUpperCase() === "DELETED") throw new PlatformError("NOT_FOUND", "课堂模板不存在", 404);
-  if (template.status.toUpperCase() !== "ARCHIVED") throw new PlatformError("TEMPLATE_NOT_ARCHIVED", "只有已归档课程可以恢复", 409);
-  return prisma.classroomTemplate.update({ where: { id: templateId }, data: { status: "ACTIVE" } });
+  return (await changePrivateTemplatesStatus(claims, [templateId], "restore"))[0];
 }
 
 export async function deleteArchivedPrivateTemplate(claims: AuthClaims, templateId: string) {
-  const teacher = await requireTeacherUser(claims);
-  const template = await prisma.classroomTemplate.findFirst({ where: { id: templateId, ...(isAdminRole(teacher.role) ? {} : { ownerId: teacher.id }) } });
-  if (!template || template.status.toUpperCase() === "DELETED") throw new PlatformError("NOT_FOUND", "课堂模板不存在", 404);
-  if (template.status.toUpperCase() !== "ARCHIVED") throw new PlatformError("TEMPLATE_NOT_ARCHIVED", "请先归档课程，再进行删除", 409);
-  // Keep immutable versions for classroom instances and research records, while
-  // removing the template from every teacher-facing library/query surface.
-  return prisma.classroomTemplate.update({ where: { id: templateId }, data: { status: "DELETED" } });
+  return (await changePrivateTemplatesStatus(claims, [templateId], "delete"))[0];
 }
 
 export async function createClassroomInstance(claims: AuthClaims, activityId: string, templateVersionId: string) {
   return runMutationTransaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "Activity" WHERE "id" = ${activityId} FOR UPDATE`;
     const activity = await activityForTeacher(claims, activityId, tx);
-    const version = await tx.classroomTemplateVersion.findUnique({ include: { template: true }, where: { id: templateVersionId } });
-    if (!version || version.status.toUpperCase() !== "PUBLISHED" || version.template.status.toUpperCase() !== "ACTIVE" || (!isAdminRole(claims.role) && version.template.ownerId !== (await requireTeacherUser(claims, tx)).id)) throw new PlatformError("NOT_FOUND", "课堂模板版本不存在", 404);
     const active = await tx.classroomInstance.findFirst({ where: { activityId, templateVersionId, status: { in: ["SCHEDULED", "TEACHING", "scheduled", "teaching"] } }, orderBy: { runNo: "desc" }, include: { templateVersion: true } });
-    if (active) return active;
+    if (active) return { ...active, templateVersion: classroomVersionResponse(active.templateVersion, active.libraryReuse) };
+    const { version, libraryReuse } = await readyTemplateVersion(claims, templateVersionId, tx, 404);
     await assertTemplateReviewForPublication(version.snapshot, version.template.ownerId, version.templateId);
     const latest = await tx.classroomInstance.aggregate({ where: { activityId }, _max: { runNo: true } });
-    return tx.classroomInstance.create({ data: { activityId: activity.id, templateVersionId, runNo: (latest._max.runNo ?? 0) + 1, status: "SCHEDULED", runtimeConfig: classroomRuntimeConfigFromSnapshot(version.snapshot) }, include: { templateVersion: true } });
+    const created = await tx.classroomInstance.create({ data: { activityId: activity.id, templateVersionId, libraryReuse, runNo: (latest._max.runNo ?? 0) + 1, status: "SCHEDULED", runtimeConfig: classroomRuntimeConfigFromSnapshot(version.snapshot) }, include: { templateVersion: true } });
+    return { ...created, templateVersion: classroomVersionResponse(created.templateVersion, libraryReuse) };
   });
 }
 
@@ -733,7 +763,7 @@ export async function enterClassroom(claims: AuthClaims, instanceId: string) {
   if (normalizedStatus(instance.status) === "finished") {
     const participation = await prisma.classroomParticipation.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } } });
     if (!participation) throw new PlatformError("PARTICIPATION_NOT_FOUND", "没有本次课堂的参与记录", 404);
-    return { instance: { ...studentInstance, templateVersion: { ...instance.templateVersion, snapshot: publicResourcePackageSnapshot(instance.templateVersion.snapshot) }, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) }, participation, student };
+    return { instance: { ...studentInstance, templateVersion: classroomVersionResponse(instance.templateVersion, instance.libraryReuse, true), coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) }, participation, student };
   }
   const participation = await prisma.classroomParticipation.upsert({
     where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } },
@@ -741,7 +771,7 @@ export async function enterClassroom(claims: AuthClaims, instanceId: string) {
     update: { lastEnteredAt: new Date() },
   });
   await appendLearningEvents(claims, [{ idempotencyKey: `classroom-entered:${participation.id}:${Math.floor(Date.now() / 60_000)}`, type: "classroom_entered", offeringId: offering.id, activityId: instance.activityId, chapterId: instance.activity.chapterId, classroomInstanceId: instanceId, participationId: participation.id, source: "platform" }]);
-  return { instance: { ...studentInstance, templateVersion: { ...instance.templateVersion, snapshot: publicResourcePackageSnapshot(instance.templateVersion.snapshot) }, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) }, participation, student };
+  return { instance: { ...studentInstance, templateVersion: classroomVersionResponse(instance.templateVersion, instance.libraryReuse, true), coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) }, participation, student };
 }
 
 export async function appendLearningEvents(claims: AuthClaims, events: unknown) {

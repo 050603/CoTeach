@@ -25,6 +25,7 @@ import { Button, Pill, toast } from "@/components/ui";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { CoursePublishPathPreview } from "@/components/teacher/course-publish-path-preview";
+import { CourseLibraryVisibility } from "@/components/teacher/course-library-visibility";
 import { TeachingToolRunbook } from "@/components/teacher/teaching-tool-runbook";
 import { StudentStageHost } from "@/components/openmaic-bridge/student-stage-host";
 import { OpenMaicResourcePlayer } from "@/components/openmaic-bridge/openmaic-resource-player";
@@ -620,6 +621,7 @@ export default function PreviewCoursePage() {
             {(pptxProgress || pdfProgress || downloadingResources) ? <p className={styles.exportProgress} role="status">{downloadingResources ? "正在打包课程资源…" : pdfProgress ? pdfProgress.total ? `正在导出 PDF：${pdfProgress.completed}/${pdfProgress.total} 页` : "正在准备 PDF…" : pptxProgress?.total ? `正在导出 PPT：${pptxProgress.completed}/${pptxProgress.total} 页` : "正在准备 PPT…"}</p> : null}
           </div>
           <div className={styles.detailActions}>
+            {!isTestLesson || hasPublishedVersion ? <CourseLibraryVisibility key={course.id} templateId={course.id} /> : null}
             {isTestLesson ? <Button className="min-h-11" loading={continuingFullCourse} onClick={() => void continueFullCourse()}>{continuingFullCourse ? "正在启动完整课程" : "继续生成完整课程"}</Button>
               : !isPublished ? <Button className="min-h-11" disabled={!readyToPublish || publishing} loading={publishing} onClick={() => void publish()}>{course.content.teachingTimingAudit?.complete && course.content.teachingTimingAudit.narrationDurationSource === "actual-audio" ? "按核查时长确认并发布" : reviewRequired ? "确认并发布" : "发布课程"}</Button>
                 : <Button className="min-h-11" onClick={() => router.push(`/teacher/teach/${course.id}/setup`)}>安排到教学班</Button>}

@@ -17,6 +17,7 @@ import { Card, Pill, PrimaryButton, SaveStatus } from "@/components/ui";
 import { useSession, useCourse, useHydrated } from "@/lib/session/store";
 import { useCoursePresence } from "@/hooks/use-course-presence";
 import { getNewSystemCourseReadiness } from "@/lib/classroom/new-system-course";
+import { courseDetailHref, sharedCourseHref } from "@/lib/courses/preparation-navigation";
 import { isAdvisoryCourseReadinessCheck } from "@/lib/course-quality-review/teacher-review";
 import { MakeArtifactModeSetting } from "@/components/teacher/make-artifact-mode-setting";
 import { DocumentContentMonitorSetting } from "@/components/teacher/document-content-monitor-setting";
@@ -240,7 +241,8 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
               </ul>
               <Link
                 className="mt-4 inline-flex h-10 items-center rounded-[7px] bg-amber-900 px-4 text-sm font-bold text-white hover:bg-amber-800"
-                href={`/teacher/prepare/${encodeURIComponent(templateId)}/preview${readinessBlockers.some((check) => check.id === "teacher-review") ? "?view=checks" : ""}`}
+                href={course.platformContext?.libraryReuse ? sharedCourseHref(templateId, "mine")
+                  : courseDetailHref(templateId, { view: readinessBlockers.some((check) => check.id === "teacher-review") ? "checks" : undefined })}
               >
                 返回课程详情
               </Link>

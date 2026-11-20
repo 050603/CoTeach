@@ -50,7 +50,7 @@ export async function canReadTemplateAsset(
 ): Promise<boolean> {
   const participations = await prisma.classroomParticipation.findMany({
     where: { enrollment: { userId, status: { in: ['ACTIVE', 'COMPLETED'] } },
-      instance: { templateVersion: { status: { in: ['PUBLISHED', 'published', 'SUPERSEDED', 'superseded'] } } } },
+      instance: { libraryReuse: false, templateVersion: { status: { in: ['PUBLISHED', 'published', 'SUPERSEDED', 'superseded'] } } } },
     select: { instance: { select: { templateVersion: { select: {
       snapshot: true, mediaRefs: true, template: { select: { ownerId: true } },
     } } } } },
