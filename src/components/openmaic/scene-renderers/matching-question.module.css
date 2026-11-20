@@ -81,7 +81,7 @@
 }
 
 .option[aria-pressed='true'] {
-  box-shadow: var(--pbl-control-focus-shadow);
+  background: var(--pbl-student-soft);
 }
 
 .option:active,

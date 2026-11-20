@@ -1,55 +1,8 @@
 import { withReadApiBoundary, readApiOptions, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
 import { withHttpMetrics } from "@/lib/observability/http";
-import {
-  getServerProviders,
-  getServerTTSProviders,
-  getServerASRProviders,
-  getServerPDFProviders,
-  getServerImageProviders,
-  getServerVideoProviders,
-  getServerWebSearchProviders,
-  getClassroomSceneConcurrency,
-  getParallelSceneConcurrency,
-  ensureServerProviderConfigInitialized,
-} from '@openmaic/lib/server/provider-config';
-import { apiError, apiSuccess } from '@openmaic/lib/server/api-response';
-import { createLogger } from '@openmaic/lib/logger';
-import { authenticateRequest } from '@/lib/auth/request-guards';
+import { getServerProviderCapabilities } from "@openmaic/lib/server/provider-capabilities";
 
-const log = createLogger('ServerProviders');
-
-async function getMeasured(request: Request) {
-  // Students need the same redacted capability metadata to select the managed
-  // ASR/TTS providers used by the classroom. These getters never expose API
-  // keys or managed base URLs.
-  const auth = await authenticateRequest(request);
-  if ('response' in auth) return auth.response;
-  try {
-    await ensureServerProviderConfigInitialized();
-    return apiSuccess({
-      providers: getServerProviders(),
-      tts: getServerTTSProviders(),
-      asr: getServerASRProviders(),
-      pdf: getServerPDFProviders(),
-      image: getServerImageProviders(),
-      video: getServerVideoProviders(),
-      webSearch: getServerWebSearchProviders(),
-      generation: {
-        parallelSceneConcurrency: getParallelSceneConcurrency(),
-        classroomSceneConcurrency: getClassroomSceneConcurrency(),
-      },
-    });
-  } catch (error) {
-    log.error('Error fetching server providers:', error);
-    return apiError(
-      'INTERNAL_ERROR',
-      500,
-      error instanceof Error ? error.message : 'Unknown error',
-    );
-  }
-}
-
-export const GET = withReadApiBoundary(withHttpMetrics("GET", "/api/server-providers", getMeasured));
+export const GET = withReadApiBoundary(withHttpMetrics("GET", "/api/server-providers", getServerProviderCapabilities));
 
 export const OPTIONS = readApiOptions;
 export const POST = readApiMethodNotAllowed;

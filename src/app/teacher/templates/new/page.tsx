@@ -177,7 +177,7 @@ export default function NewTeacherTemplatePage() {
           <p className="text-xs font-semibold tracking-[0.18em] text-[var(--pbl-teacher)]">课程库 / 新建课程</p>
           <h1 className="mt-3 font-serif text-3xl font-semibold">创建课程</h1>
           <ol className="mt-8 space-y-1" aria-label="创建进度">
-            {STEPS.map((item, index) => <li key={item.title} className={`relative flex gap-4 rounded-[8px] px-3 py-4 ${step === index ? "bg-[var(--pbl-surface)] shadow-sm" : ""}`} aria-current={step === index ? "step" : undefined}>
+            {STEPS.map((item, index) => <li key={item.title} className="pbl-choice relative flex gap-4 rounded-lg border border-transparent px-3 py-4" aria-current={step === index ? "step" : undefined}>
               <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full border text-xs font-semibold ${index < step ? "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher)] text-white" : step === index ? "border-[var(--pbl-teacher)] text-[var(--pbl-teacher)]" : "border-[var(--pbl-border)] text-[var(--pbl-text-muted)]"}`}>{index < step ? <Check size={14}/> : index + 1}</span>
               <span><strong className="block text-sm">{item.title}</strong><span className="mt-1 block text-xs leading-5 text-[var(--pbl-text-muted)]">{item.description}</span></span>
             </li>)}

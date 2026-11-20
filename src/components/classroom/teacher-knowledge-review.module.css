@@ -63,8 +63,9 @@
 .directoryHeader .directoryHeading { margin: 0; flex: 1; }
 .root .directoryHeader button { padding: 4px 6px; font-size: 12px; background: #edf2f7; border-color: #c7d3e0; }
 .knowledgeList { min-height: 0; overflow: auto; scrollbar-gutter: stable; }
-.root .knowledgeList button { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-bottom: 1px solid var(--review-border); border-radius: 0; background: transparent; text-align: left; }
-.root .knowledgeList button[aria-pressed="true"] { background: #e8edf3; box-shadow: inset 3px 0 var(--review-blue); }
+.root .knowledgeList button { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: 1px solid var(--review-border); border-radius: 8px; background: transparent; text-align: left; }
+.root .knowledgeList button + button { margin-top: 4px; }
+.root .knowledgeList button[aria-pressed="true"] { background: #e8edf3; border-color: var(--review-blue); color: var(--review-blue); }
 .knowledgeList strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
 .knowledgeList button > span { font-size: 11px; line-height: 1.4; max-width: 7em; color: var(--review-muted); }
 .knowledgeList [data-attention="true"] { color: #925e1b; }

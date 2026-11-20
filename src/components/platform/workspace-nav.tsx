@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, BookMarked, BookOpen, ChevronDown, Layers3, LogOut, Settings2, ShieldCheck } from "lucide-react";
+import { ArrowLeft, BookMarked, BookOpen, Building2, ChevronDown, Layers3, LogOut, Settings2, ShieldCheck } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { CoTeachLogo } from "@/components/brand/coteach-logo";
@@ -18,7 +18,7 @@ import {
 
 type WorkspaceNavProps = {
   role: "teacher" | "student";
-  active?: "classes" | "templates" | "textbooks" | "settings" | "reviews";
+  active?: "classes" | "templates" | "textbooks" | "settings" | "reviews" | "organizations";
   backHref?: string;
   backLabel?: string;
   brandHref?: string;
@@ -108,7 +108,10 @@ export function WorkspaceAccountMenu({
       </DropdownMenuLabel>
       <DropdownMenuSeparator/>
       <DropdownMenuItem asChild><Link href={teacher ? teacherSettingsHref(pathname) : "/student/profile"}><Settings2/>个人中心</Link></DropdownMenuItem>
-      {teacher && identity?.role === "admin" && <DropdownMenuItem asChild><Link href="/teacher/reviews" aria-current={pathname === "/teacher/reviews" ? "page" : undefined}><ShieldCheck/>教师审核</Link></DropdownMenuItem>}
+      {teacher && identity?.role === "admin" && <>
+        <DropdownMenuItem asChild><Link href="/teacher/organizations" aria-current={pathname === "/teacher/organizations" ? "page" : undefined}><Building2/>组织管理</Link></DropdownMenuItem>
+        <DropdownMenuItem asChild><Link href="/teacher/reviews" aria-current={pathname === "/teacher/reviews" ? "page" : undefined}><ShieldCheck/>教师审核</Link></DropdownMenuItem>
+      </>}
       <DropdownMenuSeparator/>
       {accountError ? <p role="alert" className="px-2 py-1.5 text-xs text-[var(--pbl-danger)]">{accountError}</p> : null}
       <DropdownMenuItem variant="destructive" disabled={loggingOut} onSelect={(event) => { event.preventDefault(); void logout(); }}><LogOut/>{loggingOut ? "正在退出…" : "退出登录"}</DropdownMenuItem>

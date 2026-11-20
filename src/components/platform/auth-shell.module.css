@@ -153,19 +153,14 @@
 }
 
 .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-mode-switch) a {
+  --pbl-choice-accent: var(--pbl-auth-accent);
   flex: 1;
   min-height: 44px;
   align-items: center;
   justify-content: center;
   border-radius: 10px;
   font-size: 14px;
-  transition: background 180ms ease, color 180ms ease, box-shadow 180ms ease;
-}
-
-.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-mode-switch) a[aria-current="page"] {
-  background: #fff;
-  color: var(--pbl-auth-accent);
-  box-shadow: 0 2px 7px #2949620c;
+  transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
 }
 
 .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-mode-switch) a::after {
@@ -176,7 +171,8 @@
   margin-top: 28px;
 }
 
-.shell:global(.pbl-auth-scene)[data-role][data-mode="reset"] :global(.pbl-auth-title) {
+.shell:global(.pbl-auth-scene)[data-role][data-mode="reset"] :global(.pbl-auth-title),
+.shell:global(.pbl-auth-scene)[data-role="teacher"][data-mode="register"] :global(.pbl-auth-title) {
   margin-top: 0;
 }
 
@@ -223,13 +219,13 @@
 
 .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-input) {
   min-width: 0;
-  height: 52px;
-  padding: 0 16px 0 46px;
+  height: var(--pbl-auth-input-height, 52px);
+  padding: 0 16px 0 var(--pbl-auth-input-start, 46px);
   border: 1px solid #dce6ee;
   border-radius: 12px;
   background: #f8fafc;
   color: #17314d;
-  font-size: 16px;
+  font-size: var(--pbl-auth-input-size, 16px);
   box-shadow: none;
   backdrop-filter: none;
   transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease;
@@ -260,7 +256,7 @@
 
 .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-password-toggle),
 .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-student-password-toggle) {
-  top: 4px;
+  top: var(--pbl-auth-toggle-inset, 4px);
   right: 4px;
   width: 44px;
   height: 44px;
@@ -382,11 +378,6 @@
   background: #f8fafc;
 }
 
-.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-student-code-group):focus-within :global(.pbl-student-code-cell)[data-active="true"] {
-  box-shadow: inset 0 0 0 1px var(--pbl-auth-accent);
-  transform: none;
-}
-
 @media (max-width: 1100px) {
   .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-header) {
     padding-inline: 28px;
@@ -478,9 +469,17 @@
     width: 210px;
   }
 
+  .shell:global(.pbl-auth-scene)[data-role="teacher"][data-mode="register"] :global(.pbl-auth-visual) {
+    display: none;
+  }
+
   .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-content) {
     padding: 22px;
     border-radius: 22px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role="teacher"][data-mode="register"] :global(.pbl-auth-content) {
+    padding: 18px;
   }
 
   .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-title) {

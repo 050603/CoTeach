@@ -2,6 +2,7 @@
 // legacy ai-settings.json, or OPENPBL_LLM_* env vars (in that order via getActiveAiSettings).
 // When all are missing, throws LlmNotConfiguredError so the UI can show an explicit error.
 
+import { getOrganizationAi } from "@/lib/organizations/ai-context";
 import {
   buildEvaluationPlanPrompt,
   buildFullCoursePrompt,
@@ -82,6 +83,15 @@ function env(name: string): string | undefined {
   return undefined;
 }
 
+function legacyConnection(settings: Awaited<ReturnType<typeof getActiveAiSettings>>) {
+  if (getOrganizationAi()) return { endpoint: settings.endpoint, apiKey: settings.apiKey, configuredModel: settings.model };
+  return {
+    endpoint: settings.endpoint || env("OPENPBL_LLM_ENDPOINT"),
+    apiKey: settings.apiKey || env("OPENPBL_LLM_API_KEY"),
+    configuredModel: settings.model || env("OPENPBL_LLM_MODEL"),
+  };
+}
+
 export function isLlmConfigured(): boolean {
   return Boolean(env("OPENPBL_LLM_ENDPOINT") && env("OPENPBL_LLM_API_KEY"));
 }
@@ -95,13 +105,23 @@ type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
 const MAX_MALFORMED_STREAM_CHUNKS = 5;
-let llmCooldownUntil = 0;
+const llmCooldowns = new Map<string, number>();
 
 // Re-export for backward compatibility — LlmRateLimitError used to live here.
 export { LlmRateLimitError } from "./errors";
 
 export function isLlmCoolingDown(): boolean {
-  return Date.now() < llmCooldownUntil;
+  return remainingCooldown() > 0;
+}
+
+function remainingCooldown(): number {
+  const key = getOrganizationAi()?.organization.id ?? "";
+  const until = llmCooldowns.get(key);
+  if (until === undefined) return 0;
+  const remaining = until - Date.now();
+  if (remaining > 0) return remaining;
+  llmCooldowns.delete(key);
+  return 0;
 }
 
 function setRateLimitCooldown(res: Response, detail = ""): LlmRateLimitError {
@@ -110,7 +130,8 @@ function setRateLimitCooldown(res: Response, detail = ""): LlmRateLimitError {
   const retryAfterMs = Number.isFinite(retryAfterSeconds)
     ? Math.max(1_000, retryAfterSeconds * 1_000)
     : DEFAULT_RATE_LIMIT_COOLDOWN_MS;
-  llmCooldownUntil = Math.max(llmCooldownUntil, Date.now() + retryAfterMs);
+  const key = getOrganizationAi()?.organization.id ?? "";
+  llmCooldowns.set(key, Date.now() + Math.max(remainingCooldown(), retryAfterMs));
   return new LlmRateLimitError(retryAfterMs, detail);
 }
 
@@ -208,14 +229,11 @@ async function* callLLMStreamWithoutCapacity(
   opts: { abortSignal?: AbortSignal; requestClass?: LlmRequestClass; thinkingScenario?: LlmThinkingScenarioId } = {},
 ): AsyncGenerator<string, void, void> {
   opts.abortSignal?.throwIfAborted();
-  if (isLlmCoolingDown()) {
-    throw new LlmRateLimitError(Math.max(0, llmCooldownUntil - Date.now()));
-  }
+  const cooldown = remainingCooldown();
+  if (cooldown) throw new LlmRateLimitError(cooldown);
 
   const settings = await getActiveAiSettings();
-  const endpoint = settings.endpoint || env("OPENPBL_LLM_ENDPOINT");
-  const apiKey = settings.apiKey || env("OPENPBL_LLM_API_KEY");
-  const configuredModel = settings.model || env("OPENPBL_LLM_MODEL");
+  const { endpoint, apiKey, configuredModel } = legacyConnection(settings);
   const model = configuredModel && shouldUseOpenAIResponsesApi(settings.providerId, configuredModel, endpoint)
     ? getCanonicalModelId('openai', configuredModel) : configuredModel;
 
@@ -444,14 +462,11 @@ async function callChatCompletionsWithoutCourseLimit(
   opts: Pick<LlmCallOptions, "abortSignal" | "maxOutputTokens" | "lightweightScreening" | "thinkingScenario" | "settings"
     | "requireCompleteResponse" | "beforeRequest" | "onTextDelta"> & { jsonMode: boolean; timeoutMs: number },
 ): Promise<string> {
-  if (isLlmCoolingDown()) {
-    throw new LlmRateLimitError(Math.max(0, llmCooldownUntil - Date.now()));
-  }
+  const cooldown = remainingCooldown();
+  if (cooldown) throw new LlmRateLimitError(cooldown);
 
-  const settings = opts.settings ?? await getActiveAiSettings();
-  const endpoint = settings.endpoint || env("OPENPBL_LLM_ENDPOINT");
-  const apiKey = settings.apiKey || env("OPENPBL_LLM_API_KEY");
-  const configuredModel = settings.model || env("OPENPBL_LLM_MODEL");
+  const settings = (!getOrganizationAi() && opts.settings) || await getActiveAiSettings();
+  const { endpoint, apiKey, configuredModel } = legacyConnection(settings);
   const model = configuredModel && shouldUseOpenAIResponsesApi(settings.providerId, configuredModel, endpoint)
     ? getCanonicalModelId('openai', configuredModel) : configuredModel;
 

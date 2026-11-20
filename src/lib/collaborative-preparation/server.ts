@@ -1,3 +1,4 @@
+import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "@prisma/client";
@@ -240,17 +241,18 @@ export async function runPreparationTurn(turnId: string): Promise<void> {
   try {
     const snapshot = preparationSnapshot(turn.session);
     const requestActor = (turn.request as Record<string, unknown>)?.actorId;
+    const teacherId = typeof requestActor === "string" ? requestActor : turn.session.ownerId;
     const answers = turn.session.turns.flatMap(({ action, userMessage }) => action !== "confirm" && userMessage ? [userMessage] : []);
     const matchQuery = [snapshot.plan.courseName, ...(snapshot.plan.knowledgePoints ?? []).map(({ name }) => name),
       snapshot.plan.subject, snapshot.plan.grade, answers[0]?.slice(0, 800), ...answers.slice(1).slice(-2).map((answer) => answer.slice(0, 300))]
       .filter(Boolean).join("\n").slice(0, 2_000);
-    const sources = await resolveSources(turn.session.templateId, typeof requestActor === "string" ? requestActor : turn.session.ownerId,
+    const sources = await resolveSources(turn.session.templateId, teacherId,
       stateOf(turn.session), answers.join("\n"), matchQuery);
-    const result = await generatePreparationTurn({ snapshot, sourceContext: sources.context, onResponse: async (response) => {
+    const result = await withTeacherOrganizationAi(teacherId, () => generatePreparationTurn({ snapshot, sourceContext: sources.context, onResponse: async (response) => {
       rawResponse = response;
       const stored = await prisma.coursePreparationTurn.updateMany({ where: { id: turnId, status: "RUNNING", executionId }, data: { result: json({ rawResponse: response }) } });
       if (!stored.count) throw new PreparationError("本轮响应已过期，请读取当前备课状态。", "PREPARATION_RESPONSE_STALE", 409);
-    } });
+    } }));
     await runMutationTransaction(async (tx) => {
       const updated = await tx.coursePreparationTurn.updateMany({ where: { id: turnId, status: "RUNNING", executionId }, data: { status: "COMPLETED", result: json({ response: result, rawResponse }), executionId: null, leaseExpiresAt: null, error: null } });
       if (!updated.count) return;

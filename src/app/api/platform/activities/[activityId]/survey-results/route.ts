@@ -2,6 +2,7 @@ import { after } from "next/server";
 import { populateSurveyTerms } from "@/lib/platform/survey-terms";
 import { getSurveyKeywordSettings } from "@/lib/platform/survey-keyword-settings";
 import { authenticateRequest } from "@/lib/auth/request-guards";
+import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
 import { jsonError } from "@/lib/platform/http";
 import { getSurveyAnalytics, PlatformError } from "@/lib/platform/repository";
 
@@ -15,7 +16,8 @@ export async function GET(request: Request, context: { params: Promise<{ activit
     const result = await getSurveyAnalytics(auth.claims, (await context.params).activityId);
     try {
       const { mode } = await getSurveyKeywordSettings(auth.claims.sub!);
-      await populateSurveyTerms(result.activity.id, result.analytics.questions, after, 500, mode);
+      await withTeacherOrganizationAi(mode === "llm" && auth.claims.role === "teacher" ? auth.claims.sub : undefined,
+        () => populateSurveyTerms(result.activity.id, result.analytics.questions, after, 500, mode));
     } catch {
       // Keyword enrichment must not hide the saved answers and response counts.
       for (const question of result.analytics.questions) {

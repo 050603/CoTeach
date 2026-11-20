@@ -1,3 +1,4 @@
+import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { jsonError } from "@/lib/platform/http";
 import {
@@ -47,7 +48,7 @@ function coverError(request: Request, error: unknown) {
   );
 }
 
-export async function POST(
+async function handlePost(
   request: Request,
   context: { params: Promise<{ offeringId: string }> },
 ) {
@@ -104,3 +105,5 @@ export async function PUT(
     return coverError(request, error);
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

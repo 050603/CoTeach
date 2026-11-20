@@ -263,12 +263,7 @@ export function SceneSidebar({
                     selectScene(scene.id);
                   }
                 }}
-                className={cn(
-                  'group relative min-h-11 rounded-lg transition-all duration-200 cursor-pointer flex flex-col gap-1 p-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]',
-                  isActive
-                    ? 'bg-[var(--pbl-student-soft)] ring-1 ring-[var(--pbl-student-border)]'
-                    : 'hover:bg-[var(--pbl-student-soft)] dark:hover:bg-[color-mix(in_srgb,var(--pbl-student)_20%,transparent)]',
-                )}
+                className="pbl-choice pbl-focus-ring group relative flex min-h-11 cursor-pointer flex-col gap-1 rounded-lg border border-transparent p-1.5 hover:bg-[var(--pbl-student-soft)] [--pbl-choice-accent:var(--pbl-student)]"
               >
                 {/* Scene Header */}
                 <div className="flex justify-between items-center px-2 pt-0.5">
@@ -277,7 +272,7 @@ export function SceneSidebar({
                       className={cn(
                         'text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center shrink-0',
                         isActive
-                          ? 'bg-[var(--pbl-student)] text-[var(--pbl-on-color)] shadow-sm'
+                          ? 'bg-[var(--pbl-student)] text-[var(--pbl-on-color)]'
                           : 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400',
                       )}
                     >
@@ -446,6 +441,7 @@ export function SceneSidebar({
               return (
                 <div
                   key={`generating-${outline.id}`}
+                  data-selected={isActive && !isFailed}
                   onClick={() => {
                     if (isFailed) return;
                     if (onSceneSelect) {
@@ -455,14 +451,11 @@ export function SceneSidebar({
                     }
                   }}
                   className={cn(
-                    'group relative rounded-lg flex flex-col gap-1 p-1.5 transition-all duration-200',
+                    'pbl-choice group relative flex flex-col gap-1 rounded-lg border border-transparent p-1.5 [--pbl-choice-accent:var(--pbl-student)]',
                     isFailed
                       ? 'opacity-100 cursor-default'
                       : 'cursor-pointer hover:bg-[var(--pbl-student-soft)] dark:hover:bg-[color-mix(in_srgb,var(--pbl-student)_20%,transparent)]',
                     !isFailed && !isActive && 'opacity-60',
-                    isActive &&
-                      !isFailed &&
-                      'bg-[var(--pbl-student-soft)] ring-1 ring-[var(--pbl-student-border)] opacity-100',
                   )}
                 >
                   {/* Scene Header */}
@@ -472,7 +465,7 @@ export function SceneSidebar({
                         className={cn(
                           'text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center shrink-0',
                           isActive && !isFailed
-                            ? 'bg-[var(--pbl-student)] text-[var(--pbl-on-color)] shadow-sm'
+                            ? 'bg-[var(--pbl-student)] text-[var(--pbl-on-color)]'
                             : 'bg-gray-100 dark:bg-gray-700 text-gray-400 dark:text-gray-500',
                         )}
                       >
@@ -567,10 +560,7 @@ export function SceneSidebar({
                   type="button"
                   aria-current={isActive ? 'page' : undefined}
                   onClick={() => selectScene(PENDING_SCENE_ID)}
-                  className={cn(
-                    'group relative flex w-full flex-col gap-1 rounded-lg p-1.5 text-left transition-colors hover:bg-[var(--pbl-student-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]',
-                    isActive && 'bg-[var(--pbl-student-soft)] ring-1 ring-[var(--pbl-student-border)]',
-                  )}
+                  className="pbl-choice pbl-focus-ring group relative flex w-full flex-col gap-1 rounded-lg border border-transparent p-1.5 text-left hover:bg-[var(--pbl-student-soft)] [--pbl-choice-accent:var(--pbl-student)]"
                 >
                   <span className="flex items-center gap-2 px-2 pt-0.5 text-[var(--pbl-student)]">
                     <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-[var(--pbl-student)] text-[10px] font-bold text-white">

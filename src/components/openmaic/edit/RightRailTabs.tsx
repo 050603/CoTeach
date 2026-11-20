@@ -353,12 +353,7 @@ function RailTabButton({
       role="tab"
       aria-selected={active}
       onClick={onClick}
-      className={cn(
-        'flex min-h-11 items-center gap-1 rounded-md px-2.5 py-0.5 text-[11.5px] font-semibold transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-current',
-        active
-          ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-700 dark:text-zinc-100'
-          : 'text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200',
-      )}
+      className="pbl-choice flex min-h-11 items-center gap-1 rounded-md border border-transparent px-2.5 py-0.5 text-[11.5px] font-semibold text-muted-foreground hover:text-foreground [--pbl-choice-accent:var(--pbl-ai)]"
     >
       {icon}
       {label}

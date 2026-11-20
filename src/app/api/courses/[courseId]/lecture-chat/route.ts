@@ -8,6 +8,7 @@ import { withClassroomAiUsage } from '@/lib/observability/classroom-ai';
 import { withClassroomAiCapacity } from '@/lib/llm/classroom-capacity';
 import { streamLLM } from '@openmaic/lib/ai/llm';
 import { resolveKnowledgeTutorModel } from '@/lib/courses/knowledge-explanations';
+import { withTeacherOrganizationAi } from '@/lib/organizations/ai-context';
 import { TUTOR_EXECUTION_MS } from '@/lib/courses/knowledge-tutor-payload';
 import { loadLectureChatContext, resolveLectureChatEvidence, resolveLectureChatReferences } from '@/lib/courses/lecture-chat-context';
 import type { LectureChatContext } from '@/lib/courses/lecture-chat-context';
@@ -174,7 +175,7 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
             const messages = history.thread.messages.filter(message => completeRequests.has(message.requestId) && message.requestId !== input.requestId)
               .slice(-80).map(message => ({ role: message.role === 'student' ? 'user' as const : 'assistant' as const,
                 content: message.role === 'student' ? lectureChatQuestionText(message.content, message.references) : message.content }));
-            const model = await resolveKnowledgeTutorModel();
+            const model = await withTeacherOrganizationAi(auth.claims.role === 'teacher' ? auth.claims.sub : undefined, resolveKnowledgeTutorModel);
             const visualReferences = activeReferences.some(reference => reference.type === 'image' || reference.type === 'chart');
             const currentContent: UserModelMessage['content'] = [{ type: 'text', text: currentQuestion }];
             if (visualReferences) {

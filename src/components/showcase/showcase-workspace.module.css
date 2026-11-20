@@ -56,8 +56,8 @@
 .selectionTabs button { min-width: 0; min-height: 2.75rem; flex: 1; border-radius: var(--radius-xs); padding: .25rem; font-size: .75rem; font-weight: 600; }
 .selectionTabs button[aria-selected="true"] { color: var(--pbl-teacher); background: var(--pbl-teacher-soft); }
 .studentListBody { min-height: 0; max-height: calc(100dvh - 24rem); overflow-y: auto; }
-.studentRow { border-top: 1px solid var(--pbl-border); }
-.studentRow[data-current="true"] { background: var(--pbl-teacher-soft); box-shadow: inset 3px 0 var(--pbl-teacher); }
+.studentRow { margin: 4px; border: 1px solid var(--pbl-border); border-radius: 8px; }
+.studentRow[data-current="true"] { background: var(--pbl-teacher-soft); border-color: var(--pbl-teacher); }
 .studentRowPreview { display: flex; width: 100%; min-height: 2.75rem; flex-direction: column; align-items: flex-start; gap: .2rem; padding: .75rem .8rem .35rem; text-align: left; }
 .studentRowPreview strong { font-size: .875rem; }
 .studentRowPreview span, .studentRowPreview small { font-size: .75rem; line-height: 1.5; overflow-wrap: anywhere; color: var(--pbl-text-muted); }

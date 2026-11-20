@@ -1790,12 +1790,7 @@ function PblConfigDisclosure({
                   type="button"
                   aria-pressed={active}
                   onClick={() => updateSubtype(option.value)}
-                  className={cn(
-                    'min-h-8 rounded-[5px] px-2 text-xs font-medium transition-colors',
-                    active
-                      ? 'bg-white text-stone-800 shadow-sm'
-                      : 'text-stone-500 hover:text-stone-700',
-                  )}
+                  className="pbl-choice min-h-11 rounded-md border border-transparent px-2 text-xs font-medium text-stone-500 hover:text-stone-700"
                 >
                   {option.label}
                 </button>

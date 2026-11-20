@@ -324,19 +324,19 @@ function MilestoneNode({
         'rounded-lg border border-transparent transition-colors',
         // SCENARIO ONLY — the roleplay act(s) read as an immersive "scene card":
         // indented off the flush-left bookends, a left accent rail like a stage
-        // edge, a violet→fuchsia gradient fill and a soft glow. The prep/wrapup
-        // bookends stay deliberately plain so the contrast carries the meaning.
+        // edge and a violet gradient fill. The prep and wrapup bookends use
+        // the regular project palette.
         isRoleplay && 'ml-3 rounded-xl border-l-[3px] border-l-violet-400/70',
         isRoleplay &&
           !active &&
-          'border-violet-400/25 bg-gradient-to-br from-violet-500/[0.15] via-violet-500/[0.07] to-fuchsia-500/[0.05] shadow-[0_8px_24px_rgba(124,92,255,0.16)]',
+          'border-violet-400/25 bg-gradient-to-br from-violet-500/[0.15] via-violet-500/[0.07] to-fuchsia-500/[0.05]',
         isRoleplay &&
           active &&
-          'border-violet-300/45 bg-gradient-to-br from-violet-500/[0.24] to-fuchsia-500/[0.10] shadow-[0_12px_32px_rgba(124,92,255,0.34)] ring-1 ring-violet-300/45',
+          'border-violet-300/70 bg-violet-500/20',
         // Bookends & ordinary projects keep the original primary active highlight.
         !isRoleplay &&
           active &&
-          'border-primary/[0.28] bg-primary/[0.11] shadow-[0_10px_28px_rgba(6,16,34,0.20)] ring-1 ring-primary/20',
+          'border-primary/65 bg-primary/10',
         milestone.status === 'locked' && 'opacity-60',
       )}
     >

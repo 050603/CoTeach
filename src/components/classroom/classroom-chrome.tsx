@@ -25,12 +25,8 @@ export function StageProgress({ course, onSelect, readonly = false }: { course: 
                 <button
                   aria-current={current ? "step" : undefined}
                   className={cn(
-                    "group flex items-center gap-2 rounded-[12px] text-sm transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)]",
-                    current
-                      ? "min-h-14 bg-[var(--pbl-teacher)] px-4 font-bold text-white shadow-[0_8px_20px_rgba(30,64,175,0.22)] ring-1 ring-[var(--pbl-teacher)]"
-                      : "min-h-10 px-2.5 text-[var(--pbl-text-muted)]",
+                    "pbl-choice group flex min-h-11 items-center gap-2 rounded-lg border border-transparent px-3 text-sm font-semibold text-[var(--pbl-text-muted)]",
                     !readonly && "hover:bg-[var(--pbl-surface-soft)]",
-                    !readonly && current && "hover:bg-[var(--pbl-teacher-hover)]",
                   )}
                   disabled={readonly}
                   onClick={() => onSelect?.(index)}
@@ -38,19 +34,15 @@ export function StageProgress({ course, onSelect, readonly = false }: { course: 
                 >
                   <span
                     className={cn(
-                      "grid shrink-0 place-items-center rounded-full font-bold transition-all",
+                      "grid size-6 shrink-0 place-items-center rounded-full text-[11px] font-bold",
                       done && "bg-[var(--pbl-success)] text-white",
-                      current && "h-9 w-9 bg-white text-sm text-[var(--pbl-teacher)] shadow-sm",
-                      !current && "h-6 w-6 text-[11px]",
+                      current && "bg-[var(--pbl-teacher)] text-white",
                       !done && !current && "border border-[var(--pbl-border-strong)] text-[var(--pbl-text-muted)]",
                     )}
                   >
                     {done ? <Check aria-hidden="true" size={12} /> : index + 1}
                   </span>
-                  <span className="whitespace-nowrap">
-                    {current ? <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-white/65">当前阶段</span> : null}
-                    <span className={cn("block", current && "text-base leading-5")}>{stage.label}</span>
-                  </span>
+                  <span className="whitespace-nowrap">{current && <span className="sr-only">当前阶段 </span>}{stage.label}</span>
                 </button>
                 {index < total - 1 ? (
                   <ChevronRight aria-hidden="true" className="mx-1 shrink-0 text-[var(--pbl-border-strong)]" size={14} />

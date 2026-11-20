@@ -63,7 +63,7 @@
 .rootConcept { background: #294e50; border-color: #294e50; color: #fff; box-shadow: 0 4px 12px #294e5018; }
 .rootConcept .conceptDot { display: none; }
 .rootConcept .conceptLabel { font-weight: 600; text-align: center; }
-.active { border-color: #168575; background: #edf8f2; color: #146c5f; box-shadow: var(--pbl-control-focus-shadow); }
+.active { border-color: #168575; background: #edf8f2; color: #146c5f; }
 .ancestor:not(.rootConcept) { border-color: #99c7b7; }
 .collapse { position: absolute; z-index: 2; right: -36px; top: 50%; transform: translateY(-50%); display: grid; width: 44px; height: 44px; place-items: center; color: var(--concept-color); }
 .collapseLeft { right: auto; left: -36px; }
@@ -162,7 +162,7 @@
 .liveBranch::after { position: absolute; top: 50%; left: -15px; width: 15px; height: 1px; background: #c6d8cf; content: ''; }
 .liveNode { position: relative; display: flex; align-items: center; gap: 8px; height: 32px; min-width: 0; padding: 0 10px; border: 0; border-radius: 7px; color: #526c5e; }
 .liveNodeLabel { display: -webkit-box; flex: 1; min-width: 0; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 13px; line-height: 16px; overflow-wrap: anywhere; }
-.liveCurrent { border-color: color-mix(in srgb, var(--concept-color) 30%, white); background: #fff; box-shadow: 0 2px 7px #244f3a07; }
+.liveCurrent { border-color: color-mix(in srgb, var(--concept-color) 66%, white); background: color-mix(in srgb, var(--concept-color) 9%, white); }
 .liveNode.liveCurrent { height: 40px; padding: 2px 9px; border-width: 1px; border-style: solid; }
 .liveCurrent .liveNodeLabel { line-height: 18px; }
 .liveCurrent::after { position: absolute; inset: 9px auto 9px -2px; width: 3px; border-radius: 3px; background: var(--concept-color); content: ''; }

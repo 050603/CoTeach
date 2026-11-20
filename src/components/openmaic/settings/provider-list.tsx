@@ -43,12 +43,8 @@ export function ProviderList({
           <button
             key={provider.id}
             onClick={() => onSelect(provider.id)}
-            className={cn(
-              'w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg transition-all border text-left',
-              selectedProviderId === provider.id
-                ? 'bg-[var(--pbl-teacher-soft)] border-[var(--pbl-teacher)]/40 shadow-sm'
-                : 'border-transparent hover:bg-stone-100',
-            )}
+            aria-pressed={selectedProviderId === provider.id}
+            className="pbl-choice flex min-h-11 w-full items-center gap-2.5 rounded-lg border border-transparent px-3 py-2.5 text-left hover:bg-stone-100"
           >
             {provider.icon ? (
               <img

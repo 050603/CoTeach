@@ -1,3 +1,4 @@
+import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { after, type NextRequest } from "next/server";
 import { authorizeTemplateRequest } from "@/lib/platform/template-access";
 import { getCourse } from "@/lib/session/server-store";
@@ -37,7 +38,7 @@ export async function GET(
   });
 }
 
-export async function POST(
+async function handlePost(
   request: NextRequest,
   context: { params: Promise<{ courseId: string }> },
 ) {
@@ -109,3 +110,5 @@ export async function POST(
     syncRepair,
   }, { status: 202 });
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

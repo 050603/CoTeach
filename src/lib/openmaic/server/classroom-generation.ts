@@ -1,3 +1,4 @@
+import { withOrganizationMediaPermissions } from '@/lib/organizations/media-policy';
 import { isTeachingAnimationPolicy, isTeachingAnimationAuthoringVersion } from '../teaching-animation/policy';
 import { fingerprintStageAuthoringInput, type PreviousStageAuthoringPrompt } from '@/lib/course-generation/authoring-checkpoints';
 import { assignCourseQuizPoints } from '@/lib/openmaic/quiz/course-scoring';
@@ -1169,7 +1170,7 @@ export async function generateClassroom(
       .finally(() => { pendingHeartbeat = undefined; });
   }, 15_000);
   try {
-    return await generateClassroomInternal(input, {
+    return await generateClassroomInternal(withOrganizationMediaPermissions(input), {
       ...options,
       onProgress: async (progress) => { latest = progress; await options.onProgress?.(progress); },
     }, backgroundAssets);

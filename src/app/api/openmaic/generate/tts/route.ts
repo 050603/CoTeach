@@ -1,3 +1,6 @@
+import {
+  getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, organizationSpeechFor, withOrganizationAiRequest,
+} from "@/lib/organizations/ai-context";
 import { generateInteractiveTts } from '@openmaic/lib/server/interactive-tts';
 import { TtsCapacityError } from '@openmaic/lib/server/tts-provider-limiter';
 /**
@@ -37,16 +40,19 @@ const log = createLogger('TTS API');
 // The shared 120-second synthesis budget includes local admission and retries.
 export const maxDuration = 150;
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   const limitResponse = await checkMediaRateLimit(req, 'tts');
   if (limitResponse) return limitResponse;
+  const organization = getOrganizationAi();
+  const organizationProvider = getOrganizationProvider("tts");
+  if (organization && !organizationProvider) return organizationCapabilityResponse("tts");
 
   let ttsProviderId: string | undefined;
   let ttsVoice: string | undefined;
   let audioId: string | undefined;
   try {
     const body = await req.json();
-    const { text, ttsModelId, ttsSpeed, ttsApiKey, ttsBaseUrl, ttsProviderOptions } = body as {
+    const { text, ttsModelId, ttsSpeed, ttsApiKey, ttsBaseUrl, ttsProviderOptions: clientOptions } = body as {
       text: string;
       audioId: string;
       ttsProviderId: TTSProviderId;
@@ -58,8 +64,10 @@ export async function POST(req: NextRequest) {
       ttsProviderOptions?: Record<string, unknown>;
       ttsScenario?: TtsScenarioId;
     };
-    ttsProviderId = body.ttsProviderId;
-    ttsVoice = body.ttsVoice;
+    const ttsProviderOptions = organization ? undefined : clientOptions;
+    ttsProviderId = organizationProvider?.providerId || body.ttsProviderId;
+    const speech = ttsProviderId ? organizationSpeechFor(ttsProviderId) : undefined;
+    ttsVoice = organizationProvider ? speech?.voice || organizationProvider.voice : body.ttsVoice;
     audioId = body.audioId;
 
     // Validate required fields
@@ -131,7 +139,8 @@ export async function POST(req: NextRequest) {
       providerId: ttsProviderId as TTSProviderId,
       modelId,
       voice,
-      speed: ttsSpeed ?? 1.0,
+      speed: organization ? speech?.speed ?? 1 : ttsSpeed ?? 1,
+      ...(speech?.pitch != null ? { pitch: speech.pitch } : {}),
       ...(scenario === 'course-generation' ? teachingTtsDelivery(ttsProviderId) : {}),
       apiKey,
       baseUrl,
@@ -175,3 +184,5 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);

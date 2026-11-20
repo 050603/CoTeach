@@ -1,3 +1,4 @@
+import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 // Server-side route for the LLM generation API.
 // Centralizes the LLM call so the browser never holds the API key.
 //
@@ -22,7 +23,7 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   let body: LlmCallRequest;
   try {
     body = (await req.json()) as LlmCallRequest;
@@ -127,3 +128,5 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

@@ -1,3 +1,4 @@
+import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 /**
  * Quiz Grading API
  *
@@ -26,7 +27,7 @@ interface GradeRequest {
   scoringRubric?: QuizScoringRubric;
 }
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   let questionSnippet: string | undefined;
   let resolvedPoints: number | undefined;
   try {
@@ -109,3 +110,5 @@ ${commentPrompt ? `Grading guidance: ${commentPrompt}\n` : ''}Student answer: ${
     return apiError('INTERNAL_ERROR', 500, 'Failed to grade answer');
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);

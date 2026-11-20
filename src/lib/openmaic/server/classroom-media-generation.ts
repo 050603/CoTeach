@@ -1,3 +1,4 @@
+import { getOrganizationAi, organizationSpeechFor } from '@/lib/organizations/ai-context';
 import { withScheduledProviderCall } from '@/lib/course-generation/shared-provider-quota';
 import { withGenerationResource, generationProviderReadyConcurrency } from '@/lib/course-generation/scheduling-controller';
 import { generationProviderQuotaLedger } from '@/lib/course-generation/provider-quota-ledger';
@@ -188,6 +189,7 @@ export type ServerTtsTimingSelection = {
   modelId: string;
   voiceId: string;
   speed: number;
+  pitch?: number;
   language: string;
 };
 
@@ -830,6 +832,13 @@ export function resolveServerTtsTimingSelection(options: {
       : configuredIds,
   );
   const runtime = runtimes[0];
+  if (getOrganizationAi()) {
+    const speech = runtime && organizationSpeechFor(runtime.providerId);
+    return {
+      providerId: runtime?.providerId ?? 'default', modelId: runtime?.modelId ?? '', voiceId: runtime?.voice ?? 'default',
+      speed: speech?.speed ?? 1, ...(speech?.pitch != null ? { pitch: speech.pitch } : {}), language: options.language || 'zh-CN',
+    };
+  }
   const providerId = runtime?.providerId ?? options.providerId ?? 'default';
   const modelId = runtime?.modelId ?? options.modelId ?? '';
   const voiceId = options.voiceId && (!options.providerId || options.providerId === providerId)
@@ -912,7 +921,10 @@ export async function generateTTSForClassroom(
     throwIfAborted(signal);
     if (!scene.actions) continue;
 
-    const timing = scene.timingPlan ?? timingOptions;
+    const plannedTiming = scene.timingPlan ?? timingOptions;
+    const timing = getOrganizationAi()
+      ? resolveServerTtsTimingSelection({ language: plannedTiming.language })
+      : plannedTiming;
     const runtime = timing.providerId && timing.providerId !== 'default'
       ? runtimes.find((candidate) => candidate.providerId === timing.providerId)
       : runtimes[0];
@@ -956,7 +968,7 @@ export async function generateTTSForClassroom(
       const { runtime, timing } = task;
       const identity = { classroomId, sceneId: task.sceneId, actionId: task.actionId, text: task.speechAction.text,
         timing: { providerId: timing.providerId, modelId: timing.modelId, voiceId: timing.voiceId,
-          speed: timing.speed, language: timing.language } };
+          speed: timing.speed, pitch: timing.pitch, language: timing.language } };
       const requestedDelivery = teachingTtsDelivery(runtime.providerId);
       const delivery = durable ? await resolveClassroomTtsDelivery({ audioDir, identity, delivery: requestedDelivery }) : requestedDelivery;
       let useQwenDownloadTransport = Boolean(durable && recovery.retryUnknownRequestId && runtime.providerId === 'qwen-tts');
@@ -971,6 +983,7 @@ export async function generateTTSForClassroom(
             baseUrl: runtime.baseUrl,
             voice: timing.voiceId || runtime.voice,
             speed: timing.speed ?? 1,
+            pitch: timing.pitch,
             language: timing.language,
             ...delivery,
             signal,
@@ -1008,7 +1021,7 @@ export async function generateTTSForClassroom(
               outcomeIsKnown: () => !providerInvoked || providerResultPublished ? true : undefined,
               ...generationProviderQuotaLedger({ source: 'tts', requestFingerprint: createHash('sha256')
                 .update(JSON.stringify({ sceneId: task.sceneId, actionId: task.actionId, text: task.speechAction.text,
-                  providerId: config.providerId, modelId: config.modelId, voice: config.voice, speed: config.speed,
+                  providerId: config.providerId, modelId: config.modelId, voice: config.voice, speed: config.speed, pitch: config.pitch,
                   ...delivery, language: config.language }))
                 .digest('hex') }),
             }, operation);
@@ -1017,7 +1030,7 @@ export async function generateTTSForClassroom(
               audioDir,
               identity,
               request: { providerId: runtime.providerId, modelId: config.modelId, baseUrl: runtime.baseUrl,
-                voice: config.voice, speed: config.speed, language: config.language,
+                voice: config.voice, speed: config.speed, pitch: config.pitch, language: config.language,
                 ...delivery },
               currentDelivery: requestedDelivery,
               retryRequestId: recovery.retryUnknownRequestId,

@@ -24,12 +24,14 @@ export function AuthShell({
   description,
   mode,
   role,
+  showModeSwitch = true,
   title,
 }: {
   children: ReactNode;
   description?: string;
   mode?: AuthMode;
   role: AuthRole;
+  showModeSwitch?: boolean;
   title: string;
 }) {
   const content = ROLE_CONTENT[role];
@@ -68,11 +70,12 @@ export function AuthShell({
         </section>
 
         <section className={`pbl-auth-content${mode ? ` pbl-auth-content-${mode}` : ""}`}>
-          {mode ? (
+          {mode && showModeSwitch ? (
             <nav aria-label={`${role === "teacher" ? "教师" : "学生"}账号`} className="pbl-auth-mode-switch">
               {(["login", "register"] as const).map((value) => (
                 <Link
                   aria-current={mode === value ? "page" : undefined}
+                  className="pbl-choice text-[var(--pbl-text-muted)]"
                   href={`/${role}/${value}`}
                   key={value}
                 >

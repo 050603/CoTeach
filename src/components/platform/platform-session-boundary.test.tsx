@@ -46,9 +46,9 @@ describe("platform session boundary", () => {
     expect(container.querySelector(".pbl-platform-theme")).toBeInTheDocument();
     expect(screen.queryByTestId("classroom-session")).not.toBeInTheDocument();
   });
-  it("keeps textbook library pages inside the teacher platform theme", () => {
-    route.pathname = "/teacher/textbooks/book-1";
-    const { container } = render(<PlatformSessionBoundary>教材知识图谱</PlatformSessionBoundary>);
+  it.each(["/teacher/textbooks/book-1", "/teacher/organizations"])("uses the teacher platform theme on %s", (pathname) => {
+    route.pathname = pathname;
+    const { container } = render(<PlatformSessionBoundary>教师平台</PlatformSessionBoundary>);
     expect(container.querySelector(".pbl-platform-theme")).toBeInTheDocument();
     expect(screen.queryByTestId("classroom-session")).not.toBeInTheDocument();
   });

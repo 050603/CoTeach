@@ -148,7 +148,7 @@ export function KnowledgeLectureHistory({
             <p className="mb-2 px-2 text-[10px] font-black uppercase tracking-[.14em] text-stone-400">课程页面 · {outlines.length}</p>
             <div className="space-y-1.5">
               {outlines.map((outline, index) => (
-                <button className={cn("flex w-full items-start gap-2 rounded-[8px] border px-3 py-2.5 text-left transition", outline.id === selectedOutline?.id ? "border-cyan-300 bg-white text-cyan-950 shadow-sm" : "border-transparent text-stone-600 hover:border-stone-200 hover:bg-white")} key={outline.id} onClick={() => setSelectedOutlineId(outline.id)} type="button">
+                <button aria-pressed={outline.id === selectedOutline?.id} className="pbl-choice flex min-h-11 w-full items-start gap-2 rounded-lg border border-transparent px-3 py-2.5 text-left text-stone-600 hover:bg-white" key={outline.id} onClick={() => setSelectedOutlineId(outline.id)} type="button">
                   <span className="grid size-6 shrink-0 place-items-center rounded-md bg-cyan-50 text-[10px] font-black text-cyan-800">{index + 1}</span>
                   <span className="min-w-0"><span className="line-clamp-2 block text-xs font-bold leading-5">{outline.title}</span><span className="mt-0.5 block text-[10px] text-stone-400">{outline.type === "quiz" ? "节末小测" : outline.type === "interactive" ? "互动讲解" : "知识页面"}</span></span>
                 </button>

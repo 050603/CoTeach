@@ -18,6 +18,7 @@ import {
 } from '@openmaic/lib/server/provider-config';
 import { validateUrlForSSRF } from '@openmaic/lib/server/ssrf-guard';
 import { getStageRoute, type LlmStage } from '@openmaic/lib/server/model-routes';
+import { getOrganizationAi } from '@/lib/organizations/ai-context';
 
 export interface ResolvedModel extends ModelWithInfo {
   /** Original model string (e.g. "openai/gpt-4o-mini") */
@@ -62,11 +63,13 @@ export async function resolveModel(params: {
   // (configured in the settings page), then DEFAULT_MODEL. There is intentionally
   // no hardcoded model fallback — if nothing resolves we fail loud rather than
   // silently pick a vendor default.
-  const stageRoute = getStageRoute(params.stage);
+  const organization = getOrganizationAi();
+  const stageRoute = organization ? undefined : getStageRoute(params.stage);
   const stageModel = stageRoute?.model;
   const serverDefault = findServerDefaultModelString();
-  const modelString = stageModel || params.modelString || serverDefault || process.env.DEFAULT_MODEL;
+  const modelString = organization ? serverDefault : stageModel || params.modelString || serverDefault || process.env.DEFAULT_MODEL;
   if (!modelString) {
+    if (organization) throw new Error('组织未开放 AI 大模型，请联系系统管理员。');
     throw new Error(
       'No model could be resolved. Configure DEFAULT_MODEL (and/or a MODEL_ROUTES entry for this stage), select a default model in the teacher settings page, or send a model via x-model.',
     );
@@ -78,7 +81,7 @@ export async function resolveModel(params: {
   // and must not bleed onto the routed provider — otherwise e.g. a routed
   // Anthropic model would be built with the client's OpenAI providerType/key.
   // A routed model resolves purely from server config, as if no x-model was sent.
-  const routed = Boolean(stageModel);
+  const routed = Boolean(organization || stageModel);
   const clientApiKey = routed ? undefined : params.apiKey;
   const clientProviderType = routed ? undefined : params.providerType;
   const clientBaseUrlParam = routed ? undefined : params.baseUrl;

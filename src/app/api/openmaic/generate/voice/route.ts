@@ -1,3 +1,4 @@
+import { getOrganizationAi, organizationAiSettingsLocked, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 /**
  * Auto-voice registration API (provider-neutral).
  *
@@ -35,7 +36,8 @@ const log = createLogger('Voice Registration API');
 
 export const maxDuration = 30;
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
+  if (getOrganizationAi()) return organizationAiSettingsLocked();
   let providerId: string | undefined;
   let voiceId: string | undefined;
   try {
@@ -151,3 +153,5 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);

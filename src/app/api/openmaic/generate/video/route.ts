@@ -1,3 +1,4 @@
+import { getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 /**
  * Video Generation API
  *
@@ -33,7 +34,9 @@ const log = createLogger('VideoGeneration API');
 
 export const maxDuration = 300;
 
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
+  const organizationProvider = getOrganizationProvider("video");
+  if (getOrganizationAi() && !organizationProvider) return organizationCapabilityResponse("video");
   try {
     const body = (await request.json()) as VideoGenerationOptions;
 
@@ -41,12 +44,12 @@ export async function POST(request: NextRequest) {
       return apiError('MISSING_REQUIRED_FIELD', 400, 'Missing prompt');
     }
 
-    const providerId = (request.headers.get('x-video-provider') || 'seedance') as VideoProviderId;
+    const providerId = (organizationProvider?.providerId || request.headers.get('x-video-provider') || 'seedance') as VideoProviderId;
     // Managed providers are admin-owned: ignore any client-sent key/baseUrl.
     const managed = isServerConfiguredProvider('video', providerId);
     const clientApiKey = managed ? undefined : request.headers.get('x-api-key') || undefined;
     const clientBaseUrl = managed ? undefined : request.headers.get('x-base-url') || undefined;
-    const clientModel = request.headers.get('x-video-model') || undefined;
+    const model = organizationProvider?.model || request.headers.get('x-video-model') || undefined;
 
     if (clientBaseUrl && process.env.NODE_ENV === 'production') {
       const ssrfError = await validateUrlForSSRF(clientBaseUrl);
@@ -70,13 +73,13 @@ export async function POST(request: NextRequest) {
     const options = normalizeVideoOptions(providerId, body);
 
     log.info(
-      `Generating video: provider=${providerId}, model=${clientModel || 'default'}, ` +
+      `Generating video: provider=${providerId}, model=${model || 'default'}, ` +
         `prompt="${body.prompt.slice(0, 80)}...", duration=${options.duration ?? 'auto'}, ` +
         `aspect=${options.aspectRatio ?? 'auto'}, resolution=${options.resolution ?? 'auto'}`,
     );
 
     const result = await generateVideo(
-      { providerId, apiKey, baseUrl, model: clientModel },
+      { providerId, apiKey, baseUrl, model },
       options,
     );
 
@@ -99,3 +102,5 @@ export async function POST(request: NextRequest) {
     return mediaGenerationErrorResponse(error);
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost);

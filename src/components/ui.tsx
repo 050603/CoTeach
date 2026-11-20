@@ -280,7 +280,7 @@ export function StageTimeline({
           const done = index < currentIndex;
           const active = index === currentIndex;
           return (
-            <div className="relative text-center" key={item.label}>
+            <div aria-current={active ? "step" : undefined} className="relative text-center" key={item.label}>
               {index > 0 ? (
                 <div
                   className={cn(
@@ -301,7 +301,7 @@ export function StageTimeline({
                 className={cn(
                   "relative z-10 mx-auto grid h-9 w-9 place-items-center rounded-full text-sm font-bold",
                   done && "bg-[var(--pbl-teacher)] text-[var(--pbl-on-color)]",
-                  active && "bg-[var(--pbl-teacher)] text-[var(--pbl-on-color)] pbl-selected-surface",
+                  active && "border border-[var(--pbl-teacher)] bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]",
                   !done && !active && "bg-[var(--pbl-border-strong)] text-white",
                 )}
               >

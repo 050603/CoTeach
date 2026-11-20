@@ -1,3 +1,4 @@
+import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 /**
  * MAIC Agent — SSE transport endpoint.
  *
@@ -82,7 +83,7 @@ function toHistoryMessages(history: AgentEditBody['history']): AgentMessage[] {
   );
 }
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   const body = (await req.json()) as AgentEditBody & Record<string, unknown>;
   const courseId = typeof body.courseId === 'string' ? body.courseId.trim() : '';
   if (courseId) {
@@ -265,3 +266,5 @@ export async function POST(req: NextRequest) {
     },
   });
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

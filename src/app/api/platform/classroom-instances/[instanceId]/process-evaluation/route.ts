@@ -29,7 +29,9 @@ export async function POST(request: Request, context: Context) {
   try {
     const { instanceId } = await context.params;
     await requireProcessTeacher(auth.claims, instanceId);
-    const queued = await enqueueProcessEvaluation(instanceId, { ...input.data, immediate: true, retryFailed: true });
+    const queued = await enqueueProcessEvaluation(instanceId, { ...input.data, immediate: true, retryFailed: true,
+      ...(auth.claims.role === "teacher" && auth.claims.sub ? { requestedByTeacherId: auth.claims.sub } : {}),
+    });
     return Response.json({ queued }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof PlatformError) return jsonError(request, error.code, error.message, error.status);

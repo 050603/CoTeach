@@ -1,3 +1,4 @@
+import { getOrganizationAi, organizationAiSettingsLocked, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { proxyFetch } from '@openmaic/lib/server/proxy-fetch';
 import { type NextRequest } from 'next/server';
 import { apiError, apiSuccess } from '@openmaic/lib/server/api-response';
@@ -107,11 +108,12 @@ function createPdfTestDocument(): Buffer {
   return Buffer.from(content, 'ascii');
 }
 
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const csrfError = requireSameOrigin(request);
   if (csrfError) return csrfError;
   const auth = await authenticateRequest(request, 'teacher');
   if ('response' in auth) return auth.response;
+  if (getOrganizationAi()) return organizationAiSettingsLocked();
   try {
     const parsed = TestSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return apiError('INVALID_REQUEST', 400, 'Provider test configuration is invalid');
@@ -256,3 +258,5 @@ export async function POST(request: NextRequest) {
     return apiError('UPSTREAM_ERROR', failure.status, failure.hint, `上游响应：${message}`);
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

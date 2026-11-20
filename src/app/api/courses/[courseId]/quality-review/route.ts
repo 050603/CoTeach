@@ -1,3 +1,4 @@
+import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { z } from 'zod';
 import { authorizeTemplateRequest } from '@/lib/platform/template-access';
 import { enqueueCourseQualityReview } from '@/lib/course-quality-review/job-runner';
@@ -94,7 +95,7 @@ export async function GET(request: Request, context: { params: Promise<{ courseI
   } catch (error) { return errorResponse(error); }
 }
 
-export async function POST(request: Request, context: { params: Promise<{ courseId: string }> }) {
+async function handlePost(request: Request, context: { params: Promise<{ courseId: string }> }) {
   const { courseId } = await context.params;
   const teacher = await authorizeTemplateRequest(request, courseId);
   if (teacher instanceof Response) return teacher;
@@ -106,7 +107,7 @@ export async function POST(request: Request, context: { params: Promise<{ course
   try {
     const body = parsed.data;
     if (body.action === 'check' || body.action === 'retry') {
-      const quality = await enqueueCourseQualityReview(courseId, { mode: body.action });
+      const quality = await enqueueCourseQualityReview(courseId, { mode: body.action, requestedBy: teacher });
       return Response.json({ success: true, quality });
     }
     if (body.action === 'render-start') {
@@ -123,3 +124,5 @@ export async function POST(request: Request, context: { params: Promise<{ course
     return Response.json({ success: true, teacherReview });
   } catch (error) { return errorResponse(error); }
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

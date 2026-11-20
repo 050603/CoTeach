@@ -195,11 +195,8 @@ export default async function CourseHistoryPage({
                   <li key={s.id}>
                     <Link
                       href={`/teacher/teach/${courseId}/history?session=${s.id}`}
-                      className={`block rounded-[var(--radius-sm)] border p-4 transition ${
-                        active
-                          ? "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher)]/5 shadow-sm"
-                          : "border-stone-200 bg-white hover:border-stone-300 hover:bg-stone-50"
-                      }`}
+                      aria-current={active ? "page" : undefined}
+                      className="pbl-choice block rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-white p-4 hover:bg-[var(--pbl-surface-soft)]"
                     >
                       <div className="flex items-center justify-between">
                         <span className="font-mono text-sm font-bold tracking-wider text-stone-800">

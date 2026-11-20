@@ -851,11 +851,7 @@ function AdaptivePretest({
                   const selected = answers[question.id] === optionIndex;
                   return (
                     <label
-                      className={`flex min-h-11 cursor-pointer items-start gap-3 rounded-[8px] border px-3 py-2.5 text-left text-[13px] leading-5 transition ${
-                        selected
-                          ? "border-cyan-700 bg-cyan-50 font-bold text-cyan-950 ring-1 ring-cyan-700"
-                          : "border-[var(--pbl-border)] text-[var(--pbl-text-muted)] hover:border-cyan-300 hover:bg-cyan-50/40"
-                      }`}
+                      className="pbl-choice flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-[var(--pbl-border)] px-3 py-2.5 text-left text-[13px] leading-5 text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-student-soft)] [--pbl-choice-accent:var(--pbl-student)]"
                       key={`${question.id}-${optionIndex}`}
                     >
                       <input type="radio" name={`adaptive-pretest-${question.id}`} className="mt-0.5 size-4 shrink-0 accent-cyan-800" checked={selected} onChange={() => setAnswers((current) => ({ ...current, [question.id]: optionIndex }))} />

@@ -16,8 +16,9 @@ const mocks = vi.hoisted(() => {
   };
 });
 vi.mock("node:fs/promises", () => ({ mkdir: vi.fn().mockResolvedValue(undefined), chmod: vi.fn(), readFile: vi.fn(), writeFile: vi.fn() }));
-vi.mock("@/lib/db/client", () => ({ prisma: {
+vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: () => true, prisma: {
   generationJob: { findFirst: mocks.jobFind, updateMany: mocks.jobUpdate },
+  user: { findUnique: async () => null },
   textbookSection: { count: mocks.sectionCount }, generationCheckpoint: { findUnique: mocks.checkpointFind },
   textbookRetrievalItem: mocks.models.textbookRetrievalItem, textbookSourceBlock: mocks.models.textbookSourceBlock,
   embeddingProfile: { upsert: mocks.profileUpsert }, $transaction: mocks.transaction, $executeRaw: mocks.writeCheckpoint,

@@ -542,11 +542,8 @@ function CollapsedList({ scenes, currentSceneId, onActivate }: CollapsedListProp
               data-active={active}
               data-scene-type={scene.type}
               className={cn(
-                'group/cl flex h-11 w-full items-center justify-center rounded-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-current',
-                'font-mono text-[10px] leading-none tabular-nums tracking-wide transition-colors',
-                active
-                  ? 'bg-violet-500 text-white shadow-sm shadow-violet-500/40'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-800 dark:hover:text-zinc-200',
+                'pbl-choice pbl-focus-ring group/cl flex h-11 w-full items-center justify-center rounded-md border border-transparent [--pbl-choice-accent:var(--pbl-ai)]',
+                'font-mono text-[10px] leading-none tabular-nums tracking-wide text-muted-foreground hover:bg-muted hover:text-foreground',
                 !isSlide && !active && 'text-zinc-400/80 dark:text-zinc-500/80',
               )}
             >

@@ -2,10 +2,11 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db/client";
 import { hashPassword, verifyPassword } from "./password";
-import { TeacherRegistrationSchema } from "./teacher-registration";
+import { TeacherApplicationDetailsSchema, type TeacherRegistrationInput } from "./teacher-registration";
 import type { AuthClaims } from "./session";
 import { checkDistributedRateLimit } from "./distributed-rate-limit";
 import { getClientIp, rateLimitedResponse } from "./rate-limit";
+import { OrganizationError, resolveOrganizationRegistration } from "@/lib/organizations/service";
 
 export class TeacherApplicationError extends Error {
   constructor(public code: string, message: string, public status: number) { super(message); }
@@ -13,18 +14,21 @@ export class TeacherApplicationError extends Error {
 
 export const ApplicationCredentialsSchema = z.object({ username: z.string().trim().min(1).max(64), password: z.string().min(1).max(256) });
 export const ApplicationResubmitSchema = ApplicationCredentialsSchema.extend({
-  version: z.number().int().positive(), displayName: z.string().trim().min(1).max(80),
-  school: z.string().trim().min(1).max(160), contact: z.string().trim().min(1).max(160),
+  ...TeacherApplicationDetailsSchema.shape, version: z.number().int().positive(),
 });
 export const ApplicationReviewSchema = z.object({ version: z.number().int().positive(), decision: z.enum(["APPROVED", "REJECTED"]), reason: z.string().trim().max(2000).optional() })
   .refine(value => value.decision !== "REJECTED" || !!value.reason, { message: "请填写拒绝原因", path: ["reason"] });
 
-const include = { user: { select: { username: true } }, history: { include: { reviewer: { select: { displayName: true } } }, orderBy: { reviewedAt: "desc" as const } } };
+const include = {
+  user: { select: { username: true, organization: { select: { id: true, name: true } } } },
+  history: { include: { reviewer: { select: { displayName: true } } }, orderBy: { reviewedAt: "desc" as const } },
+};
 type Application = Prisma.TeacherApplicationGetPayload<{ include: typeof include }>;
 function project(application: Application) {
   return {
     id: application.id, username: application.user.username, displayName: application.displayName,
     school: application.school, contact: application.contact, status: application.status, version: application.version,
+    organization: application.user.organization,
     reason: application.reason, createdAt: application.createdAt, updatedAt: application.updatedAt,
     history: application.history.map(review => ({ version: review.version, status: review.status, reason: review.reason,
       displayName: review.displayName, school: review.school, contact: review.contact,
@@ -32,30 +36,74 @@ function project(application: Application) {
   };
 }
 
-export function applicationUsernameKey(value: string) { return value.normalize("NFKC").trim().toLocaleLowerCase("en-US"); }
+function applicationUsernameKey(value: string) { return value.normalize("NFKC").trim().toLocaleLowerCase("en-US"); }
 
-export async function applicationRateLimit(request: Request, namespace: string, username?: string) {
-  const ipLimit = await checkDistributedRateLimit({ namespace: `${namespace}-ip`, key: getClientIp(request), limit: namespace === "teacher-register" ? 60 : 300, windowSeconds: 600 });
+const applicationLimits = {
+  "teacher-register": 60,
+  "teacher-register-check": 120,
+  "teacher-register-key": 120,
+  "teacher-application": 300,
+};
+
+export const teacherApplicationHeaders = { "Cache-Control": "private, no-store" };
+
+export async function applicationRateLimit(request: Request, namespace: keyof typeof applicationLimits, username?: string) {
+  const ip = getClientIp(request);
+  const ipLimit = await checkDistributedRateLimit({ namespace: `${namespace}-ip`, key: ip, limit: applicationLimits[namespace], windowSeconds: 600 });
   if (!ipLimit.allowed) return rateLimitedResponse(ipLimit.retryAfterMs);
   if (username) {
-    const accountLimit = await checkDistributedRateLimit({ namespace, key: `${getClientIp(request)}:${applicationUsernameKey(username)}`, limit: 10, windowSeconds: 600 });
+    const accountLimit = await checkDistributedRateLimit({ namespace, key: `${ip}:${applicationUsernameKey(username)}`, limit: 10, windowSeconds: 600 });
     if (!accountLimit.allowed) return rateLimitedResponse(accountLimit.retryAfterMs);
   }
   return null;
 }
 
-export async function createTeacherApplication(input: z.infer<typeof TeacherRegistrationSchema>) {
-  const passwordHash = await hashPassword(input.password);
+const maxApplicationBodyBytes = 16 * 1024;
+export async function readTeacherApplicationBody(request: Request): Promise<unknown> {
+  const reader = request.body?.getReader();
+  if (!reader) throw new TeacherApplicationError("INVALID_INPUT", "请提交有效的资料", 400);
   try {
-    return await prisma.$transaction(async tx => {
-      const user = await tx.user.create({ data: { username: input.username, usernameKey: applicationUsernameKey(input.username), displayName: input.displayName,
-        passwordHash, role: "TEACHER", status: "PENDING" } });
-      return project(await tx.teacherApplication.create({ data: { userId: user.id, displayName: input.displayName, school: input.school, contact: input.contact }, include }));
-    });
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxApplicationBodyBytes) {
+        void reader.cancel().catch(() => undefined);
+        throw new TeacherApplicationError("REQUEST_TOO_LARGE", "提交的资料过长，请核对后重试", 413);
+      }
+      chunks.push(value);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "P2002") throw new TeacherApplicationError("USERNAME_TAKEN", "登录账号已存在", 409);
-    throw error;
+    if (error instanceof TeacherApplicationError) throw error;
+    throw new TeacherApplicationError("INVALID_INPUT", "请提交有效的资料", 400);
+  } finally {
+    reader.releaseLock();
   }
+}
+
+export async function isTeacherUsernameAvailable(username: string) {
+  const user = await prisma.user.findUnique({ where: { usernameKey: applicationUsernameKey(username) }, select: { id: true } });
+  return user === null;
+}
+
+export async function createTeacherApplication(input: TeacherRegistrationInput) {
+  const passwordHash = await hashPassword(input.password);
+  return prisma.$transaction(async tx => {
+    const verified = await resolveOrganizationRegistration(tx, input.organizationId, input.joinKey);
+    const [user] = await tx.user.createManyAndReturn({
+      data: { username: input.username, usernameKey: applicationUsernameKey(input.username), displayName: input.displayName,
+        passwordHash, role: "TEACHER", status: verified ? "ACTIVE" : "PENDING", organizationId: input.organizationId },
+      skipDuplicates: true, select: { id: true },
+    });
+    if (!user) throw new TeacherApplicationError("USERNAME_TAKEN", "该账号已被使用，请换一个。", 409);
+    return project(await tx.teacherApplication.create({
+      data: { userId: user.id, displayName: input.displayName, school: input.school, contact: input.contact, status: verified ? "APPROVED" : "PENDING" },
+      include,
+    }));
+  });
 }
 
 async function applicant(input: z.infer<typeof ApplicationCredentialsSchema>) {
@@ -75,9 +123,9 @@ export async function resubmitTeacherApplication(input: z.infer<typeof Applicati
   const user = await applicant(input);
   return prisma.$transaction(async tx => {
     const updated = await tx.teacherApplication.updateMany({ where: { userId: user.id, version: input.version, status: "REJECTED" },
-      data: { displayName: input.displayName.normalize("NFC"), school: input.school, contact: input.contact, status: "PENDING", reason: null, version: { increment: 1 } } });
+      data: { displayName: input.displayName, school: input.school, contact: input.contact, status: "PENDING", reason: null, version: { increment: 1 } } });
     if (updated.count !== 1) throw new TeacherApplicationError("APPLICATION_CONFLICT", "申请状态已变化，请重新查询", 409);
-    const account = await tx.user.updateMany({ where: { id: user.id, role: { in: ["TEACHER", "teacher"] }, status: { in: ["REJECTED", "rejected"] } }, data: { displayName: input.displayName.normalize("NFC"), status: "PENDING", sessionVersion: { increment: 1 } } });
+    const account = await tx.user.updateMany({ where: { id: user.id, role: { in: ["TEACHER", "teacher"] }, status: { in: ["REJECTED", "rejected"] } }, data: { displayName: input.displayName, status: "PENDING", sessionVersion: { increment: 1 } } });
     if (account.count !== 1) throw new TeacherApplicationError("APPLICATION_CONFLICT", "账号状态已经变化，请联系管理员", 409);
     return project(await tx.teacherApplication.findUniqueOrThrow({ where: { userId: user.id }, include }));
   });
@@ -89,10 +137,17 @@ async function requireAdministrator(claims: AuthClaims) {
   return user;
 }
 
-export async function listTeacherApplications(claims: AuthClaims, status: string) {
+export async function listTeacherApplications(claims: AuthClaims, status: string, organizationId?: string) {
   await requireAdministrator(claims);
   if (!["PENDING", "APPROVED", "REJECTED"].includes(status)) throw new TeacherApplicationError("INVALID_INPUT", "审核状态无效", 400);
-  return (await prisma.teacherApplication.findMany({ where: { status }, include, orderBy: { updatedAt: "desc" } })).map(project);
+  const organization = organizationId
+    ? await prisma.organization.findUnique({ where: { id: organizationId }, select: { id: true, name: true } })
+    : null;
+  if (organizationId && !organization) throw new TeacherApplicationError("NOT_FOUND", "组织不存在", 404);
+  const applications = await prisma.teacherApplication.findMany({
+    where: { status, ...(organizationId ? { user: { organizationId } } : {}) }, include, orderBy: { updatedAt: "desc" },
+  });
+  return { applications: applications.map(project), organization };
 }
 
 export async function reviewTeacherApplication(claims: AuthClaims, id: string, input: z.infer<typeof ApplicationReviewSchema>) {
@@ -113,7 +168,7 @@ export async function reviewTeacherApplication(claims: AuthClaims, id: string, i
 }
 
 export function applicationErrorResponse(error: unknown) {
-  if (error instanceof TeacherApplicationError) return Response.json({ code: error.code, message: error.message }, { status: error.status, headers: { "Cache-Control": "no-store" } });
+  if (error instanceof TeacherApplicationError || error instanceof OrganizationError) return Response.json({ code: error.code, message: error.message }, { status: error.status, headers: teacherApplicationHeaders });
   console.error("[teacher-applications]", error);
-  return Response.json({ code: "APPLICATION_UNAVAILABLE", message: "账号服务暂时不可用，请稍后重试" }, { status: 503 });
+  return Response.json({ code: "APPLICATION_UNAVAILABLE", message: "账号服务暂时不可用，请稍后重试" }, { status: 503, headers: teacherApplicationHeaders });
 }

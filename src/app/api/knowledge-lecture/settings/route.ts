@@ -1,3 +1,4 @@
+import { getOrganizationAi, organizationAiSettingsLocked, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { resolveExplanationTtsConfig } from "@/lib/courses/knowledge-tutor-tts-config";
 import {
@@ -8,10 +9,11 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+async function handleGet(request: Request) {
   const auth = await authenticateRequest(request);
   if ("response" in auth) return auth.response;
-  const settings = await getKnowledgeLectureTutorSettings();
+  const organization = getOrganizationAi();
+  const settings = organization ? {} : await getKnowledgeLectureTutorSettings();
   if (new URL(request.url).searchParams.get("purpose") === "audio") {
     // Use the same effective provider/model/voice as prepared explanations.
     // Credentials and provider endpoints stay on the server.
@@ -30,14 +32,18 @@ export async function GET(request: Request) {
   return Response.json({ settings });
 }
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   const csrfError = requireSameOrigin(request);
   if (csrfError) return csrfError;
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
+  if (getOrganizationAi()) return organizationAiSettingsLocked();
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object") {
     return Response.json({ error: "INVALID_SETTINGS" }, { status: 400 });
   }
   return Response.json({ settings: await saveKnowledgeLectureTutorSettings(body) });
 }
+
+export const GET = withOrganizationAiRequest(handleGet);
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

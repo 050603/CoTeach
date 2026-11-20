@@ -1,3 +1,4 @@
+import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { randomUUID } from "node:crypto";
 import {
   CourseCoverGenerationError,
@@ -113,7 +114,7 @@ function streamCoverGeneration(request: Request, generate: (signal: AbortSignal)
   });
 }
 
-export async function POST(request: Request, context: CoverContext) {
+async function handlePost(request: Request, context: CoverContext) {
   const { courseId } = await context.params;
   const ownerId = await authorizeTemplateRequest(request, courseId);
   if (ownerId instanceof Response) return ownerId;
@@ -174,3 +175,5 @@ export async function PUT(request: Request, context: CoverContext) {
     return coverError(request, error);
   }
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");

@@ -1,42 +1,13 @@
-/* One interaction treatment across native controls, shared UI and portalled
-   menus. Keep these declarations authoritative over legacy outline/ring
-   utilities and route CSS, whose loading order varies in production. */
-:root {
-  --pbl-control-focus-shadow: 0 0 0 3px rgb(100 116 139 / 10%),
-    0 5px 14px rgb(30 41 59 / 14%), inset 0 0 0 1px #8793a3;
-  --pbl-control-focus-border: #a4aebb;
-  --pbl-control-lift: -1px;
-}
-
-.dark {
-  --pbl-control-focus-shadow: 0 0 0 3px rgb(203 213 225 / 10%),
-    0 6px 18px rgb(0 0 0 / 30%), inset 0 0 0 1px #a1adbe;
-  --pbl-control-focus-border: #7c899c;
-}
-
-@layer base {
-  :where(button, a, input, textarea, select, summary, [data-pbl-focus-surface],
-    .pbl-teacher-search, .pbl-selected-surface, .pbl-student-code-cell,
-    [class*="focus-within:ring-"], [class*="focus-within:outline-"],
-    [role="combobox"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"]) {
-    /* Tailwind's registered defaults are unitless zero. Length defaults allow
-       calc() to add lift; translate utilities still override this base layer. */
-    --tw-translate-x: 0px;
-    --tw-translate-y: 0px;
-    transition: color 180ms ease, background-color 180ms ease,
-      border-color 180ms ease, box-shadow 180ms ease, translate 180ms ease;
-  }
-}
-
-/* Search/composer surfaces own the feedback; their inner typing node stays
-   plain. Legacy focus-within utilities participate in the same contract. */
+/* Keep keyboard focus visible without moving a control or raising its surface. */
 :is([data-pbl-focus-surface], .pbl-teacher-search,
-  [class*="focus-within:ring-"], [class*="focus-within:outline-"]):focus-within,
-[data-pbl-focus-surface]:has(:checked),
+  [class*="focus-within:ring-"], [class*="focus-within:outline-"]):has(
+  :is(input:not([type="checkbox"], [type="radio"]):focus, textarea:focus, select:focus,
+    :is([type="checkbox"], [type="radio"]):focus-visible)
+),
 .pbl-student-code-group:focus-within .pbl-student-code-cell[data-active="true"],
-.pbl-selected-surface,
 :where(:focus-visible, input:focus, textarea:focus, select:focus):not(:where(
   :disabled, [aria-disabled="true"], .sr-only, [type="hidden"],
+  input[type="checkbox"]:not(:focus-visible), input[type="radio"]:not(:focus-visible),
   [role="dialog"], [role="alertdialog"], [contenteditable="true"],
   [data-slate-editor], .pbl-document-editor, .prosemirror-editor,
   .monaco-editor textarea.inputarea, .monaco-editor .native-edit-context,
@@ -45,12 +16,12 @@
     [class*="focus-within:ring-"], [class*="focus-within:outline-"])
     :is(input, textarea, select)
 )) {
-  outline: none !important;
-  box-shadow: var(--pbl-control-focus-shadow) !important;
+  outline: 2px solid var(--pbl-control-outline, var(--pbl-focus-color, var(--pbl-teacher))) !important;
+  outline-offset: var(--pbl-control-outline-offset, 2px) !important;
+  box-shadow: none !important;
 }
 
-/* Route styles may also target the nested input. Suppress that second frame
-   explicitly, rather than depending on utility or CSS chunk order. */
+/* Composites draw the outline around the visible container. */
 :is([data-pbl-focus-surface], .pbl-teacher-search,
   [class*="focus-within:ring-"], [class*="focus-within:outline-"])
   :is(input, textarea, select):focus {
@@ -58,72 +29,10 @@
   box-shadow: none !important;
 }
 
-:is([data-pbl-focus-surface], .pbl-teacher-search,
-  [class*="focus-within:ring-"], [class*="focus-within:outline-"]):focus-within,
-[data-pbl-focus-surface]:has(:checked),
-.pbl-student-code-group:focus-within .pbl-student-code-cell[data-active="true"] {
-  border-color: var(--pbl-control-focus-border) !important;
-}
-
-/* Move only controls, never document/scrolling/diagram surfaces. Independent
-   translate preserves transform-based positioning and Tailwind centering. */
-:is([data-pbl-focus-surface], .pbl-teacher-search,
-  [class*="focus-within:ring-"], [class*="focus-within:outline-"]):focus-within,
-[data-pbl-focus-surface]:has(:checked),
-.pbl-student-code-group:focus-within .pbl-student-code-cell[data-active="true"],
-.pbl-selected-surface,
-:where(button, a, summary, input, textarea, select, [role="combobox"],
-  [role="checkbox"], [role="radio"], [role="switch"], [role="tab"]):is(
-  :focus-visible, input:focus, textarea:focus, select:focus
-):not(:where(:disabled, [aria-disabled="true"], .sr-only, [type="hidden"],
-  .monaco-editor textarea.inputarea, .monaco-editor .native-edit-context,
-  .pbl-student-code-input, .quick-course-brief,
-  :is([data-pbl-focus-surface], .pbl-teacher-search,
-    [class*="focus-within:ring-"], [class*="focus-within:outline-"])
-    :is(input, textarea, select))) {
-  translate: var(--tw-translate-x, 0px)
-    calc(var(--tw-translate-y, 0px) + var(--pbl-control-lift)) !important;
-}
-
-/* Soften legacy focus:border-* utilities too, including custom selects and
-   button primitives. Semantic error borders retain their state colors. */
-:where(button, a, summary, [role="combobox"]):focus-visible:not([aria-invalid="true"]),
-:where(input:not([type="checkbox"], [type="radio"], [type="range"],
-  [type="color"], [type="file"]), textarea, select):focus:not(:where(
-  [aria-invalid="true"], .pbl-student-code-input,
-  .monaco-editor textarea.inputarea,
-  :is([data-pbl-focus-surface], .pbl-teacher-search,
-    [class*="focus-within:ring-"], [class*="focus-within:outline-"])
-    :is(input, textarea, select)
-)) {
-  border-color: var(--pbl-control-focus-border) !important;
-}
-
 :where([aria-invalid="true"], [data-pbl-focus-surface]:has([aria-invalid="true"])) {
-  --pbl-control-focus-shadow: 0 0 0 3px color-mix(in srgb, var(--pbl-danger) 12%, transparent),
-    0 5px 14px rgb(30 41 59 / 14%), inset 0 0 0 1px var(--pbl-danger);
+  --pbl-control-outline: var(--pbl-danger);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  :root { --pbl-control-lift: 0px; }
-}
-
-/* System high-contrast themes suppress shadows; restore a visible native
-   keyboard indicator there instead of leaving focus invisible. */
 @media (forced-colors: active) {
-  :is([data-pbl-focus-surface], .pbl-teacher-search,
-    [class*="focus-within:ring-"], [class*="focus-within:outline-"]):focus-within,
-  [data-pbl-focus-surface]:has(:checked),
-  .pbl-student-code-group:focus-within .pbl-student-code-cell[data-active="true"],
-  .pbl-selected-surface,
-  :focus-visible:not(:where(.sr-only, [contenteditable="true"],
-    [data-slate-editor], .pbl-document-editor, .prosemirror-editor,
-    .monaco-editor textarea.inputarea, .monaco-editor .native-edit-context,
-    .pbl-student-code-input,
-    :is([data-pbl-focus-surface], .pbl-teacher-search,
-      [class*="focus-within:ring-"], [class*="focus-within:outline-"])
-      :is(input, textarea, select))) {
-    outline: 2px solid Highlight !important;
-    outline-offset: -2px !important;
-  }
+  :root { --pbl-control-outline: Highlight; }
 }

@@ -1,3 +1,4 @@
+import { getOrganizationAi, organizationAiSettingsLocked, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { after } from "next/server";
 import { z } from "zod";
 import { SectionSchema, ProviderIdSchema, SaveSchema } from "@/lib/teacher/ai-config-transfer";
@@ -22,11 +23,12 @@ const DeleteSchema = z.object({
   providerId: ProviderIdSchema,
 }).strict();
 
-export async function GET(request: Request) {
+async function handleGet(request: Request) {
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
   const section = SectionSchema.safeParse(new URL(request.url).searchParams.get("section") ?? "providers");
   if (!section.success) return apiError(request, "INVALID_SECTION", "Provider section is invalid.", 400);
+  if (getOrganizationAi()) return organizationAiSettingsLocked();
   const providers = await listProviders(section.data);
   return Response.json({
     section: section.data,
@@ -39,11 +41,12 @@ export async function GET(request: Request) {
   }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   const csrfError = requireSameOrigin(request);
   if (csrfError) return csrfError;
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
+  if (getOrganizationAi()) return organizationAiSettingsLocked();
   const parsed = SaveSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return apiError(request, "INVALID_PROVIDER", "Provider configuration is invalid.", 400);
   const allowedLocalEmbedding = parsed.data.section === "embedding"
@@ -80,11 +83,12 @@ function publicEntry(entry: ProviderEntry) {
     timingCalibrations: entry.timingCalibrations };
 }
 
-export async function DELETE(request: Request) {
+async function handleDelete(request: Request) {
   const csrfError = requireSameOrigin(request);
   if (csrfError) return csrfError;
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
+  if (getOrganizationAi()) return organizationAiSettingsLocked();
   const parsed = DeleteSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return apiError(request, "INVALID_PROVIDER", "Provider configuration is invalid.", 400);
   await deleteProviderEntry(parsed.data.section, parsed.data.providerId);
@@ -97,3 +101,7 @@ function apiError(request: Request, code: string, message: string, status: numbe
     { status },
   );
 }
+
+export const GET = withOrganizationAiRequest(handleGet, "teacher");
+export const POST = withOrganizationAiRequest(handlePost, "teacher");
+export const DELETE = withOrganizationAiRequest(handleDelete, "teacher");

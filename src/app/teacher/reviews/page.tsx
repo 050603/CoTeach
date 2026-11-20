@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Check, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { TeacherPlatformHeader, TeacherPlatformPage } from "@/components/platform/teacher-shell";
 import { PlatformEmpty, PlatformLoading } from "@/components/platform/platform-feedback";
+import { teacherLibraryThemeClassName } from "@/components/teacher/library-heading";
 import { Pill, PrimaryButton, TextArea } from "@/components/ui";
 
 type ApplicationStatus = "PENDING" | "APPROVED" | "REJECTED";
@@ -18,14 +20,25 @@ type TeacherApplication = {
   contact: string;
   createdAt: string;
   updatedAt: string;
+  organization?: { id: string; name: string } | null;
   history?: Array<{ version: number; status: ApplicationStatus; reason?: string | null; reviewedAt?: string | null; reviewerName?: string | null }>;
 };
 
 const statusLabels = { PENDING: "待审核", APPROVED: "已通过", REJECTED: "已拒绝" };
 
 export default function TeacherReviewsPage() {
+  return <Suspense fallback={<PlatformLoading label="正在打开教师审核…"/>}><ReviewScope/></Suspense>;
+}
+
+function ReviewScope() {
+  const organizationId = useSearchParams().get("organizationId");
+  return <TeacherReviews key={organizationId} organizationId={organizationId}/>;
+}
+
+function TeacherReviews({ organizationId }: { organizationId: string | null }) {
   const [status, setStatus] = useState<ApplicationStatus>("PENDING");
   const [applications, setApplications] = useState<TeacherApplication[]>([]);
+  const [organization, setOrganization] = useState<TeacherApplication["organization"]>(null);
   const [access, setAccess] = useState<"checking" | "admin" | "denied">("checking");
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
@@ -51,18 +64,25 @@ export default function TeacherReviewsPage() {
   useEffect(() => {
     if (access !== "admin") return;
     const controller = new AbortController();
-    void fetch(`/api/platform/admin/teacher-applications?status=${status}`, { cache: "no-store", headers: { "X-OpenPBL-Role": "teacher" }, signal: controller.signal })
+    const filter = new URLSearchParams({ status });
+    if (organizationId) filter.set("organizationId", organizationId);
+    void fetch(`/api/platform/admin/teacher-applications?${filter}`, { cache: "no-store", headers: { "X-OpenPBL-Role": "teacher" }, signal: controller.signal })
       .then(async (response) => {
-        const data = await response.json().catch(() => null) as { applications?: TeacherApplication[]; message?: string } | null;
+        const data = await response.json().catch(() => null) as {
+          applications?: TeacherApplication[]; organization?: TeacherApplication["organization"]; message?: string;
+        } | null;
         if (!response.ok || !Array.isArray(data?.applications)) throw new Error(data?.message || "无法加载教师申请，请重试。");
-        if (!controller.signal.aborted) setApplications(data.applications);
+        if (!controller.signal.aborted) {
+          setApplications(data.applications);
+          setOrganization(data.organization);
+        }
       })
       .catch((reason) => {
         if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "无法加载教师申请，请重试。");
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [access, status, refresh]);
+  }, [access, status, refresh, organizationId]);
 
   function reload(clearError = true) {
     if (clearError) setError("");
@@ -109,23 +129,28 @@ export default function TeacherReviewsPage() {
     }
   }
 
-  return <TeacherPlatformPage>
-    <TeacherPlatformHeader active="reviews"/>
+  return <TeacherPlatformPage className={teacherLibraryThemeClassName}>
+    <TeacherPlatformHeader active="reviews" themeClassName={teacherLibraryThemeClassName}
+      backHref={organizationId ? `/teacher/organizations?organizationId=${encodeURIComponent(organizationId)}` : undefined}
+      backLabel={organizationId ? "返回组织管理" : undefined}/>
     <div className="pbl-workspace-content mx-auto max-w-5xl py-7">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-        <h1 className="flex items-center gap-3 text-2xl font-semibold"><ShieldCheck size={26}/>教师审核</h1>
+        <div className="min-w-0">
+          <h1 className="flex items-center gap-3 text-2xl font-semibold"><ShieldCheck size={26} aria-hidden="true"/>教师审核</h1>
+          {organization && <p className="mt-1 break-words text-sm text-[var(--pbl-text-muted)]">{organization.name}</p>}
+        </div>
         {access === "admin" ? <button type="button" className="pbl-dialog-secondary inline-flex items-center gap-2" disabled={loading || Boolean(busy)} onClick={() => reload()}><RefreshCw size={16}/>刷新</button> : null}
       </div>
       {access === "checking" ? <PlatformLoading label="正在验证管理员身份…"/> : access === "denied" ? <p role="alert" className="rounded-xl border border-[var(--pbl-border)] bg-white p-5">{error || "仅管理员可查看教师申请。"}</p> : <>
         <div role="group" aria-label="申请状态" className="mb-5 flex flex-wrap gap-2">
-          {(["PENDING", "APPROVED", "REJECTED"] as const).map((value) => <button key={value} type="button" className="rounded-lg border border-[var(--pbl-border)] px-4 py-2 text-sm aria-pressed:bg-[var(--pbl-teacher)] aria-pressed:text-white" aria-pressed={status === value} disabled={Boolean(busy)} onClick={() => chooseStatus(value)}>{statusLabels[value]}</button>)}
+          {(["PENDING", "APPROVED", "REJECTED"] as const).map((value) => <button key={value} type="button" className="pbl-choice min-h-11 rounded-lg border border-[var(--pbl-border)] bg-white px-4 py-2 text-sm hover:bg-[var(--pbl-surface-soft)]" aria-pressed={status === value} disabled={Boolean(busy)} onClick={() => chooseStatus(value)}>{statusLabels[value]}</button>)}
         </div>
         {error ? <p role="alert" className="mb-4 text-sm text-[var(--pbl-danger)]">{error}</p> : null}
         {notice ? <p role="status" className="mb-4 text-sm text-[var(--pbl-success)]">{notice}</p> : null}
         {loading ? <PlatformLoading label="正在加载教师申请…"/> : applications.length ? <div className="grid gap-4">
           {applications.map((application) => <article key={application.id} aria-label={`${application.displayName}的申请`} className="rounded-xl border border-[var(--pbl-border)] bg-white p-5">
             <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-lg font-semibold">{application.displayName}</h2><p className="mt-1 text-sm text-[var(--pbl-text-muted)]">@{application.username} · 第 {application.version} 次申请</p></div><Pill tone={application.status === "APPROVED" ? "green" : application.status === "REJECTED" ? "red" : "amber"}>{statusLabels[application.status]}</Pill></div>
-            <dl className="my-4 grid gap-3 text-sm sm:grid-cols-2"><div><dt className="text-[var(--pbl-text-muted)]">学校或单位</dt><dd className="mt-1 break-words">{application.school}</dd></div><div><dt className="text-[var(--pbl-text-muted)]">联系方式</dt><dd className="mt-1 break-words">{application.contact}</dd></div></dl>
+            <dl className="my-4 grid gap-3 text-sm sm:grid-cols-2"><div><dt className="text-[var(--pbl-text-muted)]">学校或单位</dt><dd className="mt-1 break-words">{application.school}</dd></div><div><dt className="text-[var(--pbl-text-muted)]">联系方式</dt><dd className="mt-1 break-words">{application.contact}</dd></div>{application.organization ? <div><dt className="text-[var(--pbl-text-muted)]">组织</dt><dd className="mt-1 break-words">{application.organization.name}</dd></div> : null}</dl>
             <p className="text-xs text-[var(--pbl-text-muted)]">提交时间：{new Date(application.updatedAt).toLocaleString("zh-CN")}</p>
             {application.history?.length ? <details className="mt-4 text-sm"><summary className="cursor-pointer">审核历史</summary><ul className="mt-2 grid gap-2">{application.history.map((item, index) => <li key={`${item.version}-${index}`}>第 {item.version} 次申请 · {statusLabels[item.status] || item.status}{item.reviewedAt ? ` · ${new Date(item.reviewedAt).toLocaleString("zh-CN")}` : ""}{item.reviewerName ? ` · ${item.reviewerName}` : ""}{item.reason ? `：${item.reason}` : ""}</li>)}</ul></details> : null}
             {application.status === "PENDING" ? <div className="mt-5 border-t border-[var(--pbl-border)] pt-4">

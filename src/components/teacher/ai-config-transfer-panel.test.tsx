@@ -65,3 +65,23 @@ it("downloads configuration as a file and shows the plaintext-key notice", async
   expect(create).toHaveBeenCalledOnce(); expect(await screen.findByRole("status")).toHaveTextContent("配置已导出");
   vi.unstubAllGlobals();
 });
+
+it("previews the actual organization provider and sends the previewed organization version", async () => {
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  render(<AiConfigTransferPanel organization={{ id: "north", version: 3 }} onImported={refresh}/>);
+  const fromPlatform = { ...config, providers: [
+    { ...config.providers[0], entry: { ...config.providers[0].entry, priority: 10 } },
+    { section: "providers", providerId: "deepseek", entry: { apiKey: "alternate-secret", defaultModel: "priority-model", priority: 0 } },
+    { section: "embedding", providerId: "openai-embedding", entry: { apiKey: "embedding-secret" } },
+  ] };
+  upload(fromPlatform);
+  expect(await screen.findByText(/priority-model/)).toBeVisible();
+  expect(screen.getByText(/另有 2 项/)).toBeVisible();
+  expect(screen.queryByText("alternate-secret")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "一键应用" }));
+  expect(await screen.findByText("已导入 1 项 AI 服务配置。")).toBeVisible();
+  const [url, init] = vi.mocked(fetch).mock.calls[0];
+  expect(url).toBe("/api/platform/admin/organizations/north/ai-config");
+  expect(JSON.parse(init?.body as string)).toEqual({ action: "import", version: 3, configuration: fromPlatform });
+  expect(refresh).toHaveBeenCalledOnce();
+});

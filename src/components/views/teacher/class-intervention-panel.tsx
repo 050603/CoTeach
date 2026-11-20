@@ -205,7 +205,7 @@ export function ClassInterventionPanel({
           {recommendations.length ? (
             <ol className="space-y-3">
               {recommendations.map((item, index) => (
-                <li className={cn("rounded-xl border p-3.5 transition", recommendationTone(item.unmetRate), selectedRecommendationId === item.id && "pbl-selected-surface")} key={item.id}>
+                <li className={cn("pbl-choice rounded-xl border p-3.5", recommendationTone(item.unmetRate))} data-selected={selectedRecommendationId === item.id} key={item.id}>
                   <div className="flex items-start gap-3">
                     <span className="grid size-7 shrink-0 place-items-center rounded-full bg-white text-xs font-bold text-stone-700 shadow-sm ring-1 ring-stone-200">{index + 1}</span>
                     <div className="min-w-0 flex-1">

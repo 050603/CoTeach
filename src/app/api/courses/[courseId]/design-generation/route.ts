@@ -1,3 +1,5 @@
+import { getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
+import { withOrganizationMediaPermissions } from "@/lib/organizations/media-policy";
 import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT, isValidStudentTimeReservePercent } from "@/lib/classroom/knowledge-lecture-budget";
 import { courseGenerationRecoveryCapability, recoverCourseGeneration, GenerationRecoveryError } from '@/lib/course-generation/recovery';
 import { newCourseTeachingAnimationPolicy } from '@/lib/course-generation/animation-rollout';
@@ -221,11 +223,12 @@ export async function GET(request: NextRequest, context: { params: Promise<{ cou
   });
 }
 
-export async function POST(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {
+async function handlePost(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {
   return structuredResponse(async () => {
     const { courseId } = await context.params;
   const requestedBy = await authorizeTemplateRequest(request, courseId);
     if (requestedBy instanceof Response) return requestedBy;
+    if (getOrganizationAi() && !getOrganizationProvider("providers")) return organizationCapabilityResponse("providers");
     const course = await loadPblTemplateCourse(courseId);
     if (!course) return Response.json({ error: "Course not found" }, { status: 404 });
     const body = await request.json().catch(() => null) as {
@@ -375,12 +378,12 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
           : previousRequest?.assessmentMode === "constructed-response"
             ? "constructed-response"
             : "adaptive",
-      options: {
+      options: withOrganizationMediaPermissions({
         enableImageGeneration: body?.options?.enableImageGeneration !== false,
         enableTTS: body?.options?.enableTTS !== false,
         enableVideoGeneration: body?.options?.enableVideoGeneration === true,
         enableInteractiveWhiteboard: body?.options?.enableInteractiveWhiteboard !== false,
-      },
+      }),
     };
     const sameSubmittedRequest = previousRequest
       && isSameCourseDesignRequest({ ...previousRequest, textbookEvidence: undefined }, quickRequest);
@@ -519,7 +522,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
   });
 }
 
-export async function PATCH(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {
+async function handlePatch(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {
   return structuredResponse(async () => {
     const { courseId } = await context.params;
   const requestedBy = await authorizeTemplateRequest(request, courseId);
@@ -641,3 +644,6 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
     });
   });
 }
+
+export const POST = withOrganizationAiRequest(handlePost, "teacher");
+export const PATCH = withOrganizationAiRequest(handlePatch, "teacher");
