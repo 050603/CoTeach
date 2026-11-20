@@ -317,6 +317,13 @@ function TeacherTemplatesWorkspace() {
     setSelection({ scope, ids });
   }
 
+  function changeFilter(value: CourseLibraryFilter) {
+    if (filter === value) return;
+    setFilter(value);
+    setManagementError("");
+    if (selecting) setSelection({ scope, ids: new Set() });
+  }
+
   return <TeacherPlatformPage className={teacherLibraryThemeClassName}>
     <TeacherPlatformHeader active="templates" themeClassName={teacherLibraryThemeClassName} />
     <div className="pbl-workspace-content pbl-teacher-dashboard pbl-teacher-library-page">
@@ -325,33 +332,35 @@ function TeacherTemplatesWorkspace() {
           : [{ label: "全部课程", value: loading ? "—" : statusCounts.all }, { label: "已发布", value: loading ? "—" : statusCounts.published }, { label: "累计版本", value: loading ? "—" : versionCount }]}
         action={<button className="pbl-teacher-create-button" disabled={creating} onClick={() => void createCourse()} type="button">{creating ? <LoaderCircle className="animate-spin" size={17} /> : <Plus size={17} />}{creating ? "正在新建…" : "新建课程"}</button>}/>
 
-      <div className="pbl-list-toolbar pbl-teacher-list-toolbar">
-        <nav className="pbl-teacher-segmented flex-wrap" aria-label="课程范围">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <nav className="pbl-teacher-segmented max-w-full flex-wrap" aria-label="课程范围">
           {scopes.filter((item) => item.scope !== "manage" || isAdmin).map((item) => <Link key={item.scope} href={item.href} prefetch={false} aria-current={scope === item.scope ? "page" : undefined}
             onClick={() => { setFilter("all"); setNotice(""); setManagementError(""); setSelection(null); }}>{item.label}</Link>)}
         </nav>
+        {scope !== "site" && (selecting ? <div className="flex max-w-full flex-wrap items-center gap-2" role="group" aria-label="批量管理课程">
+          <button type="button" className={secondary} disabled={loading || !!busy || visible.length === 0} onClick={() => setSelection({ scope, ids: new Set(allSelected ? [] : visible.map(({ template }) => template.id)) })}>{allSelected ? "取消全选" : "全选当前结果"}</button>
+          <span className="px-1 text-sm text-[var(--pbl-text-muted)]" aria-live="polite">已选 {selectedTemplates.length} 门</span>
+          <button type="button" className={cn(primary, batchAction === "delete" && "bg-[var(--pbl-danger)]")} disabled={loading || !!busy || selectedTemplates.length === 0} onClick={() => setManagementTarget({ action: batchAction, templates: selectedTemplates })}><BatchIcon size={16} aria-hidden/>{batchAction === "delete" ? "批量删除" : "批量归档"}</button>
+          <button type="button" className={secondary} ref={exitSelection} onClick={() => setSelection(null)}>退出多选</button>
+        </div> : <button type="button" className={secondary} disabled={loading || !!busy || visible.length === 0} onClick={() => setSelection({ scope, ids: new Set() })}><ListChecks size={17} aria-hidden/>批量管理</button>)}
+      </div>
+      <div className="pbl-list-toolbar pbl-teacher-list-toolbar pbl-template-toolbar">
         <label className="pbl-teacher-search"><Search size={17}/><input aria-label="搜索课程" placeholder={scope === "site" ? "搜索课程、教师或学科" : "搜索课程名称或简介"} value={query} onChange={(event) => {
           setQuery(event.target.value);
           setManagementError("");
           if (selecting) setSelection({ scope, ids: new Set() });
         }}/></label>
+        {scope !== "site" && <>
+          <div className="pbl-teacher-segmented pbl-template-status-filters" role="group" aria-label="课程状态">
+            {COURSE_LIBRARY_FILTERS.map(({ value, label }) => <button key={value} type="button" aria-label={label} aria-pressed={filter === value}
+              onClick={() => changeFilter(value)}>{label}<span>{loading ? "—" : statusCounts[value]}</span></button>)}
+          </div>
+          <select className="pbl-template-status-select" aria-label="筛选课程状态" value={filter}
+            onChange={(event) => changeFilter(event.target.value as CourseLibraryFilter)}>
+            {COURSE_LIBRARY_FILTERS.map(({ value, label }) => <option key={value} value={value}>{label}（{loading ? "—" : statusCounts[value]}）</option>)}
+          </select>
+        </>}
       </div>
-      {scope !== "site" ? <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div className="pbl-teacher-segmented max-w-full flex-wrap" role="group" aria-label="课程状态">
-          {COURSE_LIBRARY_FILTERS.map(({ value, label }) => <button key={value} type="button" aria-label={label} aria-pressed={filter === value} onClick={() => {
-            if (filter === value) return;
-            setFilter(value);
-            setManagementError("");
-            if (selecting) setSelection({ scope, ids: new Set() });
-          }}>{label}<span>{loading ? "—" : statusCounts[value]}</span></button>)}
-        </div>
-        {selecting ? <div className="flex max-w-full flex-wrap items-center gap-2" role="group" aria-label="批量管理课程">
-          <button type="button" className={secondary} disabled={loading || !!busy || visible.length === 0} onClick={() => setSelection({ scope, ids: new Set(allSelected ? [] : visible.map(({ template }) => template.id)) })}>{allSelected ? "取消全选" : "全选当前结果"}</button>
-          <span className="px-1 text-sm text-[var(--pbl-text-muted)]" aria-live="polite">已选 {selectedTemplates.length} 门</span>
-          <button type="button" className={cn(primary, batchAction === "delete" && "bg-[var(--pbl-danger)]")} disabled={loading || !!busy || selectedTemplates.length === 0} onClick={() => setManagementTarget({ action: batchAction, templates: selectedTemplates })}><BatchIcon size={16} aria-hidden/>{batchAction === "delete" ? "批量删除" : "批量归档"}</button>
-          <button type="button" className={secondary} ref={exitSelection} onClick={() => setSelection(null)}>退出多选</button>
-        </div> : <button type="button" className={secondary} disabled={loading || !!busy || visible.length === 0} onClick={() => setSelection({ scope, ids: new Set() })}><ListChecks size={17} aria-hidden/>批量管理</button>}
-      </div> : null}
       {error && <div role="alert" className="mt-5 flex items-center justify-between gap-3 rounded-[6px] border border-[var(--pbl-danger)] p-4 text-sm text-[var(--pbl-danger)]">{error}<button className="min-h-11 rounded-[6px] border border-[var(--pbl-border)] px-4 text-sm" onClick={() => void load()}>重试</button></div>}
       {managementError && <div role="alert" className="mb-4 rounded-[6px] border border-[var(--pbl-danger)] p-4 text-sm text-[var(--pbl-danger)]">{managementError}</div>}
       {notice && <p role="status" className="mt-5 flex items-center justify-between gap-3 rounded-[6px] border border-[var(--pbl-border)] p-4 text-sm">{notice}<button className="grid min-h-11 min-w-11 place-items-center" aria-label="关闭提示" onClick={() => setNotice("")}><X size={16}/></button></p>}

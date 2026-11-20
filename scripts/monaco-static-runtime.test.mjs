@@ -163,8 +163,12 @@ for (const exitCode of [0, 2]) {
     await cp(path.join(repository, 'scripts/lib/monaco-browser-bundle.mjs'), path.join(f.root, 'scripts/lib/monaco-browser-bundle.mjs'));
     await cp(path.join(repository, 'scripts/run-production-task.mjs'), path.join(f.root, 'scripts/run-production-task.mjs'));
     await writeFile(path.join(f.root, 'scripts/lib/production-assets.mjs'), 'export async function snapshotProductionAssets() {} export async function verifyBuildAssetSnapshot() {} export async function verifyProductionAssets() {} export async function retainPdfRuntimeVersions() {} export async function writeReleaseAssetManifest() {} export async function writeReleaseReady() {} export async function verifyReleaseReady() {}');
-    // This fixture verifies child-exit publication ordering only. Real worker
-    // artifact/Prisma isolation has its own native tests; no fake proof here.
+    // Worker artifacts and campus entry checks have separate integration coverage.
+    // This fixture exercises publication ordering after the child exits.
+    await writeFile(path.join(f.root, 'scripts/lib/deployment-campus-entry.mjs'), `
+      export async function readDeploymentCampusEntry() { return null; }
+      export async function verifyDeploymentCampusEntry() { throw new Error('Unexpected campus entry check'); }
+    `);
     await writeFile(path.join(f.root, 'scripts/lib/course-generation-worker-artifact.mjs'),
       'export async function verifyCourseGenerationWorkerRuntime(){throw new Error("unexpected start/prepare in build fixture");}');
     await writeFile(path.join(f.root, 'scripts/lib/course-generation-worker-dependencies.mjs'),

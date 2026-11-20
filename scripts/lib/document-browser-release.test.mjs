@@ -32,8 +32,12 @@ async function fixture(t) {
   await copyFile(new URL('../run-production-task.mjs', import.meta.url), path.join(scripts, 'run-production-task.mjs'));
   await copyFile(new URL('./production-assets.mjs', import.meta.url), path.join(scripts, 'lib/production-assets.mjs'));
   await copyFile(new URL('./http-upstream-policy.mjs', import.meta.url), path.join(scripts, 'lib/http-upstream-policy.mjs'));
-  // Worker and Monaco integrity have independent integration coverage. This
-  // fixture executes real release copying and document-asset admission only.
+  // Worker, Monaco and campus entry checks have separate integration coverage.
+  // This fixture exercises release copying and document-asset admission.
+  await writeFile(path.join(scripts, 'lib/deployment-campus-entry.mjs'), `
+    export async function readDeploymentCampusEntry() { return null; }
+    export async function verifyDeploymentCampusEntry() { throw new Error('Unexpected campus entry check'); }
+  `);
   await writeFile(path.join(scripts, 'monaco-static-runtime.mjs'), 'export async function publishMonacoRuntime() {} export async function verifyMonacoRuntimeArtifact() {}');
   await writeFile(path.join(scripts, 'lib/course-generation-worker-artifact.mjs'), 'export async function verifyCourseGenerationWorkerRuntime() {}');
   await writeFile(path.join(scripts, 'lib/course-generation-worker-dependencies.mjs'), 'export async function materializeCourseGenerationWorkerRuntime() {}');
