@@ -7,6 +7,7 @@ import { encodeEventCursor } from '@/lib/realtime/event-cursor';
 import { getStagesForCourseStagePlan } from '@/lib/system-mode';
 import type { CourseStagePlan } from '@/lib/resource-package/types';
 import { assertEarlyProjectWriteAccess } from '@/lib/courses/early-project-write-scope';
+import { recordProcessCheckpoint } from '@/lib/evaluation/process-checkpoints';
 import { PlatformError } from '@/lib/platform/repository';
 
 export class ArtifactUploadError extends Error {
@@ -162,8 +163,12 @@ export async function persistArtifactUpload(input: ArtifactUploadInput & { uploa
     }
     // Resolve indices from the same enabled stage plan as the live classroom.
     // Legacy runtime/template stage arrays can still contain disabled slots.
-    const [design] = await tx.$queryRaw<Array<{ stagePlan: CourseStagePlan | null }>>`
-      SELECT tv.snapshot #> '{design,content,stagePlan}' AS "stagePlan"
+    const [design] = await tx.$queryRaw<Array<{
+      stagePlan: CourseStagePlan | null; processEvaluationEnabled: boolean | null; makeArtifactMode: string;
+    }>>`
+      SELECT tv.snapshot #> '{design,content,stagePlan}' AS "stagePlan",
+        (ci."runtimeConfig" -> 'evaluationContractVersion' = '2'::jsonb) AS "processEvaluationEnabled",
+        COALESCE(NULLIF(ci."runtimeConfig" ->> 'makeArtifactMode', ''), tv.snapshot #>> '{design,pblConfig,makeArtifactMode}', 'document') AS "makeArtifactMode"
       FROM "ClassroomInstance" ci JOIN "ClassroomTemplateVersion" tv ON tv.id = ci."templateVersionId"
       WHERE ci.id = ${input.courseId}`;
     if (!design) throw new ArtifactUploadError('COURSE_NOT_FOUND', '课程不存在。', 404);
@@ -212,6 +217,13 @@ export async function persistArtifactUpload(input: ArtifactUploadInput & { uploa
           ${receiptKey(input)}, 'file_artifact_submitted', ${JSON.stringify(payload)}::jsonb FROM course CROSS JOIN version
         RETURNING id, "createdAt"`;
     if (!event) throw new Error('Artifact transaction did not produce a durable receipt');
+    if (design.processEvaluationEnabled && design.makeArtifactMode === 'other' && (activeStage === 'make' || earlyProject)) {
+      const submissionKey = createHash('sha256').update(JSON.stringify(['external-practice', input.kind, input.mimeType, input.sha256])).digest('hex');
+      await recordProcessCheckpoint(tx, {
+        instanceId: input.courseId, offeringId: scope.offeringId, actorId: input.studentId, participationId: scope.participationId,
+        kind: 'practice-submission', occurredAt: submittedAt, triggerKey: receiptKey(input), submissionKey,
+      });
+    }
     const response: ArtifactUploadResponse = { ok: true, versionId: input.versionId, sequence: scope.sequence, submittedAt: submittedAt.toISOString(),
       uploadId: input.uploadId, kind: input.kind, mimeType: input.mimeType, requestId: input.requestId };
     return { response, duplicate: false, courseVersion, eventCursor: encodeEventCursor(event) };

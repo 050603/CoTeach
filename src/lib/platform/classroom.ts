@@ -1,6 +1,8 @@
 import { isAdminRole } from "@/lib/auth/roles";
 import { enqueueKnowledgeExplanationSnapshot } from "@/lib/courses/knowledge-explanation-enqueue";
+import { completedProcessStage, recordProcessCheckpoint } from "@/lib/evaluation/process-checkpoints";
 import { publicResourcePackageSnapshot } from "@/lib/resource-package/privacy";
+import { getStagesForCourseStagePlan } from "@/lib/system-mode";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
@@ -12,6 +14,8 @@ import { PlatformError } from "./repository";
 import { requireParticipation, requireParticipationWrite } from "./participation";
 import { classroomCoverImageUrl } from "./classroom-cover";
 import { hasFinalClassroomOutput, isFinalClassroomSubmission, teacherEvaluationSummary } from "./classroom-record-summary";
+import { evaluationContractVersion } from "./experiment";
+import { decodePblTemplate } from "./pbl-template";
 
 export const workspaceSchema = z.object({
   version: z.number().int().min(0),
@@ -132,6 +136,17 @@ export async function changeClassroomState(claims: AuthClaims, instanceId: strin
     }
     if (action === "finish") {
       await tx.classroomParticipation.updateMany({ where: { instanceId, completedAt: null }, data: { completedAt: now } });
+      const runtime = instance.runtimeConfig;
+      if (evaluationContractVersion(runtime) === 2) {
+        const version = await tx.classroomTemplateVersion.findUnique({ where: { id: instance.templateVersionId }, select: { snapshot: true } });
+        const stages = getStagesForCourseStagePlan(decodePblTemplate(version?.snapshot)?.content.stagePlan);
+        const currentStageIndex = Number(runtime && typeof runtime === "object" && "currentStageIndex" in runtime ? runtime.currentStageIndex : 0);
+        const cursor = { stages, currentStageIndex };
+        const checkpoint = completedProcessStage({ ...cursor, status: "teaching" }, { ...cursor, status: "finished" });
+        if (checkpoint) await recordProcessCheckpoint(tx, {
+          instanceId, offeringId, actorId: teacher.id, kind: checkpoint, occurredAt: now, triggerKey: "finish",
+        });
+      }
     }
     await tx.domainEvent.create({ data: { id: randomUUID(), idempotencyKey: `classroom:${instanceId}:${action}`, actorId: teacher.id, offeringId, classroomInstanceId: instanceId, eventType: `classroom_${action === "start" ? "started" : "finished"}`, payload: { previousStatus: status, status: next } as Prisma.InputJsonValue } });
     return updated;

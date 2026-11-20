@@ -34,27 +34,32 @@ export function processVersionChange(before: string, after: string): string {
   return `修改前：${plain(before.slice(Math.max(0, start - 100), before.length - end + 100), 1600)}\n修改后：${plain(after.slice(Math.max(0, start - 100), after.length - end + 100), 1600)}`;
 }
 
-export async function readProcessEvidence(participationId: string) {
-  const snapshotAt = new Date().toISOString();
+export async function readProcessEvidence(participationId: string, checkpoint?: { at: string; stageKey: "ai-learning" | "make" }) {
+  const snapshotAt = checkpoint?.at ?? new Date().toISOString();
+  const through = checkpoint ? new Date(checkpoint.at) : undefined;
+  const createdBeforeCheckpoint = through ? { createdAt: { lte: through } } : {};
   const participation = await prisma.classroomParticipation.findUnique({ where: { id: participationId }, include: {
-    enrollment: { select: { userId: true, offeringId: true, user: { select: { displayName: true } } } },
+    enrollment: { select: { userId: true, offeringId: true } },
     instance: { include: { templateVersion: { select: { snapshot: true } } } },
   } });
   if (!participation) throw new Error("PROCESS_PARTICIPATION_NOT_FOUND");
   const studentId = participation.enrollment.userId;
   const [workspace, messages, interactions, learningInteractions, saves, artifacts, showcases, reflections, selfEvaluations, submissions] = await Promise.all([
     prisma.studentProjectWorkspace.findUnique({ where: { participationId }, select: { projectState: true } }),
-    prisma.aiMessage.findMany({ where: { conversation: { participationId, userId: studentId, metadata: { path: ["feature"], equals: "lecture-chat" } } }, include: { conversation: { select: { title: true } } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 201 }),
-    listAiInteractionEvents({ courseId: participation.instanceId, studentId, stageKey: "make", limit: 300 }),
-    listAiInteractionEvents({ courseId: participation.instanceId, studentId, stageKey: "ai-learning", limit: 300 }),
+    prisma.aiMessage.findMany({ where: { ...createdBeforeCheckpoint, conversation: { participationId, userId: studentId, metadata: { path: ["feature"], equals: "lecture-chat" } } }, include: { conversation: { select: { title: true } } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 201 }),
+    listAiInteractionEvents({ courseId: participation.instanceId, studentId, stageKey: "make", limit: 300, through }),
+    listAiInteractionEvents({ courseId: participation.instanceId, studentId, stageKey: "ai-learning", limit: 300, through }),
     prisma.domainEvent.findMany({ where: { participationId, classroomInstanceId: participation.instanceId, actorId: studentId,
-      eventType: "COURSE_ACTION", payload: { path: ["action", "type"], equals: "UPSERT_SUBMISSION" } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 151 }),
-    prisma.artifactVersion.findMany({ where: { artifact: { participationId }, status: "SUBMITTED" }, include: { artifact: { select: { title: true, type: true } } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 51 }),
-    prisma.showcasePresentation.findMany({ where: { participationId }, orderBy: { createdAt: "asc" }, take: 30 }),
-    prisma.reflection.findMany({ where: { participationId, authorId: studentId }, orderBy: { createdAt: "desc" }, take: 20 }),
-    prisma.evaluation.findMany({ where: { participationId, evaluatorId: studentId, type: "PBL_SELF", result: { path: ["status"], equals: "submitted" } }, orderBy: { createdAt: "desc" }, take: 20 }),
+      ...createdBeforeCheckpoint, eventType: "COURSE_ACTION", payload: { path: ["action", "type"], equals: "UPSERT_SUBMISSION" } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 151 }),
+    prisma.artifactVersion.findMany({ where: { artifact: { participationId }, status: "SUBMITTED",
+      ...(through ? { OR: [{ submittedAt: { lte: through } }, { submittedAt: null, ...createdBeforeCheckpoint }] } : {}) }, include: { artifact: { select: { title: true, type: true } } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 51 }),
+    prisma.showcasePresentation.findMany({ where: { participationId, ...createdBeforeCheckpoint }, orderBy: { createdAt: "asc" }, take: 30 }),
+    prisma.reflection.findMany({ where: { participationId, authorId: studentId, ...createdBeforeCheckpoint }, orderBy: { createdAt: "desc" }, take: 20 }),
+    prisma.evaluation.findMany({ where: { participationId, evaluatorId: studentId, ...createdBeforeCheckpoint, type: "PBL_SELF", result: { path: ["status"], equals: "submitted" } }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.domainEvent.findMany({ where: { participationId, actorId: studentId, classroomInstanceId: participation.instanceId,
-      eventType: { in: ["document_version_submitted", "code_version_submitted"] } }, orderBy: { createdAt: "desc" }, take: 50 }),
+      eventType: { in: ["document_version_submitted", "code_version_submitted"] },
+      ...(through ? { OR: [createdBeforeCheckpoint, { payload: { path: ["submittedAt"], lte: snapshotAt } }] } : {}),
+    }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 50 }),
   ]);
   const evidence: PblProcessEvidence[] = [];
   const progress = processObject(processObject(workspace?.projectState).aiLearningProgress);
@@ -109,18 +114,21 @@ export async function readProcessEvidence(participationId: string) {
     const payload = processObject(row.payload);
     const artifactVersionId = payload.artifactVersionId ?? payload.versionId;
     if (typeof payload.revisionNote !== "string" || !payload.revisionNote.trim()) continue;
-    evidence.push({ id: `revision-note:${row.id}`, kind: "reflection", stageKey: "make", occurredAt: row.createdAt.toISOString(), title: "正式提交的修改说明",
+    // Receipt timestamps may follow the version timestamp by a few milliseconds.
+    const submittedAt = typeof payload.submittedAt === "string" ? new Date(payload.submittedAt) : null;
+    const occurredAt = submittedAt && Number.isFinite(submittedAt.getTime()) ? submittedAt.toISOString() : row.createdAt.toISOString();
+    evidence.push({ id: `revision-note:${row.id}`, kind: "reflection", stageKey: "make", occurredAt, title: "正式提交的修改说明",
       actor: "student", content: plain(payload.revisionNote), relatedEvidenceIds: typeof artifactVersionId === "string" ? [`artifact:${artifactVersionId}`] : [], limitations: ["学生自述的修改理由，需要与保存版本核对"] });
   }
   const gaps = [messages.length > 200 ? "学习问答仅读取最近 200 条" : "", interactions.nextCursor ? "实践协作仅读取最近 300 条" : "", learningInteractions.nextCursor ? "学习追问审计仅读取最近 300 条" : "",
     saves.length > 150 ? "草稿仅读取最近 150 个保存版本" : "", artifacts.length > 50 ? "正式作品仅读取最近 50 个版本" : ""].filter(Boolean);
-  const selected = selectProcessEvidence(evidence);
+  const selected = selectProcessEvidence(through ? evidence.filter(item => Date.parse(item.occurredAt) <= through.getTime()) : evidence);
   const design = processObject(processObject(participation.instance.templateVersion.snapshot).design);
   const context = { name: design.name, drivingQuestion: design.drivingQuestion, learningObjectives: design.learningObjectives };
   const runtime = processObject(participation.instance.runtimeConfig);
-  const stageKey = ["launch", "ai-learning", "make", "showcase", "reflection"][Number(runtime.currentStageIndex ?? 0)] ?? "launch";
+  const stageKey = checkpoint?.stageKey ?? ["launch", "ai-learning", "make", "showcase", "reflection"][Number(runtime.currentStageIndex ?? 0)] ?? "launch";
   return { participationId, instanceId: participation.instanceId, studentId, offeringId: participation.enrollment.offeringId, snapshotAt,
-    name: participation.enrollment.user.displayName, context, stageKey, contractVersion: runtime.evaluationContractVersion,
-    status: participation.instance.status, evidence: selected, gaps, evidenceThrough: selected.at(-1)?.occurredAt ?? null,
+    context, stageKey, contractVersion: runtime.evaluationContractVersion,
+    evidence: selected, gaps, evidenceThrough: selected.at(-1)?.occurredAt ?? null,
     fingerprint: processHash({ version: 1, context, stageKey, evidence: selected, gaps }) };
 }

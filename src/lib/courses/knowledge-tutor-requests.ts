@@ -6,7 +6,6 @@ import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { lockProjectedCourse } from "@/lib/db/session-repository";
 import { PlatformError } from "@/lib/platform/repository";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
-import { notifyProcessEvaluation } from "@/lib/evaluation/process-notifications";
 import type { KnowledgeLectureBoardNote, KnowledgeLectureTutorMessage, KnowledgeLectureTutorThread, StudentAiProgress } from "@/lib/session/types";
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -132,7 +131,6 @@ export async function finishTutorRequest(input: TutorRequest, token: string, add
     return { thread, version };
   }, { lowPriorityCourseId: input.courseId });
   try { await publishCourseEvent(input.courseId, { type: "course-updated", courseId: input.courseId, at: new Date().toISOString(), payload: { scope: "student", studentId: input.studentId, courseVersion: result.version } }); } catch (error) { console.error("[knowledge-tutor] notification failed", error); }
-  notifyProcessEvaluation(input.courseId, input.studentId);
   return result.thread;
 }
 

@@ -148,6 +148,10 @@ export type LlmCallOptions = {
   maxOutputTokens?: number;
   lightweightScreening?: boolean;
   thinkingScenario?: LlmThinkingScenarioId;
+  /** Trusted server settings used to bind a durable result to the actual model request. */
+  settings?: Awaited<ReturnType<typeof getActiveAiSettings>>;
+  /** Treat a known non-stop finish reason as incomplete on Chat Completions too. */
+  requireCompleteResponse?: boolean;
   beforeRequest?: () => Promise<void>;
   /** Opt in to provider SSE while retaining the normal completion result and accounting. */
   onTextDelta?: (delta: string) => void;
@@ -180,6 +184,8 @@ export async function callLLM(
     maxOutputTokens: opts.maxOutputTokens,
     lightweightScreening: opts.lightweightScreening,
     thinkingScenario: opts.thinkingScenario,
+    settings: opts.settings,
+    requireCompleteResponse: opts.requireCompleteResponse,
     beforeRequest: opts.beforeRequest,
     onTextDelta: opts.onTextDelta,
     onTextReset: opts.onTextReset,
@@ -361,6 +367,8 @@ async function callChatCompletions(
     maxOutputTokens?: number;
     lightweightScreening?: boolean;
     thinkingScenario?: LlmThinkingScenarioId;
+    settings?: LlmCallOptions["settings"];
+    requireCompleteResponse?: boolean;
     beforeRequest?: () => Promise<void>;
     onTextDelta?: (delta: string) => void;
     onTextReset?: () => void;
@@ -379,6 +387,8 @@ async function callChatCompletions(
           maxOutputTokens: opts.maxOutputTokens,
           lightweightScreening: opts.lightweightScreening,
           thinkingScenario: opts.thinkingScenario,
+          settings: opts.settings,
+          requireCompleteResponse: opts.requireCompleteResponse,
           beforeRequest: opts.beforeRequest,
           onTextDelta: opts.onTextDelta,
         }), { callId: randomUUID(), source: "legacy-course-authoring", attempt, transportRetry: attempt > 1 }),
@@ -431,13 +441,14 @@ function retainLegacyCourseResponse(error: unknown, rawResponse: string | undefi
 
 async function callChatCompletionsWithoutCourseLimit(
   messages: ChatMessage[],
-  opts: { jsonMode: boolean; abortSignal?: AbortSignal; timeoutMs: number; maxOutputTokens?: number; lightweightScreening?: boolean; thinkingScenario?: LlmThinkingScenarioId; beforeRequest?: () => Promise<void>; onTextDelta?: (delta: string) => void },
+  opts: Pick<LlmCallOptions, "abortSignal" | "maxOutputTokens" | "lightweightScreening" | "thinkingScenario" | "settings"
+    | "requireCompleteResponse" | "beforeRequest" | "onTextDelta"> & { jsonMode: boolean; timeoutMs: number },
 ): Promise<string> {
   if (isLlmCoolingDown()) {
     throw new LlmRateLimitError(Math.max(0, llmCooldownUntil - Date.now()));
   }
 
-  const settings = await getActiveAiSettings();
+  const settings = opts.settings ?? await getActiveAiSettings();
   const endpoint = settings.endpoint || env("OPENPBL_LLM_ENDPOINT");
   const apiKey = settings.apiKey || env("OPENPBL_LLM_API_KEY");
   const configuredModel = settings.model || env("OPENPBL_LLM_MODEL");
@@ -458,6 +469,7 @@ async function callChatCompletionsWithoutCourseLimit(
   opts.abortSignal?.throwIfAborted();
   // Reserve before starting usage observation: a deferred job has sent no provider request.
   await opts.beforeRequest?.();
+  opts.abortSignal?.throwIfAborted();
   const finishObservation = startClassroomAiCall("legacy-chat", provider, model);
   const inputCharacters = messages.reduce((sum, message) => sum + message.content.length, 0);
   let data: LegacyChatCompletion | undefined;
@@ -640,7 +652,8 @@ async function callChatCompletionsWithoutCourseLimit(
       adoptResponse(await res.json() as LegacyChatCompletion);
     }
     const finishReason = data?.choices?.[0]?.finish_reason;
-    const incomplete = (courseGeneration || responsesApi) && finishReason !== "stop";
+    const incomplete = (courseGeneration || responsesApi || (opts.requireCompleteResponse && finishReason != null))
+      && finishReason !== "stop";
     await recordUsage(opts.abortSignal?.aborted ? "aborted" : incomplete || !content ? "failed" : "response");
     opts.abortSignal?.throwIfAborted();
     if (incomplete) {

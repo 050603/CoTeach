@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { AuthClaims } from "../src/lib/auth/session";
+import type { ProcessEvidenceSnapshot } from "../src/lib/evaluation/process-analysis";
+import type { ProcessCheckpoint } from "../src/lib/evaluation/process-checkpoints";
 
 async function main() {
   const marker = process.env.OPENPBL_VERIFICATION_MARKER;
@@ -17,9 +19,12 @@ async function main() {
     const { getPblEvaluation, mutatePblEvaluation } = await import("../src/lib/evaluation/pbl-service");
     const { emptyPblAnswers } = await import("../src/lib/evaluation/pbl-contract");
     const { readProcessEvidence } = await import("../src/lib/evaluation/process-evidence");
-    const { analyzeProcessEvidence } = await import("../src/lib/evaluation/process-analysis");
-    const { enqueueProcessEvaluation, getProcessEvaluation } = await import("../src/lib/evaluation/process-service");
-    const { claimProcessJob, runProcessJob } = await import("../src/lib/evaluation/process-worker");
+    const { analyzeProcessEvidence, ProcessModelError } = await import("../src/lib/evaluation/process-analysis");
+    const { BackgroundAiCapacityError } = await import("../src/lib/llm/classroom-capacity");
+    const { enqueueProcessEvaluation, getProcessEvaluation, PROCESS_QUEUE } = await import("../src/lib/evaluation/process-service");
+    const { PROCESS_CHECKPOINT_QUEUE } = await import("../src/lib/evaluation/process-checkpoints");
+    const { claimProcessJob, dispatchProcessCheckpoint, runProcessJob } = await import("../src/lib/evaluation/process-worker");
+    const { PROCESS_DIMENSIONS } = await import("../src/lib/evaluation/process-contract");
     const { ensureExperimentAssignment, getStudentExperimentAssessment, submitExperimentAssessment, saveExperimentAssessmentDraft } = await import("../src/lib/platform/experiment-service");
     const { setClassroomPosttestAccess } = await import("../src/lib/platform/experiment-access-service");
     const { createPblTemplateCourse, encodePblTemplate } = await import("../src/lib/platform/pbl-template");
@@ -130,13 +135,17 @@ async function main() {
     assert.ok(evidence.evidence.some(e => e.kind === "learning-dialogue" && e.stageKey === "ai-learning" && e.actor === "student" && e.content.includes(ownLearningQuestion)));
     assert.ok(!JSON.stringify(evidence).includes(privateLearningQuestion));
     console.log("PASS real PostgreSQL: learning audit resolves owned canonical AiMessage content and excludes other students' private questions");
-    await Promise.all([enqueueProcessEvaluation(instance.id, { participationId: first.id, immediate: true }), enqueueProcessEvaluation(instance.id, { participationId: first.id, immediate: true })]);
-    assert.equal(await prisma.aiTask.count({ where: { queueKey: "pbl-process-evaluation" } }), 1);
+    const onDemand = () => processRoute.POST(request(teacherToken, { participationId: first.id }), routeContext);
+    const requests = await Promise.all([onDemand(), onDemand()]);
+    assert.ok(requests.every(response => response.status === 200));
+    assert.equal((await Promise.all(requests.map(response => response.json()))).reduce((sum, result) => sum + result.queued, 0), 1);
+    assert.equal(await prisma.aiTask.count({ where: { queueKey: PROCESS_QUEUE } }), 1);
     const job = await claimProcessJob(); assert.ok(job);
+    const signal = new AbortController().signal;
     let modelCalls = 0;
-    await runProcessJob(job, new AbortController().signal, (input, id, signal) => analyzeProcessEvidence(input, id, signal, async () => {
+    await runProcessJob(job, signal, (input, id, callSignal, options) => analyzeProcessEvidence(input, id, callSignal, async () => {
+      await options.beforeProviderRequest?.();
       modelCalls++;
-      const { PROCESS_DIMENSIONS } = await import("../src/lib/evaluation/process-contract");
       return JSON.stringify({ summary: "保存版本显示学生补充了控制测量时间及重复测试的设计；已有学习追问，尚缺少AI建议取舍与实际改动的关联证据。", confidence: "medium", evidenceGaps: ["缺少AI建议取舍与实际改动的关联证据"],
         dimensions: PROCESS_DIMENSIONS.map((d, index) => ({ dimensionId: d.id, score: index === 3 ? null : 80, rationale: "修改后明确固定测量时间并重复三次。", evidenceIds: index === 3 ? [] : [input.evidence.find(e => e.kind === "saved-version")!.id], evidenceGaps: index === 3 ? ["未使用AI，无法判断"] : [], improvements: ["保留实际测量结果"] })) });
     }));
@@ -155,6 +164,29 @@ async function main() {
     const readback = await prisma.evaluation.findUniqueOrThrow({ where: { pblKey: `teacher:${first.id}` } });
     assert.equal((readback.result as { status: string }).status, "returned");
     console.log("PASS real PostgreSQL: persisted revision evidence, deduplicated queue with local mock model, unknown score, immutable publication and anonymous peer snapshot");
+
+    await begin(2);
+    const manualReuse = await onDemand();
+    assert.equal(manualReuse.status, 200);
+    assert.equal((await manualReuse.json()).queued, 1);
+    const sameEvidence = await claimProcessJob(); assert.ok(sameEvidence);
+    assert.notEqual(sameEvidence.id, job.id);
+    await runProcessJob(sameEvidence, signal, async () => { assert.fail("identical model input must reuse the validated report"); });
+    const originalTask = await prisma.aiTask.findUniqueOrThrow({ where: { id: job.id } });
+    const completedTask = await prisma.aiTask.findUniqueOrThrow({ where: { id: sameEvidence.id } });
+    const analysisKey = (originalTask.output as { analysisKey: string }).analysisKey;
+    assert.match(analysisKey, /^[0-9a-f]{64}$/);
+    assert.equal(completedTask.status, "COMPLETED");
+    assert.deepEqual(completedTask.output, { reportId: sameEvidence.id, analysisKey, reusedFromReportId: report.id });
+    const reusedReport = (await getProcessEvaluation(teacherClaims, instance.id, first.id)).reports[0];
+    assert.equal(reusedReport.id, sameEvidence.id); assert.equal(reusedReport.stageKey, "make");
+    assert.notEqual(reusedReport.fingerprint, report.fingerprint);
+    assert.deepEqual(reusedReport.dimensions, report.dimensions);
+    assert.deepEqual(reusedReport.evidence, report.evidence);
+    assert.equal(reusedReport.summary, report.summary);
+    assert.equal((await getPblEvaluation(studentClaims, instance.id)).participants[0].processReport?.id, report.id);
+    await begin(4);
+    console.log("PASS real PostgreSQL: stage-only change reuses the four dimensions and their evidence without a model call while preserving the student publication");
 
     // Redistribution must preserve submitted peer work and its original immutable version.
     const firstArtifact = await prisma.artifact.findFirstOrThrow({ where: { participationId: first.id } });
@@ -187,19 +219,47 @@ async function main() {
 
     const addEvidence = async (content: string) => prisma.reflection.create({ data: { participationId: first.id, activityId: activity.id, authorId: students[0].id, content } });
     const latestReportId = async () => (await getProcessEvaluation(teacherClaims, instance.id)).reports[0]?.id;
-    await enqueueProcessEvaluation(instance.id, { participationId: first.id, immediate: true });
-    let failureCalls = 0, failedId = "";
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      const failedJob = await claimProcessJob(); assert.ok(failedJob, `failure attempt ${attempt} must claim`); failedId = failedJob.id;
-      await runProcessJob(failedJob, new AbortController().signal, async () => { failureCalls++; throw new Error("verification model outage"); });
-      const persisted = await prisma.aiTask.findUniqueOrThrow({ where: { id: failedId } });
-      assert.equal(persisted.attemptCount, attempt); assert.equal(persisted.status, attempt === 3 ? "FAILED" : "PENDING");
-      assert.equal(await latestReportId(), report.id, "failed model must retain last usable report");
-      if (attempt < 3) await prisma.aiTask.update({ where: { id: failedId }, data: { availableAt: new Date(0) } });
+    assert.equal(await enqueueProcessEvaluation(instance.id, { participationId: first.id, immediate: true }), 1);
+    const unstarted = await prisma.aiTask.findFirstOrThrow({ where: { queueKey: PROCESS_QUEUE, status: "PENDING" } });
+    await prisma.$executeRaw`UPDATE "AiTask" SET input = input - 'executionVersion' WHERE id = ${unstarted.id}`;
+    for (const [error, code] of [
+      [new BackgroundAiCapacityError(30_000), "PROCESS_CAPACITY_BUSY"],
+      [new ProcessModelError("PROCESS_MODEL_COOLDOWN", 30_000), "PROCESS_MODEL_COOLDOWN"],
+    ] as const) {
+      const deferred = await claimProcessJob(); assert.ok(deferred);
+      assert.equal(deferred.id, unstarted.id);
+      await runProcessJob(deferred, signal, async () => { throw error; });
+      const pending = await prisma.aiTask.findUniqueOrThrow({ where: { id: deferred.id } });
+      assert.equal(pending.status, "PENDING"); assert.equal(pending.error, code); assert.equal(pending.attemptCount, 0);
+      assert.equal((pending.output as { dispatchedAt?: string } | null)?.dispatchedAt, undefined);
+      assert.equal(await claimProcessJob(), null);
+      assert.equal((await prisma.aiTask.findUniqueOrThrow({ where: { id: deferred.id } })).status, "PENDING");
+      await prisma.aiTask.update({ where: { id: deferred.id }, data: { availableAt: new Date(0) } });
     }
-    assert.equal(failureCalls, 3); assert.equal(await claimProcessJob(), null);
+    let failureCalls = 0;
+    for (const [code, generate] of [
+      ["PROCESS_MODEL_RESULT_UNKNOWN", async () => { throw new Error("verification model outage"); }],
+      ["PROCESS_MODEL_JSON_INVALID", async () => '{"summary":'],
+    ] as const) {
+      const failedJob = await claimProcessJob(); assert.ok(failedJob);
+      await runProcessJob(failedJob, signal, (input, id, callSignal, options) => analyzeProcessEvidence(input, id, callSignal, async () => {
+        await options.beforeProviderRequest?.();
+        failureCalls++;
+        return generate();
+      }));
+      const failed = await prisma.aiTask.findUniqueOrThrow({ where: { id: failedJob.id } });
+      assert.equal(failed.attemptCount, 1); assert.equal(failed.status, "FAILED"); assert.equal(failed.error, code);
+      assert.equal(await latestReportId(), reusedReport.id, "failed model must retain last usable report");
+      assert.equal(await claimProcessJob(), null);
+      assert.equal(await enqueueProcessEvaluation(instance.id, { participationId: first.id, immediate: true }), 0);
+      if (code === "PROCESS_MODEL_RESULT_UNKNOWN") {
+        const retry = await onDemand();
+        assert.equal(retry.status, 200); assert.equal((await retry.json()).queued, 1);
+      }
+    }
+    assert.equal(failureCalls, 2);
     assert.equal((await getPblEvaluation(studentClaims, instance.id)).participants[0].processReport?.id, report.id);
-    console.log("PASS real PostgreSQL: bounded three-attempt model failure, terminal FAILED, last READY report and published snapshot preserved");
+    console.log("PASS real PostgreSQL: legacy unstarted tasks defer safely, dispatched failures stop once, and teacher retry preserves the previous report");
 
     await addEvidence("队列覆盖检查：加入新的测量结论");
     const futureSnapshot = await readProcessEvidence(first.id);
@@ -228,6 +288,24 @@ async function main() {
     assert.equal(await latestReportId(), replacementClaim.id);
     assert.equal((await getPblEvaluation(studentClaims, instance.id)).participants[0].processReport?.id, report.id);
     console.log("PASS real PostgreSQL: expired lease takeover, old worker commit rejected, replacement completes, newer report does not silently change student publication");
+
+    await addEvidence("验证发出请求后的租约过期保护");
+    assert.equal(await enqueueProcessEvaluation(instance.id, { participationId: first.id, immediate: true }), 1);
+    const dispatchedClaim = await claimProcessJob(); assert.ok(dispatchedClaim);
+    await runProcessJob(dispatchedClaim, signal, async (input, id, callSignal, options) => {
+      await options.beforeProviderRequest?.();
+      const marked = await prisma.aiTask.findUniqueOrThrow({ where: { id } });
+      assert.ok((marked.output as { dispatchedAt: string }).dispatchedAt);
+      await prisma.aiTask.update({ where: { id }, data: { leaseUntil: new Date(0) } });
+      assert.equal(await claimProcessJob(), null);
+      return fakeAnalyze(input, id, callSignal, options);
+    });
+    const unrecoverable = await prisma.aiTask.findUniqueOrThrow({ where: { id: dispatchedClaim.id } });
+    assert.equal(unrecoverable.status, "FAILED"); assert.equal(unrecoverable.error, "PROCESS_MODEL_RESULT_UNKNOWN");
+    assert.equal(unrecoverable.attemptCount, 1);
+    assert.equal(await prisma.aiSupportRecord.count({ where: { id: dispatchedClaim.id } }), 0);
+    assert.equal(await latestReportId(), replacementClaim.id);
+    console.log("PASS real PostgreSQL: expired dispatched lease cannot call the model again or overwrite a ready report");
 
     const lateId = `verification-late-${randomUUID()}`, lateStarted = new Date();
     const lateSnapshot = { ...futureSnapshot, snapshotAt: new Date(Date.now() - 60_000).toISOString() };
@@ -310,6 +388,11 @@ async function main() {
       return simple;
     };
     const simple = await createSimpleSession(1);
+    const simpleCheckpoints = () => prisma.aiTask.findMany({ where: { queueKey: PROCESS_CHECKPOINT_QUEUE,
+      input: { path: ["instanceId"], equals: simple.id } }, orderBy: { createdAt: "asc" } });
+    const simpleTasks = () => prisma.aiTask.findMany({ where: { queueKey: PROCESS_QUEUE, input: { path: ["instanceId"], equals: simple.id } } });
+    const checkpointOf = (row: { input: unknown }) => row.input as ProcessCheckpoint;
+    const evidenceOf = (row: { input: unknown }) => row.input as ProcessEvidenceSnapshot;
     const simpleAction = async (type: "SET_STAGE" | "END_TEACHING", index?: number) => {
       const response = await courseActionRoute.POST(new Request(`http://localhost/api/courses/${simple.id}/actions`, {
         method: "POST", headers: { cookie: `${teacherToken.cookieName}=${teacherToken.token}`, "x-auth-role": "teacher", "Content-Type": "application/json", origin: "http://localhost" },
@@ -319,13 +402,22 @@ async function main() {
     };
     const initialSimple = await getPblEvaluation(teacherClaims, simple.id);
     assert.equal(initialSimple.config.peerMode, "off");
+    const participantId = initialSimple.participants[0].participationId;
+    const noSubmission = await prisma.classroomParticipation.create({ data: { enrollmentId: participants[1].enrollmentId,
+      instanceId: simple.id, firstEnteredAt: new Date() } });
+    const lectureContent = "学习阶段证据：保持相同测量时间再比较。";
     for (let index = 1; index <= 4; index++) {
       await simpleAction("SET_STAGE", index);
       assert.equal(((await prisma.classroomInstance.findUniqueOrThrow({ where: { id: simple.id } })).runtimeConfig as { currentStageIndex: number }).currentStageIndex, index);
+      if (index === 1) {
+        assert.equal((await simpleCheckpoints()).length, 0);
+        await prisma.aiConversation.create({ data: { userId: students[0].id, participationId: participantId, offeringId: offering.id,
+          title: "课堂知识问答", metadata: { feature: "lecture-chat" }, messages: { create: { userId: students[0].id, role: "user", content: lectureContent } } } });
+      }
       if (index === 2) {
         const submissionId = randomUUID(), createdAt = new Date().toISOString();
         const sourceVersions = ["observations = [2]\nprint(observations[0])", "observations = [2, 3, 4]\nprint(sum(observations) / len(observations))"];
-        for (const [expectedSubmissionVersion, source] of sourceVersions.entries()) {
+        const saveCode = async (source: string, expectedSubmissionVersion: number) => {
           const content = JSON.stringify({ version: 1, language: "python", activeFileId: "main", files: [{ id: "main", path: "main.py", content: source }] });
           const response = await courseActionRoute.POST(new Request(`http://localhost/api/courses/${simple.id}/actions`, {
             method: "POST", headers: { cookie: `${studentToken.cookieName}=${studentToken.token}`, "x-auth-role": "student", "Content-Type": "application/json", origin: "http://localhost" },
@@ -334,8 +426,27 @@ async function main() {
           }), { params: Promise.resolve({ courseId: simple.id }) });
           assert.equal(response.status, 200, await response.clone().text());
           assert.equal((await response.json()).submissionVersion, expectedSubmissionVersion + 1);
-        }
-        const participantId = initialSimple.participants[0].participationId;
+        };
+        for (const [expectedSubmissionVersion, source] of sourceVersions.entries()) await saveCode(source, expectedSubmissionVersion);
+        const checkpointsBeforeSubmit = await simpleCheckpoints();
+        assert.deepEqual(checkpointsBeforeSubmit.map(row => checkpointOf(row).kind), ["learning-complete"]);
+        assert.equal((await simpleTasks()).length, 0);
+        await dispatchProcessCheckpoint();
+        const learningTasks = (await simpleTasks()).map(evidenceOf);
+        assert.equal(learningTasks.length, 2);
+        const learningEvidence = learningTasks.find(task => task.participationId === participantId)!;
+        assert.equal(learningEvidence.stageKey, "ai-learning");
+        assert.ok(learningEvidence.evidence.some(row => row.kind === "learning-dialogue" && row.content === lectureContent));
+        assert.ok(learningEvidence.evidence.every(row => row.kind !== "saved-version"));
+        await simpleAction("SET_STAGE", 1);
+        const followUp = "补充追问：如何识别偶然误差？";
+        const conversation = await prisma.aiConversation.findFirstOrThrow({ where: { participationId: participantId } });
+        await prisma.aiMessage.create({ data: { conversationId: conversation.id, userId: students[0].id, role: "user", content: followUp } });
+        await simpleAction("SET_STAGE", 2);
+        await dispatchProcessCheckpoint();
+        const repeatedLearning = (await simpleTasks()).map(evidenceOf).find(task => task.participationId === participantId
+          && task.stageKey === "ai-learning" && task.snapshotAt > learningEvidence.snapshotAt);
+        assert.ok(repeatedLearning?.evidence.some(row => row.content === followUp));
         const savedEvidence = await readProcessEvidence(participantId);
         assert.equal(savedEvidence.evidence.filter(row => row.kind === "saved-version").length, 2);
         assert.ok(savedEvidence.evidence.some(row => row.kind === "saved-version" && row.content.includes("修改前") && row.content.includes("修改后") && row.content.includes("3, 4")));
@@ -353,8 +464,44 @@ async function main() {
         const finalizedEvidence = await readProcessEvidence(participantId);
         assert.ok(finalizedEvidence.evidence.some(row => row.id === `artifact:${receipt.versionId}` && row.content.includes("sum(observations)")));
         assert.ok(finalizedEvidence.evidence.some(row => row.kind === "reflection" && row.content === finalization.revisionNote && row.relatedEvidenceIds.includes(`artifact:${receipt.versionId}`)));
-        assert.equal((await getPblEvaluation(teacherClaims, simple.id)).participants[0].artifacts[0].versionId, receipt.versionId);
+        const dossier = (await getPblEvaluation(teacherClaims, simple.id)).participants.find(row => row.participationId === participantId);
+        assert.equal(dossier?.artifacts[0]?.versionId, receipt.versionId);
+        const submitted = (await simpleCheckpoints()).filter(row => checkpointOf(row).kind === "practice-submission");
+        assert.equal(submitted.length, 1);
+        assert.equal(submitted[0].availableAt!.getTime() - Date.parse(checkpointOf(submitted[0]).occurredAt), 30_000);
+        await dispatchProcessCheckpoint();
+        assert.equal((await prisma.aiTask.findUniqueOrThrow({ where: { id: submitted[0].id } })).status, "PENDING");
+        await saveCode("observations = [2, 3, 4, 5]\nprint(sum(observations) / len(observations))", receipt.submissionVersion);
+        const revised = await finalize({ ...finalization, expectedVersion: receipt.submissionVersion + 1,
+          requestId: randomUUID(), revisionNote: "增加第四次观测。" });
+        assert.equal(revised.status, 200, await revised.clone().text());
+        const newerReceipt = await revised.json();
+        const practiceCheckpoints = (await simpleCheckpoints()).filter(row => checkpointOf(row).kind === "practice-submission");
+        assert.deepEqual(practiceCheckpoints.map(row => row.status).sort(), ["CANCELLED", "PENDING"]);
+        const winningCheckpoint = practiceCheckpoints.find(row => row.status === "PENDING")!;
+        const later = new Date(Date.parse(checkpointOf(winningCheckpoint).occurredAt) + 60_000);
+        const laterNote = "截止之后的修改说明";
+        await prisma.domainEvent.createMany({ data: Array.from({ length: 50 }, () => ({
+          idempotencyKey: randomUUID(), offeringId: offering.id, classroomInstanceId: simple.id, participationId: participantId,
+          actorId: students[0].id, eventType: "code_version_submitted", createdAt: later,
+          payload: { revisionNote: laterNote, submittedAt: later.toISOString() },
+        })) });
+        await prisma.aiTask.update({ where: { id: winningCheckpoint.id }, data: { availableAt: new Date(0) } });
+        await dispatchProcessCheckpoint();
+        const finalizedTask = (await simpleTasks()).map(evidenceOf).find(task => task.stageKey === "make")!;
+        assert.equal(finalizedTask.participationId, participantId);
+        assert.equal(finalizedTask.snapshotAt, checkpointOf(winningCheckpoint).occurredAt);
+        assert.ok(finalizedTask.evidence.some(row => row.id === `artifact:${newerReceipt.versionId}`));
+        assert.ok(finalizedTask.evidence.some(row => row.kind === "reflection" && row.content === "增加第四次观测。"
+          && row.relatedEvidenceIds.includes(`artifact:${newerReceipt.versionId}`)));
+        assert.ok(finalizedTask.evidence.every(row => row.content !== laterNote));
         console.log("PASS real PostgreSQL + signed HTTP handlers: two CAS code saves produce actual revision evidence; formal CODE_ARCHIVE pins saved source and note, replays once, rejects stale finalization, and appears in the evaluation dossier");
+      }
+      if (index === 3) {
+        await dispatchProcessCheckpoint();
+        const practiceTasks = (await simpleTasks()).map(evidenceOf).filter(task => task.stageKey === "make");
+        assert.deepEqual(new Set(practiceTasks.map(task => task.participationId)), new Set([participantId, noSubmission.id]));
+        assert.equal(practiceTasks.length, 2);
       }
     }
     assert.equal((await getPblEvaluation(studentClaims, simple.id)).stage, "reflection");
@@ -362,6 +509,9 @@ async function main() {
     assert.equal(await prisma.experimentAssessmentAssignment.count({ where: { instanceId: simple.id } }), 0);
     await simpleAction("END_TEACHING");
     assert.equal((await prisma.classroomInstance.findUniqueOrThrow({ where: { id: simple.id } })).status, "FINISHED");
+    assert.deepEqual((await simpleCheckpoints()).filter(row => row.status === "COMPLETED").map(row => checkpointOf(row).kind),
+      ["learning-complete", "learning-complete", "practice-submission", "practice-complete"]);
+    console.log("PASS real PostgreSQL: repeated stage completion, frozen evidence cutoff, submission coalescing, and practice-close coverage");
     console.log("PASS real PostgreSQL + signed action HTTP handlers: fresh no-experiment/no-peer session advances through all five stages and ends without human/AI evaluation blocking");
     if (process.env.OPENPBL_VERIFY_PBL_BROWSER === "1") {
       const { spawn, execFileSync } = await import("node:child_process");
@@ -420,12 +570,35 @@ globalThis.fetch = (input, options) => { const url = new URL(typeof input === 's
         };
         const checkWidth = async (page: Awaited<ReturnType<typeof openPage>>) => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth) <= 2, `horizontal overflow at ${page.url()}`);
         await begin(4);
+        // The earlier API fixture finished this session. Restore its live state
+        // before Chromium verifies self-evaluation followed by classroom end.
+        await prisma.$transaction([
+          prisma.classroomInstance.update({ where: { id: instance.id }, data: { endedAt: null } }),
+          prisma.classroomParticipation.updateMany({ where: { instanceId: instance.id }, data: { completedAt: null } }),
+        ]);
         const teacherPage = await openPage(teacherToken, { width: 1440, height: 900 });
         await teacherPage.goto(`${origin}/teacher/teach/${instance.id}/classroom`);
-        await teacherPage.getByRole("button", { name: "课堂操作", exact: true }).click();
         await expect(teacherPage.getByRole("heading", { name: "个人评价档案", exact: true })).toBeVisible();
-        await teacherPage.getByRole("combobox", { name: /选择学生/ }).selectOption(first.id);
+        const dossier = teacherPage.getByRole("region", { name: "个人评价档案" });
+        const studentSelect = dossier.getByRole("combobox", { name: /选择学生/ });
+        if (await studentSelect.isVisible()) await studentSelect.selectOption(first.id);
+        else await dossier.getByRole("complementary", { name: "评价学生队列" }).getByRole("button", { name: students[0].displayName }).click();
+        await dossier.getByRole("button", { name: "AI 过程评价", exact: true }).click();
+        const processDialog = teacherPage.getByRole("dialog", { name: "AI 学习过程评价" });
+        for (const dimension of PROCESS_DIMENSIONS) {
+          await expect(processDialog.getByRole("article").filter({ has: teacherPage.getByText(dimension.name, { exact: true }) })).toBeVisible();
+        }
+        const [onDemandResponse] = await Promise.all([
+          teacherPage.waitForResponse(response => response.url().endsWith("/process-evaluation") && response.request().method() === "POST"),
+          processDialog.getByRole("button", { name: /^(生成或更新|重试)此人报告$/ }).click(),
+        ]);
+        assert.equal(onDemandResponse.status(), 200, await onDemandResponse.text());
+        assert.equal(onDemandResponse.request().postDataJSON().participationId, first.id);
+        await expect(processDialog.getByRole("heading", { name: "AI 学习过程报告" })).toBeVisible();
+        await teacherPage.keyboard.press("Escape");
+        await expect(processDialog).toBeHidden();
         await checkWidth(teacherPage); await teacherPage.screenshot({ path: path.join(screenshots, "teacher-stage5.png"), fullPage: true });
+        console.log("PASS real production HTTP + Chromium: teacher sees four process dimensions, can evaluate on demand, and retains the ready report");
         const studentPage = await openPage(studentToken, { width: 390, height: 844 });
         await studentPage.goto(`${origin}/student/classroom/${instance.id}`);
         await studentPage.getByRole("tab", { name: "已发布反馈", exact: true }).click();
@@ -474,7 +647,7 @@ globalThis.fetch = (input, options) => { const url = new URL(typeof input === 's
         await studentPage.goto(`${origin}/student/classroom/${browserSimple.id}`);
         await expect(studentPage.getByRole("heading", { name: "项目评价", exact: true })).toBeVisible();
         await expect(studentPage.getByRole("heading", { name: /后测/ })).toHaveCount(0);
-        await studentPage.getByRole("tab", { name: "同伴互评 · 0/0", exact: true }).click();
+        await studentPage.getByRole("tab", { name: "同伴互评", exact: true }).click();
         await expect(studentPage.getByText("本次未安排同伴互评。", { exact: true })).toBeVisible();
         await checkWidth(studentPage); await studentPage.screenshot({ path: path.join(screenshots, "simple-stage5-no-experiment-peer.png"), fullPage: true });
         await teacherPage.goto(`${origin}/teacher/teach/${browserSimple.id}/classroom`);
@@ -486,7 +659,7 @@ globalThis.fetch = (input, options) => { const url = new URL(typeof input === 's
         assert.equal((simpleEnded.runtimeConfig as { posttestAccess: { status: string } }).posttestAccess.status, "closed");
         assert.equal(await prisma.evaluation.count({ where: { participation: { instanceId: browserSimple.id } } }), 0);
         assert.deepEqual(pageErrors, []);
-        console.log("PASS real production HTTP + Chromium + isolated PostgreSQL: teacher stage5, student frozen publication/anonymous peers, mobile layout, real self autosave/submit, unpublished-report isolation, postclass posttest submit/readback and preserved stage progress; no pageerror/overflow");
+        console.log("PASS real production HTTP + Chromium + isolated PostgreSQL: student frozen publication/anonymous peers, mobile layout, real self autosave/submit, unpublished-report isolation, postclass posttest submit/readback and preserved stage progress; no pageerror/overflow");
         console.log("PASS real production HTTP + Chromium: fresh no-experiment/no-peer session traverses all five stages, shows project evaluation without posttest, and ends with human evaluations missing and no report publication");
       } catch (error) {
         const diagnostics: string[] = [];

@@ -7,12 +7,15 @@ const mocks = vi.hoisted(() => {
     classroomInstance: { findUnique: vi.fn(), update: vi.fn(), findFirst: vi.fn(), aggregate: vi.fn(), create: vi.fn() },
     activity: { findUnique: vi.fn() },
     classroomParticipation: { updateMany: vi.fn() }, courseTeacher: { findFirst: vi.fn() }, domainEvent: { create: vi.fn() } };
-  return { tx, transaction: vi.fn(), teacher: vi.fn(), review: vi.fn() };
+  return { tx, transaction: vi.fn(), teacher: vi.fn(), review: vi.fn(), checkpoint: vi.fn() };
 });
 vi.mock('@/lib/db/client', () => ({ prisma: {} }));
 vi.mock('@/lib/db/transaction-retry', () => ({ runMutationTransaction: mocks.transaction }));
 vi.mock('./access', () => ({ requireTeacherUser: mocks.teacher, normalizeUsername: (value: string) => value }));
 vi.mock('@/lib/course-quality-review/review-service', () => ({ assertCourseTeacherReview: mocks.review, CourseReviewError: class extends Error {} }));
+vi.mock('@/lib/evaluation/process-checkpoints', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/evaluation/process-checkpoints')>(), recordProcessCheckpoint: mocks.checkpoint,
+}));
 import { createPrivateTemplate, createTemplateVersion, createClassroomInstance, startClassroomInstance, finishClassroomInstance } from './repository';
 const claims = { sub: 'teacher', role: 'teacher' } as AuthClaims;
 const snapshot = { schemaVersion: 2, kind: 'pbl-course', design: { name: 'Course', stages: [], aiLearningClassroomId: 'classroom-content', content: {
@@ -77,7 +80,7 @@ describe('V2 publication and classroom start enqueue explanations atomically', (
       content: expect.objectContaining({ teacherReview: { courseId: 'source-course', signature: 'source-signature' } }),
     }), 'teacher');
   });
-  it('queues the bound snapshot when starting, deduplicates repeated start, and never enqueues on finish', async () => {
+  it('queues the bound snapshot when starting, deduplicates repeated start, and skips explanation warmup at finish', async () => {
     const result = await startClassroomInstance(claims, 'instance');
     expect(result.status).toBe('TEACHING'); expect(queued.size).toBe(1);
     expect([...queued.values()][0].courseId).toBe('instance');
@@ -87,6 +90,16 @@ describe('V2 publication and classroom start enqueue explanations atomically', (
     const writes = mocks.tx.$executeRaw.mock.calls.length;
     await finishClassroomInstance(claims, 'instance');
     expect(mocks.tx.$executeRaw).toHaveBeenCalledTimes(writes);
+  });
+  it('records the current checkpoint once when the teacher finishes directly from practice', async () => {
+    instance.status = 'TEACHING';
+    Object.assign(instance, { runtimeConfig: { evaluationContractVersion: 2, currentStageIndex: 2 } });
+    mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({ snapshot });
+    await finishClassroomInstance(claims, 'instance');
+    await finishClassroomInstance(claims, 'instance');
+    expect(mocks.checkpoint).toHaveBeenCalledExactlyOnceWith(mocks.tx, {
+      instanceId: 'instance', offeringId: 'offering', actorId: 'teacher', kind: 'practice-complete', occurredAt: expect.any(Date), triggerKey: 'finish',
+    });
   });
   it('shares a publication receipt when a classroom starts with the same bound resources', async () => {
     await createPrivateTemplate(claims, { title: 'Course', snapshot });

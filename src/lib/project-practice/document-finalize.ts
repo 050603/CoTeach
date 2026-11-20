@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
@@ -6,6 +6,7 @@ import { hasCourseMutationAdmission } from "@/lib/db/transaction-retry";
 import { lockProjectedCourse } from "@/lib/db/session-repository";
 import { PlatformError } from "@/lib/platform/repository";
 import { assertEarlyProjectWriteAccess } from "@/lib/courses/early-project-write-scope";
+import { recordProcessCheckpoint } from "@/lib/evaluation/process-checkpoints";
 
 const MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -62,17 +63,27 @@ const commitErrors: Record<string, { message: string; status: number }> = {
  * Replayed receipts retain their original metadata, including older receipts
  * without a version. Return the routing scalar without rereading audit bodies.
  */
-async function recordDocumentMutationVersion(tx: Prisma.TransactionClient, input: DocumentArchiveCommit): Promise<number> {
-  const [receipt] = await tx.$queryRaw<Array<{ mutationVersion: unknown }>>`
+async function recordDocumentMutationVersion(tx: Prisma.TransactionClient, input: DocumentArchiveCommit, occurredAt: Date): Promise<number> {
+  const [receipt] = await tx.$queryRaw<Array<{ mutationVersion: unknown; processEvaluationEnabled: boolean | null }>>`
     UPDATE "DomainEvent" d SET payload = jsonb_set(d.payload, '{mutationVersion}', ci."runtimeConfig" -> 'version', true)
     FROM "ClassroomInstance" ci
     WHERE ci.id = ${input.courseId} AND d."classroomInstanceId" = ci.id
       AND d."idempotencyKey" = ${input.receiptKey} AND d."eventType" = 'document_version_submitted'
       AND d."actorId" = ${input.studentId} AND d."participationId" = ${input.participationId}
       AND jsonb_typeof(ci."runtimeConfig" -> 'version') = 'number'
-    RETURNING d.payload -> 'mutationVersion' AS "mutationVersion"`;
+    RETURNING d.payload -> 'mutationVersion' AS "mutationVersion",
+      (ci."runtimeConfig" -> 'evaluationContractVersion' = '2'::jsonb) AS "processEvaluationEnabled"`;
   if (!Number.isSafeInteger(receipt?.mutationVersion) || Number(receipt?.mutationVersion) <= 0) {
     throw new Error("Document archive commit returned an invalid mutation version");
+  }
+  if (receipt.processEvaluationEnabled) {
+    const submissionKey = createHash("sha256")
+      .update(JSON.stringify(["DOCUMENT_ARCHIVE", input.submissionId, input.title, input.sourceHtml, input.revisionNote ?? ""]))
+      .digest("hex");
+    await recordProcessCheckpoint(tx, {
+      instanceId: input.courseId, offeringId: input.offeringId, actorId: input.studentId, participationId: input.participationId,
+      kind: "practice-submission", occurredAt, submissionKey, triggerKey: input.receiptKey,
+    });
   }
   return Number(receipt.mutationVersion);
 }
@@ -113,7 +124,7 @@ export async function commitDocumentArchive(tx: Prisma.TransactionClient, input:
       throw new Error("Document archive commit returned an invalid receipt");
     }
     const payload = result.reused ? result.payload as Record<string, unknown> : {
-      ...result.payload, mutationVersion: await recordDocumentMutationVersion(tx, input),
+      ...result.payload, mutationVersion: await recordDocumentMutationVersion(tx, input, prepared.now),
     };
     mark?.("lock_scope_write");
     return { payload, reused: result.reused };
@@ -190,7 +201,7 @@ export async function commitDocumentArchive(tx: Prisma.TransactionClient, input:
         to_jsonb(COALESCE(("runtimeConfig"->>'version')::numeric, 1) + 1)), "updatedAt" = ${now}
       WHERE id = ${input.courseId} RETURNING id
     ) SELECT version.id FROM version CROSS JOIN submission CROSS JOIN receipt CROSS JOIN audit CROSS JOIN course`;
-  const mutationVersion = await recordDocumentMutationVersion(tx, input);
+  const mutationVersion = await recordDocumentMutationVersion(tx, input, now);
   mark?.("write");
   return { payload: { ...payload, mutationVersion }, reused: false };
 }

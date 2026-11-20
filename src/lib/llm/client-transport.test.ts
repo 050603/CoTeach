@@ -141,6 +141,24 @@ describe("teacher and student LLM network transport", () => {
     expect(mocks.transport).toHaveBeenCalledOnce();
   });
 
+  it("pins settings and rejects reported truncation in an opted-in Chat Completions call", async () => {
+    const settings = { ...mocks.settings, endpoint: "https://pinned.test/v1", model: "pinned-model" };
+    mocks.transport.mockImplementation(async () => Response.json({
+      choices: [{ finish_reason: "length", message: { content: '{"valid":true}' } }],
+      usage: { prompt_tokens: 5, completion_tokens: 30, total_tokens: 35 },
+    }));
+    const messages = [{ role: "user" as const, content: "Return JSON" }];
+    await expect(callLLM(messages, { settings, requireCompleteResponse: true }))
+      .rejects.toMatchObject({ code: "LLM_STREAM_INCOMPLETE", isRetryable: false });
+    expect(mocks.transport).toHaveBeenCalledOnce();
+    expect(mocks.transport.mock.calls[0][0]).toBe("https://pinned.test/v1/chat/completions");
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).toMatchObject({ model: "pinned-model" });
+    expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(35, expect.any(Number), expect.objectContaining({ outcome: "failed" }));
+
+    await expect(callLLM(messages)).resolves.toBe('{"valid":true}');
+    expect(mocks.transport.mock.calls[1][0]).toBe("https://api.deepseek.com/v1/chat/completions");
+  });
+
   it.each(['completion', 'stream'] as const)('finishes native %s at the terminal event and releases its connection', async (mode) => {
     mocks.settings.endpoint = 'https://api.openai.com/v1';
     mocks.settings.model = 'gpt-6.1-sol';
@@ -344,6 +362,11 @@ describe("teacher and student LLM network transport", () => {
     mocks.transport.mockClear();
     const refusal = new Error("budget exhausted");
     await expect(callLLM([{ role: "user", content: "作品" }], { beforeRequest: async () => { throw refusal; } })).rejects.toBe(refusal);
+    const controller = new AbortController();
+    await expect(callLLM([{ role: "user", content: "作品" }], {
+      abortSignal: controller.signal,
+      beforeRequest: async () => { controller.abort(); },
+    })).rejects.toMatchObject({ name: "AbortError" });
     expect(mocks.transport).not.toHaveBeenCalled();
   });
 

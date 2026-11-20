@@ -3,10 +3,11 @@ import type { AuthClaims } from "@/lib/auth/session";
 const mocks = vi.hoisted(() => ({
   user: vi.fn(), participation: vi.fn(), teacher: vi.fn(), receipt: vi.fn(), event: vi.fn(), lock: vi.fn(),
   stage: vi.fn(), artifact: vi.fn(), createArtifact: vi.fn(), updateArtifact: vi.fn(), latest: vi.fn(), version: vi.fn(), findVersion: vi.fn(),
-  reflection: vi.fn(), evaluation: vi.fn(), showcase: vi.fn(), transaction: vi.fn(),
+  reflection: vi.fn(), evaluation: vi.fn(), showcase: vi.fn(), transaction: vi.fn(), checkpoint: vi.fn(),
 }));
 vi.mock("@/lib/db/client", () => ({ prisma: { $transaction: mocks.transaction } }));
 vi.mock("./access", () => ({ getPlatformUser: mocks.user }));
+vi.mock("@/lib/evaluation/process-checkpoints", () => ({ recordProcessCheckpoint: mocks.checkpoint }));
 import { classroomOutcomeSchema, saveClassroomOutcome } from "./classroom-outcomes";
 const claims = { sub: "student", role: "student" } as AuthClaims;
 const idempotencyKey = "ac640a7e-3113-4360-a71f-1ecfc8895a19";
@@ -89,6 +90,18 @@ describe("V2 classroom outcomes", () => {
   it("appends artifact versions and serializes BigInt without overwriting prior versions", async () => {
     expect(await saveClassroomOutcome(claims, "p", { action: "save_artifact", title: "Demo", type: "HTML", sourceHtml: "<h1>Hi</h1>", idempotencyKey })).toEqual({ id: "artifact", version: { id: "version", sequence: 4, size: "10" } });
     expect(mocks.version).toHaveBeenCalledWith({ data: expect.objectContaining({ sequence: 4, artifactId: "artifact", status: "SUBMITTED" }) });
+  });
+  it("records a V2 practice checkpoint for a new formal artifact without reissuing it on receipt replay", async () => {
+    const p = participation();
+    mocks.participation.mockResolvedValue({ ...p, instance: { ...p.instance, runtimeConfig: { evaluationContractVersion: 2 } } });
+    const submission = { action: "save_artifact", title: "Demo", type: "HTML", sourceHtml: "<h1>Hi</h1>", idempotencyKey } as const;
+    const initial = await saveClassroomOutcome(claims, "p", submission);
+    mocks.receipt.mockResolvedValue(mocks.event.mock.calls[0][0].data);
+    expect(await saveClassroomOutcome(claims, "p", submission)).toEqual(initial);
+    expect(mocks.checkpoint).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      instanceId: "i", offeringId: "o", actorId: "student", participationId: "p", kind: "practice-submission",
+      occurredAt: expect.any(Date), triggerKey: `classroom-outcome:student:${idempotencyKey}`, submissionKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
   });
   it("rejects editing an artifact from another participation", async () => {
     await expect(saveClassroomOutcome(claims, "p", { action: "save_artifact", artifactId: "other", title: "Demo", type: "TEXT", sourceHtml: "hello", idempotencyKey })).rejects.toMatchObject({ code: "NOT_FOUND" });

@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Prisma } from "@prisma/client";
-const mocks = vi.hoisted(() => ({ admitted: vi.fn(), query: vi.fn() }));
+const mocks = vi.hoisted(() => ({ admitted: vi.fn(), query: vi.fn(), checkpoint: vi.fn() }));
 const earlyGuard = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/courses/early-project-write-scope", () => ({ assertEarlyProjectWriteAccess: earlyGuard }));
 vi.mock("@/lib/db/client", () => ({ prisma: {} }));
 vi.mock("@/lib/db/transaction-retry", () => ({ hasCourseMutationAdmission: mocks.admitted }));
 vi.mock("@/lib/db/session-repository", () => ({ lockProjectedCourse: vi.fn() }));
+vi.mock("@/lib/evaluation/process-checkpoints", () => ({ recordProcessCheckpoint: mocks.checkpoint }));
 import { commitDocumentArchive, type DocumentArchiveCommit } from "./document-finalize";
 const tx = { $queryRaw: mocks.query } as unknown as Prisma.TransactionClient;
 const input = (originalPayload: unknown = { view: { content: "<p>文稿</p>", version: 3 }, extra: { retained: true } }): DocumentArchiveCommit => ({
@@ -79,6 +80,29 @@ describe("atomic archive commit and delivery metadata", () => {
     expect(mocks.query).toHaveBeenCalledTimes(3);
     expect(mocks.query.mock.calls[2][0].join("?")).toContain('UPDATE "DomainEvent" d SET payload');
   });
+  it.each([true, false])("records the new V2 formal submission in the archive transaction (admitted: %s)", async admitted => {
+    mocks.admitted.mockReturnValue(admitted);
+    const implementation = mocks.query.getMockImplementation()!;
+    mocks.query.mockImplementation(async (sql, ...values) => {
+      if (sql.join("?").includes('UPDATE "DomainEvent" d SET payload')) {
+        return [{ mutationVersion: 19, processEvaluationEnabled: true }];
+      }
+      return implementation(sql, ...values);
+    });
+    if (!admitted) {
+      mocks.query.mockResolvedValueOnce([{ userStatus: "ACTIVE", userRole: "STUDENT", sessionVersion: 7,
+        researchKey: "research", instanceStatus: "TEACHING", offeringStatus: "OPEN", enrollmentStatus: "ACTIVE",
+        archivedAt: null, unchanged: true, receipt: null, sequence: 17 }]);
+      mocks.query.mockResolvedValueOnce([{ id: "version" }]);
+    }
+    const result = await commitDocumentArchive(tx, input());
+    expect(result.payload.mutationVersion).toBe(19);
+    expect(mocks.checkpoint).toHaveBeenCalledExactlyOnceWith(tx, {
+      instanceId: "course", offeringId: "offering", participationId: "person", actorId: "student",
+      kind: "practice-submission", occurredAt: new Date(result.payload.submittedAt as string), triggerKey: "receipt",
+      submissionKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+  });
   it.each([undefined, 6])("does not reassign version %j when a fallback receipt wins during rendering", async mutationVersion => {
     mocks.admitted.mockReturnValue(false);
     const receipt = { fingerprint: "fingerprint", versionId: "original-version", ...(mutationVersion === undefined ? {} : { mutationVersion }) };
@@ -86,6 +110,7 @@ describe("atomic archive commit and delivery metadata", () => {
       enrollmentStatus: "ACTIVE", receipt }]);
     expect(await commitDocumentArchive(tx, input())).toEqual({ payload: receipt, reused: true });
     expect(mocks.query).toHaveBeenCalledTimes(1);
+    expect(mocks.checkpoint).not.toHaveBeenCalled();
   });
   it("propagates metadata failure so the enclosing transaction rolls back the entire archive", async () => {
     const error = new Error("metadata write failed");

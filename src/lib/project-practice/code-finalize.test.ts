@@ -4,9 +4,11 @@ import type { AuthClaims } from "@/lib/auth/session";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const lock = vi.hoisted(() => vi.fn());
 const earlyGuard = vi.hoisted(() => vi.fn());
+const checkpoint = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/courses/early-project-write-scope", () => ({ assertEarlyProjectWriteAccess: earlyGuard }));
 vi.mock("@/lib/db/session-repository", () => ({ lockProjectedCourse: lock }));
 vi.mock("@/lib/platform/repository", () => ({ PlatformError: class extends Error { constructor(public code: string, message: string, public status: number) { super(message); } } }));
+vi.mock("@/lib/evaluation/process-checkpoints", () => ({ recordProcessCheckpoint: checkpoint }));
 import { finalizeCodeArtifact } from "./code-finalize";
 const claims: AuthClaims = { role: "student", sub: "student", studentName: "学生", sv: 1 };
 const input = { courseId: "course", submissionId: "view", expectedVersion: 3, stageKey: "make" as const, requestId: "request", revisionNote: "修正了边界条件" };
@@ -44,6 +46,28 @@ describe("formal code submission", () => {
     expect(await finalizeCodeArtifact(tx, claims, input)).toEqual(receipt); expect(db.artifactVersion.create).not.toHaveBeenCalled();
     expect(receipt.mutationVersion).toBe(10);
     await expect(finalizeCodeArtifact(tx, claims, { ...input, revisionNote: "other" })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  });
+  it("records a V2 checkpoint with a content key distinct from the formal receipt key", async () => {
+    const current = scope();
+    db.classroomParticipation.findFirst.mockResolvedValue({ ...current, instance: { ...current.instance,
+      runtimeConfig: { ...current.instance.runtimeConfig, evaluationContractVersion: 2 },
+    } });
+    const receipt = await finalizeCodeArtifact(tx, claims, input);
+    const first = checkpoint.mock.lastCall![1];
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(tx, {
+      instanceId: "course", offeringId: "offering", actorId: "student", participationId: "p", kind: "practice-submission",
+      occurredAt: new Date(receipt.submittedAt as string), triggerKey: expect.stringMatching(/^code-finalize:/),
+      submissionKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    await finalizeCodeArtifact(tx, claims, { ...input, requestId: "another-request" });
+    expect(checkpoint.mock.lastCall![1].submissionKey).toBe(first.submissionKey);
+    expect(checkpoint.mock.lastCall![1].triggerKey).not.toBe(first.triggerKey);
+    await finalizeCodeArtifact(tx, claims, { ...input, requestId: "new-note", revisionNote: "追加说明" });
+    expect(checkpoint.mock.lastCall![1].submissionKey).not.toBe(first.submissionKey);
+    db.domainEvent.findUnique.mockResolvedValue({ payload: receipt });
+    checkpoint.mockClear();
+    await finalizeCodeArtifact(tx, claims, input);
+    expect(checkpoint).not.toHaveBeenCalled();
   });
   it("does not backfill current classroom versions onto a legacy replay receipt", async () => {
     const receipt = await finalizeCodeArtifact(tx, claims, input);

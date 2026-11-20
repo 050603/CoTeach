@@ -1,4 +1,3 @@
-import { notifyProcessEvaluation } from "@/lib/evaluation/process-notifications";
 import { after } from "next/server";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
@@ -100,7 +99,6 @@ async function finalizeSubmission(request: Request) {
       remaining: Math.max(0, transactionEnd - transactionStart - callbackMs),
     })) timings.push(`archive_${name};dur=${duration.toFixed(2)}`);
     committed = !result.reused;
-    notifyProcessEvaluation(body.courseId, scope.user.id, true);
     if (result.reused) await unlink(writtenPath).catch(() => undefined);
     try { await publishCourseEvent(body.courseId, { type: "course-updated", courseId: body.courseId, at: new Date().toISOString(), payload: { source: "document-finalized", scope: "student", studentId: scope.user.id, mutationVersion: result.payload.mutationVersion } }); }
     catch (error) { console.error("[document-finalize] realtime notification failed", error); }
