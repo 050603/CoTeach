@@ -9,7 +9,7 @@ const roots = new WeakMap<ShadowRoot, RootState>();
 const fontEpochs = new WeakMap<Document, { epoch: number; fonts: FontFaceSet | undefined }>();
 /** Bump when the production frame/measurement protocol changes. Chunk URLs
  * additionally distinguish deployed player, CSS and font asset revisions. */
-export const TEACHING_ANIMATION_AUDIT_RENDERER_VERSION = 'player-layout-batch-v3-document-math-fonts';
+export const TEACHING_ANIMATION_AUDIT_RENDERER_VERSION = 'player-layout-batch-v4-math-line-breaks';
 function fontEpoch(document: Document): number {
   let state = fontEpochs.get(document);
   if (!state || state.fonts !== document.fonts) {

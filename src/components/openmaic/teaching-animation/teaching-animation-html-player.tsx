@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
+import { allowFormulaLineBreaks } from './formula-line-breaks';
 // Chromium does not register @font-face rules from the shadow stylesheet.
 // Register the pinned package fonts in the document as well: missing private
 // glyphs can otherwise turn a visible nonzero condition into an equality.
@@ -11,7 +12,7 @@ import type { TeachingAnimationCursor } from '@openmaic/lib/teaching-animation/t
 import { compileTeachingAnimationHtmlScene, sampleTeachingAnimationNodeStates } from '@openmaic/lib/teaching-animation/html-scene';
 import type { SampledAnimationNodeState } from '@openmaic/lib/teaching-animation/html-scene';
 
-const hostCss = `:host{display:block;width:100%;height:100%;min-width:0;min-height:0;color:#243446;background:#fcfbf8;font-family:'Noto Sans SC',sans-serif;font-size:24px;line-height:1.4}*{box-sizing:border-box}h1,h2,h3,h4,p,pre,ul,ol{margin:0}h1,h2,h3,h4{font-size:32px;line-height:1.3}pre,code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:inherit}pre{white-space:pre-wrap;overflow-wrap:anywhere}svg{display:block;max-width:100%;height:auto}table{border-collapse:collapse}td,th{padding:8px 12px;text-align:left}.animation-document{container-type:inline-size;width:100%;min-height:100%;padding:24px;font-size:24px;line-height:1.4;overflow-wrap:anywhere}.katex-display{margin:0;text-align:inherit}.katex-display>.katex{text-align:inherit}[data-node]{transition:none!important;animation:none!important}[data-animation-emphasis="true"]{outline:3px solid #c88a25;outline-offset:5px;border-radius:4px}`;
+const hostCss = `:host{display:block;width:100%;height:100%;min-width:0;min-height:0;color:#243446;background:#fcfbf8;font-family:'Noto Sans SC',sans-serif;font-size:24px;line-height:1.4}*{box-sizing:border-box}h1,h2,h3,h4,p,pre,ul,ol{margin:0}h1,h2,h3,h4{font-size:32px;line-height:1.3}pre,code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:inherit}pre{white-space:pre-wrap;overflow-wrap:anywhere}svg{display:block;max-width:100%;height:auto}table{border-collapse:collapse}td,th{padding:8px 12px;text-align:left}.animation-document{container-type:inline-size;width:100%;min-height:100%;padding:24px;font-size:24px;line-height:1.4;overflow-wrap:anywhere}.katex-display{margin:0;text-align:inherit}.katex-display>.katex{text-align:inherit}[data-animation-wrap-math]>.katex-display>.katex,[data-animation-wrap-math] .katex-html{white-space:normal}[data-animation-wrap-math] .animation-math-text-run{width:auto;max-width:100%;white-space:normal}[data-node]{transition:none!important;animation:none!important}[data-animation-emphasis="true"]{outline:3px solid #c88a25;outline-offset:5px;border-radius:4px}`;
 
 export type TeachingAnimationTextBounds = { nodeId: string; text: string; left: number; top: number; right: number; bottom: number; precision: 'ink' | 'line-box' };
 type MeasuredTeachingText = TeachingAnimationTextBounds & { formula?: HTMLElement };
@@ -293,7 +294,10 @@ export function TeachingAnimationHtmlPlayer({ resource, beatIndex, progress, eve
       mathCss.href = '/api/openmaic/interactive-runtime/katex/0.18.2/katex.min.css'; shadow.prepend(mathCss);
       mathCss.addEventListener('load', () => { void (document.fonts?.ready ?? Promise.resolve()).then(() => { if (active) setLayoutRevision((revision) => revision + 1); }); });
       for (const node of content.querySelectorAll<HTMLElement>('[data-math]')) {
-        try { katex.render(node.getAttribute('data-math')!, node, { trust: false, throwOnError: true, strict: 'ignore', maxExpand: 1000, displayMode: true, output: 'htmlAndMathml' }); }
+        try {
+          katex.render(node.getAttribute('data-math')!, node, { trust: false, throwOnError: true, strict: 'ignore', maxExpand: 1000, displayMode: true, output: 'htmlAndMathml' });
+          allowFormulaLineBreaks(node);
+        }
         catch { node.textContent = node.getAttribute('data-math'); node.setAttribute('data-animation-formula-error', 'true'); }
       }
     }

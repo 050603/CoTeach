@@ -1,3 +1,4 @@
+import { CURRENT_SECTION_LECTURE_POLICY } from '@/lib/course-design/section-lecture-policy';
 import { getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { withOrganizationMediaPermissions } from "@/lib/organizations/media-policy";
 import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT, isValidStudentTimeReservePercent } from "@/lib/classroom/knowledge-lecture-budget";
@@ -326,6 +327,7 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
     }
     const quickRequest: QuickDesignRequest = {
       ...(previousRequest?.hostMicrocoursePolicy ? { hostMicrocoursePolicy: previousRequest.hostMicrocoursePolicy } : {}),
+      ...(previousRequest?.sectionLecturePolicy ? { sectionLecturePolicy: previousRequest.sectionLecturePolicy } : {}),
       ...(previousRequest?.learningEntryPolicy ? { learningEntryPolicy: previousRequest.learningEntryPolicy }
         : !previousRequest ? { learningEntryPolicy: 'budgeted-concrete-learning-entry-v1' as const } : {}),
       ...(previousRequest?.imageGuidanceVersion ? { imageGuidanceVersion: previousRequest.imageGuidanceVersion }
@@ -409,6 +411,7 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
       Object.assign(quickRequest, resolveCourseGenerationPolicyPins(), newCourseGenerationExecutionPins());
       Object.assign(quickRequest, newInteractiveGenerationPins(quickRequest));
       quickRequest.learningEntryPolicy = 'budgeted-concrete-learning-entry-v1';
+      quickRequest.sectionLecturePolicy = CURRENT_SECTION_LECTURE_POLICY;
       quickRequest.imageGuidanceVersion = IMAGE_GUIDANCE_VERSION;
       delete quickRequest.hostMicrocoursePolicy;
     }

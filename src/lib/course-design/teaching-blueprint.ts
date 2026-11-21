@@ -1,3 +1,5 @@
+import { parseFormulaWalkthrough } from '@/lib/openmaic/teaching-animation/formula-walkthrough';
+import { usesSourceGroundedLecture } from '@/lib/course-design/section-lecture-policy';
 import { reconcileReviewedTeachingMaterials } from './page-teaching-materials';
 import type {
   AssessmentMode,
@@ -95,6 +97,7 @@ function plannedAssessmentDurationSec(
 }
 
 export type TeachingBlueprintInput = {
+  sectionLecturePolicy?: TeachingBlueprintSection['sectionLecturePolicy'];
   manuscriptPptCues?: true | 'native-targets-v1';
   firstPassMicrocourse?: {
     speechTarget?: TeacherSpeechTarget;
@@ -546,6 +549,7 @@ function blueprintFingerprint(
     ...(input.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: input.whiteboardTeachingPolicy } : {}),
     ...(input.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: input.whiteboardDemonstrationPolicy } : {}),
     ...(input.teachingAnimationPolicy ? { teachingAnimationPolicy: input.teachingAnimationPolicy } : {}),
+    ...(input.sectionLecturePolicy ? { sectionLecturePolicy: input.sectionLecturePolicy } : {}),
     ...(input.manuscriptPptCues ? { manuscriptPptCues: input.manuscriptPptCues } : {}),
     ...(input.firstPassMicrocourse ? { firstPassMicrocourse: input.firstPassMicrocourse } : {}),
     budgetPolicy: {
@@ -2456,10 +2460,14 @@ function normalizeRawBlueprint(
           || !reviewContent && !acceptedPlan ? [] : undefined),
         input.sourceSequences ?? [], acceptedPage?.knowledgePointIds ?? unitKnowledgeIds);
       if (reviewContent || pagePresentationAuthored) structuralIssues.push(...sourceUse.issues.map((issue) => `第 ${sectionIndex + 1} 节第 ${pageIndex + 1} 页${issue}`));
+      const formulaWalkthrough = input.sectionLecturePolicy === 'progressive-explanation-v4' && type === 'slide'
+        && input.enableInteractiveWhiteboard !== false
+        ? parseFormulaWalkthrough(acceptedPage?.formulaWalkthrough ?? rawPage.formulaWalkthrough) : undefined;
       const page: TeachingBlueprintPage = {
         id: pageId,
         ...(['ppt', 'animation', 'mixed'].includes(String(acceptedPage?.teachingSurface ?? rawPage.teachingSurface)) && type === 'slide'
           ? { teachingSurface: (acceptedPage?.teachingSurface ?? rawPage.teachingSurface) as TeachingBlueprintPage['teachingSurface'] } : {}),
+        ...(formulaWalkthrough ? { formulaWalkthrough, teachingSurface: 'mixed' as const } : {}),
         title: clean(rawPage.title, 160),
         type,
         unitIds,
@@ -3355,6 +3363,8 @@ function sectionTeachingBrief(
       ...(section.interactionDecision && page?.type === 'interactive'
         ? { interactivePolicy: 'evidence-exploration-v1' as const } : {}),
       ...(native ? { pptPlanningVersion: PPT_PAGE_PLANNING_VERSION, sharedContext: section.sharedContext,
+        ...((page?.type === 'slide' || !page && usesSourceGroundedLecture(section.sectionLecturePolicy)) && section.sectionLecturePolicy
+          ? { sectionLecturePolicy: section.sectionLecturePolicy } : {}),
         sourceBindings: [...new Map(section.units.flatMap((unit) => unit.explanationNodes ?? [])
           .filter((node) => segmentIds.includes(node.id)).flatMap((node) => node.sourceBindings ?? [])
           .map((binding) => [JSON.stringify(binding), binding])).values()],
@@ -3369,7 +3379,8 @@ function sectionTeachingBrief(
       explanation: '', examples: [], conditions: [], evidence: [], reviewItems: [],
       assessmentFocus: section.assessmentFocus.join('；'), understandingCriteria: section.understandingCriteria,
       ...(page?.resourceNeeds ? { resourceNeeds: page.resourceNeeds } : {}),
-      ...(page ? { teachingPlan: { ...(page.teachingSurface ? { teachingSurface: page.teachingSurface } : {}), purpose: page.teachingObjective, priorKnowledge: '',
+      ...(page ? { teachingPlan: { ...(page.teachingSurface ? { teachingSurface: page.teachingSurface } : {}),
+        ...(page.formulaWalkthrough ? { formulaWalkthrough: page.formulaWalkthrough } : {}), purpose: page.teachingObjective, priorKnowledge: '',
         ...(page.displayGroups ? { displayGroups: page.displayGroups } : {}),
         ...(page.teachingMaterialDisplayGroups ? { teachingMaterialDisplayGroups: page.teachingMaterialDisplayGroups } : {}),
         ...(page.casePresentation ? { casePresentation: page.casePresentation } : {}),
@@ -3418,6 +3429,7 @@ function sectionTeachingBrief(
       ...(page.displayGroups ? { displayGroups: page.displayGroups } : {}),
         ...(page.teachingMaterialDisplayGroups ? { teachingMaterialDisplayGroups: page.teachingMaterialDisplayGroups } : {}),
       ...(page.teachingSurface ? { teachingSurface: page.teachingSurface } : {}),
+        ...(page.formulaWalkthrough ? { formulaWalkthrough: page.formulaWalkthrough } : {}),
       purpose: page.teachingObjective,
       priorKnowledge: priorPages.length
         ? priorPages.flatMap((item) => item.keyPoints).join("；")

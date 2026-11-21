@@ -1,0 +1,36 @@
+/* Native PPT formula boxes shrink to their contents. Reserve the number in
+   that same intrinsic width before the renderer fits the formula to its box. */
+:is(.base-element-latex, .editable-element-latex) {
+  container: slide-equation / size;
+}
+
+:is(.base-element-latex, .editable-element-latex) .katex-display > .katex > .katex-html > :is(.katex-tag, .tag) {
+  position: static;
+  display: inline-block;
+  margin-inline-start: 0.65em;
+}
+
+:is(.base-element-latex, .editable-element-latex) .katex-display.leqno > .katex > .katex-html:has(> :is(.katex-tag, .tag)) {
+  display: inline-flex;
+  align-items: baseline;
+}
+
+:is(.base-element-latex, .editable-element-latex) .katex-display.leqno > .katex > .katex-html > :is(.katex-tag, .tag) {
+  order: -1;
+  margin-inline: 0 0.65em;
+}
+
+/* For a single math identifier in a compact label, KaTeX's own strut
+   already reserves its ascent, descent and scripts. Exclude surrounding
+   paragraph leading from the fit; the authored width and height still cap it. */
+@container slide-equation (max-height: 24px) {
+  div:has(> .katex-display > .katex > .katex-html > .katex-base:only-child > .katex-strut + .mord.mathnormal:last-child),
+  div:has(> .katex-display > .katex > .katex-html > .katex-base:only-child > .katex-strut + .mord:last-child > .mord.mathnormal:first-child + .msupsub:last-child) {
+    line-height: 0;
+
+    & > .katex-display,
+    & > .katex-display > .katex {
+      line-height: 0;
+    }
+  }
+}

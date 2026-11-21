@@ -208,6 +208,8 @@ export interface LaserAction extends ActionBase {
 export interface SpeechAction extends ActionBase {
   type: 'speech';
   text: string;
+  /** The recorded audio spells established initialisms as individual letters. */
+  initialismPronunciation?: 'separate-letters-v1';
   /** New guided activities wait for evidence or an explicit learner skip.
    * Missing values preserve the bounded timeout of historical widgets. */
   activityCompletionPolicy?: 'explicit-completion';

@@ -2,6 +2,7 @@
 @import "./control-focus.css";
 @import "./control-selection.css";
 @import "./student-classroom-theme.css";
+@import "./slide-formulas.css";
 
 /* Scan only shipped UI sources; generated reports and build artifacts can contain malformed class-like text. */
 @source "../";

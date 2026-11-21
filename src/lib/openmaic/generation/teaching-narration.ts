@@ -735,7 +735,7 @@ export function normalizeTeachingSectionNarration(
   return { sectionId, pages: outlines.map((outline) => result.get(outline.id)!) };
 }
 
-export function actualSlideForNarration(content: GeneratedSlideContent) {
+export function actualSlideForNarration(content: GeneratedSlideContent, preserveTargetText = false) {
   const readingOrder = [...content.elements]
     .sort((left, right) => left.top - right.top || left.left - right.left)
     .map((element) => element.id);
@@ -754,7 +754,8 @@ export function actualSlideForNarration(content: GeneratedSlideContent) {
           width: element.width,
           height: element.type === 'line' ? Math.abs(element.end[1] - element.start[1]) : element.height,
         },
-        content: typeof record.content === 'string' ? plainText(record.content) : undefined,
+        content: preserveTargetText && element.type === 'text' ? extractVisibleElementText(element)
+          : typeof record.content === 'string' ? plainText(record.content) : undefined,
         text: element.type === 'shape' ? extractVisibleElementText(element)
           : typeof record.text === 'string' ? plainText(record.text) : undefined,
         alt: typeof record.alt === 'string' ? record.alt : undefined,

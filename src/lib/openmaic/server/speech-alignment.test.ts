@@ -57,6 +57,29 @@ afterEach(async () => {
 });
 
 describe('alignSpeechFile', () => {
+  it('aligns separately spoken letters to original UTF-16 positions without changing cached legacy alignments', async () => {
+    const files = await fixture();
+    const text = '界面 NUI。';
+    const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const serviceText = JSON.parse(String(init?.body)).text;
+      const tokens = serviceText.includes('N U I') ? ['界', '面', 'N', 'U', 'I'] : ['界', '面', 'NUI'];
+      const spans = tokens.map((token, index) => ({
+        text: token, startChar: serviceText.indexOf(token), endChar: serviceText.indexOf(token) + token.length,
+        startMs: 200 * index, endMs: 200 * index + 100,
+      }));
+      return new Response(JSON.stringify(serviceResponse({ spans })));
+    }) as typeof fetch;
+    const input = { ...files, text, fetchImpl };
+    const old = await alignSpeechFile(input);
+    const spelled = await alignSpeechFile({ ...input, initialismPronunciation: 'separate-letters-v1' });
+    expect(spelled.textHash).toBe(old.textHash);
+    expect(spelled.inputHash).not.toBe(old.inputHash);
+    expect(createSpeechAlignmentInputHash(spelled)).toBe(spelled.inputHash);
+    expect(spelled.spans.slice(-3).map(span => [span.text, span.startChar, span.endChar])).toEqual([['N', 3, 4], ['U', 4, 5], ['I', 5, 6]]);
+    expect(await alignSpeechFile(input)).toEqual(old);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it('calls the loopback service and returns content fingerprints with UTF-16 spans', async () => {
     const { audioPath, cacheDir } = await fixture();
     const fetchImpl = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {

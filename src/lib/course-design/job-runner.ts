@@ -204,6 +204,7 @@ export type QuickDesignRequest = CourseGenerationPolicyPins & {
   hostMicrocoursePolicy?: HostMicrocoursePolicy;
   /** Pin only at fresh submission, never infer it for saved v70 requests. */
   learningEntryPolicy?: KnowledgeStructureGenerationContext['learningEntryPolicy'];
+  sectionLecturePolicy?: TeachingBlueprintInput['sectionLecturePolicy'];
   imageGuidanceVersion?: import('../openmaic/generation/image-grounded-guidance').ImageGuidanceVersion;
   generationRecovery?: import('@/lib/course-generation/recovery-policy').GenerationRecoveryState;
   /** Fixed at fresh submission; old tasks retain their original board behavior. */
@@ -2581,6 +2582,7 @@ export function buildTeachingBlueprintInput(
     : sourceContext;
   const speechTiming = resolveServerTtsTimingSelection({ language: 'zh-CN' });
   return {
+    ...(request.sectionLecturePolicy ? { sectionLecturePolicy: request.sectionLecturePolicy } : {}),
     ...(request.options?.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: request.options.enableInteractiveWhiteboard } : {}),
     ...(request.options?.enableInteractiveWhiteboard !== false && request.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: request.whiteboardTeachingPolicy } : {}),
     ...(request.options?.enableInteractiveWhiteboard !== false && request.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: request.whiteboardDemonstrationPolicy } : {}),

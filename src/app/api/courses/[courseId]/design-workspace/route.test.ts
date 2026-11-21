@@ -556,9 +556,12 @@ describe("course design workspace route", () => {
     expect(course.content.teachingBlueprint?.sections[0]?.pages[0]?.keyPoints).toEqual(visible);
   });
 
-  it.each([false, true])('round-trips native page duties without requiring or adopting a legacy projection (stale=%s)', async (staleProjection) => {
+  it.each([
+    [false, 'progressive-explanation-v1'], [true, 'progressive-explanation-v2'], [false, 'progressive-explanation-v3'], [true, 'progressive-explanation-v4'],
+  ] as const)('round-trips native page duties and the adopted lecture policy (stale=%s, policy=%s)', async (staleProjection, policy) => {
     course.content.teachingBlueprint = spokenBlueprint();
     course.content.teachingBlueprint.sections[0]!.pptPlanningVersion = PPT_PAGE_PLANNING_VERSION;
+    course.content.teachingBlueprint.sections[0]!.sectionLecturePolicy = policy;
     delete course.content.teachingBlueprint.sections[0]!.pages[0]!.presentationItems;
     const nodes = structuredClone(course.content.teachingBlueprint.sections[0]!.units);
     for (let round = 0; round < 2; round++) {
@@ -578,19 +581,23 @@ describe("course design workspace route", () => {
       expect(saved.pages[0]!.presentationItems).toBeUndefined();
       expect(saved.units).toEqual(nodes);
       expect(course.content._openmaicSceneOutlines?.[0]).toMatchObject({ description: page.description,
-        keyPoints: page.keyPoints, teachingBrief: { pptPlanningVersion: PPT_PAGE_PLANNING_VERSION } });
+        keyPoints: page.keyPoints, teachingBrief: { pptPlanningVersion: PPT_PAGE_PLANNING_VERSION, sectionLecturePolicy: policy } });
+      const quiz = course.content._openmaicSceneOutlines?.find(outline => outline.type === 'quiz');
+      expect(quiz).toBeDefined();
+      expect(quiz?.teachingBrief?.sectionLecturePolicy).toBe(policy === 'progressive-explanation-v1' ? undefined : policy);
       expect(bindTeachingManuscript(course.content._openmaicSceneOutlines![0]! as SceneOutline,
         teachingManuscripts(course.content.teachingBlueprint)).segments[0]?.text).toBe('原始讲稿。');
     }
   });
 
-  it.each(['remove', 'change', 'upgrade'] as const)('rejects a client-side native planning contract %s', async (change) => {
+  it.each(['remove', 'change', 'upgrade', 'upgrade-lecture'] as const)('rejects a client-side native planning contract %s', async (change) => {
     course.content.teachingBlueprint = spokenBlueprint();
     if (change !== 'upgrade') course.content.teachingBlueprint.sections[0]!.pptPlanningVersion = PPT_PAGE_PLANNING_VERSION;
     const original = structuredClone(course.content.teachingBlueprint);
     const edited = structuredClone(original);
     if (change === 'remove') delete edited.sections[0]!.pptPlanningVersion;
     else if (change === 'upgrade') edited.sections[0]!.pptPlanningVersion = PPT_PAGE_PLANNING_VERSION;
+    else if (change === 'upgrade-lecture') edited.sections[0]!.sectionLecturePolicy = 'progressive-explanation-v1';
     else Object.assign(edited.sections[0]!, { pptPlanningVersion: 'different-policy' });
     const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },

@@ -16,6 +16,52 @@ const content = { questions: [{
 }] } as GeneratedQuizContent;
 
 describe('three-phase quiz narration', () => {
+  it.each([undefined, 'progressive-explanation-v1', 'progressive-explanation-v2'] as const)(
+    'uses the adopted lecture policy %s for matching workload in the actual question request', async policy => {
+      const page = { ...outline, teachingBrief: { sectionLecturePolicy: policy } } as SceneOutline;
+      const ai = vi.fn().mockResolvedValue(JSON.stringify(content.questions));
+      await generateSceneContent(page, ai);
+      expect(ai.mock.calls[0][0].includes('Extra options or matching pairs only affect partial credit'))
+        .toBe(policy === 'progressive-explanation-v2');
+    });
+  it('budgets the actual planned formats and enforces the new matching contract in both response paths', async () => {
+    const page = { ...outline, teachingBrief: { sectionLecturePolicy: 'progressive-explanation-v3' },
+      quizConfig: { questionCount: 3, difficulty: 'medium', questionTypes: ['single', 'multiple', 'matching'],
+        questionTypePlan: ['single', 'multiple', 'matching'] },
+      plannedTiming: { role: 'assessment', learnerActivitySec: 180, narrationSec: 20, transitionSec: 4 },
+    } as SceneOutline;
+    const question = { type: 'matching', question: '将方法与操作配对。', pairs: Array.from({ length: 8 }, (_, index) => ({
+      left: `方法[${index}]`, right: `操作[${index}]`,
+    })) };
+    for (const singlePassQuiz of [true, false]) {
+      const ai = vi.fn().mockResolvedValue(JSON.stringify(singlePassQuiz ? { questions: [question] } : [question]));
+      await expect(generateSceneContent(page, ai, { singlePassQuiz })).rejects.toThrow('2–6');
+      expect(ai).toHaveBeenCalledOnce();
+      const [system, user] = ai.mock.calls[0];
+      expect(user).toContain('45 s, 65 s, 55 s');
+      expect(user).toContain('one classification criterion');
+      expect(user).toContain('partly informed learner');
+      expect(system).not.toContain('a complete set may take longer');
+    }
+  });
+  it.each(['progressive-explanation-v3', 'progressive-explanation-v4'] as const)(
+    'compiles only learner-facing error feedback for the adopted single-decision policy %s', async sectionLecturePolicy => {
+      const focused = sectionLecturePolicy === 'progressive-explanation-v4';
+      const item = { ...content.questions[0], analysis: '随机抽取让每个人都有机会入样。', optionReasoning: [
+        { value: 'A', correct: true, reason: 'PRIVATE', reviewFeedback: '正确选项的重复文字' },
+        { value: 'B', correct: false, reason: 'PRIVATE', reviewFeedback: '只问熟人会排除熟人圈以外的人。' },
+        { value: 'D', correct: false, reviewFeedback: '与此题无关的选项' },
+      ] };
+      const ai = vi.fn().mockResolvedValue(JSON.stringify([item]));
+      const generated = await generateSceneContent({ ...outline, teachingBrief: { sectionLecturePolicy } } as SceneOutline, ai) as GeneratedQuizContent;
+      const [system, user] = ai.mock.calls[0];
+      expect(user.includes('one object and one question')).toBe(focused);
+      expect(system.includes('redesign a question if it checks only one clause')).toBe(!focused);
+      expect(generated.questions[0].analysis).toBe(focused
+        ? '随机抽取让每个人都有机会入样。\nB · 只问熟人会排除熟人圈以外的人。'
+        : item.analysis);
+      expect(ai).toHaveBeenCalledOnce();
+    });
   it('uses actual neighboring narration and question explanations in one authoring call', async () => {
     const ai = vi.fn().mockResolvedValue(JSON.stringify([
       { type: 'text', phase: 'intro', content: '这一节的内容我们已经学习完了，接下来做个小测，看看自己理解得怎么样。请根据刚才所学独立作答。' },

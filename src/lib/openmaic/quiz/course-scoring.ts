@@ -2,7 +2,8 @@ import type { Scene, QuizQuestion, QuizContent } from '@openmaic/lib/types/stage
 import { ensureScoringRubric } from './rubric';
 
 export const COURSE_QUIZ_SCORING_POLICY = 'course-100-v1' as const;
-export type QuizSectionWeight = { outlineId: string; knowledgePointIds?: readonly string[] };
+type QuestionAllocation = NonNullable<QuizContent['scoring']>['allocation'];
+export type QuizSectionWeight = { outlineId: string; knowledgePointIds?: readonly string[]; allocation?: QuestionAllocation };
 
 /** Largest-remainder allocation keeps the exact budget and stable question order. */
 function allocate(total: number, weights: number[], minimum = 0): number[] {
@@ -25,12 +26,17 @@ function responseWeight(question: QuizQuestion): number {
   return 1;
 }
 
+function allocateQuestions(total: number, questions: QuizQuestion[], allocation: QuestionAllocation): number[] {
+  const weights = allocation === 'equal-questions-v1' ? questions.map(() => 1) : questions.map(responseWeight);
+  return allocate(total, weights, 1);
+}
+
 /** Editing a question changes its share within the existing section budget. */
 export function rebalanceSectionQuiz(content: QuizContent): QuizContent {
   if (content.scoring?.policy !== COURSE_QUIZ_SCORING_POLICY || !content.questions.length) return content;
   const budget = content.scoring.sectionPoints;
   const scale = Number.isInteger(budget) && budget >= content.questions.length ? 1 : 100;
-  const points = allocate(Math.round(budget * scale), content.questions.map(responseWeight), 1);
+  const points = allocateQuestions(Math.round(budget * scale), content.questions, content.scoring.allocation);
   return { ...content, questions: content.questions.map((question, index) => ({ ...question,
     points: points[index] / scale, scoringPolicy: COURSE_QUIZ_SCORING_POLICY,
     ...(question.type === 'short_answer' ? { scoringRubric: question.scoringRubric ?? ensureScoringRubric(question) } : {}),
@@ -38,11 +44,11 @@ export function rebalanceSectionQuiz(content: QuizContent): QuizContent {
 }
 
 /** Sections own their confirmed knowledge coverage; adding a question cannot
- * increase a section's share. Question budgets reflect independently graded decisions. */
+ * increase a section's share. Each section retains its adopted allocation policy. */
 export function assignCourseQuizPoints(scenes: readonly Scene[], planned?: readonly QuizSectionWeight[]): Scene[] {
   const quizzes = scenes.filter((scene) => scene.content.type === 'quiz');
   if (!quizzes.length) return [...scenes];
-  const sections = planned?.length ? [...planned] : quizzes.map((scene) => ({
+  const sections: QuizSectionWeight[] = planned?.length ? [...planned] : quizzes.map((scene) => ({
     outlineId: scene.outlineId || scene.id,
     knowledgePointIds: scene.knowledgePointIds?.length ? scene.knowledgePointIds
       : scene.content.type === 'quiz' ? scene.content.questions.flatMap((question) => question.knowledgePointIds ?? []) : [],
@@ -62,9 +68,11 @@ export function assignCourseQuizPoints(scenes: readonly Scene[], planned?: reado
     if (scene.type !== 'quiz' || scene.content.type !== 'quiz') return scene;
     const index = sections.findIndex((section) => section.outlineId === (scene.outlineId || scene.id));
     if (index < 0 || !scene.content.questions.length) return scene;
-    const points = allocate(budgets[index], scene.content.questions.map(responseWeight), 1);
+    const allocation = sections[index].allocation ?? scene.content.scoring?.allocation;
+    const points = allocateQuestions(budgets[index], scene.content.questions, allocation);
     return { ...scene, content: { ...scene.content,
-      scoring: { policy: COURSE_QUIZ_SCORING_POLICY, courseTotal: 100, sectionPoints: budgets[index] / scale },
+      scoring: { policy: COURSE_QUIZ_SCORING_POLICY, courseTotal: 100, sectionPoints: budgets[index] / scale,
+        ...(allocation ? { allocation } : {}) },
       questions: scene.content.questions.map((question, questionIndex) => ({ ...question,
         points: points[questionIndex] / scale, scoringPolicy: COURSE_QUIZ_SCORING_POLICY,
         ...(question.type === 'short_answer' ? { scoringRubric: ensureScoringRubric(question) } : {}),

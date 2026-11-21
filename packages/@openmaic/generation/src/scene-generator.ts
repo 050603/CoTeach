@@ -1,3 +1,4 @@
+import { withoutEquationTags } from './equation-tags.js';
 /**
  * Stage 2: Scene content and action generation.
  *
@@ -176,6 +177,8 @@ export interface SceneContentOptions {
   };
   /** Use the archived native design prompt while retaining current measurement and topology fixes. */
   nativeDesignBaseline?: '4615a98d';
+  /** Hide source-edition equation labels in newly authored native formulas. */
+  omitEquationTags?: boolean;
   /** Whole-page composition from source meanings; exact reference slots stay
    * readable for historical drafts but no longer define display coverage. */
   nativeAuthoringMode?: 'whole-page';
@@ -460,6 +463,7 @@ export async function generateSceneContent(
         authoringRequirements,
         nativeAuthoringMode,
         minimumDiagramFontSize,
+        options.omitEquationTags,
       );
     case 'quiz':
       return generateQuizContent(outline, aiCall, languageDirective, log, options.onFailure);
@@ -748,13 +752,15 @@ function stripNulls(el: unknown): unknown {
  */
 function processLatexElements(
   elements: GeneratedSlideData['elements'],
-  log: GenerationLogger = noopGenerationLogger,
+  log: GenerationLogger,
+  omitEquationTags: boolean,
 ): GeneratedSlideData['elements'] {
   return elements
     .map((el) => {
       if (el.type !== 'latex') return el;
 
-      const latexStr = el.latex as string | undefined;
+      const original = el.latex as string | undefined;
+      const latexStr = original && omitEquationTags ? withoutEquationTags(original) : original;
       if (!latexStr) {
         log.warn('Latex element missing latex string, removing');
         return null;
@@ -769,6 +775,7 @@ function processLatexElements(
 
         return {
           ...el,
+          latex: latexStr,
           html,
           fixedRatio: true,
         };
@@ -812,6 +819,7 @@ async function generateSlideContent(
   authoringRequirements?: readonly AuthoringContentRequirement[],
   nativeAuthoringMode?: SceneContentOptions['nativeAuthoringMode'],
   minimumDiagramFontSize?: number,
+  omitEquationTags = false,
 ): Promise<GeneratedSlideContent | null> {
   // A source graph failure belongs to this outline. Reject it before authoring
   // another page that would receive the exact same invalid authoritative plan.
@@ -1721,7 +1729,7 @@ async function generateSlideContent(
   log.debug(`After element fixing: ${fixedElements.length} elements`);
 
   // Process LaTeX elements: render latex string → HTML via KaTeX
-  const latexProcessedElements = processLatexElements(fixedElements, log);
+  const latexProcessedElements = processLatexElements(fixedElements, log, omitEquationTags);
   log.debug(`After LaTeX processing: ${latexProcessedElements.length} elements`);
 
   // Resolve image_id references to actual URLs

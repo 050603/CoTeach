@@ -39,7 +39,7 @@ describe('durable classroom synthesis result', () => {
   it('replays legacy paid audio without adding new delivery instructions', async () => {
     await restoreOrGenerateClassroomTts(request());
     const restarted = request();
-    const instruction = await resolveClassroomTtsDelivery({ ...restarted, delivery: { instruction: 'natural teaching', ssml: '<speak>原文</speak>' } });
+    const instruction = await resolveClassroomTtsDelivery({ ...restarted, delivery: { instruction: 'natural teaching', ssml: '<speak>原文</speak>', synthesisText: 'N U I' } });
     expect(instruction).toEqual({});
     expect((await restoreOrGenerateClassroomTts(restarted)).audio.toString()).toBe('paid-original-audio');
     expect(restarted.generate).not.toHaveBeenCalled();

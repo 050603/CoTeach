@@ -21,7 +21,7 @@ import { classroomAudioStoragePath } from './classroom-asset-recovery';
 import { generateImage } from '@openmaic/lib/media/image-providers';
 import { generateVideo, normalizeVideoOptions } from '@openmaic/lib/media/video-providers';
 import { generateTTS, downloadTTSProviderAudioResult } from '@openmaic/lib/audio/tts-providers';
-import { teachingTtsDelivery } from '@openmaic/lib/audio/teaching-tts';
+import { teachingTtsDelivery, usesSeparatedLetterSpeech } from '@openmaic/lib/audio/teaching-tts';
 import { IMAGE_PROVIDERS } from '@openmaic/lib/media/image-providers';
 import { VIDEO_PROVIDERS } from '@openmaic/lib/media/video-providers';
 import { isMediaPlaceholder } from '@openmaic/lib/store/media-generation';
@@ -922,8 +922,10 @@ export async function generateTTSForClassroom(
       const identity = { classroomId, sceneId: task.sceneId, actionId: task.actionId, text: task.speechAction.text,
         timing: { providerId: timing.providerId, modelId: timing.modelId, voiceId: timing.voiceId,
           speed: timing.speed, pitch: timing.pitch, language: timing.language } };
-      const requestedDelivery = teachingTtsDelivery(runtime.providerId);
+      const requestedDelivery = teachingTtsDelivery(runtime.providerId, task.speechAction.text,
+        { modelId: timing.modelId || runtime.modelId, voice: timing.voiceId || runtime.voice });
       const delivery = durable ? await resolveClassroomTtsDelivery({ audioDir, identity, delivery: requestedDelivery }) : requestedDelivery;
+      const { synthesisText = task.speechAction.text, ...voiceDelivery } = delivery;
       let useQwenDownloadTransport = Boolean(durable && recovery.retryUnknownRequestId && runtime.providerId === 'qwen-tts');
       const synthesized = await withGenerationRetry(
         async () => {
@@ -938,7 +940,7 @@ export async function generateTTSForClassroom(
             speed: timing.speed ?? 1,
             pitch: timing.pitch,
             language: timing.language,
-            ...delivery,
+            ...voiceDelivery,
             signal,
             ...(useQwenDownloadTransport ? { providerOptions: { qwenTransport: 'download' } } : {}),
           };
@@ -952,7 +954,7 @@ export async function generateTTSForClassroom(
                   providerResultPublished = true;
                   await recordProviderResult(saved);
                 } } : {}),
-              }, task.speechAction.text);
+              }, synthesisText);
             } catch (error) {
               const value = error as { statusCode?: unknown; status?: unknown; code?: unknown; isRetryable?: unknown };
               const status = Number(value?.statusCode ?? value?.status);
@@ -1021,6 +1023,9 @@ export async function generateTTSForClassroom(
       // filesystem path.
       const filename = `${prepared.storageId}.${prepared.format}`;
       await writeClassroomMediaAtomically(path.join(audioDir, filename), prepared.audio);
+      if (usesSeparatedLetterSpeech(delivery)) {
+        task.speechAction.initialismPronunciation = 'separate-letters-v1';
+      } else delete task.speechAction.initialismPronunciation;
       task.speechAction.audioId = prepared.storageId;
       task.speechAction.audioUrl = mediaServingUrl(baseUrl, classroomId, `audio/${filename}`);
       task.speechAction.audioDurationSec = prepared.durationSec;
@@ -1111,6 +1116,7 @@ export async function alignClassroomSpeechActions(input: {
       const result = await alignSpeechFile({
         audioPath: task.audioPath,
         text: task.action.text,
+        initialismPronunciation: task.action.initialismPronunciation,
         language: task.language,
         signal: input.signal,
       });

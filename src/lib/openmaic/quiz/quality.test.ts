@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SceneOutline } from '@openmaic/lib/types/generation';
-import { normalizeQuizQuestions, selectQuizFormats, withGeneratedQuizQuestionCounts } from './quality';
+import { compileAuthoredQuizQuestions, normalizeQuizQuestions, selectQuizFormats, withGeneratedQuizQuestionCounts } from './quality';
 
 describe('quiz quality normalization', () => {
   it('publishes the actual quiz count without changing the planning estimate source', () => {
@@ -138,5 +138,31 @@ describe('quiz quality normalization', () => {
     expect(selectQuizFormats({
       objectiveText: '匹配术语与对应含义', difficulty: 'easy', questionCount: 2,
     })).toEqual(['single', 'true_false']);
+  });
+});
+
+
+describe('bounded matching in new section assessments', () => {
+  const pairs = Array.from({ length: 12 }, (_, index) => ({
+    leftId: `l${index}`, left: `方法[${index}]`, rightId: `r${18 - index}`, right: `操作[${index}]`,
+  }));
+  const draft = { type: 'matching', question: '将方法与其操作配对。', pairs, analysis: '根据每种操作的对象和条件判断。' };
+  const workload = { maxItems: 1 };
+  it('preserves previous 12-pair drafts and keeps an in-budget new question intact', () => {
+    expect(compileAuthoredQuizQuestions([draft])[0].answer).toHaveLength(12);
+    const short = { ...draft, pairs: pairs.slice(5, 11) };
+    expect(compileAuthoredQuizQuestions([short], workload)).toEqual(compileAuthoredQuizQuestions([short]));
+    expect(() => compileAuthoredQuizQuestions([short, short], workload)).toThrow('exceeds the adopted section plan');
+  });
+  it('recovers complete pairs only when the author identifies the assessed subset', () => {
+    const selected = pairs.filter((_, index) => index % 3 === 1);
+    const item = compileAuthoredQuizQuestions([{ ...draft, assessedLeftIds: selected.map(pair => pair.leftId) }], workload)[0];
+    expect(item.matchingPairs).toEqual(selected);
+    expect(item.answer).toEqual(selected.map(pair => `${pair.leftId}:${pair.rightId}`));
+    expect(draft.pairs).toHaveLength(12);
+    expect(() => compileAuthoredQuizQuestions([draft], workload)).toThrow('2–6');
+    expect(() => compileAuthoredQuizQuestions([{ ...draft, assessedLeftIds: ['l1', 'missing'] }], workload)).toThrow('conflicts');
+    expect(() => compileAuthoredQuizQuestions([{ ...draft, assessedLeftIds: ['l3', 'l3'] }], workload)).toThrow('unambiguous');
+    expect(() => compileAuthoredQuizQuestions([{ ...draft, assessedLeftIds: ['l1', 'l2'], analysis: '操作[0]用于第一项。' }], workload)).toThrow('feedback');
   });
 });

@@ -205,6 +205,7 @@ export type TeachingBrief = {
   referenceSourceIds?: string[];
   /** Page plan owned by the joint authoring contract; absent on historical drafts. */
   pptPlanningVersion?: string;
+  sectionLecturePolicy?: import('@/lib/session/types').TeachingBlueprintSection['sectionLecturePolicy'];
   /** Actual adopted provenance, independent of slide text and canonical speech. */
   sourceBindings?: import('@/lib/course-design/knowledge-authoring').AuthoringSourceBinding[];
   /** References into canonical blueprint speech; never a second writable body. */
@@ -234,6 +235,7 @@ export type TeachingBrief = {
     teachingMaterialDisplayGroups?: import('@openmaic/generation').PageDisplayGroup[];
     /** Chosen before resource authoring; absent keeps historical PPT generation. */
     teachingSurface?: "ppt" | "animation" | "mixed";
+    formulaWalkthrough?: import("../openmaic/teaching-animation/formula-walkthrough").FormulaWalkthrough;
     purpose: string;
     priorKnowledge: string;
     newContent: string;

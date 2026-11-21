@@ -1,3 +1,4 @@
+import { usesSourceGroundedLecture } from '@/lib/course-design/section-lecture-policy';
 import { withOrganizationMediaPermissions } from '@/lib/organizations/media-policy';
 import { isTeachingAnimationPolicy, isTeachingAnimationAuthoringVersion } from '../teaching-animation/policy';
 import { fingerprintStageAuthoringInput, type PreviousStageAuthoringPrompt } from '@/lib/course-generation/authoring-checkpoints';
@@ -3968,7 +3969,9 @@ async function generateClassroomInternal(
 
   const scenes = assignCourseQuizPoints(assembledScenes, confirmedProgression
     .filter((outline) => outline.type === 'quiz')
-    .map((outline) => ({ outlineId: outline.id, knowledgePointIds: outline.knowledgePointIds })));
+    .map((outline) => ({ outlineId: outline.id, knowledgePointIds: outline.knowledgePointIds,
+      ...(usesSourceGroundedLecture(outline.teachingBrief?.sectionLecturePolicy)
+        ? { allocation: 'equal-questions-v1' as const } : {}) })));
   const teacherReviewItems = collectGeneratedTeacherReviewItems({ outlines, scenes });
   const generatedTeacherReviewSummary = teacherReviewSummary(teacherReviewItems);
   const qualityReport: CourseQualityReport = {

@@ -30,8 +30,10 @@ function nativeVersionPage(graph: boolean): SceneOutline {
 }
 
 describe('restored native display compatibility', () => {
-  it('adopts native cue coordinates from the same page response without adding visible content', async () => {
-    const page = { ...nativeVersionPage(false), teachingBrief: { manuscript: { sectionId: 'section', segmentIds: ['speech'],
+  it.each([false, true])('adopts native cue coordinates and preserves the pinned lecture contract (progressive=%s)', async progressive => {
+    const page = { ...nativeVersionPage(false), teachingBrief: {
+      ...(progressive ? { sectionLecturePolicy: 'progressive-explanation-v1' } : {}),
+      manuscript: { sectionId: 'section', segmentIds: ['speech'],
       pptCues: [{ segmentId: 'speech', displayQuote: '当前数量2株', speechQuote: '先核对现在有几株' }],
     } } } as SceneOutline;
     const drafted = text('当前数量2株，目标至少5株，每次补入3株。');
@@ -41,9 +43,75 @@ describe('restored native display compatibility', () => {
     }));
     const result = await generateOpenMaicBaselineContent(page, call, { bindManuscriptToNativeTargets: true, nativePromptVersion: 'v17' }) as GeneratedSlideContent;
     expect(call).toHaveBeenCalledOnce();
-    expect(nativeContext(call.mock.calls[0]![1]).manuscriptCues).toEqual([{ cueIndex: 0, displayQuote: '当前数量2株' }]);
+    const [system, prompt] = call.mock.calls[0]!;
+    expect(nativeContext(prompt).manuscriptCues).toEqual([{ cueIndex: 0, displayQuote: '当前数量2株',
+      ...(progressive ? { speechQuote: '先核对现在有几株' } : {}) }]);
+    const prepared = prepareRestoredSlidePrompt(system, prompt);
+    expect(prepared.system.includes('The entire slide is visible from the start')).toBe(progressive);
+    expect(prepared.system.includes('preserve the original image and add the supported scope')).toBe(progressive);
     expect(result.manuscriptCueTargets).toEqual(proposed);
     expect(result.elements).toHaveLength(1);
+  });
+
+  it('binds the adopted canvas title before layout and supplies the original figure labels beside the lecture context', async () => {
+    const page = nativeVersionPage(false);
+    page.teachingBrief = { sectionLecturePolicy: 'progressive-explanation-v2' } as SceneOutline['teachingBrief'];
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><text x="20" y="40">数量增加</text></svg>';
+    const src = 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: [
+      { ...text('遗漏比较条件的标题').elements[0], id: 'slide-title', top: 50, height: 60, textType: 'title' },
+      { ...text('相同观察期内的数量变化').elements[0], id: 'condition' },
+      { type: 'image', id: 'figure', src: 'figure', left: 100, top: 250, width: 320, height: 200, rotate: 0 },
+    ] }));
+    const slide = await generateOpenMaicBaselineContent(page, call, { nativePromptVersion: 'v17',
+      assignedImages: [{ id: 'figure', src, pageNumber: 1, description: '四组观察' }] }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledOnce();
+    const [system, prompt] = call.mock.calls[0]!;
+    const prepared = prepareRestoredSlidePrompt(system, prompt);
+    expect(prepared.system).toContain('exact adopted pageContract.title');
+    expect(prepared.system).toContain('short editable reading note immediately beside that figure');
+    expect(prepared.system).toContain('result, inputs and operator next to their actual symbols');
+    expect(nativeContext(prepared.prompt)).toMatchObject({ originalFigureLabels: [{ imageId: 'figure', labels: ['数量增加'] }],
+      pageContract: { title: page.title } });
+    expect(slide.elements.find(e => e.id === 'slide-title')).toMatchObject({ content: expect.stringContaining(page.title) });
+    expect(slide.elements.find(e => e.id === 'condition')).toMatchObject({ content: expect.stringContaining('相同观察期内的数量变化') });
+    expect(slide.elements.find(e => e.id === 'figure')).toMatchObject({ src });
+  });
+
+  it.each(['progressive-explanation-v2', 'progressive-explanation-v3'] as const)('applies equation label policy before native math rendering for %s', async sectionLecturePolicy => {
+    const page = nativeVersionPage(false);
+    page.teachingBrief = { sectionLecturePolicy } as SceneOutline['teachingBrief'];
+    const math = String.raw`x_2=(5.1)\begin{pmatrix}1&2\\3&4\end{pmatrix}`;
+    const numbered = math + String.raw`\tag*{\text{A.2}}`;
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: [
+      { type: 'latex', id: 'worked-equation', left: 90, top: 130, width: 400, height: 100, latex: numbered },
+    ] }));
+    const slide = await generateOpenMaicBaselineContent(page, call, { nativePromptVersion: 'v17' }) as GeneratedSlideContent;
+    const formula = slide.elements.find(e => e.type === 'latex');
+    expect(formula?.latex).toBe(sectionLecturePolicy === 'progressive-explanation-v3' ? math : numbered);
+    expect(formula?.html).not.toContain('katex-error');
+    expect(formula?.html?.includes('A.2')).toBe(sectionLecturePolicy === 'progressive-explanation-v2');
+    const [system, prompt] = call.mock.calls[0]!;
+    expect(prepareRestoredSlidePrompt(system, prompt).system.includes('Omit textbook equation numbers')).toBe(sectionLecturePolicy === 'progressive-explanation-v3');
+  });
+
+  it('places the adopted unnumbered original in its designated native formula slot before rendering', async () => {
+    const page = nativeVersionPage(false);
+    page.teachingBrief = { schemaVersion: 1, sectionLecturePolicy: 'progressive-explanation-v4', explanation: '',
+      examples: [], conditions: [], evidence: [], assessmentFocus: '辨认对应的底和高',
+      teachingPlan: { purpose: '根据底和高求面积', priorKnowledge: '', newContent: '', learnerQuestion: '', reasoningSteps: [],
+        takeaway: '', visibleContent: [], narrationFocus: [], teachingSurface: 'mixed',
+        formulaWalkthrough: { formula: 'A=bh', steps: [{ label: '找底', speechQuote: '先找底边', latex: 'b=4' },
+          { label: '对应的高', speechQuote: '再找高', latex: 'h=3' }], exitQuote: '再看底和高' } } };
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: [
+      { type: 'latex', id: 'adopted-original-formula', left: 90, top: 130, width: 400, height: 100, latex: 'A=12' },
+      { type: 'latex', id: 'condition', left: 90, top: 270, width: 400, height: 100, latex: 'b>0' },
+    ] }));
+    const slide = await generateOpenMaicBaselineContent(page, call, { nativePromptVersion: 'v17' }) as GeneratedSlideContent;
+    expect(slide.elements.filter(e => e.type === 'latex').map(e => e.latex)).toEqual(['A=bh', 'b>0']);
+    const prepared = prepareRestoredSlidePrompt(...call.mock.calls[0]!);
+    expect(prepared.system).toContain('keep these intermediate steps off this slide');
+    expect(nativeContext(prepared.prompt).originalFormulaLatex).toBe('A=bh');
   });
 
   it.each(['v15', 'v16', 'v17'] as const)('prepares %s with selected-source scope and freely composed concepts while retaining protected materials', async nativePromptVersion => {

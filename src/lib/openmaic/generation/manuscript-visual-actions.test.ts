@@ -5,6 +5,7 @@ import type { NarrationModuleOutput } from './action-binding-types';
 import type { WbDrawTextAction } from '../types/action';
 import { compileConfirmedSlideActions, compileManuscriptVisualActions, generateManuscriptVisualActions,
   TEACHER_EXPLANATION_GUIDANCE_VERSION } from './manuscript-visual-actions';
+import { actualSlideForNarration } from './teaching-narration';
 import { calibrateGeneratedVisualCues } from './semantic-visual-cues';
 import { auditWhiteboardLayout } from '../whiteboard/layout';
 import { normalizeWhiteboardActionLayout } from './whiteboard-layout';
@@ -29,6 +30,28 @@ function narration(text: string): NarrationModuleOutput {
 function compile(text: string, cues: unknown[]) {
   return compileManuscriptVisualActions({ outline, content, narration: narration(text), output: { pageId: outline.id, cues } });
 }
+
+it('preserves rendered spacing and binds only a unique width-equivalent phrase within the same object in v2', () => {
+  const spoken = '先看输入。', exact = '输入｜用户请求　明天早上七点';
+  const run = (visible: string, quote: string, version: 'progressive-explanation-v1' | 'progressive-explanation-v2') => {
+    const page = { ...outline, teachingBrief: { sectionLecturePolicy: version } } as SceneOutline;
+    const element = { ...content.elements[0]!, content: `<p>${visible}</p>` } as PPTElement;
+    const slide = { elements: [element] };
+    expect(actualSlideForNarration(slide, true).elements[0]?.content).toEqual(visible);
+    return compileManuscriptVisualActions({ outline: page, content: slide, narration: narration(spoken),
+      output: { pageId: page.id, cues: [{ type: 'spotlight', speechId: 'saved-id', speechAnchor: { quote: spoken },
+        target: { elementId: element.id, selector: { quote } } }] } });
+  };
+  const ascii = exact.replace('　', ' ');
+  const compiled = run(exact, ascii, 'progressive-explanation-v2');
+  expect(compiled.issues).toEqual([]);
+  expect(compiled.actions).toContainEqual(expect.objectContaining({ type: 'spotlight', selector: { quote: exact } }));
+  for (const result of [run(exact, ascii, 'progressive-explanation-v1'),
+    run(exact + '；' + exact, ascii, 'progressive-explanation-v2'), run(exact, ascii + '半', 'progressive-explanation-v2')]) {
+    expect(result.actions).toEqual([{ type: 'speech', id: 'saved-id', text: spoken }]);
+    expect(result.issues.length).toBeGreaterThan(0);
+  }
+});
 
 it('compiles a static spotlight only from unambiguous visible words in the saved narration', () => {
   const planned = { ...outline, teachingBrief: { teachingPlan: { teachingSurface: 'ppt' } } } as SceneOutline;
@@ -305,6 +328,12 @@ describe('visual orchestration on an immutable manuscript', () => {
     expect(current[0]).toContain('never a cue for every sentence');
     expect(current[0]).toContain('Do not supply milliseconds, coordinates, guessed timing');
     expect(TEACHER_EXPLANATION_GUIDANCE_VERSION).toBe('teacher-explanation-guidance-v1');
+    const progressivePage = { ...page, teachingBrief: { ...page.teachingBrief!, sectionLecturePolicy: 'progressive-explanation-v1' as const } };
+    await generateManuscriptVisualActions({ outline: progressivePage, content,
+      narration: narration(text), ...settings, teacherExplanationGuidance: true, aiCall, skipLocalRepair: true });
+    const [progressiveSystem] = aiCall.mock.calls[3]!;
+    expect(progressiveSystem).toContain('focus the actual premise, example or comparison visible at that phrase');
+    expect(current[0]).not.toContain('focus the actual premise');
   });
 
   it('moves from case evidence to the complete definition and exact comparison rows without rewriting speech', async () => {

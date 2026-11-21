@@ -1101,6 +1101,8 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     const result = await generateClassroom(input, { preparedOutlines: [page], ...sourceOptions,
       teachingManuscripts: manuscripts, ...stages.callbacks });
     expect(mocks.ai).toHaveBeenCalledTimes(2);
+    const pptCall = mocks.ai.mock.calls.find(([system]) => system.includes('PPT_RESTORED_NATIVE_4615'));
+    expect(pptCall?.[1].split('\n\n已确认的实际口播')[1]).toContain(`\n${JSON.stringify(texts)}`);
     expect(mocks.narrationInput).not.toHaveBeenCalled();
     expect(mocks.insertionInput).not.toHaveBeenCalled();
     expect(result.scenes[0]!.visualActionRevision).toBe(`${MANUSCRIPT_VISUAL_ACTION_VERSION}:continuous-lecture-process-guidance-v1:teacher-explanation-guidance-v1`);

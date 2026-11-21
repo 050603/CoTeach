@@ -134,6 +134,9 @@ async function handlePost(req: NextRequest) {
         ? scenarioVoice
         : ttsVoice;
 
+    const { synthesisText = text, ...delivery } = scenario === 'course-generation'
+      ? teachingTtsDelivery(ttsProviderId, text, { modelId, voice }) : {};
+
     // Build TTS config (managed providers pin the model by usage scenario).
     const config = {
       providerId: ttsProviderId as TTSProviderId,
@@ -141,7 +144,7 @@ async function handlePost(req: NextRequest) {
       voice,
       speed: organization ? speech?.speed ?? 1 : ttsSpeed ?? 1,
       ...(speech?.pitch != null ? { pitch: speech.pitch } : {}),
-      ...(scenario === 'course-generation' ? teachingTtsDelivery(ttsProviderId) : {}),
+      ...delivery,
       apiKey,
       baseUrl,
       providerOptions: ttsProviderOptions,
@@ -153,7 +156,7 @@ async function handlePost(req: NextRequest) {
     );
 
     // Generate audio
-    const { audio, format } = await generateInteractiveTts(config, text, req.signal);
+    const { audio, format } = await generateInteractiveTts(config, synthesisText, req.signal);
 
     // Convert to base64
     const base64 = Buffer.from(audio).toString('base64');

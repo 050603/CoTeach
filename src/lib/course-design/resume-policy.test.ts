@@ -93,6 +93,25 @@ describe("quick-design resume policy", () => {
     expect(isSameCourseDesignRequest(saved50, saved49)).toBe(false);
     expect([saved50, saved49, saved48, saved47, fresh51]).toEqual(before);
   });
+  it('keeps progressive section authoring distinct from paid requests without the lecture policy', () => {
+    const legacy = { courseId: 'course', teacherBrief: '同一教学要求' };
+    const current = { ...legacy, sectionLecturePolicy: 'progressive-explanation-v1' };
+    const revised = { ...legacy, sectionLecturePolicy: 'progressive-explanation-v2' };
+    const audioFirst = { ...legacy, sectionLecturePolicy: 'progressive-explanation-v3' };
+    const guided = { ...legacy, sectionLecturePolicy: 'progressive-explanation-v4' };
+    expect(isSameCourseDesignRequest(guided, audioFirst)).toBe(false);
+    expect(isSameCourseDesignRequest(guided, { ...guided })).toBe(true);
+    expect(isSameCourseDesignRequest(audioFirst, revised)).toBe(false);
+    expect(isSameCourseDesignRequest(legacy, audioFirst)).toBe(false);
+    expect(isSameCourseDesignRequest(audioFirst, { ...audioFirst })).toBe(true);
+    expect(isSameCourseDesignRequest(current, revised)).toBe(false);
+    expect(isSameCourseDesignRequest(revised, legacy)).toBe(false);
+    expect(isSameCourseDesignRequest(revised, { ...revised })).toBe(true);
+    expect(isSameCourseDesignRequest(legacy, current)).toBe(false);
+    expect(isSameCourseDesignRequest(current, legacy)).toBe(false);
+    expect(isSameCourseDesignRequest(current, { ...current })).toBe(true);
+  });
+
   it('compares the saved first-pass authoring version without adding a default to legacy requests', () => {
     const previous = { courseId: 'course', teacherBrief: '保留首稿', teachingAnimationPolicy: 'teaching-animation-v5' };
     const planned = { ...previous, teachingAnimationAuthoringVersion: 'planned-first-pass-v1' };

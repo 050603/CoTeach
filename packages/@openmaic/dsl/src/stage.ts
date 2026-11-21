@@ -206,7 +206,13 @@ export interface QuizQuestion {
 export interface QuizContent {
   type: 'quiz';
   questions: QuizQuestion[];
-  scoring?: { policy: 'course-100-v1'; courseTotal: 100; sectionPoints: number };
+  scoring?: {
+    policy: 'course-100-v1';
+    courseTotal: 100;
+    sectionPoints: number;
+    /** Absent on quizzes that allocated points per response part. */
+    allocation?: 'equal-questions-v1';
+  };
 }
 
 /**

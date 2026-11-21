@@ -1,3 +1,5 @@
+import { parseFormulaWalkthrough } from '@/lib/openmaic/teaching-animation/formula-walkthrough';
+import { usesAudioFirstLecture, usesSourceGroundedLecture } from '@/lib/course-design/section-lecture-policy';
 import { isTeachingAnimationPolicy, teachingAnimationNarrationGuidance } from '../openmaic/teaching-animation/policy';
 import type { TeachingBlueprint, TeachingBlueprintPage, TeachingBlueprintSection, TeachingExplanationNode } from '@/lib/session/types';
 import type { TeachingBlueprintInput, TeachingBlueprintSectionPlan } from './teaching-blueprint';
@@ -359,6 +361,23 @@ function nativePageResources(page: RecordValue, input: TeachingBlueprintInput, d
         throw new Error('观察图资源编号与原文身份冲突');
       }
       if (raw.resourceIds === undefined || emptyResourceIds) resolvedIds.push(inline.assetId);
+    }
+    // Some authors place the exact original exclusively in resourceNeeds and
+    // leave the observation's redundant ID list empty (or omit it in v3).
+    // Bind only the single verified page-owned image without competing IDs.
+    const noRepeatedId = Array.isArray(raw.resourceIds) && raw.resourceIds.length === 0
+      || (usesAudioFirstLecture(request.sectionLecturePolicy) && raw.resourceIds === undefined);
+    if (usesSourceGroundedLecture(input.sectionLecturePolicy) && raw.kind === 'source-image'
+      && noRepeatedId
+      && raw.imageWouldHelp !== false && raw.preserveOriginal !== false && (raw.type === undefined || raw.type === raw.kind)
+      && ['sourceRef', 'sourceBlockId', 'sourceRefs', 'assetId', 'resourceId', 'contentRef', 'captionSourceRef'].every(key => raw[key] === undefined)
+      && (page.adoptedResources === undefined || Array.isArray(page.adoptedResources) && !page.adoptedResources.length)) {
+      const images = resources.filter(need => need.kind === 'image' || need.kind === 'source-image');
+      const selected = images.length === 1 ? images[0] : undefined;
+      if (selected?.sourceImage && selected.assetId) {
+        resolvedIds.push(selected.assetId);
+        diagnostics.add(`${text(page.title)}：案例观察已关联本页唯一已选教材原图，保留原图、图注与原始响应`);
+      }
     }
     const inlineIds = new Set(sourceSvgResources.map(need => need.assetId));
     if (!resolvedIds.length || resolvedIds.some((id) => !inlineIds.has(id)
@@ -826,6 +845,7 @@ const MANUSCRIPT_FIRST_ENDING_GUIDANCE = '- Jointly plan the section teaching re
 
 export type SpokenSectionRequest = { sectionId: string; system: string; prompt: string;
   sourceBlocks: ReturnType<typeof spokenSectionSources>; authoringPolicy: SpokenSectionPolicy; fingerprint: string;
+  sectionLecturePolicy?: TeachingBlueprintInput['sectionLecturePolicy'];
   interactiveGenerationPolicy?: TeachingBlueprintInput['interactiveGenerationPolicy'];
   manuscriptPptCues?: true;
   budgetReference?: { system: string; prompt: string } };
@@ -1023,6 +1043,31 @@ const OBSERVATION_LED_LAYOUT_RULE = '每页先确定一个视觉焦点与阅读�
 const CONCRETE_LEARNING_ENTRY_RULE = '开始建立新认识时，先呈现学生能够观察或检查的明确学科对象与当前处境，给出本次判断所需的已知材料和待解释、比较或解决的具体问题，再推进抽象、定义或机制。对象可以是具体事件、算式或待证命题、实验现象、文本或作品片段、代码输入输出，不强制生活故事或固定三页模板。只有“日常选择”等类别名称、通用条件清单、学习目标或换成问句的结论，不构成具体引入。当入口涉及选择、比较或判断时，应实际呈现要比较的对象或备选行动，以及至少一项与目标有关的可观察差异、条件或证据；只有“多种早餐”“多个方案”“查看价格”“根据需要”等泛指仍未建立可分析材料。所选原例只给出概括时，可在已选情境内补足必要的教学设定，使学生看见具体对象与区别，沿既有 origin/caseOrigin 在内部标明改编，不能把新增细节或数值当作教材事实；不为具体化堆无关参数，也不在缺少判断依据时宣称唯一最优。认识缺口是当前对象中尚待解释的关系、根据或步骤，不编造反常现象、必然失败或资料缺口。需要先建立情境或观察材料时，先安排一张实质引入页，让学生看见眼前处境、已知条件与问题，不先讲完整答案；简单对象可在实际解释页自然建立，不机械增加页数。具体事件和判断必需条件留在PPT，完整依据和推理写进本页连续讲稿；不靠无人回应的反问或学生独立作答替代必教解释。定义或抽象之后，用已建立对象解释其信息、动作或结果与当前认识的对应关系。目标需要从熟悉经验桥接到新学科对象时，可先用一个适用的教材具体例建立问题，讲清对应与关键差异后再完整建立新对象；这是有依据的概念桥接，不是无解释换故事，不要求开场例覆盖整节全部知识。应教事实与完整过程在实际承担分析的页面和连续讲稿中展开，不在引入页预先讲完后重复。后续小节可承接已建立对象和新增问题，纯目录、回顾或续讲不另造故事。';
 const CONCRETE_LEARNING_AUTHORING_TASK = '先依据教师要求、学科目标、学情与时间选择连续解释路径，从可检查的具体学科对象、当前已知材料与待解问题进入新认识，抽象或定义之后解释与已建立对象的对应关系；目标需要跨对象概念桥接时，先说明对应与差异再建立新对象。具体对象不等于生活故事，不固定案例教法；续讲承接已有对象与新增问题。自动知识概括、keyInfo 或组织摘要中的共同结构、减少同作用故事等要求，只约束应教含义和去重复，不等于取消一个必要具体任务，也不能升级为教师禁止案例的指令；教师明确指定的范围与教法仍优先。根据扣除检测、操作与转换后的实际内容时间决定已选材料的讲解深度和数量；时间充足可充分展开多个适用教材例子，时间有限再择代表例讲透，不固定只用一例，也不将减少同作用例子当作永久规则。优先使用实际选入的教材具体材料；未选旁例不进入口播或页面，教师明确排除优先。必要换例完整建立新对象与条件。具体教学设定沿既有 caseOrigin 与来源身份标记，不把新增处境、数值或行动结果冒充原文事实。';
 
+const PROGRESSIVE_SECTION_EXPLANATION = `把本节讲给具备本次学情的学生。先想清楚学生在开头已经会什么，听到最后可以凭什么依据独立解释、判断或完成什么。依教师确认的顺序，把中间真正需要学会的几步安排在 pages 中。用本页已有的 description 写清学生沿用哪一点已知、在这里多弄懂什么。教学作用相同的段落可合并，把时间给第一次需要推理的地方。讲词直接带学生走过这些步骤。
+翻页时承接学生刚看到的一个现象、得到的结果或还没解决的问题，用它引出下一次观察或推理。连续几页都是分类时，讲清观察角度为何改变；来源中并列的事项保留并列关系。学生先前已经弄懂的内容可直接拿来用。术语或公式较陌生时，从当前任务里看得见的差异、已知量或判断入手，再把名称、符号及其关系对回刚用过的依据。
+先讲清概念在这里起什么作用、怎样发生、凭什么作判断，把段落落在学生能用的结论、可观察的结果或下一步动作上。真实易混的两个解释会导向不同判断时，用具体反例指出分界，接着示范怎样选对。定义中的否定、适用限制与安全边界如实保留。写完在本次作答内连读全节，若相邻几段都在替学生排除未曾出现的误解，把这些绕行换成缺的那步解释。
+PPT 给学生当前能检查的证据，口头带他从证据得出结论。需要学生先作判断时，先展示比较对象、条件和差异，再在后续实际解释处呈现依据与结果。静态页从一开始就能看到的答案要作为现成示范讲解，或在合适的下一页揭示，不假装等待猜答。图、表和口头结论须在同一适用条件下成立。
+最后一段用本节已经建立的依据解决开场问题，或落到本节目标中学生现在能做的具体判断，自然交接。测验引导留给测验页。学习目标和 assessmentPlan 对准学生能迁移的判断与理由，保留教师指定的检测范围、题型和任务。面对长清单，按作答时间选择能区分理解程度的代表性任务，估算每一组配对、选项比较、阅读与反馈的工作量。上述安排在同一份首稿中完成，不另交提纲或自评。`;
+
+const CORE_CONTENT_TITLE = 'pages[].title 直接写本页实际讲清的核心内容。选用规范术语，点明本页特有的关系、作用、判断依据或操作；例如“蒸发时，液体从表面进入空气”。示例只说明题名方式。活动或观察页可直接点明具体操作或比较对象，保留留给学生发现的结果。标题要简洁，连续读各页标题应能看出认识的推进；删去笼统栏目、术语堆叠、同义副标题及报幕。教师明确给定的标题照录。';
+const SOURCE_GROUNDED_SECTION_EXPLANATION = `scope.adoptedPlanningFocus 提醒你逐知识点核对已采用范围，只供安排讲授；其中的概括、例子和先后建议都要回到本次所给原文核实。教师要求优先。教材已明确把一个概念放在某个整体中、而本节要教它的定位时，先在实际讲词说明这个整体、本概念的角色，再展开局部关系。原资料分别有整体成员和若干联动关系时，保持两份清单各自的数量、归属和次序。完整采用编号清单的页面与口播按原编号逐项对应，包括只在正文编号而未标作必用资源的清单；所选清单在 sourceSequences 中有对应项时，用既有 sourceSequenceUses 标明采用范围。可用实例解释各项如何配合，保留并列、分类或因果关系的真实性。
+首次讲一个实质性公式时，先用当前材料把它要解释或求出的量说清，展示清晰可读的原式。带学生用眼睛定位式子的结果或两端，在说到每个必要符号、下标和运算时，将它对回本例的对象、取值、时间范围与作用。沿式子走完一次推算或判断，把结果读回具体情境；符号表达的是关系或决策时，用定性实例就能演示，无须虚构数值或算法。讲稿要能凭耳朵跟上，首次出现的符号用“式子左边那个量”“右边括号里的上一轮记录”等能定位的指引连同学科名称解释，避免仅口述字母读音。屏显保留公式和必要符号的对应，完整推理留在讲词。有教师指定读法或学科惯例时遵从。
+几页分别讲不同分类时，为后一次分类换一个真正需要它的判断：用前页已辨认的对象继续定位困难，或在新条件下选证据、比较方案、判定归属。先带学生做一次这样的判断，再把其他类别归位；一张完整表可以用于最后梳理。已经讲清的类别在下页直接拿来用，避免每次都回到逐项定义。完整列举仍照原文讲清，各组之间不编造一一对应。
+采用含趋势或总括语的原图时，把讲稿所用的主体、适用条件、比较维度和程度写进本页可见 displayGroups，使学生单看图和紧邻的文字也能读出同一结论。`;
+
+const SECTION_ASSESSMENT_WORKLOAD_GUIDANCE = `assessmentPlan 依据本节核心学习目标和可用作答时间来选题型：每道题考一个能揭示掌握程度的判断，优先选证据明确、又能辨别常见误解的情境。少量关系确实容易混淆、适合拖拽辨析时才选 matching；每题最多六对，短节可少于六对。不把一份教材清单拆成几道配对题凑齐枚举。`;
+
+const AUDIO_FIRST_FORMULA_AND_CLASSIFICATION = `把 segments.text 当成学生闭眼也能跟随的讲解。公式第一次出现时，用同一个真实例子带读：先说现在求什么、已知什么；念出符号能听清的名称，紧接着给出它在这个例子中具体指什么，随后立刻用它做一次判断或运算。带下标的量要把一般符号读出来，再说换成本例的下标后指哪一次、哪一个对象；若历史、集合或序列在这一具体位置由哪些观测组成，实际念出其中的内容。第一次听到“字母 A，下标一”的学生应能指出它指哪件事，并跟到最终结果。字母、希腊字母、下标、输入与输出按实际学科惯例朗读，必要时慢一步说名称和含义；“左边的量”“括号第二项”等指屏语仅作辅助手势。先在口播里走通一个完整例子，再回到一般关系，保留原式的数学语义和变量。讲授中直接称呼关系或公式的作用，页面与语音均省略教材排版用的公式编号、式号及式号旁注；来源身份只进内部来源字段，数学下标、常数和题设数值照常保留。教材明确给出、后文用来判断或区别对象的专业简称，首次在讲词中把中文全称与原来的标准缩写一起说清，再用最自然的叫法继续；保留正确拼写，供语音层按专业读法处理。
+相邻分类页先确定这次分类要回答的实际问题和可区分的证据，题名就写那条判据与它区分的对象，让学生单读标题也知道接下来该检查什么。以可比较的一对情形示范判断：先交代案例中够用的线索，邀请学生据此选一个方向；接着比较最容易混淆的另一个解释，指出哪条证据决定归属。下一页沿用这个已经读懂的对象，变一个关键条件或换一项待核对的证据，请学生把判据用到另一个情形，再给出结论和理由。能并存的类别如实说明。用其余类别作有依据的归位和小结，完整保留教材原有次序；整页和连续多页都避免把教学退化成教师依次报出名词和定义。静态课堂不声称等到了学生回答。
+${SECTION_ASSESSMENT_WORKLOAD_GUIDANCE}`;
+
+const GUIDED_FORMULA_AND_CLASSIFICATION = `公式讲词要让闭眼听课的学生跟着例子做出判断。先说此刻已知哪件事、要求什么；用生活或学科里自然的称呼说明量，在首次用到它时才点明符号和下标，再说本例中它的具体内容。例如符号表示轮次时，先用“这一轮”“上一轮”说清发生了什么，再告诉学生“下标 t 表示当前轮次。现在是第二轮，这里就取二”。之后沿用有意义的称呼；涉及别的位置、时刻或对象，就用相应的学科含义。保持变量的原字母，不用拟音汉字代替字母或拼成中文序数。若量是截至某时刻的记录，说清在本例中具体包括什么。让学生跟着做一次代入、判断或推演，把结果解释回该情境，再回到一般关系。教材排版用的公式编号与式号旁注从屏显和口播省略，变量、常数、下标及运算照原式保留。教材中有辨别作用的专业简称，首次说清中文全称与标准缩写，保留缩写原拼写供专业语音处理。
+每张分类页的标题直接写能观察或核验的判据，以及用它区分什么。只写类别名、数量、分类视角或“按某某依据分类”还不能帮助学生判断，要具体到能拿着它检查一个新例子。比如十进制整数分类可写“看末位数字判断整数的奇偶”。用本页真实判据来写。讲词先给尚未揭晓归属的案例和一条可观察线索；提出一个学生能在心里作出的具体选择，再让他核对决定性的细节，随后揭晓并解释理由。答案出现前要有足够的事实和一个能想清楚的问题，把过早报出的类别名移到讲理由时；课堂没有提交、等候或假定学生已作答。题名可以说清要区分的类别，但不揭晓这个案例，PPT给案例留出未标答案的观察区。用容易混淆的近例或只改变关键条件的变例讲清判据的边界。下一页承接前一页已判出的对象，提出下一步仍待解决的问题，保持教材各份清单的归属和顺序。重复上述教法时，用自然承接代替每页相同的口令。
+${SECTION_ASSESSMENT_WORKLOAD_GUIDANCE} 每题只保留一个核心判断。题干给足判断所需事实，明确要做的决定；正确解与近似选项用同一维度、相当的表述。为每个干扰项找出在本情境中推翻它的具体证据，及选择它透露的典型混淆。在整套题中按各个核心判断分配考点。一个判断可以用到多条前提；避免把多个各自能独立作答的结论拼成一个选项或总答案。`;
+
+const FORMULA_WHITEBOARD_AUTHORING = `互动白板已启用。先决定各页的教学介质，再共同写实际材料和讲词。只引用结果或简单定义按静态页安排。凡需要把原式中的量换成本例的具体对象、跟踪多个状态、分步推理或推导的公式讲授页，选 teachingSurface:"mixed"。PPT 的 displayGroups 用可渲染的数学式保留教材原式与已知条件；白板沿同一份真实讲词一次写清一步，不在 PPT 堆放整套步骤。
+在这些页的 pages[] 顶层填写 formulaWalkthrough:{"formula":"教材原式的 TeX，无排版式号","steps":[{"speechQuote":"本页讲词中实际开始解释这一步的连续原话","label":"这一步检查或求什么","latex":"本步具体代入或变换后的 TeX","explanation":"可选，写清原符号与本例的对应"}],"exitQuote":"最后一步之后实际总结或过渡的原话"}。steps 按语音出现顺序给出至少两个不同、实质且有据的步骤；定性关系可以把本例的对象、取值或时间范围写入式子，不虚构计算规则。每个 speechQuote 都从本页 segments.text 原样截取，能唯一定位到该步开始，不能跨段或复用。exitQuote 必填，从末步后总结、回看原式或自然过渡的讲词中截取唯一原话，用于收束白板。口播依然独立讲完整个例子，不读动作指令或字段名。`;
+
 const EXPLORATORY_INTERACTIVE_PAGE_SCHEMA = [
   '互动页字段位置：每个 pages[] 互动页在顶层同时声明 type、widgetType、learningTask、widgetOutline、interactionPlan。learningTask 首选一条明确描述探索操作的非空字符串，不只放在 widgetOutline 中；也可采用正式六字段对象 {learnerAction,newContribution,reasoningFocus,caseUse,changedConditions,preservedConditions}，caseUse 为 introduce|reuse|variant|independent，两个 Conditions 字段为数组，按真实任务填写，不为结构制造案例条件。不要用 {target,operation,expectedOutput} 代替顶层 learningTask 合同；可观察的系统结果可作为 widgetOutline.expectedOutput 保留，不要求学生作答。',
   'interactionPlan 必须是同一页的顶层对象，version 固定 guided-operation-v1，包含 initialVisibleTargetIds、stages 数组与正整数 estimatedOperationSec。每个 stages[] 含 id、targetIds、segmentIds、operation、feedback、completion；不写单数 stage 或用 studentActions/immediateFeedback 替代 stages。targetIds 是该阶段真实 DOM id；segmentIds 只引用本页 segments 中活动前讲稿的真实 id；feedback 解释操作引起的当前变化，completion 写成可随时点击完成探索自主继续，不增加作答、次数、时长或正确性条件。',
@@ -1125,14 +1170,18 @@ function assembleSpokenSegments(segments: unknown[], target: NonNullable<Teacher
 export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: number,
   previousSections: readonly TeachingBlueprintSection[] = [],
   authoringPolicy: SpokenSectionPolicy = SPOKEN_SECTION_POLICY): SpokenSectionRequest {
+  const guidedLecture = input.sectionLecturePolicy === 'progressive-explanation-v4';
+  const formulaWhiteboard = guidedLecture && input.enableInteractiveWhiteboard !== false
+    && (input.teachingAnimationPolicy === 'teaching-animation-v5' || input.teachingAnimationPolicy === 'teaching-animation-v6');
   if (input.manuscriptPptCues && authoringPolicy === SPOKEN_SECTION_POLICY) {
     const original = buildSpokenSectionRequest({ ...input, manuscriptPptCues: undefined }, index, previousSections, authoringPolicy);
     const firstDraft = applyTeacherSpeechTarget(input, index, original);
     const system = `${firstDraft.system}\n\n${[
       '普通静态页在定稿时同时编写 pptCues:[{segmentId,displayQuote,speechQuote,endSpeechQuote?}]。segmentId 指本页实际段落，displayQuote 逐字取自本页实际可见材料的区别性正文或表格行（不要用标题），speechQuote 逐字取自本段真正开始解释这个目标的短语，两个短语可以不同，各自在目标范围内应无歧义。跨句持续时 endSpeechQuote 取同段真实结束短语。',
       '每个需要引导的事物、条件或证据切换时才标记；同段可以有多个指示。表格逐行解释对照时为实际讲解的行分别绑定，不能用表头。犹豫或无确切画面目标可以留空。动作标记不写进讲词，不改变既有讲稿、可见材料和小测责任。',
+      ...(original.sectionLecturePolicy ? ['引导观察或预判时，pptCues 的 displayQuote 指向能支持推理的条件或实例。讲到判断依据和结果时再指向相应结论。指示聚焦可见内容，不承担显隐。'] : []),
       input.generationMode === 'deep-interaction'
-        ? '非互动讲授页填 teachingSurface:"ppt"。给主要可见证据和对照结果分别写清晰、可原样保留的短标签作为 displayQuote。遵循现有互动决策与讲稿预算，讲清学生会看到什么、控制了什么和为什么能得出结论。计入教师讲解和互动引导的实际讲词，留足操作与小测时段。'
+        ? (formulaWhiteboard ? '非互动讲授页按实际需要选择介质，公式分步示范遵守 mixed 的原式与白板分工。' : '非互动讲授页填 teachingSurface:"ppt"。') + '给主要可见证据和对照结果分别写清晰、可原样保留的短标签作为 displayQuote。遵循现有互动决策与讲稿预算，讲清学生会看到什么、控制了什么和为什么能得出结论。计入教师讲解和互动引导的实际讲词，留足操作与小测时段。'
         : '遵守教师指定的讲授介质。若某页全部由动画承担，填 teachingSurface:"animation"，安排一份完整讲稿自然引导真实对象、过程、比较和条件性结论；动画以可读的推演结果收束，最后画面直接成为静态预览。用静态页完整保留必须展示的原始图片和证据材料。',
       ...(input.manuscriptPptCues === 'native-targets-v1' ? [
         '每个 displayQuote 用讲授对象所在的可见证据短语，尽量在4至16个字内，逐字保留在实际可见材料。表格若讲解多个不同指标（例如观察到的快慢和听到的高低），按实际讲稿为各个实质性结果行分别选短标签与对应原话。同一段可绑定多个真实教学焦点。只标出已有讲解的证据，不为指示新增事实、句子或表格行。',
@@ -1187,7 +1236,7 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
     design.authoringTask = text(design.authoringTask).replace(
       '先依据教师要求、学科目标、学情与时间选择连续解释路径，不预设情境、定义或案例教学模板。采用案例时选能持续解释本节知识的主情境，建立对象、条件和问题，定义之后仍结合它逐步讲清；未选的旁例不进入口播或页面，必要换例须完整建立新情境。',
       CONCRETE_LEARNING_AUTHORING_TASK);
-    const system = archived.system
+    let system = archived.system
       .replace(OBSERVATION_LED_CASE_ENTRY_RULE, CONCRETE_LEARNING_ENTRY_RULE)
       .replace('时间短时减少同作用的辅助例子与拓展，选择一个能讲透的例子；时间长时深化推理、对比和迁移，不以例子数或页数达标。',
         '按本节扣除检测、操作与转换后的实际内容时间决定材料数量与深度。时间有限时减少同作用的辅助例子与拓展，选代表例完整讲透；时间充足时可充分展开多个已选教材例子，讲清各自条件、推理、对比及应用，不固定只用一个案例，也不永久删去同类例子。更多时间要用于实质讲解，不以例子数或页数达标。')
@@ -1205,8 +1254,31 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
         '不需要图片时填写 kind:none、imageWouldHelp:false 和具体 reason；none 只表示无需图片，不豁免明确教学对象、已知材料与具体问题')
       .replace('图示仅表达真实关系，定义没有流程时不用流程箭头；',
         '图示仅表达真实关系，定义没有流程时不用流程箭头；原图的画面布局或某个例子的路线不自动成为概念的一般必然顺序；');
+    if (input.sectionLecturePolicy) {
+      planning.explanationProgression = 'build-on-prior-understanding-to-reach-the-section-goal';
+      system += `\n\n${PROGRESSIVE_SECTION_EXPLANATION}`;
+    }
+    if (usesSourceGroundedLecture(input.sectionLecturePolicy)) {
+      const sectionIds = new Set(input.sectionPlans![index]!.knowledgePointIds);
+      const focus = input.knowledgePoints.flatMap(point => sectionIds.has(point.id) && point.keyInfo?.trim()
+        ? [{ knowledgePointId: point.id, focus: point.keyInfo }] : []);
+      if (focus.length) object(payload.scope).adoptedPlanningFocus = focus;
+      planning.titleContract = 'page-core-content';
+      system = system.replace('"title":"所教知识对象及必要侧面名称"', '"title":"本页讲清的具体学科内容"')
+        .replace('标题使用实际教授的知识对象及必要侧面名称；不默认问句、栏目标签或总结结论。', CORE_CONTENT_TITLE);
+      system += `\n\n${SOURCE_GROUNDED_SECTION_EXPLANATION}`;
+    }
+    if (input.sectionLecturePolicy === 'progressive-explanation-v3') {
+      system += `\n\n${AUDIO_FIRST_FORMULA_AND_CLASSIFICATION}`;
+    } else if (guidedLecture) {
+      object(payload.teachingCapabilities).thinkingQuestionsInLecture = true;
+      system += `\n\n${GUIDED_FORMULA_AND_CLASSIFICATION}`;
+      if (formulaWhiteboard) system += `\n\n${FORMULA_WHITEBOARD_AUTHORING}`;
+      else if (input.enableInteractiveWhiteboard === false) system += '\n互动白板关闭时，实质公式页在 PPT 保留原式与必要的中间关系，讲稿自然带学生走完同一个例子。';
+    }
     const prompt = JSON.stringify(payload);
     return { ...archived, system, prompt, authoringPolicy,
+      ...(input.sectionLecturePolicy ? { sectionLecturePolicy: input.sectionLecturePolicy } : {}),
       fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt }, input.generationModelFingerprint) };
   }
   if (authoringPolicy === PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY) {
@@ -2196,10 +2268,17 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     const resources = native ? nativePageResources(page, input, sourceDiagnostics, request)
       : { ...(page.resourceNeeds ? { resourceNeeds: pageResources(page.resourceNeeds, input) } : {}),
         ...(page.caseObservation ? { caseObservation: page.caseObservation as TeachingBlueprintPage['caseObservation'] } : {}) };
-    const manuscriptPptCues = request.manuscriptPptCues && type === 'slide' && page.teachingSurface === 'ppt'
+    const formulaBoardRequested = request.sectionLecturePolicy === 'progressive-explanation-v4'
+      && input.enableInteractiveWhiteboard !== false && type === 'slide'
+      && (input.teachingAnimationPolicy === 'teaching-animation-v5' || input.teachingAnimationPolicy === 'teaching-animation-v6')
+      && Boolean(page.formulaWalkthrough);
+    const formulaWalkthrough = formulaBoardRequested ? parseFormulaWalkthrough(page.formulaWalkthrough) : undefined;
+    if (formulaBoardRequested && !formulaWalkthrough) sourceDiagnostics.add(`${title}：公式白板计划缺少有效的原式、步骤或返回短语，保留原讲稿并交由分步动画编排`);
+    const manuscriptPptCues = request.manuscriptPptCues && type === 'slide' && !formulaBoardRequested && page.teachingSurface === 'ppt'
       ? compileManuscriptPptCues(page.pptCues, nodes.filter(node => ids.includes(node.id)), idMap, keyPoints) : [];
     return { id: `${request.sectionId}-page-${pageIndex + 1}`, type, title,
       ...(manuscriptPptCues.length ? { manuscriptPptCues } : {}),
+      ...(formulaWalkthrough ? { formulaWalkthrough } : {}),
       ...(usesVisibleTeachingMaterials(request.authoringPolicy) && Array.isArray(page.teachingMaterialDisplayGroups)
         ? { teachingMaterialDisplayGroups: page.teachingMaterialDisplayGroups as NonNullable<TeachingBlueprintPage['displayGroups']> } : {}),
       unitIds: [unitId], knowledgePointIds: [...new Set(nodes.filter((node) => ids.includes(node.id)).flatMap((node) => node.knowledgePointIds ?? []))],
@@ -2210,8 +2289,8 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       ...(presentationItems ? { presentationItems } : {}),
       ...(isTeachingSurfaceSpokenPolicy(request.authoringPolicy) && input.enableInteractiveWhiteboard !== false
         && isTeachingAnimationPolicy(input.teachingAnimationPolicy) && type === 'slide'
-        && ['ppt', 'animation', 'mixed'].includes(String(page.teachingSurface))
-        ? { teachingSurface: page.teachingSurface as TeachingBlueprintPage['teachingSurface'] } : {}),
+        && (formulaBoardRequested || ['ppt', 'animation', 'mixed'].includes(String(page.teachingSurface)))
+        ? { teachingSurface: formulaBoardRequested ? 'mixed' as const : page.teachingSurface as TeachingBlueprintPage['teachingSurface'] } : {}),
       ...(native && typeof page.estimatedTeachingWeight === 'number' && page.estimatedTeachingWeight > 0
         && Number.isFinite(page.estimatedTeachingWeight) ? { estimatedTeachingWeight: page.estimatedTeachingWeight } : {}),
       ...(native && page.entryPoint ? { entryPoint: page.entryPoint as TeachingBlueprintPage['entryPoint'] } : {}),
@@ -2344,6 +2423,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   const stableTerms = preserveCoherentContext
     ? coherentSharedStrings(shared.stableTerms, 'stableTerms', (message) => sourceDiagnostics.add(`${plan.title}：${message}`)) : list(shared.stableTerms);
   return { id: request.sectionId, contentMode: 'spoken', title: plan.title, order: index,
+    ...(request.sectionLecturePolicy ? { sectionLecturePolicy: request.sectionLecturePolicy } : {}),
     ...(assessment ? { assessmentPlan: assessment.plan } : {}),
     ...(separateOperation ? { timingPolicy: 'separate-operation-v1' as const, transitionDurationSec } : {}),
     ...(currentMode ? { interactionDecision: { mode: input.generationMode, selected: selectedInteraction,

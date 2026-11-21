@@ -478,6 +478,7 @@ describe("resource-package design generation admission", () => {
     expect(mocks.create.mock.calls[0][0].data.request).toMatchObject({ confirmedPreparation, teacherBrief: '保留推理过程', generationContractVersion: 3,
       outputBudgetPolicy: 'course-output-budget-v3', generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION,
       learningEntryPolicy: 'budgeted-concrete-learning-entry-v1',
+      sectionLecturePolicy: 'progressive-explanation-v4',
       studentTimeReservePercent: 15 });
     expect(JSON.stringify(mocks.create.mock.calls[0][0].data.request)).not.toMatch(/inputEncodingPolicy|generationSchedulingVersion/);
     expect(mocks.create.mock.calls[0][0].data.request.resourcePackage).toBeUndefined();
@@ -879,7 +880,7 @@ describe("resource-package design generation admission", () => {
     const saved = storedJob(original, 'failed');
     mocks.find.mockResolvedValue(saved);
     mocks.managedRecover.mockResolvedValue({ ...saved, status: 'queued' });
-    const response = await POST(request({ teacherBrief: original.teacherBrief, learningEntryPolicy: 'client-contract',
+    const response = await POST(request({ teacherBrief: original.teacherBrief, learningEntryPolicy: 'client-contract', sectionLecturePolicy: 'progressive-explanation-v1',
       inputEncodingPolicy: 'lossless-records-v1', generationSchedulingVersion: 'dependency-ready-v1' }), context);
     expect(response.status).toBe(202);
     expect(mocks.managedRecover).toHaveBeenCalledOnce();

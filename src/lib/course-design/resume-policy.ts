@@ -1,3 +1,4 @@
+import { usesSourceGroundedLecture } from './section-lecture-policy';
 import { isTeachingAnimationPolicy, isTeachingAnimationAuthoringVersion, type TeachingAnimationPolicy, type TeachingAnimationAuthoringVersion } from '../openmaic/teaching-animation/policy';
 import { evaluateLessonOutlines } from "@/lib/course-design/quality-gates";
 import type { PblActivityCatalogEntry, SceneOutline } from "@/lib/openmaic/types/generation";
@@ -75,6 +76,7 @@ function normalizedRequest(value: unknown): {
   generationModelString: string | null;
   imageGuidanceVersion: string | null;
   learningEntryPolicy: string | null;
+  sectionLecturePolicy: string | null;
   whiteboardTeachingPolicy: 'reasoning-board-v1' | null;
   whiteboardDemonstrationPolicy: 'demonstration-board-v1' | null;
   teachingAnimationPolicy: TeachingAnimationPolicy | null;
@@ -112,6 +114,8 @@ function normalizedRequest(value: unknown): {
     ...resolveCourseGenerationPolicyPins(request as CourseGenerationPolicyPins, 'saved-job'),
     imageGuidanceVersion: request.imageGuidanceVersion === 'image-grounded-guidance-v1' ? request.imageGuidanceVersion : null,
     learningEntryPolicy: request.learningEntryPolicy === 'budgeted-concrete-learning-entry-v1' ? request.learningEntryPolicy : null,
+    sectionLecturePolicy: request.sectionLecturePolicy === 'progressive-explanation-v1'
+      || usesSourceGroundedLecture(request.sectionLecturePolicy) ? request.sectionLecturePolicy : null,
     whiteboardTeachingPolicy: request.whiteboardTeachingPolicy === 'reasoning-board-v1' ? 'reasoning-board-v1' : null,
     whiteboardDemonstrationPolicy: request.whiteboardDemonstrationPolicy === 'demonstration-board-v1' ? 'demonstration-board-v1' : null,
     teachingAnimationPolicy: isTeachingAnimationPolicy(request.teachingAnimationPolicy) ? request.teachingAnimationPolicy : null,

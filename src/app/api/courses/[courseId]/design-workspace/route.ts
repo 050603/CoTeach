@@ -249,7 +249,7 @@ function blueprintFrom(value: unknown, course: Course, figures: readonly CourseT
       if (savedSection?.contentMode !== "spoken") {
         throw new WorkspaceInputError("讲稿来源或小节身份已改变，请重新加载后编辑。", "BLUEPRINT_SOURCE_CONFLICT", 409);
       }
-      if (section.pptPlanningVersion !== savedSection.pptPlanningVersion) {
+      if (section.pptPlanningVersion !== savedSection.pptPlanningVersion || section.sectionLecturePolicy !== savedSection.sectionLecturePolicy) {
         throw new WorkspaceInputError("页面规划合同已改变，请重新加载后编辑。", "BLUEPRINT_SOURCE_CONFLICT", 409);
       }
       const savedNodes = new Map(savedSection.units.flatMap((unit) => unit.explanationNodes ?? []).map((node) => [node.id, node]));

@@ -68,6 +68,24 @@ describe('durable TTS synthesis and download boundary', () => {
     expect(config).not.toHaveProperty('ssml');
   });
 
+  it('pins the letter-by-letter synthesis while keeping the manuscript and its alignment offsets', async () => {
+    const build = () => {
+      const batch = scenes();
+      batch[0].actions = [{ id: 'speech', type: 'speech', text: '比较 GUI 和 NUI。' }];
+      return batch;
+    };
+    mocks.synthesize.mockResolvedValue({ audio: wav(), format: 'wav' });
+    const scene = build();
+    await run(scene);
+    expect(mocks.synthesize).toHaveBeenCalledWith(expect.objectContaining({
+      ssml: '<speak>比较 GUI 和 <say-as interpret-as="characters">N</say-as><break time="140ms"/><say-as interpret-as="characters">U</say-as><break time="140ms"/><say-as interpret-as="characters">I</say-as>。</speak>',
+    }), '比较 GUI 和 NUI。');
+    expect(scene[0].actions![0]).toMatchObject({ text: '比较 GUI 和 NUI。', audioUrl: expect.any(String) });
+    expect(mocks.align).toHaveBeenCalledWith(expect.objectContaining({ text: '比较 GUI 和 NUI。', initialismPronunciation: 'separate-letters-v1' }));
+    await run(build());
+    expect(mocks.synthesize).toHaveBeenCalledTimes(1);
+  });
+
   it('fences unknown maintenance synthesis across callers without a generation execution', async () => {
     mocks.synthesize.mockRejectedValue(new Error('connection lost'));
     const maintenance = () => generateTTSForClassroom(scenes(), 'maintenance', '', undefined, {}, { durableCheckpoint: true });

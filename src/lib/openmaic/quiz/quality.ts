@@ -161,10 +161,29 @@ function choiceAnalysis(options: QuizOption[], answers: string[], original: stri
   return `正确答案为${labels.join('、')}。判断时应回到题目对应的核心概念，说明这些选项为什么符合条件，并辨析其他选项所反映的常见误解。`;
 }
 
+export const SECTION_MATCHING_PAIR_LIMIT = 6;
+
+/** Extra drafted candidates can only be omitted using the author's explicit
+ * selection. Preserve whole pairs, order, answer identities and feedback. */
+function assessedMatchingPairs(pairs: QuizMatchingPair[], selectedIds: unknown, visibleText: string): QuizMatchingPair[] {
+  if (pairs.length >= 2 && pairs.length <= SECTION_MATCHING_PAIR_LIMIT) return pairs;
+  if (!Array.isArray(selectedIds) || selectedIds.length < 2 || selectedIds.length > SECTION_MATCHING_PAIR_LIMIT
+    || new Set(selectedIds).size !== selectedIds.length || selectedIds.some(id => typeof id !== 'string')) {
+    throw new Error(`a matching question must assess 2–${SECTION_MATCHING_PAIR_LIMIT} pairs with unambiguous selected IDs`);
+  }
+  const selected = new Set(selectedIds);
+  const result = pairs.filter(pair => selected.has(pair.leftId));
+  if (result.length !== selected.size || pairs.some(pair => !selected.has(pair.leftId)
+    && (visibleText.includes(pair.left) || visibleText.includes(pair.right)))) {
+    throw new Error('matching selection conflicts with the authored pairs, stem or feedback');
+  }
+  return result;
+}
+
 /** Compile the first authored response for the quiz runtime without judging or
  * rewriting its teaching content. Count, coverage, explanations and requested
  * formats are first-draft guidance; the final course is reviewed by the teacher. */
-export function compileAuthoredQuizQuestions(input: unknown): QuizQuestion[] {
+export function compileAuthoredQuizQuestions(input: unknown, policy?: { maxItems?: number; includeChoiceFeedback?: boolean }): QuizQuestion[] {
   if (!Array.isArray(input) || !input.length) throw new Error('quiz questions must be a nonempty array');
   const ids = new Set<string>();
   const reservedIds = new Set(input.flatMap((value) => value && typeof value === 'object'
@@ -176,6 +195,7 @@ export function compileAuthoredQuizQuestions(input: unknown): QuizQuestion[] {
     }
     return [...new Set(value)];
   };
+  let matchingItems = 0;
   return input.map((value, index): QuizQuestion => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`quiz question ${index + 1} must be an object`);
     const record = value as Record<string, unknown>;
@@ -213,7 +233,13 @@ export function compileAuthoredQuizQuestions(input: unknown): QuizQuestion[] {
     if (format === 'matching') {
       const rawPairs = record.matchingPairs ?? record.pairs;
       if (!Array.isArray(rawPairs) || !rawPairs.length) throw new Error(`quiz question ${index + 1} has no matching pairs`);
-      const matchingPairs = rawPairs.map((value, pairIndex): QuizMatchingPair => {
+      if (policy) {
+        matchingItems++;
+        if (policy.maxItems !== undefined && matchingItems > policy.maxItems) {
+          throw new Error('matching question count exceeds the adopted section plan');
+        }
+      }
+      const pairs = rawPairs.map((value, pairIndex): QuizMatchingPair => {
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('quiz matching pair must be an object');
         const pair = value as Record<string, unknown>;
         const left = text(pair.left) || text(pair.term) || text(pair.source) || text(pair.prompt);
@@ -222,10 +248,12 @@ export function compileAuthoredQuizQuestions(input: unknown): QuizQuestion[] {
         return { leftId: text(pair.leftId) || `L${pairIndex + 1}`, left,
           rightId: text(pair.rightId) || `R${pairIndex + 1}`, right };
       });
-      if (new Set(matchingPairs.map((pair) => pair.leftId)).size !== matchingPairs.length
-        || new Set(matchingPairs.map((pair) => pair.rightId)).size !== matchingPairs.length) {
+      if (new Set(pairs.map((pair) => pair.leftId)).size !== pairs.length
+        || new Set(pairs.map((pair) => pair.rightId)).size !== pairs.length) {
         throw new Error('quiz matching pair ids must be unique');
       }
+      const matchingPairs = policy
+        ? assessedMatchingPairs(pairs, record.assessedLeftIds, [question, analysis].join('\n')) : pairs;
       return { ...base, type: 'matching', matchingPairs,
         answer: matchingPairs.map((pair) => `${pair.leftId}:${pair.rightId}`), hasAnswer: true };
     }
@@ -250,7 +278,22 @@ export function compileAuthoredQuizQuestions(input: unknown): QuizQuestion[] {
     if (answers.some((answer) => !options.some((option) => option.value === answer))) {
       throw new Error(`quiz question ${index + 1} references an unknown answer option`);
     }
-    return { ...base, type: format === 'multiple_choice' ? 'multiple' : 'single', options,
+    // Expose only explicitly learner-facing copy, bound to a unique wrong
+    // option from the final answer key. The rationale used for authoring stays private.
+    const feedback: string[] = [];
+    if (policy?.includeChoiceFeedback && answers.length && Array.isArray(record.optionReasoning)) {
+      for (const option of options) {
+        if (answers.includes(option.value)) continue;
+        const rows = record.optionReasoning.filter(row => row?.value === option.value);
+        if (rows.length !== 1 || rows[0]?.correct !== false) continue;
+        const note = text(rows[0].reviewFeedback);
+        if (note && !analysis?.includes(note)) {
+          feedback.push(`${format === 'true_false' ? option.label : option.value} · ${note}`);
+        }
+      }
+    }
+    return { ...base, ...(feedback.length ? { analysis: [analysis, ...feedback].filter(Boolean).join('\n') } : {}),
+      type: format === 'multiple_choice' ? 'multiple' : 'single', options,
       ...(answers.length ? { answer: answers } : {}), hasAnswer: answers.length > 0 };
   });
 }

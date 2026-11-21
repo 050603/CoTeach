@@ -29,6 +29,9 @@ describe("quick positioning generation", () => {
     const request = { courseId: course.id, teacherBrief: "面向初学者分步解释", generationModelString: "test-model" };
     const previous = buildTeachingBlueprintInput(course, content, { ...request,
       generationPolicyVersion: 'course-first-pass-v62-coherent-case-thread-and-explanation' }, 10);
+    expect(previous).not.toHaveProperty('sectionLecturePolicy');
+    expect(buildTeachingBlueprintInput(course, content, { ...request,
+      sectionLecturePolicy: 'progressive-explanation-v1' }, 10).sectionLecturePolicy).toBe('progressive-explanation-v1');
     const current = buildTeachingBlueprintInput(course, content, { ...request,
       generationPolicyVersion: 'course-first-pass-v63-goal-led-instructional-design' }, 10);
     expect(previous.teacherBrief).not.toContain(rationale);

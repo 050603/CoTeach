@@ -1017,6 +1017,7 @@ export type TeachingBlueprintPage = {
   id: string;
   /** Entire-page animation uses its final frame as the static/exported slide. */
   teachingSurface?: "ppt" | "animation" | "mixed";
+  formulaWalkthrough?: import("../openmaic/teaching-animation/formula-walkthrough").FormulaWalkthrough;
   manuscriptPptCues?: import("@/lib/course-quality-review/types").ManuscriptPptCue[];
   /** Stable confirmed source pages when measured section planning redistributes units. */
   sourcePageIds?: string[];
@@ -1092,6 +1093,8 @@ export type TeachingBlueprintSection = {
   referenceSourceIds?: string[];
   /** Versioned page semantics, independent of saved spoken paragraph identities. */
   pptPlanningVersion?: string;
+  /** Set by the host when it authors this section and its companion slides. */
+  sectionLecturePolicy?: "progressive-explanation-v1" | "progressive-explanation-v2" | "progressive-explanation-v3" | "progressive-explanation-v4";
   /** Deterministic source-reference normalization findings, retained on replay. */
   qualityDiagnostics?: string[];
   /** Spoken nodes are the final lecture; downstream stages may only bind them. */

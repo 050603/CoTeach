@@ -29,10 +29,10 @@ export async function resolveClassroomTtsDelivery(input: {
   delivery: TeachingTtsDelivery;
 }): Promise<TeachingTtsDelivery> {
   const identityFile = path.join(input.audioDir, `.tts-${fingerprintGenerationValue(input.identity)}.request.json`);
-  const saved = await jsonFile<{ instruction?: unknown; ssml?: unknown }>(identityFile);
+  const saved = await jsonFile<Partial<Record<keyof TeachingTtsDelivery, unknown>>>(identityFile);
   if (!saved) return input.delivery;
   const delivery: TeachingTtsDelivery = {};
-  for (const key of ['instruction', 'ssml'] as const) {
+  for (const key of ['instruction', 'ssml', 'synthesisText'] as const) {
     if (saved[key] === undefined) continue;
     if (typeof saved[key] !== 'string' || !saved[key].trim()) {
       throw failure('CLASSROOM_TTS_CHECKPOINT_INVALID', '已保存语音表达要求无效，已停止重复合成。');
@@ -218,7 +218,7 @@ export async function restoreOrGenerateClassroomTts(input: {
         schemaVersion: 1, fingerprint: saved.fingerprint, rejection: rejected,
       }), true);
       await writeClassroomMediaAtomically(identityFile, JSON.stringify({ fingerprint,
-        instruction: input.request.instruction, ssml: input.request.ssml }));
+        instruction: input.request.instruction, ssml: input.request.ssml, synthesisText: input.request.synthesisText }));
     }
     return rotate;
   };
@@ -253,7 +253,7 @@ export async function restoreOrGenerateClassroomTts(input: {
       await fs.mkdir(input.audioDir, { recursive: true });
       releaseIdentity = await lockRequestIdentity(identityFile);
       await writeClassroomMediaAtomically(identityFile, JSON.stringify({ fingerprint,
-        instruction: input.request.instruction, ssml: input.request.ssml }), true);
+        instruction: input.request.instruction, ssml: input.request.ssml, synthesisText: input.request.synthesisText }), true);
       await verifyIdentity(true);
       const paid = await readResult();
       if (paid) return paid;

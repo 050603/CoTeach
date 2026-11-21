@@ -1,3 +1,4 @@
+import { initialismAlignmentScript } from '../audio/teaching-tts';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -58,6 +59,7 @@ export type SpeechAlignmentSpan = {
 
 export type SpeechAlignmentResult = {
   version: string;
+  initialismPronunciation?: 'separate-letters-v1';
   textHash: string;
   audioHash: string;
   inputHash: string;
@@ -67,6 +69,7 @@ export type SpeechAlignmentResult = {
 };
 
 export type AlignSpeechFileInput = {
+  initialismPronunciation?: 'separate-letters-v1';
   audioPath: string;
   text: string;
   language?: string;
@@ -173,12 +176,14 @@ export function createSpeechAlignmentInputHash(input: {
   audioHash: string;
   language: string;
   version?: string;
+  initialismPronunciation?: 'separate-letters-v1';
 }): string {
   return sha256Text(JSON.stringify({
     version: input.version ?? SPEECH_ALIGNMENT_VERSION,
     audioHash: input.audioHash,
     textHash: input.textHash,
     language: input.language,
+    ...(input.initialismPronunciation ? { initialismPronunciation: input.initialismPronunciation } : {}),
   }));
 }
 
@@ -416,6 +421,22 @@ export async function alignSpeechFile(input: AlignSpeechFileInput): Promise<Spee
   input.signal?.throwIfAborted();
   if (!input.audioPath.trim() || !input.text.trim()) {
     throw new SpeechAlignmentError('INVALID_INPUT', 'Narration audio and text are required.', false);
+  }
+  if (input.initialismPronunciation === 'separate-letters-v1') {
+    const script = initialismAlignmentScript(input.text);
+    if (script) {
+      const aligned = await alignSpeechFile({ ...input, text: script.text, initialismPronunciation: undefined });
+      const textHash = sha256Text(input.text);
+      return {
+        ...aligned, textHash, initialismPronunciation: input.initialismPronunciation,
+        inputHash: createSpeechAlignmentInputHash({ ...aligned, textHash, initialismPronunciation: input.initialismPronunciation }),
+        spans: aligned.spans.map(span => {
+          const startChar = script.originalOffsets[span.startChar]!;
+          const endChar = script.originalOffsets[span.endChar]!;
+          return { ...span, startChar, endChar, text: input.text.slice(startChar, endChar) };
+        }),
+      };
+    }
   }
   const audioInfo = await stat(input.audioPath).catch(() => null);
   if (!audioInfo?.isFile() || audioInfo.size <= 0) {

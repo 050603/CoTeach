@@ -10,6 +10,29 @@ const scenes = [1, 2, 2, 2, 2, 3].map((count, index) => ({
   })) },
 })) as Scene[];
 describe('course quiz budget', () => {
+  it('keeps matching partial credit inside a single question budget on a newly adopted section', () => {
+    const matchingPairs = Array.from({ length: 9 }, (_, i) => ({
+      leftId: `l${i}`, rightId: `r${i}`, left: String(i), right: String(i),
+    }));
+    const base = scenes[0];
+    if (base.type !== 'quiz') throw new Error('Expected quiz');
+    const quiz: Scene = { ...base, content: { type: 'quiz', questions: [
+      { id: 's', type: 'single', question: '判断', answer: ['A'] },
+      { id: 'm', type: 'multiple', question: '迁移', answer: ['A', 'B', 'D'] },
+      { id: 'pairs', type: 'matching', question: '辨别', matchingPairs },
+    ] } };
+    const legacy = assignCourseQuizPoints([quiz])[0].content;
+    const current = assignCourseQuizPoints([quiz], [{ outlineId: quiz.outlineId!, allocation: 'equal-questions-v1' }])[0];
+    if (legacy.type !== 'quiz' || current.content.type !== 'quiz') throw new Error('Expected quiz');
+    expect(legacy.questions.map(q => q.points)).toEqual([9, 23, 68]);
+    expect(current.content.questions.map(q => q.points)).toEqual([34, 33, 33]);
+    expect(assignCourseQuizPoints([current])[0]).toEqual(current);
+    const edited = rebalanceSectionQuiz({ ...current.content, questions: [
+      ...current.content.questions.slice(0, 2), { ...current.content.questions[2], matchingPairs: matchingPairs.slice(0, 3) },
+    ] });
+    expect(edited.questions.map(q => q.points)).toEqual([34, 33, 33]);
+    expect(edited.questions[2].matchingPairs).toHaveLength(3);
+  });
   it('retains a teacher\'s in-progress criterion edits rather than replacing them with fallback guidance', () => {
     const rubric = { version: 1 as const, criteria: [{ id: 'specific', description: '概念', weight: 100, fullCredit: '', noCredit: '错误概念' }] };
     const edited = rebalanceSectionQuiz({ type: 'quiz', scoring: { policy: 'course-100-v1', courseTotal: 100, sectionPoints: 8 },

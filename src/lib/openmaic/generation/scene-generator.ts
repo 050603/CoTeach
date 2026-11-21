@@ -173,7 +173,7 @@ export function withInteractiveActivityContract(aiCall: AICallFn, outline: Scene
   return (system, user, images) => aiCall(presentationPolicy === 'semantic-fields-v1'
     ? withSemanticFieldPresentation(system) : system, `${user}\n\n${contract}${exploration}`, images);
 }
-import { compileAuthoredQuizQuestions, selectQuizFormats } from '@openmaic/lib/quiz/quality';
+import { compileAuthoredQuizQuestions, SECTION_MATCHING_PAIR_LIMIT, selectQuizFormats } from '@openmaic/lib/quiz/quality';
 import { validateQuizQuestionDrafts } from '@openmaic/lib/quiz/authoring-evidence';
 import { SECTION_QUIZ_FORMATS } from './terminal-mastery-assessment-policy';
 import { normalizeWhiteboardActionLifecycle } from './whiteboard-action-lifecycle';
@@ -181,6 +181,8 @@ import { normalizeWhiteboardActionLayout } from './whiteboard-layout';
 import {
   applyPlannedTeachingToolActions,
 } from './teaching-tool-plan';
+import { usesAudioFirstLecture } from '@/lib/course-design/section-lecture-policy';
+import { PBL_ASSESSMENT_WORKLOAD } from '@/lib/pbl-time-estimation';
 const log = createLogger('Generation');
 
 const INTERACTIVE_WIDGET_ACTIONS = [
@@ -698,6 +700,9 @@ async function generateQuizContent(
   const exactQuestionTypePlan = quizConfig.questionTypePlan?.length === quizConfig.questionCount
     ? [...quizConfig.questionTypePlan]
     : undefined;
+  const lecturePolicy = outline.teachingBrief?.sectionLecturePolicy;
+  const diagnosticSectionQuiz = usesAudioFirstLecture(lecturePolicy);
+  const singleDecision = lecturePolicy === 'progressive-explanation-v4' && !shortAnswerOnly;
   const workloadPlannedSectionQuiz = outline.assessmentPlan?.policy === 'workload-first-v1'
     && exactQuestionTypePlan !== undefined;
   const requestedFormats = quizConfig.questionTypes.length > 0
@@ -759,6 +764,14 @@ async function generateQuizContent(
     ? 'Assess the operations and taught evidence references in understandingCriteria.basis. Source statements and explicit situation premises determine the answer.'
     : modernAuthoring && legacyGoals?.length ? legacyGoals.join('；') : outline.description;
 
+  const answerSeconds = outline.plannedTiming?.role === 'assessment' ? outline.plannedTiming.learnerActivitySec
+    : outline.assessmentPlan?.studentActivitySec ?? outline.timingPlan?.studentActivitySec;
+  const itemWorkloads = exactQuestionTypePlan?.map(format => PBL_ASSESSMENT_WORKLOAD.perQuestionStudentSec[format]);
+  const totalWorkload = itemWorkloads?.reduce((total, seconds) => total + seconds, 0) ?? 0;
+  const itemBudget = diagnosticSectionQuiz && answerSeconds !== undefined && itemWorkloads && totalWorkload > 0
+    ? itemWorkloads.map(seconds => Math.round(Math.max(0, answerSeconds - PBL_ASSESSMENT_WORKLOAD.studentSetupSec)
+        * seconds / totalWorkload))
+    : undefined;
   const prompts = buildPrompt(PROMPT_IDS.QUIZ_CONTENT, {
     ordinarySectionQuiz: ordinarySectionQuiz && !workloadPlannedSectionQuiz,
     workloadPlannedSectionQuiz: workloadPlannedSectionQuiz && !shortAnswerOnly,
@@ -778,7 +791,9 @@ async function generateQuizContent(
     testPointMappingInstruction: workloadPlannedSectionQuiz
       ? "Test Points are the section's assessment responsibilities, not a question-by-question list; the ordered plan fixes formats, not positional coverage."
       : "Test Points are the section's assessment responsibilities, not a question-by-question list unless an exact ordered plan is supplied.",
-    countSelectionInstruction: workloadPlannedSectionQuiz
+    countSelectionInstruction: singleDecision
+      ? 'Sample the section’s most important taught distinctions across the adopted items. Each item measures one decision; use a shared case only when each response stands on its own.'
+      : workloadPlannedSectionQuiz
       ? 'Follow the adopted question count and ordered formats; group meaningful responsibilities across that set without omitting distinct required decisions.'
       : 'For a question-count range, decide the final count from distinct decisions the learner must demonstrate and the actual answer-time budget. Two questions are sufficient only when they can genuinely cover every distinct responsibility; otherwise use three or four within the supplied range. Do not add questions just for variety.',
     distractorFallbackInstruction: workloadPlannedSectionQuiz
@@ -798,7 +813,7 @@ async function generateQuizContent(
         ? `follow this exact ordered question plan: ${exactQuestionTypePlan.map((type, index) => `question ${index + 1} must use type="${type}"`).join('; ')}. Each numbered Test Point maps to the same-numbered question. Return exactly ${quizConfig.questionCount} questions; ${coverageInstruction}; do not replace one planned format with another. For single, multiple, matching, and true_false, responseMode is selection_only: the question stem must end after asking for the selection and must not request a written reason; put all reasoning feedback in analysis`
         : `${questionFormats.join(', ')} only; return exactly ${quizConfig.questionCount} questions; ${quizConfig.coveragePolicy === 'each-target' ? 'generate one question for each ordered assessment target' : coverageInstruction}; use at least ${quizConfig.minShortAnswerQuestions ?? 0} and at most ${quizConfig.maxShortAnswerQuestions ?? 0} explanation-style short_answer/scenario_task questions; explanation questions must require a conclusion and a brief reason. For single, multiple, matching, and true_false, responseMode is selection_only: the question stem must end after asking for the selection and must not request a written reason; put all reasoning feedback in analysis`,
     knowledgePointIds: (outline.knowledgePointIds ?? []).join(', '),
-    assessmentTargets: JSON.stringify(spoken || referenceGoals
+    assessmentTargets: JSON.stringify(!diagnosticSectionQuiz && (spoken || referenceGoals)
       ? outline.assessmentTargets?.map(({ unitId, knowledgePointId }) => ({ unitId, knowledgePointId })) ?? []
       : outline.assessmentTargets ?? []),
     assessmentDesign: JSON.stringify(assessmentDesign),
@@ -821,10 +836,57 @@ async function generateQuizContent(
     'use an independent example or an explicitly hypothetical continuation, keeping the hypothetical wording in the explanation, slide, and assessment criteria. Teacher-only provenance notes do not substitute for this logical distinction.',
     'use an independent example or establish the added conditions directly before reasoning from them. Keep adopted source facts and added illustrative premises distinct in the internal source records; do not require hypothetical, fictional, or adapted labels in the question, PPT, narration, or assessment feedback. Never attribute an added event or result to the original source.');
 
+  if (outline.teachingBrief?.sectionLecturePolicy === 'progressive-explanation-v2') {
+    prompts.system += '\nWithin the section each complete question receives an equal share of its score. Extra options or matching pairs only affect partial credit within that question. Use the adopted question formats and assess the required objectives across the set. When matching is appropriate, use a small representative set of genuinely confusable relationships that fits the reading and response time. Prefer a fresh situation where learners must apply the taught distinctions. Reserve exhaustive matching for an explicit teacher requirement.';
+  }
+
+  if (diagnosticSectionQuiz) {
+    // The inherited prompt treats elapsed time as flexible. This contract keeps
+    // the actual learner budget and samples evidence for each core objective.
+    prompts.system = prompts.system.replace(
+      'Preserve every required knowledge distinction and condition while removing repeated context for clarity; a complete set may take longer.',
+      'Sample the central judgments in the available time. Preserve the premises needed to decide those judgments.')
+      .replace('preserve necessary evidence and reasoning even when completion may take longer',
+        'fit the set within that time by selecting representative decisions and keeping their necessary evidence');
+    prompts.user += `
+
+## Section assessment design
+Use the adopted targets as learning goals, the completed section teaching to identify what learners practised, and the original sources to verify each answer. Across the set, elicit an observable decision for each core objective. Select representative, consequential distinctions from an enumeration. A taxonomy in the source establishes scope; mastering its classification criterion can be tested on a few borderline cases.
+For each item, compose a stem that a learner can interpret before seeing the options: state what they must decide, for which object, using which criterion, and include the facts needed to decide. For each choice distractor, keep the same task and vary a taught condition, interpretation or action that a partly informed learner might choose. In optionReasoning identify the specific confusion and the decisive evidence in this stem. Silently check whether someone could guess the key from wording, identifiers, option length or generic common sense, and redesign such items. The analysis should help the learner correct that particular confusion.
+Each whole question has an equal share of the section score.`;
+    if (questionFormats.includes('matching')) {
+      prompts.user += ` Use one classification criterion per matching question and 2–${SECTION_MATCHING_PAIR_LIMIT} one-to-one pairs. Choose the smallest set of genuinely confusable examples that tests that criterion. Six pairs is a hard maximum, even for a long source list. Include assessedLeftIds, the exact leftId values chosen to be assessed. Return only those rows in pairs; the stem, feedback and attributed coverage must stand on those selected rows alone. Do not split the list into extra matching questions or bundle several separate matches into a row. Use the other planned questions for other core judgments. Keep the question, pairs, key, analysis and narration consistent with the selected examples.`;
+    }
+    if (answerSeconds !== undefined) prompts.user += ` The whole set has ${answerSeconds} seconds of learner activity.`;
+    if (itemBudget) {
+      prompts.user += ` Approximate working time in planned item order after setup: ${itemBudget.map(seconds => seconds + ' s').join(', ')}. Include time to read, compare, respond and check; choose fewer pairs or shorter options when needed.`;
+    }
+  }
+
+  if (singleDecision) {
+    // Older contracts treated a compound learning objective as one indivisible
+    // item. Coverage belongs to the set; keep the exact paid prompts on replay.
+    prompts.system = prompts.system
+      .replace(/^- A question may combine related assessment responsibilities[^\n]*/mu,
+        '- Each item measures one observable decision. Several known facts may inform it. Credit only the knowledge actually needed for that decision.')
+      .replace('one question may assess several related targets', 'choose representative decisions across different items')
+      .replace(/^- for each assessment responsibility, confirm[^\n]*/mu,
+        '- Check each keyed response against a single stated criterion. If the same selection bundles separate verdicts, keep the crucial one and put any needed background in the stem.');
+    prompts.user = prompts.user.replace('Group only responsibilities that share a meaningful concept, mechanism, or task; a question must elicit every essential decision it claims to assess.',
+      'A compound teaching objective gives a pool of possible questions. Choose the most informative decision for this item.');
+    prompts.user += `
+## Diagnostic decisions
+Choose one object and one question about it: for example, identify the cause of a failure, or choose a next action under the given constraints. Put agreed facts in the stem. Give each alternative an answer to exactly that question. Use the same criterion for every row of matching or every claim in multiple selection. Avoid tuples of independent classifications, or options combining an action with a separate taxonomy. If several facts matter, make them premises for a single decision.
+For each wrong choice, identify what a learner following that alternative would have to misread. Verify that a named fact or a taught rule contradicts the alternative as written: a true but shorter answer, an omitted extra benefit, or an unspecified assumption is insufficient evidence of error. Replace any alternative that is reasonable under the stated conditions. In the student's language put the decisive clue for the key in analysis, then supply one learner-facing reviewFeedback sentence in each incorrect optionReasoning entry, explaining its specific error with that clue. The review displays these sentences alongside their option identifiers. Keep internal evidence and guesses about the learner's ability out of reviewFeedback.`;
+  }
+
   const compileResponse = (generatedQuestions: unknown[]): GeneratedQuizContent => {
     let questions: QuizQuestion[];
-    try { questions = compileAuthoredQuizQuestions(generatedQuestions); }
-    catch (error) {
+    try {
+      questions = compileAuthoredQuizQuestions(generatedQuestions, diagnosticSectionQuiz
+        ? { maxItems: exactQuestionTypePlan?.filter(format => format === 'matching').length
+          ?? (questionFormats.includes('matching') ? 1 : 0), includeChoiceFeedback: singleDecision } : undefined);
+    } catch (error) {
       throw new Error(`Quiz "${outline.title}" returned invalid questions: ${error instanceof Error ? error.message : String(error)}`);
     }
     const unitMap = outline.assessmentUnitMap ?? [];

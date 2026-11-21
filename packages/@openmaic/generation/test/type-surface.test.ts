@@ -24,6 +24,7 @@ type _SceneContentKeys = Assert<
     | 'authoringRequirements'
     | 'responseAuthoringContent'
     | 'nativeDesignBaseline'
+    | 'omitEquationTags'
     | 'nativeAuthoringMode'
     | 'nativeDiagramPlacement'
     | 'minimumDiagramFontSize'
