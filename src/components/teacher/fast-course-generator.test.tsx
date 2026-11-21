@@ -153,7 +153,7 @@ describe("FastCourseGenerator knowledge references", () => {
     fireEvent.change(screen.getByLabelText("上传知识资料"), { target: { files: [new File(["案例"], "教师案例.md")] } });
     await screen.findByText("教师案例.md");
     fireEvent.click(screen.getByText("选用教材（可选）", { selector: "summary", exact: false }));
-    fireEvent.click(await screen.findByRole("button", { name: /课程教材/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^课程教材/, expanded: false }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "分类模型评估" }));
     fireEvent.click(screen.getByRole("button", { name: "查看或修改资料" }));
     if (replacement) {
