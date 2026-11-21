@@ -12,3 +12,25 @@ export function preparationPlanFixture(): PreparationPlan {
       finalDeliverables: [{ id: "d1", name: "实验记录", format: "文字与表格", requirements: "包含变量、观察与解释", required: true }] },
   };
 }
+
+export function preparationScheduleFixture(): PreparationPlan {
+  const plan = preparationPlanFixture();
+  const [launch, lecture] = plan.stagePlan.stages;
+  return {
+    ...plan,
+    totalMinutes: 100,
+    knowledgePoints: [...plan.knowledgePoints, {
+      id: "k2", name: "影响蒸发快慢的因素", depth: "用对照证据区分不同条件的影响", teachingApproach: "比较条件不同的两组湿手帕数据",
+    }],
+    stagePlan: {
+      schemaVersion: 2, source: "collaborative-preparation", stageMode: "explicit",
+      totalMinutes: 100, lessonCount: null, minutesPerLesson: null,
+      stages: [{ ...launch, durationMin: 10 }, { ...lecture, durationMin: 90 }],
+      evaluationCriteria: "", reflectionQuestions: [],
+      lectureSections: [
+        { title: "常温蒸发", durationMin: 60, knowledgePointIds: ["k1"] },
+        { title: "影响蒸发快慢的因素", durationMin: 30, knowledgePointIds: ["k2"] },
+      ],
+    },
+  };
+}

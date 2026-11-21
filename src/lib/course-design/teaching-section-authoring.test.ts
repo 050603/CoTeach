@@ -65,6 +65,21 @@ it('marks a completed response with page fragments for recovery from the failed 
   expect(compiled.mock.calls[0]?.[2]).toBe(0);
 });
 
+it('identifies the exact response that refers to an unconfirmed knowledge point', async () => {
+  const raw = JSON.parse(response(1));
+  raw.segments[0].knowledgePointIds = ['unconfirmed'];
+  const invalid = JSON.stringify(raw);
+  const author = vi.fn(async (_request: unknown, index: number) => index === 0 ? response(0) : invalid);
+  const compiled = vi.fn();
+  await expect(generateSpokenTeachingBlueprint(input(), 'test-fingerprint', author, compiled)).rejects.toMatchObject({
+    artifactId: 'spoken-section:2', stage: 'teaching-narration',
+    responseFingerprint: fingerprintGenerationValue(invalid), isRetryable: false,
+    message: expect.stringContaining('口播段落知识归属超出已确认范围'),
+  });
+  expect(compiled).toHaveBeenCalledOnce();
+  expect(author).toHaveBeenCalledTimes(2);
+});
+
 function response(index: number) {
   return JSON.stringify({ learningObjective: index === 0 ? '解释训练用途' : '解释检验用途',
     assessmentPlan: { questionTypes: ['single', 'multiple'] },
@@ -84,6 +99,47 @@ function legacyResponse(index: number) {
     presentationItems: [{ text: '旧显示要点', nodeIds: ['s1'], role: 'key-point' }], resourceNeeds: [] }];
   return JSON.stringify(raw);
 }
+
+it('uses a validated legacy section only when the raw request, source bindings, page content and pause allocation match', async () => {
+  const source = { ...input(), generationModelFingerprint: 'narration-model' };
+  const policy = PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY;
+  const request = buildSpokenSectionRequest(source, 0, [], policy);
+  const parsed = JSON.parse(response(0));
+  parsed.segments[0].pauseAfter = 'thinking';
+  parsed.pages[0].displayGroups = [{ kind: 'statement', text: '显示要点' }];
+  const raw = JSON.stringify(parsed);
+  const current = compileSpokenSection(raw, source, 0, request);
+  const original = structuredClone(current);
+  original.guidedTeachingPolicy = 'guided-case-v2';
+  original.units[0]!.explanationNodes![0]!.pauseAfter = 'thinking';
+  original.learnerActivityDurationSec += 3;
+  original.teachingDurationSec -= 3;
+  const identity = { schemaVersion: 1, modelFingerprint: source.generationModelFingerprint,
+    inputFingerprint: request.fingerprint, authoringPolicy: policy };
+  const accepted = { ...identity, status: 'validated', rawFingerprint: fingerprintGenerationValue(raw),
+    section: original, authoringRequestId: 'original-request' };
+  const checkpoints = new Map<string, unknown>([
+    ['design-authoring:spoken-section:1', { ...identity, status: 'response-complete', complete: true, rawResponse: raw }],
+    ['course-design-attempt:spoken-section:1', { ...identity, attemptsStarted: 1 }],
+    ['course-design:spoken-section:1', accepted],
+  ]);
+  const persisted = vi.fn();
+  const generate = () => generateSpokenTeachingBlueprint(source, 'blueprint', async () => raw, persisted, policy,
+    { sectionLimit: 1, savedSections: { checkpoints, authoringRequestId: 'original-request' } });
+  expect((await generate()).sections[0]).toEqual(original);
+  expect(persisted).not.toHaveBeenCalled();
+  const wrongSource = structuredClone(original);
+  wrongSource.units[0]!.explanationNodes![0]!.sourceBindings![0]!.revisionId = 'wrong-revision';
+  const wrongSlide = structuredClone(original);
+  wrongSlide.pages[0]!.keyPoints = ['另一页的文字'];
+  const wrongBudget = { ...original, teachingDurationSec: original.teachingDurationSec + 1 };
+  for (const invalid of [{ section: wrongSource }, { section: wrongSlide }, { section: wrongBudget },
+    { authoringRequestId: 'other' }, { inputFingerprint: 'unrelated-scope' }, { rawFingerprint: 'other-draft' }]) {
+    checkpoints.set('course-design:spoken-section:1', { ...accepted, ...invalid });
+    expect((await generate()).sections[0]).toEqual(current);
+  }
+  expect(persisted).toHaveBeenCalledTimes(6);
+});
 
 it('binds ordinary page focus at manuscript finalization without changing the source or speech', () => {
   const source = { ...input(), manuscriptPptCues: true as const, teachingAnimationPolicy: 'teaching-animation-v5' as const };

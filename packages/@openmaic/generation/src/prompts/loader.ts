@@ -12,6 +12,10 @@ import type { LoadedPrompt, PromptId, PromptVariableDefaults, SnippetId } from '
 // mistake the Markdown directory for a statically imported module asset.
 const DEFAULT_PROMPTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
+// Only packaged templates in an immutable app release are cached. Custom
+// template directories continue to reflect caller edits between invocations.
+const templates = new Map<PromptId, LoadedPrompt>();
+
 const PROMPT_VARIABLE_DEFAULTS = {
   'requirements-to-outlines-capabilities': { operationPlanning: true, legacyOperationPlanning: true, interactiveSceneCountGuidance: 'Limit to **1-2 interactive scenes per course** (they are resource-intensive)' },
   'pbl-actions': {
@@ -67,6 +71,9 @@ export function loadPrompt(
   promptId: PromptId,
   promptsDir: string = DEFAULT_PROMPTS_DIR,
 ): LoadedPrompt | null {
+  const pinned = Boolean(process.env.OPENPBL_RUNTIME_BUILD_ID) && promptsDir === DEFAULT_PROMPTS_DIR;
+  const cached = pinned ? templates.get(promptId) : undefined;
+  if (cached) return { ...cached };
   const promptDir = join(promptsDir, 'templates', promptId);
   const systemPath = join(promptDir, 'system.md');
   let systemPrompt: string;
@@ -89,11 +96,9 @@ export function loadPrompt(
   }
   userPromptTemplate = processSnippets(userPromptTemplate, promptsDir);
 
-  return {
-    id: promptId,
-    systemPrompt,
-    userPromptTemplate,
-  };
+  const prompt = { id: promptId, systemPrompt, userPromptTemplate };
+  if (pinned) templates.set(promptId, prompt);
+  return { ...prompt };
 }
 
 /** Replace camelCase or snake_case placeholders with supplied values. */

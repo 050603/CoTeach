@@ -109,7 +109,7 @@ describe("generation checkpoint execution ownership", () => {
     ];
     mocks.findCheckpoints.mockResolvedValue([...spoken, { step: 'course-design:local-blueprint-replay:one', state: {} }]);
     expect((await loadGenerationCheckpoints('job-1')).spokenSections).toEqual(spoken);
-    expect(mocks.findCheckpoints).toHaveBeenCalledWith({ where: { jobId: 'job-1' } });
+    expect(mocks.findCheckpoints).toHaveBeenCalledWith({ where: { jobId: 'job-1' }, select: { step: true, state: true } });
   });
   it.each([undefined, 'execution-current'])('saves synthesis and routed media origins atomically with finalization (%s)', async (executionId) => {
     await saveGenerationCheckpoint('job-1', 'course-finalization', {

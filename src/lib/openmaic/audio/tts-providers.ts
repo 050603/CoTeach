@@ -718,9 +718,9 @@ async function generateGLMTTS(config: TTSModelConfig, text: string): Promise<TTS
 }
 
 /**
- * Qwen Audio 3.0 TTS implementation (DashScope SpeechSynthesizer HTTP API).
+ * Qwen Audio TTS implementation (DashScope SpeechSynthesizer HTTP API).
  */
-// https://help.aliyun.com/zh/model-studio/cosyvoice-tts-http-api
+// https://help.aliyun.com/zh/model-studio/qwen-audio-tts-http-api
 export function qwenSpeechLanguage(language?: string): string | undefined {
   const code = language?.trim().toLowerCase().split('-')[0];
   return code === 'zh' || code === 'en' ? code : undefined;

@@ -6,6 +6,9 @@ import { MONACO_STATIC_RUNTIME_BASE, MONACO_BUNDLE_RUNTIME_BASE } from "./src/li
 const nextConfig: NextConfig = {
   compress: true,
   experimental: {
+    // Next sizes its page-data worker pool from host CPUs, independent of the
+    // serving host's 6–8 GiB build cgroup. Each worker loads the server bundle.
+    ...(process.env.OPENPBL_SCOPED_BUILD === "1" ? { cpus: 2 } : {}),
     webpackBuildWorker: true,
     webpackMemoryOptimizations: true,
   },

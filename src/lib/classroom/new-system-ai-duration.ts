@@ -4,7 +4,7 @@ import type { AssessmentMode, CourseGenerationMode } from "@/lib/openmaic/types/
 import type { GenerationReferenceMaterial } from "@/lib/course-design/generation-references";
 import type { NewSystemAiDurationRecommendation } from "@/lib/classroom/new-system-course";
 import { allocateLectureBudget, knowledgeLectureBudgetBounds, knowledgeLectureContentBudget } from "./knowledge-lecture-budget";
-import type { CourseStagePlan } from "@/lib/resource-package/types";
+import { lectureSectionGroupId, type CourseStagePlan } from "@/lib/resource-package/types";
 import type { AICallFn } from "@/lib/openmaic/generation/pipeline-types";
 import { invalidGeneratedOutput } from "@/lib/openmaic/generation/generated-output-retry";
 import { deriveTeachingLearningBoundaries } from "@/lib/course-design/learning-boundary";
@@ -44,6 +44,7 @@ export type KnowledgeTeachingCluster = {
   title: string;
   knowledgePointIds: string[];
   learningBoundary: TeachingLearningBoundary;
+  teacherDurationMin?: number | null;
 };
 
 function clusterSourceIds(cluster: KnowledgeTeachingCluster, input: NewSystemAiDurationInput): Set<string> {
@@ -81,6 +82,7 @@ function priorityRequirements(input: NewSystemAiDurationInput) {
 export function deriveKnowledgeTeachingClusters(
   knowledgePoints: readonly KnowledgePoint[],
   knowledgeGraph?: KnowledgeGraph,
+  lectureSections?: CourseStagePlan["lectureSections"],
 ): KnowledgeTeachingCluster[] {
   const groups = new Map<string, { title: string; knowledgePointIds: string[] }>();
   for (const point of knowledgePoints) {
@@ -97,12 +99,17 @@ export function deriveKnowledgeTeachingClusters(
     knowledgeGraph,
     orderedGroups,
   );
-  return orderedGroups.map((group, index) => ({
-    id: `teaching-cluster-${index + 1}`,
-    title: group.title,
-    knowledgePointIds: group.knowledgePointIds,
-    learningBoundary: learningBoundaries[index],
-  }));
+  const teacherSections = new Map(lectureSections?.map((section, index) => [lectureSectionGroupId(index), section]));
+  return [...groups].map(([groupId, group], index) => {
+    const teacherSection = teacherSections.get(groupId);
+    return {
+      ...group,
+      id: teacherSection ? groupId : `teaching-cluster-${index + 1}`,
+      title: teacherSection?.title ?? group.title,
+      ...(teacherSection ? { teacherDurationMin: teacherSection.durationMin } : {}),
+      learningBoundary: learningBoundaries[index],
+    };
+  });
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -167,7 +174,7 @@ function teachingClusterWeight(
 export function buildNewSystemAiDurationMessages(input: NewSystemAiDurationInput) {
   const { courseMinutes: availableMinutes, minMinutes, maxMinutes, source } = knowledgeLectureBudgetBounds(input.course.hours, input.stagePlan);
   const fixed = source !== "recommended";
-  const teachingClusters = deriveKnowledgeTeachingClusters(input.knowledgePoints, input.knowledgeGraph);
+  const teachingClusters = deriveKnowledgeTeachingClusters(input.knowledgePoints, input.knowledgeGraph, input.stagePlan?.lectureSections);
   const contentBudget = (minutes: number) => knowledgeLectureContentBudget(minutes * 60, input.studentTimeReservePercent);
   const contentPercent = Math.round(contentBudget(minMinutes).contentRatio * 100);
   const reservePercent = 100 - contentPercent;
@@ -187,7 +194,7 @@ export function buildNewSystemAiDurationMessages(input: NewSystemAiDurationInput
 8. learningBoundary 是该知识簇开讲时的权威学习边界。masteryBoundary 描述课程完成后的达成表现，绝不代表学生在开课时已经掌握。用于判断投入的教学例子、比较、分类与练习只能依赖 prerequisiteKnowledge、previouslyTaughtKnowledge，或先在本簇 currentKnowledge 中完整建立再使用的概念。futureKnowledge 只可在目录或学习目标中预告名称，不得作为当前理解前提、例子对象、判断选项或练习材料。跨概念综合判断必须安排到相关概念都进入 previouslyTaughtKnowledge/currentKnowledge 之后；若当前重点或难点原文使用了未来概念，应换成学生熟悉的具体行为、现象或课堂片段，不得据此提前搬入未来概念。
 9. ${input.studentTimeReservePercent === undefined ? '时间校准依据：原计划 45 分钟的内容在学生提问、答题和操作后约需 60 分钟，因此内容设计预算=课堂阶段总时长×75%。这 75% 共同容纳预设讲授、必要互动与小节检测，不是只缩短语音；其余 25% 是学生提问、操作、答题延长和自主发挥的机动余量，不用额外页面、讲稿或题目填满。' : `教师已选择学生机动时间预留 ${reservePercent}%，因此内容设计预算=课堂阶段总时长×${contentPercent}%。这 ${contentPercent}% 共同容纳预设讲授、必要互动与小节检测，不是只缩短语音；其余 ${reservePercent}% 是学生提问、操作、答题延长和自主发挥的机动余量，不用额外页面、讲稿或题目填满。`}durationMin 及知识簇分钟数仍表示名义阶段份额，后续系统统一折算一次，不在返回值里重复打折。保留全部必教知识、推理、案例前提和严谨条件，先减少重复铺垫与可选拓展；不能通过加速或截断必要讲解满足时间。
 
-只返回 JSON：{
+${input.stagePlan?.lectureSections?.length ? "10. teachingClusters 中的 teacherDurationMin 为教师给定的分段名义分钟。系统保留这些时长，仅用未指定分段的 relativeWeight 分配剩余名义时间。教学理由也须采用教师已指定的分段与投入。\n" : ""}只返回 JSON：{
   "authoringContract": "duration-v1",
   ${fixed ? "" : `"durationMin": ${Math.round((minMinutes + maxMinutes) / 2)},`}
   "rationale": "为何这样分配参考投入，是否需要更多实际时间讲清，避免无意义重复",
@@ -280,7 +287,8 @@ export function normalizeNewSystemAiDurationRecommendation(
     maxMinutes,
     Math.max(minMinutes, Math.round(requestedDuration)),
   );
-  const teachingClusters = deriveKnowledgeTeachingClusters(input.knowledgePoints, input.knowledgeGraph);
+  const lectureSections = input.stagePlan?.lectureSections;
+  const teachingClusters = deriveKnowledgeTeachingClusters(input.knowledgePoints, input.knowledgeGraph, lectureSections);
   const priorityRequirementList = priorityRequirements(input);
   const requirementById = new Map(priorityRequirementList.map((item) => [item.id, item]));
   const mappedClustersByRequirementId = new Map(priorityRequirementList.map((requirement) => [
@@ -383,12 +391,23 @@ export function normalizeNewSystemAiDurationRecommendation(
   }
   // Shared cluster budgets add up to the chosen total. Knowledge points inside
   // a cluster intentionally do not receive mutually exclusive sub-budgets.
-  const unit = teachingClusterBudgets.length > durationMin ? 60 : 1;
-  const allocations = allocateLectureBudget(
-    durationMin * unit,
-    teachingClusterBudgets.map((budget) => budget.durationMin),
-  );
-  teachingClusterBudgets.forEach((budget, index) => { budget.durationMin = allocations[index]! / unit; });
+  if (lectureSections?.length === teachingClusters.length
+    && teachingClusters.every((cluster) => cluster.teacherDurationMin !== undefined)) {
+    const lockedMinutes = teachingClusters.reduce((sum, cluster) => sum + (cluster.teacherDurationMin ?? 0), 0);
+    const flexibleWeights = teachingClusterBudgets.flatMap((budget, index) => teachingClusters[index]!.teacherDurationMin === null ? [budget.durationMin] : []);
+    const remaining = allocateLectureBudget(durationMin - lockedMinutes, flexibleWeights);
+    let flexibleIndex = 0;
+    teachingClusterBudgets.forEach((budget, index) => {
+      budget.durationMin = teachingClusters[index]!.teacherDurationMin ?? remaining[flexibleIndex++]!;
+    });
+  } else {
+    if (lectureSections?.length) {
+      qualityDiagnostics.push("知识结构未能完整对应教师指定的讲授分段，已保留原分段要求和可用首稿，请核对知识归属与时间分配。");
+    }
+    const unit = teachingClusterBudgets.length > durationMin ? 60 : 1;
+    const allocations = allocateLectureBudget(durationMin * unit, teachingClusterBudgets.map((budget) => budget.durationMin));
+    teachingClusterBudgets.forEach((budget, index) => { budget.durationMin = allocations[index]! / unit; });
+  }
   const confidenceValue = text(raw.confidence);
   const confidence = confidenceValue === "low" || confidenceValue === "high"
     ? confidenceValue
@@ -458,6 +477,10 @@ export async function generateNewSystemAiDurationRecommendation(
         thinkingScenario: "course-planning",
         maxTransientRetries: 0,
       });
+  return parseNewSystemAiDurationResponse(raw, input);
+}
+
+export function parseNewSystemAiDurationResponse(raw: string, input: NewSystemAiDurationInput) {
   try {
     return normalizeNewSystemAiDurationRecommendation(parseLLMJson<unknown>(raw), input, { qualityMode: 'diagnostic' });
   } catch (error) {

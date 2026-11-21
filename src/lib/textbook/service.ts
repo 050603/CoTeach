@@ -309,16 +309,17 @@ export async function retryTextbookIngest(id: string, maintainerId: string) {
   if (!revision) throw new TextbookError("TEXTBOOK_REVISION_NOT_FOUND", "教材没有可重试的版本。", 404);
   const current = await latestJob(revision.id);
   if (current && ["QUEUED", "RUNNING"].includes(current.status)) throw new TextbookError("TEXTBOOK_JOB_BUSY", "教材正在处理中。", 409);
-  if (textbook.currentRevisionId === revision.id && record(revision.metadata).format === 'PDF' && revision.parseVersion !== TEXTBOOK_PARSE_VERSION) {
+  const hasParsedStructure = await prisma.textbookSection.count({ where: { revisionId: revision.id } }) > 0;
+  const retryFailedEmbedding = hasParsedStructure && revision.status === "WAITING_EMBEDDING" && current?.status === "FAILED" && current.step === "embedding";
+  if (!retryFailedEmbedding && textbook.currentRevisionId === revision.id && record(revision.metadata).format === 'PDF' && revision.parseVersion !== TEXTBOOK_PARSE_VERSION) {
     const { createTextbookRevision } = await import('./revisions');
     return createTextbookRevision({ textbookId: id, baseRevisionId: revision.id, userId: maintainerId, rebuildStructure: true });
   }
-  if (textbook.currentRevisionId === revision.id && (current?.step === "ocr" || record(revision.metadata).waitingForOcr === true)) {
+  if (!retryFailedEmbedding && textbook.currentRevisionId === revision.id && (current?.step === "ocr" || record(revision.metadata).waitingForOcr === true)) {
     const { createTextbookRevision } = await import("./revisions");
     const pages = Array.isArray(record(revision.metadata).pages) ? (record(revision.metadata).pages as Array<{ pageNumber: number; status: string }>).filter(page => ["needs_review", "needs_ocr"].includes(page.status)).map(page => page.pageNumber) : [];
     if (pages.length) return createTextbookRevision({ textbookId: id, baseRevisionId: revision.id, userId: maintainerId, pages });
   }
-  const hasParsedStructure = await prisma.textbookSection.count({ where: { revisionId: revision.id } }) > 0;
   const vectorOnly = hasParsedStructure && (
     revision.status === "WAITING_EMBEDDING"
     || revision.status === "READY"

@@ -113,6 +113,7 @@ import {
 } from "@/lib/classroom/new-system-course";
 import {
   generateNewSystemAiDurationRecommendation,
+  parseNewSystemAiDurationResponse,
   normalizeNewSystemAiDurationRecommendation,
   NEW_SYSTEM_AI_DURATION_AUTHORING_POLICY_VERSION,
   type NewSystemAiDurationInput,
@@ -144,7 +145,7 @@ import {
   organizeKnowledgeLectureOutlines,
 } from "@/lib/knowledge-lecture";
 import { allocateLectureBudget, knowledgeLectureBudgetBounds, knowledgeLectureContentBudget } from "@/lib/classroom/knowledge-lecture-budget";
-import { adaptPersonalProjectText, emptyResourcePackageDraft, stagePlanFromResourcePackage, type CourseResourcePackage } from "@/lib/resource-package/types";
+import { adaptPersonalProjectText, emptyResourcePackageDraft, getEnabledResourcePackageStages, lectureSectionGroupId, stagePlanFromResourcePackage, type CourseResourcePackage } from "@/lib/resource-package/types";
 import { canResumeCourseDesignWithPackageState } from "./resume-policy";
 import {
   loadGenerationCheckpoints,
@@ -398,6 +399,18 @@ function checkpointRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function knowledgeFingerprint(input: Parameters<typeof generateKnowledgeStructureOnce>[0],
+  context: KnowledgeStructureGenerationContext, policyVersion = KNOWLEDGE_STRUCTURE_COMPATIBLE_POLICY_VERSIONS[0]) {
+  return fingerprintGenerationValue({ schemaVersion: 3, policyVersion, input, context });
+}
+
+function hasEarlierIdentity(rows: unknown[], current: string, model: string) {
+  return rows.some(row => {
+    const saved = checkpointRecord(row);
+    return saved?.modelFingerprint === model && saved.inputFingerprint !== current;
+  });
+}
+
 export function compatibleCourseDesignKnowledgeFingerprints(
   input: Parameters<typeof generateKnowledgeStructureOnce>[0], context: KnowledgeStructureGenerationContext,
   previousContext?: KnowledgeStructureGenerationContext,
@@ -411,9 +424,7 @@ export function compatibleCourseDesignKnowledgeFingerprints(
       '保留资源包指定知识，不把同义表述拆成重复节点') });
   }
   return [context, ...(previousContext ? [previousContext] : [])].flatMap((context) =>
-    inputs.flatMap((input) => KNOWLEDGE_STRUCTURE_COMPATIBLE_POLICY_VERSIONS.map((policyVersion) => fingerprintGenerationValue({
-      schemaVersion: 3, policyVersion, input, context,
-    }))));
+    inputs.flatMap((input) => KNOWLEDGE_STRUCTURE_COMPATIBLE_POLICY_VERSIONS.map(policy => knowledgeFingerprint(input, context, policy))));
 }
 
 /** Upgrade identity projections only for an exact known previous contract.
@@ -843,6 +854,11 @@ async function createDesignStreamingAiCall(input: {
     modelFingerprint,
   );
   const preservedAttempt = checkpointRecord(input.storedAttempt)?.attemptsStarted;
+  const spokenRequestIdentity = input.stage.startsWith('spoken-section:') && input.request.authoringRequestId
+    ? { authoringRequestId: input.request.authoringRequestId } : {};
+  const storedRequestId = checkpointRecord(input.storedAttempt)?.authoringRequestId;
+  if (input.stage.startsWith('spoken-section:') && storedRequestId !== undefined
+    && storedRequestId !== input.request.authoringRequestId) throw new Error('已保存小节的创作请求身份已变化，不能自动覆盖原稿');
   // A fingerprint projection changing during recovery cannot open a paid
   // request. Explicit replacement archives and removes the old attempt first.
   if (typeof preservedAttempt === 'number' && Number.isInteger(preservedAttempt)) {
@@ -912,6 +928,7 @@ async function createDesignStreamingAiCall(input: {
     onResponse: async ({ text, source, system, prompt, complete, outputBudgetPolicy, maxOutputTokens }) => {
       const rawCheckpoint = {
         schemaVersion: 1, status: 'response-complete', contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION,
+        ...spokenRequestIdentity,
         inputFingerprint: input.inputFingerprint, modelFingerprint,
         rawResponse: text, complete, source, systemCharacters: system.length, promptCharacters: prompt.length,
         ...(outputBudgetPolicy ? { outputBudgetPolicy } : {}),
@@ -951,6 +968,7 @@ async function createDesignStreamingAiCall(input: {
     onAttemptStarting: async ({ totalAttempt }) => {
       await saveGenerationCheckpoint(input.job.id, input.attemptCheckpointStep, {
         schemaVersion: 1,
+        ...spokenRequestIdentity,
         inputFingerprint: input.inputFingerprint,
         modelFingerprint,
         attemptsStarted: totalAttempt,
@@ -1421,10 +1439,10 @@ export async function requeueCourseDesignForSourceRepair(
   if (resources.some((resource) => resource.required && resource.status !== "available")) return null;
   assertRequiredTextbookFiguresAvailable(resources);
   const contracts = resolveCourseSourceSequenceContracts(evidence, course.content.knowledgePoints);
-  const checkpoints = await loadGenerationCheckpoints(classroomJob.id);
+  const preparedOutlines = await loadGenerationCheckpoint(classroomJob.id, PREPARED_OUTLINES_STEP);
   let sourceInvalid = false;
   for (const outlines of [classroomRequest.sceneOutlines ?? [],
-    Array.isArray(checkpoints.preparedOutlines) ? checkpoints.preparedOutlines as unknown as SceneOutline[] : []]) {
+    Array.isArray(preparedOutlines) ? preparedOutlines as unknown as SceneOutline[] : []]) {
     if (!outlines.length) continue;
     const points = new Set(outlines.flatMap((outline) => outline.knowledgePointIds ?? []));
     const selectedContracts = contracts.filter((contract) => contract.knowledgePointIds.some((id) => points.has(id)));
@@ -1763,11 +1781,20 @@ export function buildCourseTeachingSourceContext(
   teacherBrief: string,
   referenceMaterials: readonly GenerationReferenceMaterial[],
 ): string {
+  return formatTeachingSourceContext(resourcePackageTeachingContext(resourcePackage), teacherBrief,
+    teachingReferenceMaterials(resourcePackage, referenceMaterials));
+}
+
+function formatTeachingSourceContext(
+  confirmedTeachingContext: string,
+  teacherBrief: string,
+  materials: GenerationReferenceMaterial[],
+): string {
   return [
-    resourcePackageTeachingContext(resourcePackage),
+    confirmedTeachingContext,
     teacherBrief.trim() ? `教师补充要求：${teacherBrief.trim()}` : "",
     formatGenerationReferenceContext(projectGenerationReferenceMaterials(
-      teachingReferenceMaterials(resourcePackage, referenceMaterials), [teacherBrief])),
+      materials, [teacherBrief])),
   ].filter(Boolean).join("\n\n");
 }
 
@@ -2415,7 +2442,9 @@ export function buildOpenMaicKnowledgeLectureRequirement(
 export function precedingAiLectureStages(
   content: Pick<CourseContent, "stagePlan">,
 ): NonNullable<TeachingBlueprintInput["precedingStageActivities"]> {
-  const stages = content.stagePlan?.stages ?? [];
+  const plan = content.stagePlan;
+  // A historical draft can include the disabled slots in its saved input fingerprint.
+  const stages = plan?.lectureSections?.length ? getEnabledResourcePackageStages(plan) : plan?.stages ?? [];
   const aiStageIndex = stages.findIndex((stage) => stage.key === "ai-learning");
   if (aiStageIndex <= 0) return [];
   return stages.slice(0, aiStageIndex).map((stage) => ({
@@ -2427,13 +2456,14 @@ export function precedingAiLectureStages(
 }
 
 export function buildTeachingBlueprintSectionPlans(
-  content: Pick<CourseContent, "knowledgePoints" | "moduleTimingPlan">,
+  content: Pick<CourseContent, "knowledgePoints" | "moduleTimingPlan" | "stagePlan">,
   totalDurationSec: number,
   inquiryTitle?: string,
 ): TeachingBlueprintSectionPlan[] {
   if (!content.knowledgePoints.length) return [];
-  const groupedEntries: Array<{ title: string; knowledgePointIds: readonly string[] }> = inquiryTitle
-    ? [{ title: inquiryTitle, knowledgePointIds: content.knowledgePoints.map(point => point.id) }]
+  const lectureSections = content.stagePlan?.lectureSections;
+  const groupedEntries = inquiryTitle && !lectureSections?.length
+    ? [{ key: "", title: inquiryTitle, knowledgePointIds: content.knowledgePoints.map(point => point.id) }]
     : groupKnowledgePointsBySection(content.knowledgePoints);
   const clusterAllocations = (content.moduleTimingPlan?.allocations ?? [])
     .filter((allocation) => allocation.stageKey === "ai-learning" && allocation.durationMin > 0);
@@ -2448,6 +2478,27 @@ export function buildTeachingBlueprintSectionPlans(
     Math.floor(totalDurationSec * 0.2),
     Math.max(Math.min(groupedEntries.length, totalDurationSec), Math.round(totalDurationSec * 0.12)),
   );
+  if (lectureSections?.length === groupedEntries.length && clusterAllocations.length === groupedEntries.length) {
+    const constraints = new Map(lectureSections.map((section, index) => [lectureSectionGroupId(index), section]));
+    const nominalMinutes = groupedEntries.map((group) => {
+      const constraint = constraints.get(group.key);
+      const allocation = clusterAllocations.find((entry) => entry.id === `new-system-ai-learning-${group.key}`);
+      if (!constraint || !allocation || (constraint.durationMin !== null && allocation.durationMin !== constraint.durationMin)
+        || allocation.knowledgePointIds?.length !== group.knowledgePointIds.length
+        || group.knowledgePointIds.some((id) => !allocation.knowledgePointIds!.includes(id))) return 0;
+      return allocation.durationMin;
+    });
+    if (nominalMinutes.every((minutes) => minutes > 0)) {
+      const sectionTotals = allocateLectureBudget(totalDurationSec, nominalMinutes);
+      const sectionAssessments = allocateLectureBudget(assessmentReserveSec, sectionTotals, 0);
+      return groupedEntries.map(({ key, knowledgePointIds }, index) => ({
+        title: constraints.get(key)!.title,
+        knowledgePointIds,
+        totalBudgetSec: sectionTotals[index]!,
+        teachingBudgetSec: sectionTotals[index]! - sectionAssessments[index]!,
+      }));
+    }
+  }
   const explanationBudgetSec = Math.max(groupedEntries.length, totalDurationSec - assessmentReserveSec);
   const groupedWeights = groupedEntries.map((entry) => {
     const ids = new Set(entry.knowledgePointIds);
@@ -2515,18 +2566,15 @@ export function buildTeachingBlueprintInput(
 ): TeachingBlueprintInput {
   const timingBudget = content.moduleTimingPlan?.knowledgeLectureContentBudget;
   const totalDurationSec = timingBudget?.contentDurationSec ?? aiDurationMin * 60;
-  const sourceContext = [
-    buildCourseTeachingSourceContext(
-      request.resourcePackage,
-      teacherGenerationBrief(request),
-      request.referenceMaterials ?? [],
-    ),
-    textbookTeachingSourceContext(request),
-  ].filter(Boolean).join("\n\n");
+  const teacherBrief = teacherGenerationBrief(request);
+  const confirmedTeachingContext = resourcePackageTeachingContext(request.resourcePackage);
+  const materials = teachingReferenceMaterials(request.resourcePackage, request.referenceMaterials ?? []);
+  const nonTextbookSourceContext = formatTeachingSourceContext(confirmedTeachingContext, teacherBrief, materials);
+  const sourceContext = [nonTextbookSourceContext, textbookTeachingSourceContext(request)].filter(Boolean).join("\n\n");
   // A later textbook retrieval may select different excerpts from the same
   // confirmed revision. Keep previously verified source examples available
   // when the teacher's textbook selection is unchanged.
-  const priorEvidenceIsCurrent = priorContent
+  const priorEvidenceIsCurrent = priorContent?.teachingBlueprint
     && JSON.stringify(priorContent.textbookSelections ?? []) === JSON.stringify(request.textbookSelections ?? []);
   const verificationSource = priorEvidenceIsCurrent
     ? `${sourceContext}\n${JSON.stringify(priorContent.courseEvidence ?? "")}`
@@ -2541,9 +2589,9 @@ export function buildTeachingBlueprintInput(
       : request.hostMicrocoursePolicy === 'single-inquiry-v3' || request.hostMicrocoursePolicy === 'single-inquiry-v4'
         ? { manuscriptPptCues: true } : {}),
     ...(usesFirstPassInteractiveMicrocourse(request.hostMicrocoursePolicy) ? {
-      firstPassMicrocourse: { speechTarget: readTeacherSpeechTarget(teacherGenerationBrief(request)),
+      firstPassMicrocourse: { speechTarget: readTeacherSpeechTarget(teacherBrief),
         ...(usesMicrocourseManuscriptAssembly(request.hostMicrocoursePolicy) ? { manuscriptAssembly: {
-          parts: readTeacherSpeechParts(teacherGenerationBrief(request)),
+          parts: readTeacherSpeechParts(teacherBrief),
           ...(request.hostMicrocoursePolicy === INTERACTIVE_HOST_MICROCOURSE_POLICY ? { preferTargetLength: true as const } : {}),
         } } : {}) },
     } : {}),
@@ -2554,11 +2602,9 @@ export function buildTeachingBlueprintInput(
     learningObjectives: course.learningObjectives ?? [],
     teachingConstraints: buildCourseTeachingConstraints(course, content),
     projectContext: [course.drivingQuestion, course.expectedOutcome].filter(Boolean).join("；"),
-    nonTextbookSourceContext: buildCourseTeachingSourceContext(request.resourcePackage,
-      teacherGenerationBrief(request), request.referenceMaterials ?? []),
-    referenceMaterials: [...teachingReferenceMaterials(request.resourcePackage, request.referenceMaterials ?? []),
-      ...coursePackageReferenceMaterials(request.resourcePackage)],
-    confirmedTeachingContext: resourcePackageTeachingContext(request.resourcePackage),
+    nonTextbookSourceContext,
+    referenceMaterials: [...materials, ...coursePackageReferenceMaterials(request.resourcePackage)],
+    confirmedTeachingContext,
     knowledgePoints: content.knowledgePoints,
     knowledgeGraph: content.knowledgeGraph,
     teachingOrder: content.knowledgeScopePlan?.teachingOrder,
@@ -2575,7 +2621,7 @@ export function buildTeachingBlueprintInput(
       imageGenerationEnabled: request.options?.enableImageGeneration === true,
       videoGenerationEnabled: request.options?.enableVideoGeneration === true,
     },
-    teacherBrief: [teacherGenerationBrief(request), blueprintResourceCapabilityBrief(request),
+    teacherBrief: [teacherBrief, blueprintResourceCapabilityBrief(request),
       ...(request.generationPolicyVersion === 'course-first-pass-v63-goal-led-instructional-design'
         && content.knowledgeScopePlan?.rationale
         ? [`已确认教学组织理由（范围与教法约束，不是事实证据或现成讲稿；按当前小节承担的责任采用）：\n${content.knowledgeScopePlan.rationale}`]
@@ -2614,7 +2660,7 @@ export async function prepareTeachingBlueprintInput(
 ): Promise<{
   input: TeachingBlueprintInput;
   textbookFigureResources: CourseTextbookFigureResource[];
-  legacyFingerprints: { inputFingerprint: string; contentFingerprint: string; previousInputs: string[] };
+  getLegacyFingerprints: () => { inputFingerprint: string; contentFingerprint: string; previousInputs: string[] };
 }> {
   const evidence = request.textbookEvidence ? { ...request.textbookEvidence,
     items: await hydrateCourseEvidenceFigureReferences(request.textbookEvidence.items,
@@ -2649,56 +2695,58 @@ export async function prepareTeachingBlueprintInput(
     contentReviewMode: 'teacher-final' as const,
     firstAuthoringContract: 'blueprint-v5' as const,
   };
-  const originalFigures = textbookFigures.map((figure) => {
-    const original = { ...figure };
-    // Recover the old broad figure projection solely to identify a compatible
-    // checkpoint. Current authoring always uses the precise adopted evidence.
-    const references = request.textbookEvidence?.items.flatMap((item) => (item.figureRefs ?? [])
-      .filter((reference) => reference.figureId === figure.figureId).map((reference) => ({ item, reference }))) ?? [];
-    const evidenceIds = references.map(({ item }) => item.id);
-    const sourceIds = request.textbookEvidence?.mappings.filter((mapping) => mapping.evidenceItemIds
-      .some((id) => evidenceIds.includes(id))).map((mapping) => mapping.sourceKnowledgePointId) ?? [];
-    const sourceTargets = content.knowledgePoints.filter((point) => [point.id, point.sourceId, ...(point.sourceKnowledgePointIds ?? [])]
-      .some((id) => id && sourceIds.includes(id)));
-    const evidenceTargets = content.knowledgePoints.filter((point) => point.evidenceItemIds?.some((id) => evidenceIds.includes(id)));
-    const preciseTargets = sourceTargets.filter((point) => evidenceTargets.some((target) => target.id === point.id));
-    original.knowledgePointIds = (preciseTargets.length ? preciseTargets : evidenceTargets.length ? evidenceTargets : sourceTargets)
-      .map((point) => point.id);
-    const adoptedIds = new Set([
-      ...content.knowledgePoints.flatMap((point) => point.evidenceItemIds ?? []),
-      ...(request.textbookEvidence?.mappings ?? []).filter((mapping) => mapping.status !== "none"
-        && content.knowledgePoints.some((point) => [point.id, point.sourceId, ...(point.sourceKnowledgePointIds ?? [])]
-          .includes(mapping.sourceKnowledgePointId))).flatMap((mapping) => mapping.evidenceItemIds),
-    ]);
-    original.required = references.some(({ item, reference }) => reference.direct && adoptedIds.has(item.id))
-      && original.knowledgePointIds.length > 0;
-    if (original.description) original.description = original.description.replace(
-      /^(?:知识点首次完整讲解必须使用的教材原图|知识点直接关联教材原图|同章节候选教材图)/u,
-      original.required ? "知识点首次完整讲解必须使用的教材原图"
-        : original.relation === "direct" ? "知识点直接关联教材原图" : "同章节候选教材图",
-    );
-    const steps = request.textbookEvidence?.items.flatMap((item) => item.figureSequences ?? [])
-      .find((sequence) => sequence.figureId === figure.figureId)?.steps;
-    if (steps?.length) original.orderedSteps = steps;
-    else delete original.orderedSteps;
-    return original;
-  });
-  const oldSourceContext = [buildCourseTeachingSourceContext(request.resourcePackage,
-    teacherGenerationBrief(request), request.referenceMaterials ?? []),
-  formatCourseEvidenceContext(request.textbookEvidence)].filter(Boolean).join('\n\n');
-  const originalInput = { ...buildTeachingBlueprintInput(course, content, request, aiDurationMin, originalFigures, priorContent),
-    sourceContext: oldSourceContext, generationModelFingerprint: modelFingerprint };
-  // Identify the earlier projection of these same immutable source passages.
-  // It is never supplied to first authoring or substituted for current source
-  // validation; a matching saved response still passes all current gates.
-  const previousConceptSourceInput = { ...input,
-    sourceConceptStatements: buildSourceConceptStatements(content.knowledgePoints, evidence, { legacyV59Projection: true }) };
-  return { input, textbookFigureResources,
-    legacyFingerprints: { ...legacySourceSequenceBlueprintFingerprints(originalInput, request.textbookEvidence),
+  const getLegacyFingerprints = () => {
+    const originalFigures = textbookFigures.map((figure) => {
+      const original = { ...figure };
+      // Recover the old broad figure projection solely to identify a compatible
+      // checkpoint. Current authoring always uses the precise adopted evidence.
+      const references = request.textbookEvidence?.items.flatMap((item) => (item.figureRefs ?? [])
+        .filter((reference) => reference.figureId === figure.figureId).map((reference) => ({ item, reference }))) ?? [];
+      const evidenceIds = references.map(({ item }) => item.id);
+      const sourceIds = request.textbookEvidence?.mappings.filter((mapping) => mapping.evidenceItemIds
+        .some((id) => evidenceIds.includes(id))).map((mapping) => mapping.sourceKnowledgePointId) ?? [];
+      const sourceTargets = content.knowledgePoints.filter((point) => [point.id, point.sourceId, ...(point.sourceKnowledgePointIds ?? [])]
+        .some((id) => id && sourceIds.includes(id)));
+      const evidenceTargets = content.knowledgePoints.filter((point) => point.evidenceItemIds?.some((id) => evidenceIds.includes(id)));
+      const preciseTargets = sourceTargets.filter((point) => evidenceTargets.some((target) => target.id === point.id));
+      original.knowledgePointIds = (preciseTargets.length ? preciseTargets : evidenceTargets.length ? evidenceTargets : sourceTargets)
+        .map((point) => point.id);
+      const adoptedIds = new Set([
+        ...content.knowledgePoints.flatMap((point) => point.evidenceItemIds ?? []),
+        ...(request.textbookEvidence?.mappings ?? []).filter((mapping) => mapping.status !== "none"
+          && content.knowledgePoints.some((point) => [point.id, point.sourceId, ...(point.sourceKnowledgePointIds ?? [])]
+            .includes(mapping.sourceKnowledgePointId))).flatMap((mapping) => mapping.evidenceItemIds),
+      ]);
+      original.required = references.some(({ item, reference }) => reference.direct && adoptedIds.has(item.id))
+        && original.knowledgePointIds.length > 0;
+      if (original.description) original.description = original.description.replace(
+        /^(?:知识点首次完整讲解必须使用的教材原图|知识点直接关联教材原图|同章节候选教材图)/u,
+        original.required ? "知识点首次完整讲解必须使用的教材原图"
+          : original.relation === "direct" ? "知识点直接关联教材原图" : "同章节候选教材图",
+      );
+      const steps = request.textbookEvidence?.items.flatMap((item) => item.figureSequences ?? [])
+        .find((sequence) => sequence.figureId === figure.figureId)?.steps;
+      if (steps?.length) original.orderedSteps = steps;
+      else delete original.orderedSteps;
+      return original;
+    });
+    const oldSourceContext = [buildCourseTeachingSourceContext(request.resourcePackage,
+      teacherGenerationBrief(request), request.referenceMaterials ?? []),
+    formatCourseEvidenceContext(request.textbookEvidence)].filter(Boolean).join('\n\n');
+    const originalInput = { ...buildTeachingBlueprintInput(course, content, request, aiDurationMin, originalFigures, priorContent),
+      sourceContext: oldSourceContext, generationModelFingerprint: modelFingerprint };
+    // Identify the earlier projection of these same immutable source passages.
+    // It is never supplied to first authoring or substituted for current source
+    // validation; a matching saved response still passes all current gates.
+    const previousConceptSourceInput = { ...input,
+      sourceConceptStatements: buildSourceConceptStatements(content.knowledgePoints, evidence, { legacyV59Projection: true }) };
+    return { ...legacySourceSequenceBlueprintFingerprints(originalInput, request.textbookEvidence),
       previousInputs: [...new Set([...previousTeachingBlueprintInputFingerprints(originalInput),
         ...previousTeachingBlueprintInputFingerprints({ ...input, sourceContext: oldSourceContext }),
         ...previousTeachingBlueprintInputFingerprints(input),
-        ...previousTeachingBlueprintInputFingerprints(previousConceptSourceInput)])] } };
+        ...previousTeachingBlueprintInputFingerprints(previousConceptSourceInput)])] };
+  };
+  return { input, textbookFigureResources, getLegacyFingerprints };
 }
 
 async function generateNewSystemTeachingBlueprintOutlines(
@@ -2731,7 +2779,6 @@ async function generateNewSystemTeachingBlueprintOutlines(
   const sourceFingerprint = testLessonPlanningSourceFingerprint(course, content, request);
   let input = preparedInput.input;
   let availableTextbookFigureResources = preparedInput.textbookFigureResources;
-  const { legacyFingerprints } = preparedInput;
   if (boundedTrial) {
     const saved = await loadGenerationCheckpoint(job.id, TEST_LESSON_PLAN_STEP) as unknown as TestLessonPlanCheckpoint | null;
     if (saved) {
@@ -2758,8 +2805,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
   const textbookFigures = input.textbookFigures ?? [];
   const expectedFingerprint = teachingBlueprintInputFingerprint(input);
   const contentFingerprint = teachingBlueprintContentFingerprint(input);
-  const legacyFingerprint = legacyTeachingBlueprintInputFingerprint(input);
-  const stored = await loadGenerationCheckpoints(job.id);
+  const stored = await loadGenerationCheckpoints(job.id, { designStage: 'blueprint' });
   let checkpoint = stored.teachingBlueprint && typeof stored.teachingBlueprint === "object" && !Array.isArray(stored.teachingBlueprint)
     ? stored.teachingBlueprint as unknown as {
         schemaVersion?: unknown;
@@ -2793,8 +2839,14 @@ async function generateNewSystemTeachingBlueprintOutlines(
       })),
     });
   }
+  // Historical projections include the full source and figure catalog. Build them
+  // only when matching an earlier identity could change the recovery decision.
+  const needsLegacy = hasEarlierIdentity([checkpoint, stored.teachingBlueprintAttempt], expectedFingerprint, modelFingerprint)
+    || Boolean(content.teachingBlueprint && content.teachingBlueprint.inputFingerprint !== expectedFingerprint);
+  const legacy = needsLegacy ? preparedInput.getLegacyFingerprints() : undefined;
+  const legacyFingerprint = needsLegacy ? legacyTeachingBlueprintInputFingerprint(input) : expectedFingerprint;
   const compatibleInputFingerprints = [expectedFingerprint, legacyFingerprint,
-    legacyFingerprints.inputFingerprint, ...legacyFingerprints.previousInputs, legacyFigureFingerprint]
+    ...(legacy ? [legacy.inputFingerprint, ...legacy.previousInputs] : []), legacyFigureFingerprint]
     .filter((value): value is string => typeof value === "string");
   checkpoint = migrateCourseDesignCheckpointIdentity(checkpoint, expectedFingerprint, modelFingerprint,
     compatibleInputFingerprints) as typeof checkpoint;
@@ -2805,7 +2857,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
   if (checkpoint?.inputFingerprint === expectedFingerprint) checkpoint.contentFingerprint = contentFingerprint;
   let persistedInvalidRepair = restoreTeachingBlueprintRepairSource(
     checkpoint, expectedFingerprint, contentFingerprint, legacyFingerprint, modelFingerprint,
-    [legacyFingerprints.contentFingerprint], input,
+    legacy ? [legacy.contentFingerprint] : [], input,
   );
   let blueprint: TeachingBlueprint | undefined;
   let firstPassRawResponse = typeof checkpoint?.rawResponse === 'string' ? checkpoint.rawResponse : undefined;
@@ -2849,9 +2901,11 @@ async function generateNewSystemTeachingBlueprintOutlines(
         const step = `spoken-section:${index + 1}`;
         const saved = checkpointRecord(sectionCheckpoints.get(`design-authoring:${step}`));
         if (saved) {
+          const attempt = checkpointRecord(sectionCheckpoints.get(`course-design-attempt:${step}`));
           if (typeof saved.inputFingerprint !== 'string'
             || !compatibleSpokenSectionRequestFingerprints(sectionRequest, narrationModelFingerprint).includes(saved.inputFingerprint)
-            || saved.modelFingerprint !== narrationModelFingerprint) {
+            || saved.modelFingerprint !== narrationModelFingerprint
+            || [saved, attempt].some(row => row?.authoringRequestId !== undefined && row.authoringRequestId !== request.authoringRequestId)) {
             throw new Error('已保存小节主稿的来源或模型身份已变化，不能自动覆盖原稿');
           }
           if (saved.complete !== true || typeof saved.rawResponse !== 'string') {
@@ -2875,10 +2929,12 @@ async function generateNewSystemTeachingBlueprintOutlines(
       }, async (section, sectionRequest, index, response) => {
         await saveGenerationCheckpoint(job.id, `course-design:spoken-section:${index + 1}`, {
           schemaVersion: 1, status: 'validated', inputFingerprint: sectionRequest.fingerprint,
+          ...(request.authoringRequestId ? { authoringRequestId: request.authoringRequestId } : {}),
           modelFingerprint: narrationModelFingerprint, rawFingerprint: fingerprintGenerationValue(response), section,
           authoringPolicy: sectionRequest.authoringPolicy,
         }, designCheckpointOptions(job));
-      }, authoringPolicy, { ...(boundedTrial && !expandingTrial ? { sectionLimit: 1 } : {}), retainedSections });
+      }, authoringPolicy, { ...(boundedTrial && !expandingTrial ? { sectionLimit: 1 } : {}), retainedSections,
+        savedSections: { checkpoints: sectionCheckpoints, authoringRequestId: request.authoringRequestId } });
     blueprint = adaptTeachingBlueprintResourceCapabilities(blueprint, {
       imageGenerationEnabled: request.options?.enableImageGeneration === true,
       videoGenerationEnabled: request.options?.enableVideoGeneration === true,
@@ -3112,7 +3168,7 @@ async function generateNewSystemAiOutlines(
   const inputFingerprint = fingerprintGenerationValue({ requirement, teacherBrief: teacherGenerationBrief(request),
     resourcePackage: request.resourcePackage, referenceMaterials: request.referenceMaterials, evidence });
   const modelFingerprint = resolvedCourseDesignModelFingerprint(resolved, resolveCourseGenerationPolicyPins(request, 'saved-job'));
-  const stored = await loadGenerationCheckpoints(job.id);
+  const stored = await loadGenerationCheckpoints(job.id, { designStage: 'classic' });
   const storedResponse = restoreCourseDesignStageResponse(stored.classicOutline, inputFingerprint, modelFingerprint);
   let rawResponse = storedResponse;
   const priorAttempts = checkpointRecord(stored.classicOutlineAttempt)?.attemptsStarted;
@@ -3855,9 +3911,9 @@ async function runNewSystemCourseDesign(
   }
   if (request.savedFirstDraftReplay && !request.resumeFromOutlineReview
     && initialCourse.content.teachingBlueprint && initialCourse.content._openmaicSceneOutlines?.length) {
-    const saved = await loadGenerationCheckpoints(job.id);
+    const blueprint = await loadGenerationCheckpoint(job.id, TEACHING_BLUEPRINT_STEP);
     const { hasAcceptedSavedCourseDesignOutline } = await import('./saved-first-draft-resume');
-    if (hasAcceptedSavedCourseDesignOutline(initialCourse, saved.teachingBlueprint)) {
+    if (hasAcceptedSavedCourseDesignOutline(initialCourse, blueprint)) {
       request = { ...request, resumeFromOutlineReview: true, resumeReviewKind: 'outline' };
     }
   }
@@ -3897,7 +3953,7 @@ async function runNewSystemCourseDesign(
       if (request.resourcePackage || request.confirmedPreparation) {
         seed = await inferCourseSeed(initialCourse, request, controller.signal);
       } else {
-        const saved = await loadGenerationCheckpoints(job.id);
+        const saved = await loadGenerationCheckpoints(job.id, { designStage: 'seed' });
         const seedFingerprint = fingerprintGenerationValue({ courseId: request.courseId, teacherBrief: request.teacherBrief,
           referenceMaterials: request.referenceMaterials });
         const modelFingerprint = courseDesignModelString(request) ?? 'configured-course-model';
@@ -3998,18 +4054,21 @@ async function runNewSystemCourseDesign(
       referenceMaterials: request.referenceMaterials,
       textbookEvidence: request.textbookEvidence,
       teachingCapacity,
+      ...(course.content.stagePlan?.lectureSections ? { lectureSections: course.content.stagePlan.lectureSections } : {}),
     };
-    // A timing-policy change must not discard a response or reset an already
-    // spent request. Only this exact prior capacity projection is compatible.
-    const previousKnowledgeContext = { ...knowledgeContext, teachingCapacity: buildKnowledgePlanningCapacity({
-      courseHours: course.hours, stagePlan: course.content.stagePlan,
-      assessmentMode: request.assessmentMode ?? "adaptive",
-    }, { legacyStageTime: true }) };
-    const knowledgeIdentities = compatibleCourseDesignKnowledgeFingerprints(knowledgeInput, knowledgeContext,
-      request.studentTimeReservePercent === undefined ? previousKnowledgeContext : undefined);
-    const knowledgeInputFingerprint = knowledgeIdentities[0];
+    const knowledgeInputFingerprint = knowledgeFingerprint(knowledgeInput, knowledgeContext);
     const knowledgeModelFingerprint = await courseDesignModelFingerprint(request);
-    const storedCheckpoints = await loadGenerationCheckpoints(job.id);
+    const storedCheckpoints = await loadGenerationCheckpoints(job.id, { designStage: 'knowledge' });
+    let knowledgeIdentities = [knowledgeInputFingerprint];
+    if (hasEarlierIdentity([storedCheckpoints.knowledgeStructure, storedCheckpoints.knowledgeStructureAttempt],
+      knowledgeInputFingerprint, knowledgeModelFingerprint)) {
+      const previousContext = request.studentTimeReservePercent === undefined ? {
+        ...knowledgeContext, teachingCapacity: buildKnowledgePlanningCapacity({
+          courseHours: course.hours, stagePlan: course.content.stagePlan, assessmentMode: request.assessmentMode ?? "adaptive",
+        }, { legacyStageTime: true }),
+      } : undefined;
+      knowledgeIdentities = compatibleCourseDesignKnowledgeFingerprints(knowledgeInput, knowledgeContext, previousContext);
+    }
     const storedKnowledge = migrateCourseDesignCheckpointIdentity(storedCheckpoints.knowledgeStructure,
       knowledgeInputFingerprint, knowledgeModelFingerprint, knowledgeIdentities);
     const storedKnowledgeAttempt = migrateCourseDesignCheckpointIdentity(storedCheckpoints.knowledgeStructureAttempt,
@@ -4248,16 +4307,20 @@ async function runNewSystemCourseDesign(
       input: durationInput,
     });
     const durationModelFingerprint = await courseDesignModelFingerprint(request);
-    const storedCheckpoints = await loadGenerationCheckpoints(job.id);
-    const previousDurationFingerprint = fingerprintGenerationValue({ schemaVersion: 2,
-      policyVersion: NEW_SYSTEM_AI_TIMING_POLICY_VERSION, input: { ...durationInput,
-        teacherBrief: [teacherGenerationBrief(request), formatCourseEvidenceContext(request.textbookEvidence)]
-          .filter(Boolean).join('\n\n') } });
-    const legacyDurationFingerprint = fingerprintGenerationValue({ schemaVersion: 2,
-      policyVersion: NEW_SYSTEM_AI_TIMING_POLICY_VERSION, input: durationInput });
-    const previousAuthoringDurationFingerprint = fingerprintGenerationValue({ schemaVersion: 2,
-      policyVersion: NEW_SYSTEM_AI_TIMING_POLICY_VERSION, authoringPolicyVersion: 'shared-cluster-reference-time-v2', input: durationInput });
-    const durationIdentities = [durationInputFingerprint, legacyDurationFingerprint, previousDurationFingerprint, previousAuthoringDurationFingerprint];
+    const storedCheckpoints = await loadGenerationCheckpoints(job.id, { designStage: 'duration' });
+    const durationIdentities = [durationInputFingerprint];
+    if (hasEarlierIdentity([storedCheckpoints.aiDuration, storedCheckpoints.aiDurationAttempt],
+      durationInputFingerprint, durationModelFingerprint)) {
+      const previousDurationFingerprint = fingerprintGenerationValue({ schemaVersion: 2,
+        policyVersion: NEW_SYSTEM_AI_TIMING_POLICY_VERSION, input: { ...durationInput,
+          teacherBrief: [teacherGenerationBrief(request), formatCourseEvidenceContext(request.textbookEvidence)]
+            .filter(Boolean).join('\n\n') } });
+      const legacyDurationFingerprint = fingerprintGenerationValue({ schemaVersion: 2,
+        policyVersion: NEW_SYSTEM_AI_TIMING_POLICY_VERSION, input: durationInput });
+      const previousAuthoringDurationFingerprint = fingerprintGenerationValue({ schemaVersion: 2,
+        policyVersion: NEW_SYSTEM_AI_TIMING_POLICY_VERSION, authoringPolicyVersion: 'shared-cluster-reference-time-v2', input: durationInput });
+      durationIdentities.push(legacyDurationFingerprint, previousDurationFingerprint, previousAuthoringDurationFingerprint);
+    }
     const storedDuration = migrateCourseDesignCheckpointIdentity(storedCheckpoints.aiDuration,
       durationInputFingerprint, durationModelFingerprint, durationIdentities);
     const storedDurationAttempt = migrateCourseDesignCheckpointIdentity(storedCheckpoints.aiDurationAttempt,
@@ -4270,6 +4333,7 @@ async function runNewSystemCourseDesign(
     const teacherLockedInquiry = usesConfirmedMicrocourseBudget(request.hostMicrocoursePolicy)
       && lectureBudgetBounds.source === 'resource-package'
       && lectureBudgetBounds.minMinutes === 10 && lectureBudgetBounds.maxMinutes === 10
+      && !course.content.stagePlan?.lectureSections?.length
       && !storedCheckpoints.aiDuration && !storedCheckpoints.aiDurationAttempt;
     let durationRecommendation: Awaited<ReturnType<typeof generateNewSystemAiDurationRecommendation>>;
     if (storedDuration?.schemaVersion === 1
@@ -4282,10 +4346,7 @@ async function runNewSystemCourseDesign(
         { qualityMode: 'diagnostic' },
       );
     } else if (storedDurationResponse !== null) {
-      durationRecommendation = await generateNewSystemAiDurationRecommendation(durationInput, {
-        abortSignal: controller.signal,
-        aiCall: async () => storedDurationResponse,
-      });
+      durationRecommendation = parseNewSystemAiDurationResponse(storedDurationResponse, durationInput);
     } else if (teacherLockedInquiry) {
       const rationale = '教师已在教案中确认一节单一探究课，讲授、观察、过渡与测验共用十分钟。';
       durationRecommendation = { durationMin: 10, rationale, confidence: 'high', evidence: [rationale], assumptions: [],
@@ -4330,7 +4391,7 @@ async function runNewSystemCourseDesign(
         recommendation: durationRecommendation,
       }, designCheckpointOptions(job));
     }
-    if (request.hostMicrocoursePolicy && hasFixedLectureBudget
+    if (request.hostMicrocoursePolicy && hasFixedLectureBudget && !course.content.stagePlan?.lectureSections?.length
       && durationRecommendation.durationMin === 10 && durationRecommendation.teachingClusterBudgets.length > 1) {
       const budgets = durationRecommendation.teachingClusterBudgets;
       const title = request.resourcePackage?.draft.drivingQuestion || course.name;
@@ -4851,7 +4912,7 @@ export async function cancelCourseDesignJob(courseId: string): Promise<CourseDes
 
 async function claimNextJob(exclusions: import("@/lib/course-generation/job-storage").JobWhere[] = []): Promise<CourseDesignGenerationJob | null> {
   const now = new Date();
-  const candidate = await designGenerationJobs.findFirst({
+  const candidate = await designGenerationJobs.findWorkerCandidate({
     where: {
       AND: exclusions,
       OR: [

@@ -447,6 +447,69 @@ export function restoreSourceNarrationBaselineStage(input: {
     modelFingerprint: input.modelFingerprint, inputFingerprint: input.inputFingerprint });
 }
 
+/** Evaluate the previous classroom and its generation scope before replacing the link. */
+export function applyGeneratedClassroomRun(current: Course, request: PersistedCourseGenerationRequest,
+  generated: Pick<GeneratedClassroomSnapshot, 'teacherReviewItems' | 'teacherReviewSummary' | 'teacherReviewVersion'>
+    & { assetContext: Pick<GeneratedClassroomSnapshot['assetContext'], 'outlines'> },
+  classroomId: string, versionedOutlines?: SceneOutline[]): Course {
+  const generatedOutlineIds = generated.assetContext.outlines.map((outline) => outline.id);
+  const previous = current.content.classroomGenerationRun;
+  const scope = request.generationScope ?? 'full-course';
+  const fullOutlineCount = request.fullSceneCount ?? generatedOutlineIds.length;
+  const alreadyApplied = (current.aiLearningClassroomId || current.content._openmaicClassroomId) === classroomId
+    && previous?.status === 'completed' && previous.scope === scope && previous.fullOutlineCount === fullOutlineCount
+    && previous.enableInteractiveWhiteboard === request.enableInteractiveWhiteboard
+    && previous.teachingAnimationPolicy === request.teachingAnimationPolicy
+    && previous.teachingAnimationAuthoringVersion === request.teachingAnimationAuthoringVersion
+    && (previous.testLesson === request.testLesson
+      || fingerprintGenerationValue(previous.testLesson ?? null) === fingerprintGenerationValue(request.testLesson ?? null))
+    && previous.generatedOutlineIds.length === generatedOutlineIds.length
+    && previous.generatedOutlineIds.every((id, index) => id === generatedOutlineIds[index]);
+  const content = versionedOutlines
+    ? applyVersionedOutlinePlanToCourseContent(current.content, versionedOutlines) : current.content;
+  if (alreadyApplied) return content === current.content ? current : { ...current, content };
+  const generatedOutlineIdSet = new Set(generatedOutlineIds);
+  return {
+    ...current,
+    content: {
+      ...content,
+      lessonOutline: versionedOutlines ? content.lessonOutline
+        : content.lessonOutline.filter((outline) => generatedOutlineIdSet.has(outline.id)),
+      knowledgeLectureSections: versionedOutlines ? content.knowledgeLectureSections
+        : deriveKnowledgeLectureSectionsFromOutlines(
+          generated.assetContext.outlines as unknown as import("@/lib/session/types").OpenMaicSceneOutlineSnapshot[],
+        ),
+      classroomGenerationRun: {
+        scope,
+        status: "completed",
+        ...(request.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: request.enableInteractiveWhiteboard } : {}),
+        ...(request.teachingAnimationPolicy ? { teachingAnimationPolicy: request.teachingAnimationPolicy } : {}),
+        ...(request.teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion: request.teachingAnimationAuthoringVersion } : {}),
+        generatedOutlineIds,
+        fullOutlineCount,
+        ...(request.testLesson ? { testLesson: request.testLesson } : {}),
+        generatedAt: new Date().toISOString(),
+      },
+      teacherReviewItems: generated.teacherReviewItems,
+      teacherReviewSummary: generated.teacherReviewSummary,
+      teacherReviewVersion: generated.teacherReviewVersion,
+      designWorkspaceRevision: {
+        schemaVersion: 1,
+        revision: (current.content.designWorkspaceRevision?.revision ?? 0) + 1,
+        updatedAt: new Date().toISOString(),
+        sections: Object.fromEntries(COURSE_DESIGN_WORKSPACE_SECTIONS.map((section) => [section.key, {
+          status: "ready" as const,
+          revision: (current.content.designWorkspaceRevision?.revision ?? 0) + 1,
+          manuallyEdited: current.content.designWorkspaceRevision?.sections[section.key]?.manuallyEdited ?? false,
+          updatedAt: new Date().toISOString(),
+        }])),
+        pendingUpdates: [],
+        candidateUpdates: [],
+      },
+    },
+  };
+}
+
 /** Finalized output belongs to the submitted teaching input, not its expanded pages. */
 export function fingerprintCourseFinalizationRequest(request: PersistedCourseGenerationRequest): string {
   const teachingRequest = { ...request };
@@ -561,7 +624,7 @@ export function restoreCompletedTestLessonContext(input: {
     || !hasCompletedTestLessonScenes(outlines, persistedTrialScenes, request))) return undefined;
   const context = { target: run.testLesson, outlines,
     progression: generated.assetContext.narrationProgression,
-    ...(firstSectionExpansion ? { scenes: persistedTrialScenes } : {}) };
+    ...(firstSectionExpansion ? { classroomId, scenes: persistedTrialScenes } : {}) };
   if (!input.sources || !input.authoringHistory?.length) return firstSectionExpansion ? undefined : context;
   const pages = outlines.filter((page) => page.type === 'slide' && page.generationPurpose === 'knowledge-teaching');
   if (!pages.length && !firstSectionExpansion) return context;
@@ -1797,7 +1860,7 @@ async function prepareAdaptiveResources(
 
 async function claimNextJob(exclusions: import("@/lib/course-generation/job-storage").JobWhere[] = []): Promise<CourseGenerationJob | null> {
   const now = new Date();
-  const candidate = await contentGenerationJobs.findFirst({
+  const candidate = await contentGenerationJobs.findWorkerCandidate({
     where: {
       AND: exclusions,
       OR: [
@@ -1812,7 +1875,7 @@ async function claimNextJob(exclusions: import("@/lib/course-generation/job-stor
 }
 
 async function claimCourseGenerationJob(
-  candidate: CourseGenerationJob,
+  candidate: import("./job-storage").WorkerClaimCandidate,
   now = new Date(),
 ): Promise<CourseGenerationJob | null> {
   const executionId = randomUUID();
@@ -2571,64 +2634,13 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       stageName: generated.stage.name,
       teacherClassroomId: split.teacherClassroomId,
       teacherResourceScenes: split.teacherResourceScenes,
-      // Versioned sections are merged below against current course content;
-      // the linker must not replace unrelated teacher-confirmed sections.
+      // Versioned sections are merged against the current course below.
       sceneOutlines: versionedOutlines ? undefined : generated.assetContext.outlines,
       systemMode: "new",
-    }, { signal: controller.signal, validateCourse: (current) => assertCurrentPreparationSource(current, request.preparationIdentity) });
-    const generatedOutlineIds = generated.assetContext.outlines.map((outline) => outline.id);
-    const generatedOutlineIdSet = new Set(generatedOutlineIds);
-    await updateCourse(courseId, (current) => {
-      assertCurrentPreparationSource(current, request.preparationIdentity);
-      const alreadyApplied = (current.aiLearningClassroomId || current.content._openmaicClassroomId)
-        === split.studentClassroomId
-        && current.content.classroomGenerationRun?.status === "completed"
-        && current.content.classroomGenerationRun.generatedOutlineIds.length === generatedOutlineIds.length
-        && current.content.classroomGenerationRun.generatedOutlineIds.every(
-          (id, index) => id === generatedOutlineIds[index],
-        );
-      const content = versionedOutlines
-        ? applyVersionedOutlinePlanToCourseContent(current.content, versionedOutlines) : current.content;
-      if (alreadyApplied) return content === current.content ? current : { ...current, content };
-      return {
-        ...current,
-        content: {
-        ...content,
-        lessonOutline: versionedOutlines ? content.lessonOutline
-          : content.lessonOutline.filter((outline) => generatedOutlineIdSet.has(outline.id)),
-        knowledgeLectureSections: versionedOutlines ? content.knowledgeLectureSections
-          : deriveKnowledgeLectureSectionsFromOutlines(
-            generated.assetContext.outlines as unknown as import("@/lib/session/types").OpenMaicSceneOutlineSnapshot[],
-          ),
-        classroomGenerationRun: {
-          scope: request.generationScope ?? "full-course",
-          status: "completed",
-          ...(request.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: request.enableInteractiveWhiteboard } : {}),
-          ...(request.teachingAnimationPolicy ? { teachingAnimationPolicy: request.teachingAnimationPolicy } : {}),
-          ...(request.teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion: request.teachingAnimationAuthoringVersion } : {}),
-          generatedOutlineIds,
-          fullOutlineCount: request.fullSceneCount ?? generatedOutlineIds.length,
-          ...(request.testLesson ? { testLesson: request.testLesson } : {}),
-          generatedAt: new Date().toISOString(),
-        },
-        teacherReviewItems: generated.teacherReviewItems,
-        teacherReviewSummary: generated.teacherReviewSummary,
-        teacherReviewVersion: generated.teacherReviewVersion,
-        designWorkspaceRevision: {
-          schemaVersion: 1,
-          revision: (current.content.designWorkspaceRevision?.revision ?? 0) + 1,
-          updatedAt: new Date().toISOString(),
-          sections: Object.fromEntries(COURSE_DESIGN_WORKSPACE_SECTIONS.map((section) => [section.key, {
-            status: "ready" as const,
-            revision: (current.content.designWorkspaceRevision?.revision ?? 0) + 1,
-            manuallyEdited: current.content.designWorkspaceRevision?.sections[section.key]?.manuallyEdited ?? false,
-            updatedAt: new Date().toISOString(),
-          }])),
-          pendingUpdates: [],
-          candidateUpdates: [],
-        },
-        },
-      };
+    }, {
+      signal: controller.signal,
+      validateCourse: current => assertCurrentPreparationSource(current, request.preparationIdentity),
+      prepareCourse: current => applyGeneratedClassroomRun(current, request, generated, split.studentClassroomId, versionedOutlines),
     });
     await saveGenerationCheckpoint(job.id, COURSE_FINALIZATION_STEP, {
       schemaVersion: 1,

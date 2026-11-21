@@ -174,6 +174,26 @@
   transform: rotate(180deg);
 }
 
+.wholeBookAction {
+  min-height: 36px;
+  flex: 0 0 auto;
+  border: 1px solid #cbd7e7;
+  border-radius: 7px;
+  padding-inline: 8px;
+  color: #315c9b;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wholeBookAction:not(:disabled):hover {
+  background: #eef3f9;
+}
+
+.wholeBookAction:disabled,
+.sectionAction:disabled {
+  opacity: .55;
+}
+
 .primaryChoice {
   display: inline-flex;
   min-height: 36px;
@@ -197,6 +217,15 @@
   border-top: 1px solid #ebe8e2;
   background: #faf9f7;
   padding: 6px 15px 10px;
+}
+
+.sectionToolbar,
+.selectionSummary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 10px;
 }
 
 .sectionStatus {
@@ -248,12 +277,9 @@
 }
 
 .selectionSummary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 10px;
   border-top: 1px solid #dbe4ef;
   background: #f3f6fa;
-  padding: 9px 15px;
+  padding: 2px 15px;
   color: #52657d;
   font-size: 10px;
   line-height: 1.55;

@@ -48,7 +48,7 @@ import type {
   TeachingBlueprintUnit,
 } from "@/lib/session/types";
 import { teachingRequirementResponsibility } from "@/lib/session/types";
-import type { CourseStagePlan, ResourcePackageStage } from "@/lib/resource-package/types";
+import { lectureSectionTimingIssue, type CourseStagePlan, type ResourcePackageStage } from "@/lib/resource-package/types";
 import { COURSE_DESIGN_WORKSPACE_SECTIONS } from "@/lib/course-design/workspace";
 import { PPT_PAGE_PLANNING_VERSION } from "@/lib/course-design/ppt-page-planning-contract";
 import { cn } from "@/lib/utils";
@@ -541,6 +541,7 @@ function StagePlanEditor({ course, edit }: { course: Course; edit: (fn: (course:
   const plan = course.content.stagePlan;
   if (!plan) return <MissingArtifact courseId={course.id} label="五阶段教学安排" />;
   const updatePlan = (mutator: (plan: CourseStagePlan) => void) => edit((next) => { if (next.content.stagePlan) mutator(next.content.stagePlan); });
+  const lectureSectionIssue = lectureSectionTimingIssue(plan.lectureSections, plan.stages.find((stage) => stage.key === "ai-learning")?.durationMin);
   return (
     <div className="space-y-6 p-5 sm:p-7">
       <div className="grid gap-4 sm:grid-cols-3">
@@ -549,7 +550,24 @@ function StagePlanEditor({ course, edit }: { course: Course; edit: (fn: (course:
         <Field label="每课次分钟数"><input className={INPUT} type="number" value={plan.minutesPerLesson ?? ""} onChange={(event) => updatePlan((next) => { next.minutesPerLesson = event.target.value ? Number(event.target.value) : null; })} /></Field>
       </div>
       <div className="space-y-4">
-        {plan.stages.map((stage, index) => <StageCard key={stage.key} index={index} stage={stage} update={(mutator) => updatePlan((next) => mutator(next.stages[index]!))} />)}
+        {plan.stages.map((stage, index) => <StageCard key={stage.key} index={index} stage={stage} update={(mutator) => updatePlan((next) => mutator(next.stages[index]!))}>
+          {stage.key === "ai-learning" && plan.lectureSections?.length ? <fieldset className="mt-4 min-w-0 space-y-2">
+            <legend className="text-sm font-semibold text-stone-900">讲授分段时长</legend>
+            <p className="text-xs leading-5 text-stone-500">留空的分段由系统分配剩余时间。</p>
+            <div className="grid gap-3 break-words sm:grid-cols-2">
+              {plan.lectureSections.map((section, sectionIndex) => <Field key={section.title} label={`${section.title}（分钟）`}>
+                <input className={INPUT} min={1} step={1} type="number" value={section.durationMin ?? ""} onChange={(event) => {
+                  const durationMin = event.currentTarget.value === "" ? null : event.currentTarget.valueAsNumber;
+                  updatePlan((next) => {
+                    const editedSection = next.lectureSections?.[sectionIndex];
+                    if (editedSection) editedSection.durationMin = durationMin;
+                  });
+                }} />
+              </Field>)}
+            </div>
+            {lectureSectionIssue && <p className="text-sm text-amber-800" role="status">{lectureSectionIssue}</p>}
+          </fieldset> : null}
+        </StageCard>)}
       </div>
       <div className="grid gap-5 lg:grid-cols-2">
         <Field label="评价标准"><textarea className={TEXTAREA} value={plan.evaluationCriteria} onChange={(event) => updatePlan((next) => { next.evaluationCriteria = event.target.value; })} /></Field>
@@ -561,7 +579,7 @@ function StagePlanEditor({ course, edit }: { course: Course; edit: (fn: (course:
   );
 }
 
-function StageCard({ stage, index, update }: { stage: ResourcePackageStage; index: number; update: (fn: (stage: ResourcePackageStage) => void) => void }) {
+function StageCard({ stage, index, update, children }: { stage: ResourcePackageStage; index: number; update: (fn: (stage: ResourcePackageStage) => void) => void; children: ReactNode }) {
   return (
     <article className="rounded-[10px] border border-stone-200 p-4 sm:p-5">
       <div className="grid gap-4 md:grid-cols-[80px_minmax(0,1fr)_130px]">
@@ -569,6 +587,7 @@ function StageCard({ stage, index, update }: { stage: ResourcePackageStage; inde
         <Field label="阶段名称"><input className={INPUT} value={stage.title} onChange={(event) => update((next) => { next.title = event.target.value; })} /></Field>
         <Field label="时长（分钟）"><input className={INPUT} type="number" value={stage.durationMin ?? ""} onChange={(event) => update((next) => { next.durationMin = Number(event.target.value); })} /></Field>
       </div>
+      {children}
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Field label="学习任务与要求"><textarea className={TEXTAREA} value={stage.requirements} onChange={(event) => update((next) => { next.requirements = event.target.value; })} /></Field>
         <Field label="阶段成果"><textarea className={TEXTAREA} value={stage.outputs} onChange={(event) => update((next) => { next.outputs = event.target.value; })} /></Field>

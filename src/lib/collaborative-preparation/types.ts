@@ -10,6 +10,8 @@ export type PreparationPlan = {
   learningObjectives: string[];
   knowledgePoints: Array<{ id: string; name: string; depth: string; teachingApproach: string }>;
   teachingApproach: string;
+  teachingHighlights?: string[];
+  teachingDifficulties?: string[];
   teacherRequirements: string[];
   stagePlan: CourseStagePlan;
 };
@@ -55,9 +57,10 @@ export type PreparationSessionSnapshot = {
   confirmed: ConfirmedPreparation | null;
   referenceMaterials: Array<{ id: string; fileName: string; mimeType?: string }>;
   error: string | null;
+  retryRequiresGeneration?: boolean;
 };
 export type PreparationMutationInput = {
-  action?: "revise" | "continue" | "confirm" | "retry";
+  action?: "revise" | "continue" | "confirm" | "retry" | "regenerate";
   revision: number;
   requestId: string;
   message?: string;

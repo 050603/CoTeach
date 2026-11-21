@@ -77,12 +77,21 @@ function sourceSequenceBlocks<T extends { metadata?: unknown; blockType: string;
     : { ...block, blockType: "TITLE", content: "" });
 }
 
+function loadAuthoringSections(revisionIds: string[]) {
+  return prisma.textbookSection.findMany({
+    where: { revisionId: { in: revisionIds } },
+    select: { id: true, revisionId: true, parentId: true, title: true, path: true,
+      kind: true, level: true, position: true },
+  });
+}
+
 /** Resolve the real topical section, rather than just paragraphs with example
  * markers. A case may start before the retrieved chunk and finish after it. */
 async function hydrateSectionAuthoringContext(
   items: readonly CourseEvidenceItem[],
   idsByItem: ReadonlyMap<string, readonly string[]>,
   blockById: ReadonlyMap<string, { id: string; revisionId: string; sectionId: string; position: number }>,
+  ancestorSections?: Awaited<ReturnType<typeof loadAuthoringSections>>,
 ): Promise<CourseEvidenceItem[]> {
   const needsContext = (item: CourseEvidenceItem) => item.sourceContext?.policyVersion !== COURSE_SOURCE_CONTEXT_POLICY_VERSION
     || item.sourceContext.status !== 'complete' || item.sourceContext.sectionId !== item.source.sectionId;
@@ -97,11 +106,7 @@ async function hydrateSectionAuthoringContext(
   if (!revisionIds.length) return items.map((item) => needsContext(item)
     ? { ...item, sourceContext: { policyVersion: COURSE_SOURCE_CONTEXT_POLICY_VERSION,
       status: 'partial' as const, sectionId: item.source.sectionId, sourceBlockIds: [] } } : item);
-  const sections = await prisma.textbookSection.findMany({
-    where: { revisionId: { in: revisionIds } },
-    select: { id: true, revisionId: true, parentId: true, title: true, path: true,
-      kind: true, level: true, position: true },
-  });
+  const sections = ancestorSections ?? await loadAuthoringSections(revisionIds);
   const sectionById = new Map(sections.map((section) => [section.id, section]));
   const scopesByItem = new Map([...anchorsByItem].map(([id, anchors]) => {
     const roots = [...new Set(anchors.map((block) => block.sectionId))].flatMap((sectionId) => {
@@ -178,7 +183,7 @@ async function hydrateAncestorIntroductions(
   blockById: ReadonlyMap<string, {
     id: string; revisionId: string; sectionId: string; position: number;
   }>,
-): Promise<CourseEvidenceItem[]> {
+) {
   const adoptedBlocks = (item: CourseEvidenceItem) => (idsByItem.get(item.id) ?? [])
     .flatMap((id) => {
       const block = blockById.get(id);
@@ -186,12 +191,8 @@ async function hydrateAncestorIntroductions(
         && (!item.source.sectionId || block.sectionId === item.source.sectionId) ? [block] : [];
     });
   const revisionIds = [...new Set(items.flatMap(adoptedBlocks).map((block) => block.revisionId))];
-  if (!revisionIds.length) return [...items];
-  const sections = await prisma.textbookSection.findMany({
-    where: { revisionId: { in: revisionIds } },
-    select: { id: true, revisionId: true, parentId: true, title: true, path: true,
-      kind: true, level: true, position: true },
-  });
+  if (!revisionIds.length) return { items: [...items], sections: [] };
+  const sections = await loadAuthoringSections(revisionIds);
   const sectionsById = new Map(sections.map((section) => [section.id, section]));
   const scopeByItem = new Map(items.map((item) => {
     const scopes = adoptedBlocks(item).flatMap((block) => {
@@ -208,12 +209,12 @@ async function hydrateAncestorIntroductions(
     return [item.id, [...new Map(scopes.map((scope) => [scope.sectionId, scope])).values()]] as const;
   }));
   const scopes = [...new Map([...scopeByItem.values()].flat().map((scope) => [scope.sectionId, scope])).values()];
-  if (!scopes.length) return [...items];
+  if (!scopes.length) return { items: [...items], sections };
   const introductions = await prisma.textbookSourceBlock.findMany({
     where: { OR: scopes, blockType: "PARAGRAPH" }, orderBy: { position: "asc" },
     select: { id: true, revisionId: true, sectionId: true, position: true, blockType: true, content: true, metadata: true },
   });
-  return items.map((item) => {
+  const withIntroductions = items.map((item) => {
     const representedText = [item.content, item.source.quote ?? "",
       ...(item.completeSourceBlocks ?? []).map((block) => block.content)].map(normalizeTextbookText);
     const representedIds = new Set((item.completeSourceBlocks ?? []).map((block) => block.sourceBlockId));
@@ -246,6 +247,7 @@ async function hydrateAncestorIntroductions(
     return additions.length ? { ...item,
       completeSourceBlocks: [...additions, ...(item.completeSourceBlocks ?? [])] } : item;
   });
+  return { items: withIntroductions, sections };
 }
 
 /** Recover figure links from all blocks of the adopted retrieval chunks. */
@@ -433,10 +435,13 @@ export async function hydrateCourseEvidenceFigureReferences(
     return { ...item, sourceSequences, sourceSequencesResolved: true,
       sourceSequencePolicyVersion: SOURCE_SEQUENCE_POLICY_VERSION };
   });
-  const withIntroductions = options.includeAncestorIntroductions
-    ? await hydrateAncestorIntroductions(hydrated, idsByItem, blockById) : hydrated;
+  // Both projections use the same immutable revision directory. The introduction
+  // lookup includes all adopted anchors, including those needing section context.
+  const { items: withIntroductions, sections } = options.includeAncestorIntroductions
+    ? await hydrateAncestorIntroductions(hydrated, idsByItem, blockById)
+    : { items: hydrated, sections: undefined };
   return options.includeSectionContext
-    ? hydrateSectionAuthoringContext(withIntroductions, idsByItem, blockById) : withIntroductions;
+    ? hydrateSectionAuthoringContext(withIntroductions, idsByItem, blockById, sections) : withIntroductions;
 }
 
 function supportStatus(point: ResourcePackageTeachingPoint, item: CourseEvidenceItem | undefined): CourseEvidenceMapping["status"] {

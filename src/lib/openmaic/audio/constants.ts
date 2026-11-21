@@ -308,7 +308,7 @@ export const TTS_PROVIDERS: Record<BuiltInTTSProviderId, TTSProviderConfig> = {
 
   'qwen-tts': {
     id: 'qwen-tts',
-    name: 'Qwen Audio 3.0 TTS（阿里云百炼）',
+    name: 'Qwen Audio TTS（阿里云百炼）',
     requiresApiKey: true,
     maxConcurrency: 2,
     defaultBaseUrl: 'https://dashscope.aliyuncs.com/api/v1',
@@ -776,7 +776,8 @@ export const ASR_PROVIDERS: Record<BuiltInASRProviderId, ASRProviderConfig> = {
     defaultBaseUrl: 'https://dashscope.aliyuncs.com/api/v1',
     icon: '/logos/bailian.svg',
     models: [
-      { id: 'qwen-audio-3.0-asr-flash', name: 'Qwen Audio 3.0 ASR Flash (推荐)' },
+      { id: 'qwen-audio-3.0-asr-flash', name: 'Qwen Audio 3.0 ASR Flash' },
+      { id: 'qwen-audio-3.1-asr-flash', name: 'Qwen Audio 3.1 ASR Flash' },
       { id: 'qwen3-asr-flash', name: 'Qwen3 ASR Flash' },
     ],
     defaultModelId: 'qwen-audio-3.0-asr-flash',

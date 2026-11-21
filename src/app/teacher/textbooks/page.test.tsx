@@ -137,6 +137,18 @@ describe("TeacherTextbooksPage", () => {
     expect(screen.getByRole("heading", { name: "混合教材" })).toBeInTheDocument();
   });
 
+  it("shows index failure while keeping parsed material available for courses", async () => {
+    fetcher.mockImplementation(async (input: RequestInfo | URL) => String(input) === "/api/auth/me"
+      ? Response.json({ user: { role: "teacher" } })
+      : Response.json({ items: [{ id: "book", title: "已解析教材", currentRevision: {
+        id: "revision", status: "WAITING_EMBEDDING", error: "batch size is invalid",
+      } }] }));
+    render(<TeacherTextbooksPage />);
+
+    expect(await screen.findByText("关键词检索已可用，语义索引构建失败")).toBeInTheDocument();
+    expect(within(screen.getByRole("article")).getByText("可用于课程")).toBeInTheDocument();
+  });
+
   it("switches layout and sorts or filters without losing the selected search", async () => {
     render(<TeacherTextbooksPage />);
     await screen.findByRole("heading", { name: "人工智能学科教师素养提升" });

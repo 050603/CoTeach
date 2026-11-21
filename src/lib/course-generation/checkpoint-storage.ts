@@ -14,7 +14,17 @@ export const AI_DURATION_STEP = "course-design:ai-duration";
 export const AI_DURATION_ATTEMPT_STEP = "course-design-attempt:ai-duration";
 export const COURSE_FINALIZATION_STEP = "course-finalization";
 export const COURSE_MIND_MAP_STEP = "course-design:mind-map";
-export async function loadGenerationCheckpoints(jobId: string, options: { responseMode?: 'full' | 'metadata' } = {}) {
+const designCheckpointSteps = {
+  seed: ['design-authoring:courseSeed', 'course-design-attempt:course-seed'],
+  knowledge: [KNOWLEDGE_STRUCTURE_STEP, KNOWLEDGE_STRUCTURE_ATTEMPT_STEP],
+  duration: [AI_DURATION_STEP, AI_DURATION_ATTEMPT_STEP],
+  classic: ['design-authoring:classicOutline', 'course-design-attempt:classic-outline'],
+  blueprint: [TEACHING_BLUEPRINT_STEP, TEACHING_BLUEPRINT_ATTEMPT_STEP],
+  replay: [TEACHING_BLUEPRINT_STEP, TEACHING_BLUEPRINT_ATTEMPT_STEP, KNOWLEDGE_STRUCTURE_STEP, AI_DURATION_STEP],
+};
+type CheckpointRead = { responseMode?: 'full' | 'metadata'; designStage?: never }
+  | { designStage: keyof typeof designCheckpointSteps; responseMode?: never };
+export async function loadGenerationCheckpoints(jobId: string, options: CheckpointRead = {}) {
   // Project in PostgreSQL: deleting fields after findMany would still transfer
   // and materialize every large model document in all twenty resident jobs.
   const rows = options.responseMode === 'metadata'
@@ -27,8 +37,20 @@ export async function loadGenerationCheckpoints(jobId: string, options: { respon
         WHEN step LIKE 'aux-authoring:%' THEN
           (state - 'rawResponse') || jsonb_build_object('deferredResponseStep', step)
         ELSE state END AS state
-      FROM "GenerationCheckpoint" WHERE "jobId" = ${jobId}`
-    : await prisma.generationCheckpoint.findMany({ where: { jobId } });
+      FROM "GenerationCheckpoint" WHERE "jobId" = ${jobId}
+        AND step NOT LIKE 'model-usage:%' AND step NOT LIKE 'provider-quota:%'
+        AND step NOT LIKE 'classroom-media-origin:%'
+        AND (step NOT LIKE 'authoring-history:%' OR step ~ '^authoring-history:v[0-9]+:(usage-summary$|stage:)')`
+    : await prisma.generationCheckpoint.findMany({
+      where: { jobId, ...(options.designStage ? { OR: [
+        { step: { in: designCheckpointSteps[options.designStage] } },
+        ...(['blueprint', 'replay'].includes(options.designStage)
+          ? ['design-authoring:', 'course-design-attempt:', 'course-design:'].map(prefix => ({
+            step: { startsWith: prefix + 'spoken-section:' },
+          })) : []),
+      ] } : {}) },
+      select: { step: true, state: true },
+    });
   return {
     preparedOutlines: rows.find((row) => row.step === PREPARED_OUTLINES_STEP)?.state ?? [],
     teachingBlueprint: rows.find((row) => row.step === TEACHING_BLUEPRINT_STEP)?.state ?? null,

@@ -51,7 +51,8 @@ import { teachingBlueprintInputFingerprint, teachingBlueprintContentFingerprint,
 import { fingerprintGenerationValue } from "@/lib/course-generation/page-checkpoints";
 import { assertSavedCourseDesignReplayInput, hasAcceptedSavedCourseDesignOutline,
   resumeSavedCourseDesignFirstDraft } from "./saved-first-draft-resume";
-import { buildSpokenSectionRequest, generateSpokenTeachingBlueprint, LEGACY_SPOKEN_SECTION_POLICY as SPOKEN_SECTION_POLICY,
+import { buildSpokenSectionRequest, compileSpokenSection, generateSpokenTeachingBlueprint, LEGACY_SPOKEN_SECTION_POLICY as SPOKEN_SECTION_POLICY,
+  PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY,
   PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY, PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY,
   SPOKEN_SECTION_POLICY as NATIVE_SPOKEN_SECTION_POLICY, type SpokenSectionPolicy } from "./teaching-section-authoring";
 import { isUnrequestedSpokenSectionContinuation } from './saved-spoken-section-policy';
@@ -133,7 +134,7 @@ beforeEach(async () => {
   mocks.modelFingerprint.mockReset().mockReturnValue("model-fingerprint");
   mocks.prepare.mockReset().mockImplementation(async (course: Course, _content: unknown, request: QuickDesignRequest) => ({
     input: state.inputFor(course, request), textbookFigureResources: state.resources,
-    legacyFingerprints: { inputFingerprint: "legacy-input", contentFingerprint: "legacy-content", previousInputs: ["previous-input"] },
+    getLegacyFingerprints: () => ({ inputFingerprint: "legacy-input", contentFingerprint: "legacy-content", previousInputs: ["previous-input"] }),
   }));
   mocks.migrate.mockReset().mockImplementation((checkpoint, inputFingerprint) => ({ ...checkpoint, inputFingerprint }));
   mocks.restore.mockReset().mockImplementation((checkpoint) => ({ candidate: structuredClone(checkpoint.bestCandidate),
@@ -618,6 +619,33 @@ describe("saved complete spoken sections local resume", () => {
       .resolves.toBeUndefined();
   });
 
+  it('recovers the original timing and guided paragraph of a validated prefix through the teacher recovery entry', async () => {
+    const policy = PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY;
+    const { spokenSections } = await spokenDraft(false, true, policy);
+    const response = spokenSections.find(row => row.step === 'design-authoring:spoken-section:1')!;
+    const accepted = spokenSections.find(row => row.step === 'course-design:spoken-section:1')!;
+    const input = { ...state.input, generationModelFingerprint: 'spoken-model-fingerprint' };
+    const sectionRequest = buildSpokenSectionRequest(input, 0, [], policy);
+    const raw = JSON.parse(response.state.rawResponse as string);
+    raw.segments[0].pauseAfter = 'observation';
+    const text = JSON.stringify(raw);
+    response.state.rawResponse = text;
+    const section = compileSpokenSection(text, input, 0, sectionRequest);
+    section.guidedTeachingPolicy = 'guided-case-v2';
+    section.units[0]!.explanationNodes![0]!.pauseAfter = 'observation';
+    section.teachingDurationSec -= 5;
+    section.learnerActivityDurationSec += 5;
+    accepted.state = { schemaVersion: 1, inputFingerprint: sectionRequest.fingerprint,
+      modelFingerprint: input.generationModelFingerprint, rawFingerprint: fingerprintGenerationValue(text),
+      authoringPolicy: policy, status: 'validated', section };
+    for (let index = spokenSections.length - 1; index >= 0; index--) {
+      if (spokenSections[index]!.step.endsWith('spoken-section:2')) spokenSections.splice(index, 1);
+    }
+    await resumeSavedCourseDesignFirstDraft('course-1', 'teacher-1');
+    expect(mocks.save.mock.calls[0]![2].sections).toEqual([section]);
+    expect(mocks.provider).not.toHaveBeenCalled();
+  });
+
   it.each(['single-object-table', 'incomplete-comparison', 'invalid-neighbor'] as const)(
     'recovers a paid prefix with %s locally and preserves the unrequested suffix', async kind => {
       state.request.generationPolicyVersion = 'course-first-pass-v59-ppt-case-context-planning';
@@ -897,15 +925,17 @@ describe("saved complete spoken sections local resume", () => {
     expect(mocks.save.mock.calls[0][2]).toMatchObject({ status: 'rejected', providerCalls: 0, authorCalls: 0 });
   });
 
-  it.each(['response-input', 'response-model', 'attempt-input', 'attempt-model', 'attempt-missing'] as const)(
+  it.each(['response-input', 'response-model', 'response-request-id', 'attempt-input', 'attempt-model', 'attempt-request-id', 'attempt-missing'] as const)(
     'keeps all drafts after a changed %s identity', async (reason) => {
       const { saved, spokenSections } = await spokenDraft();
       const response = spokenSections.find((row) => row.step === 'design-authoring:spoken-section:2')!;
       const attempt = spokenSections.find((row) => row.step === 'course-design-attempt:spoken-section:2')!;
       if (reason === 'response-input') response.state.inputFingerprint = 'another-source';
       if (reason === 'response-model') response.state.modelFingerprint = 'another-model';
+      if (reason === 'response-request-id') response.state.authoringRequestId = 'another-paid-request';
       if (reason === 'attempt-input') attempt.state.inputFingerprint = 'another-request';
       if (reason === 'attempt-model') attempt.state.modelFingerprint = 'another-model';
+      if (reason === 'attempt-request-id') attempt.state.authoringRequestId = 'another-paid-request';
       if (reason === 'attempt-missing') spokenSections.splice(spokenSections.indexOf(attempt), 1);
       const original = structuredClone(saved);
       await expect(resumeSavedCourseDesignFirstDraft('course-1')).rejects.toMatchObject({ code: 'SAVED_FIRST_DRAFT_INPUT_CHANGED' });

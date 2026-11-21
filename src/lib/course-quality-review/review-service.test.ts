@@ -116,6 +116,12 @@ describe('teacher confirmation of an exact teaching draft', () => {
     await expect(assertCourseTeacherReview(course, 'teacher')).rejects.toThrow('单节测试样本');
     expect(course.status).not.toBe('ready');
   });
+  it('keeps a saved bounded trial out of live teaching when legacy review flags are absent', async () => {
+    delete course.content.qualityReviewRequired;
+    course.content.classroomGenerationRun = { scope: 'test-lesson', status: 'completed', generatedOutlineIds: ['slide'], fullOutlineCount: 1 };
+    await expect(assertCourseTeacherReview(course, 'teacher')).rejects.toMatchObject({ code: 'TEST_LESSON_NOT_PUBLISHABLE' });
+  });
+
   it('accepts a server confirmation but rejects changed content, changed classroom and forged stamps', async () => {
     const signature = computeCourseQualitySignature(course, classroom);
     await confirmCourseTeacherReview('course', 'teacher', signature, []);

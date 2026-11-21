@@ -14,6 +14,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
+import { getConfiguredTtsProviderIds, resolveServerTTSRuntimes, type ServerTTSRuntime } from './classroom-media-readiness';
 import { createLogger } from '@openmaic/lib/logger';
 import { CLASSROOMS_DIR, assertClassroomMutationOwnership } from '@openmaic/lib/server/classroom-storage';
 import { classroomAudioStoragePath } from './classroom-asset-recovery';
@@ -21,22 +22,16 @@ import { generateImage } from '@openmaic/lib/media/image-providers';
 import { generateVideo, normalizeVideoOptions } from '@openmaic/lib/media/video-providers';
 import { generateTTS, downloadTTSProviderAudioResult } from '@openmaic/lib/audio/tts-providers';
 import { teachingTtsDelivery } from '@openmaic/lib/audio/teaching-tts';
-import { DEFAULT_TTS_VOICES, DEFAULT_TTS_MODELS, TTS_PROVIDERS } from '@openmaic/lib/audio/constants';
 import { IMAGE_PROVIDERS } from '@openmaic/lib/media/image-providers';
 import { VIDEO_PROVIDERS } from '@openmaic/lib/media/video-providers';
 import { isMediaPlaceholder } from '@openmaic/lib/store/media-generation';
 import {
   getServerImageProviders,
   getServerVideoProviders,
-  getServerTTSProviders,
   resolveImageApiKey,
   resolveImageBaseUrl,
   resolveVideoApiKey,
   resolveVideoBaseUrl,
-  resolveTTSApiKey,
-  resolveTTSBaseUrl,
-  resolveTTSModel,
-  resolveTTSVoice,
   resolveTTSTimingCalibration,
   getTtsConcurrencyLimit,
 } from '@openmaic/lib/server/provider-config';
@@ -49,10 +44,8 @@ import type {
   MediaGenerationRequest,
 } from '@openmaic/lib/media/types';
 import type { VideoProviderId } from '@openmaic/lib/media/types';
-import type { TTSProviderId, TTSProviderAudioResult } from '@openmaic/lib/audio/types';
-import type { TtsScenarioId } from '@openmaic/lib/audio/tts-scenarios';
+import type { TTSProviderAudioResult } from '@openmaic/lib/audio/types';
 import { splitLongSpeechActions, rebindTeachingAnimationsAfterSpeechSplit } from '@openmaic/lib/audio/tts-utils';
-import { VOXCPM_AUTO_VOICE_ID, VOXCPM_TTS_PROVIDER_ID } from '@openmaic/lib/audio/voxcpm';
 import { throwIfAborted, withGenerationRetry } from '@openmaic/lib/generation/generation-retry';
 import { mapWithConcurrency } from '@openmaic/lib/utils/concurrency';
 import { audioDurationSec } from '@openmaic/lib/audio/audio-duration';
@@ -133,15 +126,6 @@ async function waitForProviderSlot(
   await ready;
   return operation();
 }
-
-type ServerTTSRuntime = {
-  providerId: TTSProviderId;
-  apiKey: string;
-  baseUrl?: string;
-  modelId: string;
-  voice: string;
-  format: string;
-};
 
 function normalizedClassroomAudioFormat(format: string | undefined): string {
   const normalized = (format ?? '')
@@ -421,6 +405,20 @@ export type ClassroomMediaItemProgress = {
   nextDelayMs?: number;
 };
 
+type ClassroomMediaRecovery = {
+  retryUnknownMediaRequestId?: string;
+  referencedMedia?: ReadonlyMap<string, string>;
+  acceptedMediaKeys?: ReadonlySet<string>;
+};
+
+function resolveReferencedMedia(recovery: ClassroomMediaRecovery | undefined, request: MediaGenerationRequest, fingerprint: string): string | undefined {
+  const saved = recovery?.referencedMedia?.get(fingerprint);
+  if (!saved && recovery?.acceptedMediaKeys?.has(`${request.type}:${request.elementId}`)) {
+    throw new Error('无法核验已采用试讲的媒体文件和生成回执，请恢复原文件和供应商设置后重试');
+  }
+  return saved;
+}
+
 export async function generateMediaForClassroom(
   outlines: SceneOutline[],
   classroomId: string,
@@ -428,7 +426,7 @@ export async function generateMediaForClassroom(
   capabilities: { image: boolean; video: boolean },
   signal?: AbortSignal,
   onProgress?: (progress: ClassroomMediaItemProgress) => Promise<void> | void,
-  recovery?: { retryUnknownMediaRequestId?: string },
+  recovery?: ClassroomMediaRecovery,
 ): Promise<{
   mediaMap: Record<string, string>;
   failures: Array<{ elementId: string; type: 'image' | 'video'; error: string; code?: string }>;
@@ -504,7 +502,7 @@ export async function generateMediaForClassroom(
         })).digest('hex');
         const legacyKey = createHash('sha256').update(JSON.stringify({ req, providerId, model })).digest('hex');
         let providerInvoked = false;
-        mediaMap[req.elementId] = await restoreOrGenerateClassroomMedia({
+        mediaMap[req.elementId] = resolveReferencedMedia(recovery, req, fingerprint) ?? await restoreOrGenerateClassroomMedia({
           mediaDir, fingerprint, legacyResultPath: path.join(mediaDir, `.pending-image-${legacyKey}.json`),
           retryRequestId: recovery?.retryUnknownMediaRequestId,
           wasProviderInvoked: () => providerInvoked,
@@ -576,7 +574,7 @@ export async function generateMediaForClassroom(
           type: 'video', elementId: req.elementId, providerId, model, baseUrl: providerBaseUrl, options: normalized,
         })).digest('hex');
         let providerInvoked = false;
-        mediaMap[req.elementId] = await restoreOrGenerateClassroomMedia({
+        mediaMap[req.elementId] = resolveReferencedMedia(recovery, req, fingerprint) ?? await restoreOrGenerateClassroomMedia({
           mediaDir, fingerprint,
           retryRequestId: recovery?.retryUnknownMediaRequestId,
           wasProviderInvoked: () => providerInvoked,
@@ -774,49 +772,6 @@ export function findUnresolvedClassroomMedia(
 // TTS generation
 // ---------------------------------------------------------------------------
 
-function resolveServerTTSRuntimes(
-  providerIds: string[],
-  scenario: TtsScenarioId = 'course-generation',
-): ServerTTSRuntime[] {
-  return providerIds.flatMap((id) => {
-    const providerId = id as TTSProviderId;
-    const apiKey = resolveTTSApiKey(providerId);
-    const ttsProvider = TTS_PROVIDERS[providerId as keyof typeof TTS_PROVIDERS];
-    if (ttsProvider?.requiresApiKey && !apiKey) {
-      log.warn(`No API key for TTS provider "${providerId}", skipping provider`);
-      return [];
-    }
-
-    const voice = resolveTTSVoice(
-      providerId,
-      DEFAULT_TTS_VOICES[providerId as keyof typeof DEFAULT_TTS_VOICES] || 'default',
-      scenario,
-    ) || 'default';
-    if (providerId === VOXCPM_TTS_PROVIDER_ID && voice === VOXCPM_AUTO_VOICE_ID) {
-      log.warn('VoxCPM Auto Voice requires agent context; skipping server-side provider');
-      return [];
-    }
-
-    const defaultModel = DEFAULT_TTS_MODELS[providerId as keyof typeof DEFAULT_TTS_MODELS] || '';
-    return [
-      {
-        providerId,
-        apiKey,
-        baseUrl: resolveTTSBaseUrl(providerId) || ttsProvider?.defaultBaseUrl,
-        modelId: resolveTTSModel(providerId, defaultModel, scenario) || defaultModel,
-        voice,
-        format: ttsProvider?.supportedFormats?.[0] || 'mp3',
-      },
-    ];
-  });
-}
-
-function getConfiguredTtsProviderIds(): string[] {
-  return Object.entries(getServerTTSProviders())
-    .filter(([id, info]) => id !== 'browser-native-tts' && !info.disabled)
-    .map(([id]) => id);
-}
-
 /** Resolve the same provider/model that server-side audio generation will use. */
 export function resolveServerTtsTimingSelection(options: {
   providerId?: string;
@@ -894,9 +849,7 @@ export async function generateTTSForClassroom(
 
   // Resolve TTS provider (exclude browser-native-tts and operator force-disabled
   // providers — server precedence, #665).
-  const ttsProviderIds = Object.entries(getServerTTSProviders())
-    .filter(([id, info]) => id !== 'browser-native-tts' && !info.disabled)
-    .map(([id]) => id);
+  const ttsProviderIds = getConfiguredTtsProviderIds();
   if (ttsProviderIds.length === 0) {
     if (timingOptions.providerId && timingOptions.providerId !== 'default') throw new Error('已锁定的 TTS 供应商不可用，请恢复原配置');
     throw new Error('课堂语音供应商未配置，无法完成课堂音频');

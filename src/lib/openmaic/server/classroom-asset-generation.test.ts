@@ -42,15 +42,15 @@ afterEach(() => vi.restoreAllMocks());
 describe('classroom asset repair planning', () => {
   it('reuses referenced media from the test classroom but does not trust missing files', async () => {
     vi.spyOn(fs, 'stat').mockImplementation(async (file) => {
-      if (String(file).includes('image-detail')) throw new Error('missing');
+      if (String(file).includes('image-detail')) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
       return { isFile: () => true, size: 100 } as never;
     });
-    const scenes = [{ content: { type: 'slide', canvas: { elements: [
+    const scenes = [{ outlineId: 'intro', content: { type: 'slide', canvas: { elements: [
       { type: 'image', src: '/api/openmaic/classroom-media/old-test/media/image-intro.png' },
       { type: 'image', src: '/api/openmaic/classroom-media/old-test/media/image-detail.png' },
     ] } } }] as Scene[];
-    await expect(collectPersistedClassroomMedia(collectRequestedClassroomMedia(outlines, { image: true, video: false }), scenes))
-      .resolves.toEqual({ 'image-intro': '/api/openmaic/classroom-media/old-test/media/image-intro.png' });
+    await expect(collectPersistedClassroomMedia(collectRequestedClassroomMedia(outlines, { image: true, video: false }), scenes, 'full-course', { classroomId: 'old-test', outlineIds: ['intro'] }))
+      .resolves.toEqual({ byElementId: { 'image-intro': '/api/openmaic/classroom-media/old-test/media/image-intro.png' }, byFingerprint: new Map() });
   });
 
   it('deduplicates media requests and respects enabled capabilities', () => {

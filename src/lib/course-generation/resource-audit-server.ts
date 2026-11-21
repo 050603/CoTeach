@@ -21,6 +21,7 @@ import {
 } from "@/lib/course-generation/resource-readiness";
 import { findUnresolvedClassroomMedia } from "@/lib/openmaic/server/classroom-media-generation";
 import { isMediaPlaceholder } from "@/lib/openmaic/store/media-generation";
+import { resolveGenerationOutlineSelection } from "./generation-scope";
 import { resolveDurableCourseSceneOutlines } from "@/lib/course-generation/course-resource-outlines";
 import { resolveCourseTextbookFigures, hydrateCourseEvidenceFigureReferences } from "@/lib/textbook/course-evidence";
 import { resolveCourseSourceSequenceContracts } from "@/lib/textbook/course-evidence-types";
@@ -354,7 +355,15 @@ async function auditRequiredTextbookImages(
   const executedPageIds = new Set(outlines.flatMap((outline) =>
     [outline.id, outline.spatialParentId, ...(outline.sourcePageIds ?? [])]
       .filter((id): id is string => typeof id === "string" && Boolean(id))));
-  const pages = course.content.classroomGenerationRun?.scope === "test-lesson"
+  // A trial's stored course outline can contain the entire future course. Derive
+  // its obligations from the confirmed scope even when an expected scene is missing.
+  const run = course.content.classroomGenerationRun;
+  const trialOutlines = run?.scope === "test-lesson"
+    ? resolveGenerationOutlineSelection(outlines, run.testLesson?.sceneOutlineIds ?? run.generatedOutlineIds) : null;
+  const trialPageIds = trialOutlines && new Set(trialOutlines.flatMap(outline => [
+    outline.id, outline.spatialParentId, ...(outline.sourcePageIds ?? []),
+  ]));
+  const pages = run?.scope === "test-lesson"
     ? allPages.filter((page) => executedPageIds.has(page.outlineId ?? page.id)) : allPages;
   const scopePages = [...outlines, ...pages];
   const completeEvidence = course.content.courseEvidence
@@ -441,6 +450,9 @@ async function auditRequiredTextbookImages(
 
   const imageIssues = (await Promise.all(required.map(async ({ pageId, assetId, sourceImage }): Promise<CourseResourceIssue | null> => {
     const outlineIds = outlineIdsByParent.get(pageId);
+    // Only a known future placement is out of scope. An unresolvable placement
+    // or a missing scene within the trial is still a real resource issue.
+    if (trialPageIds && outlineIds?.size && !trialPageIds.has(pageId)) return null;
     // An actually selected source image still needs its executing page.
     if (!outlineIds?.size) return {
       id: `media:source-image:${pageId}:${assetId}`, type: "media", title: "指定教材图片",

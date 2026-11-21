@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizePreparationResult, preparationMissingFields, preparationMutationSchema, preparationPlanSchema } from "./schema";
-import { preparationPlanFixture } from "./fixtures.test-support";
+import { preparationPlanFixture, preparationScheduleFixture } from "./fixtures.test-support";
 
 describe("collaborative preparation contracts", () => {
   it("keeps a 45 minute lesson and the full knowledge depth and teaching approach", () => {
@@ -56,6 +56,50 @@ describe("collaborative preparation contracts", () => {
     plan.stagePlan.stages[1].durationMin = 15;
     plan.stagePlan.stages[1].requirements = "";
     expect(preparationPlanSchema.safeParse(plan).success).toBe(false);
+  });
+  it("confirms two chosen stages and keeps the teacher's two lecture budgets", () => {
+    const plan = preparationScheduleFixture();
+    expect(preparationPlanSchema.parse(plan)).toEqual(plan);
+    expect(preparationMissingFields({ ...plan, stagePlan: { ...plan.stagePlan, stageMode: undefined } })).toContain("请按项目启动、知识讲授、项目实践、成果展示、反思评价排列五阶段。");
+    expect(preparationMissingFields({ ...plan, stagePlan: { ...plan.stagePlan, stages: [...plan.stagePlan.stages].reverse() } })).toContain("所选阶段须按课堂顺序排列，每个阶段只使用一次。");
+    expect(preparationMissingFields({ ...plan, stagePlan: { ...plan.stagePlan, stages: plan.stagePlan.stages.slice(0, 1) } })).toContain("教学安排须包含知识讲授。");
+  });
+  it("keeps a 90-minute lecture with two sections in a single classroom stage", () => {
+    const plan = preparationScheduleFixture();
+    plan.totalMinutes = plan.stagePlan.totalMinutes = 90;
+    plan.stagePlan.stages = plan.stagePlan.stages.slice(1);
+    expect(preparationPlanSchema.parse(plan)).toEqual(plan);
+  });
+  it("adopts explicit revised stage membership and removal of lecture sections", () => {
+    const plan = preparationScheduleFixture();
+    const result = normalizePreparationResult({ message: "保留知识讲授，按新的 80 分钟总时长备课。", question: null,
+      plan: { totalMinutes: 80, stagePlan: { totalMinutes: 80, stages: [{ key: "ai-learning", durationMin: 80 }], lectureSections: null } },
+      fieldOrigins: { totalMinutes: "teacher-stated", stagePlan: "teacher-stated" }, readyToConfirm: true,
+    }, { previous: { plan, fieldOrigins: { stagePlan: "teacher-stated", totalMinutes: "teacher-stated" } } });
+    expect(result.readyToConfirm).toBe(true);
+    expect(result.plan.stagePlan?.stages).toEqual([{ ...plan.stagePlan.stages[1], durationMin: 80 }]);
+    expect(result.plan.stagePlan?.lectureSections).toBeUndefined();
+    expect(result.plan.totalMinutes).toBe(80);
+  });
+  it("keeps a draft's conflicting minutes for discussion and checks room for unassigned sections", () => {
+    const plan = preparationScheduleFixture();
+    const sections = plan.stagePlan.lectureSections!;
+    sections[0].durationMin = 65;
+    const question = { id: "lecture-minutes", prompt: "知识讲授的两段时长合计为95分钟，怎么安排？", options: [
+      { id: "longer", label: "延长讲授", description: "讲授改为95分钟，两段时长照原安排。" },
+      { id: "shorter", label: "调整第二段", description: "保留第一段65分钟，第二段改为25分钟。" },
+    ] };
+    expect(normalizePreparationResult({ message: "两段安排需要核对。", plan, readyToConfirm: true, question })).toMatchObject({ plan, readyToConfirm: false, question });
+    expect(preparationMissingFields(plan)).toEqual([expect.stringContaining("知识讲授的 90 分钟")]);
+    sections[1].durationMin = null;
+    expect(preparationMissingFields(plan)).toEqual([]);
+    sections[0].durationMin = 90;
+    expect(preparationMissingFields(plan)).toEqual([expect.stringContaining("待分配时间")]);
+  });
+  it.each([["k1"], ["unknown-point"]])("validates section membership %s against the prepared knowledge scope", (id) => {
+    const plan = preparationScheduleFixture();
+    plan.stagePlan.lectureSections![1].knowledgePointIds = [id];
+    expect(preparationMissingFields(plan)).toEqual([expect.stringContaining("只能引用方案中的知识点")]);
   });
   it("does not accept invented textbook evidence fields or missing primary selections", () => {
     expect(preparationMutationSchema.safeParse({ revision: 0, requestId: "a", message: "蒸发", textbookSelections: [{ revisionId: "12345678-1234-4234-8234-123456789012", primary: false, sectionIds: [] }] }).success).toBe(false);

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   images: vi.fn(),
+  speech: vi.fn(),
   videos: vi.fn(),
   imageKey: vi.fn(),
   videoKey: vi.fn(),
@@ -9,6 +10,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@openmaic/lib/server/provider-config', () => ({
   getServerImageProviders: mocks.images,
+  getServerTTSProviders: mocks.speech,
+  resolveTTSApiKey: () => 'key',
+  resolveTTSBaseUrl: () => undefined,
+  resolveTTSModel: (_id: string, fallback: string) => fallback,
+  resolveTTSVoice: (_id: string, fallback: string) => fallback,
   getServerVideoProviders: mocks.videos,
   resolveImageApiKey: mocks.imageKey,
   resolveVideoApiKey: mocks.videoKey,
@@ -27,6 +33,14 @@ describe('classroom media provider readiness', () => {
     mocks.videos.mockReturnValue({});
     mocks.imageKey.mockReturnValue('');
     mocks.videoKey.mockReturnValue('');
+  });
+
+  it('checks server speech availability only for a new narrated design', () => {
+    mocks.speech.mockReturnValue({ 'browser-native-tts': {}, 'qwen-tts': { disabled: true } });
+    expect(() => assertRequestedClassroomMediaProviders({ requireNewSpeech: true })).toThrow(/语音合成服务/);
+    expect(() => assertRequestedClassroomMediaProviders({})).not.toThrow();
+    mocks.speech.mockReturnValue({ 'qwen-tts': {} });
+    expect(() => assertRequestedClassroomMediaProviders({ requireNewSpeech: true })).not.toThrow();
   });
 
   it('rejects an enabled image option when no image provider is configured', () => {

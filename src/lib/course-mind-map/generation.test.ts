@@ -194,12 +194,12 @@ describe('mind map validation and local recovery', () => {
   });
   it('restores a saved response without another model call', async () => {
     const current = scenes();
-    const aiCall = vi.fn();
-    const result = await generateCourseMindMap({ course, scenes: current, aiCall, checkpoint: {
+    const resolveAiCall = vi.fn().mockRejectedValue(new Error('provider offline'));
+    const result = await generateCourseMindMap({ course, scenes: current, resolveAiCall, checkpoint: {
       schemaVersion: 1, sourceFingerprint: computeCourseMindMapSourceFingerprint(course, current), attempts: 1,
       rawResponse: JSON.stringify(candidate()), phase: 'response-complete',
     } });
-    expect(aiCall).not.toHaveBeenCalled();
+    expect(resolveAiCall).not.toHaveBeenCalled();
     expect(result.nodes).toEqual(candidate().nodes);
   });
   it('persists a parseable partial stream but never adopts it or pays again during recovery', async () => {

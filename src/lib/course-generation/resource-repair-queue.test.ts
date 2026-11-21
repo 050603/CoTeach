@@ -20,7 +20,7 @@ function matches(row: Record<string, unknown>, where: JobWhere): boolean {
 vi.mock('./job-storage', () => {
   const store = (kind: string) => ({
     findUnique: async ({ where }: { where: JobWhere }) => [...mocks.rows.values()].find(row => row.kind === kind && matches(row, where)) ?? null,
-    findFirst: async ({ where }: { where: JobWhere }) => [...mocks.rows.values()].find(row => row.kind === kind && matches(row, where)) ?? null,
+    findWorkerCandidate: async ({ where }: { where: JobWhere }) => [...mocks.rows.values()].find(row => row.kind === kind && matches(row, where)) ?? null,
     create: async ({ data }: { data: Record<string, unknown> }) => {
       const prior = [...mocks.rows.values()].find(row => row.kind === kind && row.courseId === data.courseId);
       if (prior) return prior;

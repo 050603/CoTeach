@@ -3,11 +3,15 @@ import type { TtsScenarioConfigs } from './tts-scenarios';
 
 export const QWEN_AUDIO_TTS_PLUS_MODEL_ID = 'qwen-audio-3.0-tts-plus';
 export const QWEN_AUDIO_TTS_FLASH_MODEL_ID = 'qwen-audio-3.0-tts-flash';
+const QWEN_AUDIO_TTS_31_PLUS_MODEL_ID = 'qwen-audio-3.1-tts-plus';
+const QWEN_AUDIO_TTS_31_FLASH_MODEL_ID = 'qwen-audio-3.1-tts-flash';
 export const DEFAULT_QWEN_AUDIO_TTS_MODEL_ID = QWEN_AUDIO_TTS_FLASH_MODEL_ID;
 
 export const QWEN_AUDIO_TTS_MODELS = [
   { id: QWEN_AUDIO_TTS_PLUS_MODEL_ID, name: 'Qwen Audio 3.0 TTS Plus' },
   { id: QWEN_AUDIO_TTS_FLASH_MODEL_ID, name: 'Qwen Audio 3.0 TTS Flash' },
+  { id: QWEN_AUDIO_TTS_31_PLUS_MODEL_ID, name: 'Qwen Audio 3.1 TTS Plus' },
+  { id: QWEN_AUDIO_TTS_31_FLASH_MODEL_ID, name: 'Qwen Audio 3.1 TTS Flash' },
 ] as const;
 
 export const QWEN_AUDIO_TTS_VOICES: TTSVoiceInfo[] = [
@@ -108,6 +112,36 @@ export const QWEN_AUDIO_TTS_VOICES: TTSVoiceInfo[] = [
     language: 'en',
     gender: 'male',
     compatibleModels: [QWEN_AUDIO_TTS_FLASH_MODEL_ID],
+  },
+  // System voices offered for the 3.1 models in the existing voice picker.
+  // https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list
+  {
+    id: 'longanlingxin_v3.1',
+    name: '龙安灵心（3.1）',
+    language: 'zh-CN,en',
+    gender: 'female',
+    compatibleModels: [QWEN_AUDIO_TTS_31_PLUS_MODEL_ID],
+  },
+  {
+    id: 'xunanchuan_v3.1',
+    name: '许南川（3.1）',
+    language: 'zh-CN,en',
+    gender: 'male',
+    compatibleModels: [QWEN_AUDIO_TTS_31_PLUS_MODEL_ID],
+  },
+  {
+    id: 'longanfengyue_v3.1',
+    name: '龙安风悦（3.1）',
+    language: 'zh-CN,en',
+    gender: 'female',
+    compatibleModels: [QWEN_AUDIO_TTS_31_FLASH_MODEL_ID],
+  },
+  {
+    id: 'longanhuan_v3.1',
+    name: '龙安欢（3.1）',
+    language: 'zh-CN,en',
+    gender: 'female',
+    compatibleModels: [QWEN_AUDIO_TTS_31_FLASH_MODEL_ID],
   },
 ];
 

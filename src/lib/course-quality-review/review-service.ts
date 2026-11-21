@@ -186,10 +186,10 @@ export async function assertCourseTeacherReview(course: Course, teacherId?: stri
     }
     return;
   }
-  if (!requiresCourseTeacherReview(course)) return;
   if (course.content.classroomGenerationRun?.scope === 'test-lesson') {
     throw new CourseReviewError('TEST_LESSON_NOT_PUBLISHABLE', '单节测试样本不能用于正式授课，请先生成完整课程。');
   }
+  if (!requiresCourseTeacherReview(course)) return;
   const review = course.content.teacherReview;
   if (!review || !isAuthenticTeacherReview(review) || (teacherId && review.teacherId !== teacherId
     && !await isActiveAdministrator(review.teacherId) && !await isActiveAdministrator(teacherId))) throw new CourseReviewError('TEACHER_REVIEW_REQUIRED', '请先在预览发布页面完成教师终审。');

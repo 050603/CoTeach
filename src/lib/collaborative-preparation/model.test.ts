@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ call: vi.fn() }));
+const mocks = vi.hoisted(() => ({ call: vi.fn(), settings: vi.fn(async () => ({ endpoint: "fixture", model: "preparation", apiKey: "" })) }));
 vi.mock("@/lib/llm/client", () => ({ callLLM: mocks.call, parseLLMJson: JSON.parse }));
+vi.mock("@/lib/llm/settings", () => ({ getActiveAiSettings: mocks.settings }));
 import { generatePreparationTurn } from "./model";
-import { preparationPlanFixture } from "./fixtures.test-support";
+import { preparationPlanFixture, preparationScheduleFixture } from "./fixtures.test-support";
 import type { PreparationQuestion, PreparationSessionSnapshot } from "./types";
 
 const snapshot: PreparationSessionSnapshot = { id: "session", revision: 1, status: "processing", turns: [{ id: "turn:user", role: "user", content: "四年级，45分钟，讨论蒸发", createdAt: "2026-10-23" }], currentQuestion: null, plan: {}, fieldOrigins: {}, readyToConfirm: false, missingFields: [], suggestions: [], referenceIds: [], textbookSelections: [], referenceMaterials: [], confirmed: null, error: null };
@@ -24,7 +25,7 @@ describe("collaborative preparation model", () => {
     const persisted = vi.fn().mockResolvedValue(undefined);
     mocks.call.mockResolvedValue('{"message":"缺少结构"}');
     await expect(generatePreparationTurn({ snapshot, sourceContext: "", onResponse: persisted })).rejects.toThrow();
-    expect(persisted).toHaveBeenCalledWith('{"message":"缺少结构"}');
+    expect(persisted).toHaveBeenCalledWith('{"message":"缺少结构"}', expect.stringMatching(/^[a-f0-9]{64}$/));
   });
   it("passes teacher history and actual source material without fabricating sources", async () => {
     mocks.call.mockResolvedValue(JSON.stringify({ message: "讨论学生易混淆之处。", plan: { grade: "四年级", totalMinutes: 45 }, question: { id: "depth", prompt: "这节课最想讲清什么？", options: [{ id: "a", label: "区分蒸发与沸腾", description: "比较发生条件" }, { id: "b", label: "蒸发快慢的因素", description: "设计控制变量实验" }] }, fieldOrigins: { grade: "teacher-stated", totalMinutes: "teacher-stated" } }));
@@ -44,6 +45,75 @@ describe("collaborative preparation model", () => {
     expect(messages[0].content).toContain("教师在阶段时间内挑选部分学生汇报并投屏");
     expect(messages[0].content).toContain("启动阶段没有项目文档、代码工作台或独立答题入口");
   });
+  it("carries teacher stage selection and nominal lecture section time through the model entry point", async () => {
+    mocks.call.mockClear();
+    const plan = preparationScheduleFixture();
+    const teacherRequest = "只安排项目启动和知识讲授两个阶段。启动10分钟，常温蒸发讲一个小时，影响蒸发快慢的因素讲半个小时。";
+    mocks.call.mockResolvedValueOnce(JSON.stringify({ message: "已按你的两阶段和讲授时间安排。", plan, question: null,
+      fieldOrigins: { stagePlan: "teacher-stated" }, readyToConfirm: true }));
+    const result = await generatePreparationTurn({ sourceContext: "", snapshot: { ...snapshot, turns: [{ ...snapshot.turns[0], content: teacherRequest }] } });
+    const [messages] = mocks.call.mock.calls[0];
+    expect(messages[1].content).toContain(teacherRequest);
+    expect(messages[0].content).toContain("教师明确只要部分阶段时设置 stageMode 为 explicit");
+    expect(messages[0].content).toContain("在 stagePlan.lectureSections 按要求的顺序列全讲授分段");
+    expect(result).toMatchObject({ plan, readyToConfirm: true, fieldOrigins: { stagePlan: "teacher-stated" } });
+    expect(mocks.call).toHaveBeenCalledTimes(1);
+  });
+  it("can recover a saved response from the prior prompt with the original teacher input and model", async () => {
+    mocks.call.mockClear();
+    const plan = preparationPlanFixture();
+    const rawResponse = JSON.stringify({ message: "方案已经明确。", question: null, plan, readyToConfirm: true });
+    const saved = { draft: { fingerprint: "900bd33701a9db4d61cff68b7512ccd0d04570a7e3554a341afdd374e7bfceaa", rawResponse } };
+    await expect(generatePreparationTurn({ snapshot, sourceContext: "", saved })).resolves.toMatchObject({ plan, readyToConfirm: true });
+    await expect(generatePreparationTurn({ snapshot, sourceContext: "教材已更换。", saved })).rejects.toThrow("已经变化");
+    expect(mocks.call).not.toHaveBeenCalled();
+  });
+  it("replays a flexible-schedule receipt and its repair against their original partial result", async () => {
+    mocks.call.mockClear();
+    const previous = { ...snapshot, plan: preparationPlanFixture(), fieldOrigins: { stagePlan: "teacher-stated" } } as const;
+    const rawResponse = JSON.stringify({ message: "继续思考活动安排。", question: classroomOrganizationQuestion,
+      plan: { teachingApproach: "对照解释", teachingHighlights: ["旧提示词采用的结构没有这项字段。"] }, readyToConfirm: false });
+    const result = await generatePreparationTurn({ snapshot: previous, sourceContext: "", saved: {
+      draft: { fingerprint: "62083a4304befc1ae3aac91f61d92c93c893c540310d78231ada4628a120f798", rawResponse },
+      repair: { fingerprint: "a19067294a4036b1a734eada39e18a410351eaa8f36fb90df50d3a9b49d001cf", rawResponse: JSON.stringify({ question: screenQuestion }) },
+    } });
+    expect(result).toMatchObject({ plan: { teachingApproach: "对照解释" }, question: screenQuestion, readyToConfirm: false });
+    expect(result.plan).toEqual({ teachingApproach: "对照解释" });
+    expect(mocks.call).not.toHaveBeenCalled();
+  });
+  it("continues a fresh discussion with the unchanged phase plan and provenance and replays the saved update", async () => {
+    mocks.call.mockClear();
+    const plan = preparationScheduleFixture();
+    plan.teachingHighlights = ["常温蒸发：用观察证据解释液体表面发生的蒸发。"];
+    plan.teachingDifficulties = ["影响蒸发快慢的因素：区分改变的条件与证据支持的原因。"];
+    const previous = { ...snapshot, plan, fieldOrigins: { stagePlan: "teacher-stated", grade: "teacher-stated", learningObjectives: "ai-proposed", teachingHighlights: "teacher-stated", teachingDifficulties: "teacher-stated" } } as const;
+    const teachingApproach = "先给湿手帕的对照材料，再讲清证据。";
+    const rawResponse = JSON.stringify({ message: "已调整案例的呈现方式。", question: null, plan: { teachingApproach }, readyToConfirm: true,
+      fieldOrigins: { stagePlan: "ai-proposed", learningObjectives: "teacher-stated" } });
+    mocks.call.mockResolvedValueOnce(rawResponse);
+    const persisted = vi.fn().mockResolvedValue(undefined);
+    const updated = await generatePreparationTurn({ snapshot: previous, sourceContext: "", onResponse: persisted });
+    expect(updated).toMatchObject({ plan: { ...plan, teachingApproach }, readyToConfirm: true,
+      fieldOrigins: { ...previous.fieldOrigins, teachingApproach: "ai-proposed" } });
+    expect(updated.plan.stagePlan).toEqual(plan.stagePlan);
+    const saved = { draft: { rawResponse, fingerprint: persisted.mock.calls[0][1] } };
+    await expect(generatePreparationTurn({ snapshot: previous, sourceContext: "", saved })).resolves.toEqual(updated);
+    expect(mocks.call).toHaveBeenCalledTimes(1);
+  });
+  it("keeps a timing conflict in the draft and supplies a concrete question without another model call", async () => {
+    mocks.call.mockClear();
+    const plan = preparationScheduleFixture();
+    const previous = { ...snapshot, plan, fieldOrigins: { stagePlan: "teacher-stated" } } as const;
+    const [first, second] = plan.stagePlan.lectureSections!;
+    mocks.call.mockResolvedValueOnce(JSON.stringify({ message: "可以确认。", question: null, plan: {
+      stagePlan: { lectureSections: [{ title: first.title, durationMin: 65 }, { title: second.title }] },
+    }, readyToConfirm: true, fieldOrigins: { stagePlan: "teacher-stated" } }));
+    const result = await generatePreparationTurn({ snapshot: previous, sourceContext: "" });
+    expect(result).toMatchObject({ readyToConfirm: false, message: expect.stringContaining("知识讲授的 90 分钟"),
+      question: { id: "confirm-preparation-timing", options: [{ id: "keep-total" }, { id: "keep-parts" }] } });
+    expect(result.plan.stagePlan).toEqual({ ...plan.stagePlan, lectureSections: [{ ...first, durationMin: 65 }, second] });
+    expect(mocks.call).toHaveBeenCalledTimes(1);
+  });
   it("replaces unsupported organization choices and repairs only the conflicting activity text", async () => {
     mocks.call.mockClear();
     const plan = preparationPlanFixture();
@@ -51,20 +121,35 @@ describe("collaborative preparation model", () => {
     const first = JSON.stringify({ message: "请在两个组织形式中选择。", question: classroomOrganizationQuestion,
       plan, fieldOrigins: { grade: "teacher-stated", stagePlan: "teacher-stated" }, readyToConfirm: false });
     const supported = "在电脑上观察同尺寸湿手帕在通风和静置时的记录，在个人文档中比较结果。";
-    mocks.call.mockResolvedValueOnce(first).mockResolvedValueOnce(JSON.stringify({
+    const correction = JSON.stringify({
       question: screenQuestion,
       message: "保留湿手帕实验，每个人根据两组记录完成比较。",
       activities: { "stagePlan.stages.make.requirements": supported, "stagePlan.stages.launch.requirements": "删掉既有启动任务", totalMinutes: "60" },
-    }));
+    });
+    mocks.call.mockResolvedValueOnce(first).mockResolvedValueOnce(correction);
     const persisted = vi.fn().mockResolvedValue(undefined);
-    const result = await generatePreparationTurn({ snapshot, sourceContext: "", onResponse: persisted });
-    expect(persisted).toHaveBeenCalledExactlyOnceWith(first);
+    const repaired = vi.fn().mockResolvedValue(undefined);
+    const result = await generatePreparationTurn({ snapshot, sourceContext: "", onResponse: persisted, onRepairResponse: repaired });
+    expect(persisted).toHaveBeenCalledExactlyOnceWith(first, expect.any(String));
     expect(mocks.call).toHaveBeenCalledTimes(2);
     expect(mocks.call.mock.calls[1][1]).toEqual(mocks.call.mock.calls[0][1]);
     expect(result.question).toEqual(screenQuestion);
     expect(result.fieldOrigins).toMatchObject({ stagePlan: "ai-proposed", grade: "teacher-stated" });
     expect(result.plan).toEqual({ ...plan, stagePlan: { ...plan.stagePlan, stages: plan.stagePlan.stages.map((stage) =>
       stage.key === "make" ? { ...stage, requirements: supported } : stage) } });
+    const saved = { draft: { fingerprint: persisted.mock.calls[0][1], rawResponse: first },
+      repair: { fingerprint: repaired.mock.calls[0][1], rawResponse: correction } };
+    mocks.call.mockClear();
+    expect(await generatePreparationTurn({ snapshot, sourceContext: "", saved })).toEqual(result);
+    const local = await generatePreparationTurn({ snapshot, sourceContext: "", saved: { draft: saved.draft } });
+    expect(local.plan).toEqual(plan);
+    expect(local.readyToConfirm).toBe(false);
+    mocks.settings.mockResolvedValueOnce({ endpoint: "fixture", model: "different-model", apiKey: "" });
+    await expect(generatePreparationTurn({ snapshot, sourceContext: "", saved })).rejects.toThrow("已经变化");
+    await expect(generatePreparationTurn({ snapshot, sourceContext: "新的教材原文", saved })).rejects.toThrow("已经变化");
+    await expect(generatePreparationTurn({ snapshot, sourceContext: "", saved: { ...saved, repair: { ...saved.repair, fingerprint: "other" } } })).rejects.toThrow("已经变化");
+    await expect(generatePreparationTurn({ snapshot, sourceContext: "", saved: { draft: { ...saved.draft, rawResponse: "incomplete" } } })).rejects.toThrow("无法解析");
+    expect(mocks.call).not.toHaveBeenCalled();
   });
   it("offers screen-based experiment choices and preserves the draft when the correction still requires physical work", async () => {
     mocks.call.mockClear();
@@ -146,7 +231,7 @@ describe("collaborative preparation model", () => {
     mocks.call.mockResolvedValue(raw);
     const persisted = vi.fn().mockResolvedValue(undefined);
     const result = await generatePreparationTurn({ snapshot, sourceContext: "", onResponse: persisted });
-    expect(persisted).toHaveBeenCalledExactlyOnceWith(raw);
+    expect(persisted).toHaveBeenCalledExactlyOnceWith(raw, expect.any(String));
     expect(mocks.call).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ plan, readyToConfirm: true, question: null, fieldOrigins: { totalMinutes: "teacher-stated" }, suggestions: ["请核对方案。"] });
   });

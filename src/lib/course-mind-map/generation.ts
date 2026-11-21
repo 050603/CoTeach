@@ -25,11 +25,10 @@ export type CourseMindMapCheckpoint = {
 type GenerateOptions = {
   course: Course;
   scenes: Scene[];
-  aiCall: AICallFn;
   omitEmptyTextbookEvidence?: boolean;
   checkpoint?: CourseMindMapCheckpoint;
   saveCheckpoint?: (checkpoint: CourseMindMapCheckpoint) => Promise<void> | void;
-};
+} & ({ aiCall: AICallFn } | { resolveAiCall: () => Promise<AICallFn> });
 
 const fail = (message: string): never => { throw new Error(`课程思维导图不可执行：${message}`); };
 const record = (value: unknown): Record<string, unknown> => {
@@ -192,7 +191,7 @@ const SYSTEM = `你是课程概念思维导图设计者。只依据已采用的�
 /** One durable authoring request. Quality diagnostics retain the usable first
  * draft; saved historical responses may be evaluated without another request. */
 export async function generateCourseMindMap(options: GenerateOptions): Promise<CourseMindMap> {
-  const { course, scenes, aiCall, saveCheckpoint } = options;
+  const { course, scenes, saveCheckpoint } = options;
   const currentFingerprint = computeCourseMindMapSourceFingerprint(course, scenes);
   let checkpoint: CourseMindMapCheckpoint = options.checkpoint?.schemaVersion === 1
     && isCourseMindMapSourceFingerprintCurrent(options.checkpoint.sourceFingerprint, course, scenes)
@@ -247,6 +246,7 @@ export async function generateCourseMindMap(options: GenerateOptions): Promise<C
       };
       // Caller supplies the full long-generation budget; no reduced token limit or input truncation.
       const prompt = JSON.stringify(request);
+      const aiCall = 'aiCall' in options ? options.aiCall : await options.resolveAiCall();
       const contextualCall = withCourseGenerationAiCallContext(aiCall, {
         requestFingerprint: fingerprintMindMapValue({ sourceFingerprint: currentFingerprint,
           authoringAttempt: checkpoint.attempts + 1, system, prompt }),

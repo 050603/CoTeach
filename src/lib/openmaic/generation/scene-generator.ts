@@ -869,12 +869,15 @@ async function generateQuizContent(
   const parsed = parseJsonResponse<unknown>(response);
   const combined = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
     ? parsed as Record<string, unknown> : null;
-  const generatedQuestions = options.singlePassQuiz ? combined?.questions : parsed;
+  // A question-only draft can also use the standalone quiz array envelope.
+  // Its question objects go through the same compiler before actions recovery.
+  const generatedQuestions = options.singlePassQuiz && combined ? combined.questions : parsed;
   if (!Array.isArray(generatedQuestions)) throw new Error(`Quiz "${outline.title}" returned invalid questions`);
   const content = compileResponse(generatedQuestions);
   if (options.singlePassQuiz) {
-    if (Array.isArray(combined?.phaseNarration) && parseQuizNarrationActions(combined.phaseNarration)) {
-      content.phaseNarration = combined!.phaseNarration as NonNullable<GeneratedQuizContent['phaseNarration']>;
+    const narration = orderedQuizPhaseNarration(combined?.phaseNarration);
+    if (narration) {
+      content.phaseNarration = narration;
     } else {
       // The questions are an executable, separately saved draft. Missing or
       // malformed optional narration belongs to the guarded actions stage;
@@ -1155,7 +1158,7 @@ export async function generateSceneActions(
 
   if (outline.type === 'quiz' && 'questions' in content) {
     if (content.phaseNarration) {
-      const actions = parseQuizNarrationActions(JSON.stringify(content.phaseNarration));
+      const actions = parseQuizNarrationActions(content.phaseNarration);
       if (!actions) throw new Error(`Quiz "${outline.title}" has invalid saved phase narration`);
       return finalizeActions(actions);
     }
@@ -1306,27 +1309,29 @@ function formatQuestionsForPrompt(questions: QuizQuestion[]): string {
 
 const QUIZ_NARRATION_PHASES = ['intro', 'review-guidance', 'handoff'] as const;
 
-/** Preserve the authored phase instead of allowing a generic action parser to erase it. */
+function orderedQuizPhaseNarration(value: unknown): GeneratedQuizContent['phaseNarration'] {
+  if (!Array.isArray(value) || value.length !== QUIZ_NARRATION_PHASES.length) return undefined;
+  const narration: NonNullable<GeneratedQuizContent['phaseNarration']> = [];
+  for (const phase of QUIZ_NARRATION_PHASES) {
+    const segment = value.find(item => item?.phase === phase);
+    if (segment?.type !== 'text' || typeof segment.content !== 'string' || !segment.content.trim()) return undefined;
+    narration.push({ type: 'text', phase, content: segment.content });
+  }
+  return narration;
+}
+
+/** The phase labels determine which utterance plays on each side of the submission and review gates. */
 function parseQuizNarrationActions(response: unknown): Action[] | null {
   const parsed = typeof response === 'string' ? parseJsonResponse<unknown>(response) : response;
-  if (!Array.isArray(parsed) || parsed.length !== QUIZ_NARRATION_PHASES.length) return null;
-  const actions: Action[] = [];
-  for (const [index, item] of parsed.entries()) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
-    const segment = item as Record<string, unknown>;
-    if (segment.type !== 'text'
-      || segment.phase !== QUIZ_NARRATION_PHASES[index]
-      || typeof segment.content !== 'string'
-      || !segment.content.trim()) return null;
-    actions.push({
-      id: `quiz_narration_${nanoid(8)}`,
-      type: 'speech',
-      title: ({ intro: '测验作答引导', 'review-guidance': '测验解析引导', handoff: '后续学习衔接' })[QUIZ_NARRATION_PHASES[index]],
-      text: segment.content.trim(),
-      quizNarrationPhase: QUIZ_NARRATION_PHASES[index],
-    });
-  }
-  return actions;
+  const narration = orderedQuizPhaseNarration(parsed);
+  if (!narration) return null;
+  return narration.map(({ phase, content }) => ({
+    id: `quiz_narration_${nanoid(8)}`,
+    type: 'speech',
+    title: ({ intro: '测验作答引导', 'review-guidance': '测验解析引导', handoff: '后续学习衔接' })[phase],
+    text: content.trim(),
+    quizNarrationPhase: phase,
+  }));
 }
 
 /**

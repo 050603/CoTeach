@@ -434,7 +434,13 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
       }
     }
     try {
-      assertRequestedClassroomMediaProviders(quickRequest.options ?? {});
+      assertRequestedClassroomMediaProviders({
+        ...quickRequest.options,
+        // Resumes can already have every required audio file.
+        requireNewSpeech: quickRequest.options?.enableTTS === true && (!job
+          || (['completed', 'failed', 'cancelled'].includes(job.status)
+            && !isSameCourseDesignRequest(job.request, quickRequest))),
+      });
     } catch (error) {
       const configurationError = classroomMediaConfigurationErrorResponse(error);
       if (!configurationError) throw error;

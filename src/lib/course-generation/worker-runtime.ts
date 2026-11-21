@@ -18,12 +18,14 @@ import { sweepAbandonedCourseProviderQuota } from './provider-quota-reconciliati
  * task/checkpoint queries continue through the pool. Losing it stops all work. */
 export async function runCourseGenerationWorker(signal: AbortSignal): Promise<void> {
   if (!process.env.DATABASE_URL?.startsWith('postgres')) throw new Error('Course generation worker requires PostgreSQL');
+  if (signal.aborted) return;
   process.env.OPENPBL_PROCESS_ROLE = 'course-generation-worker';
   process.env.COURSE_GENERATION_BACKGROUND_ENABLED = 'true';
   installEnvironmentHttpProxy();
-  await initializeServerProviderConfig();
   let schedulingStarted = false;
   try {
+    await initializeServerProviderConfig();
+    if (signal.aborted) return;
     await prisma.$transaction(async leader => {
       const [lock] = await leader.$queryRaw<Array<{ acquired: boolean }>>`
         SELECT pg_try_advisory_xact_lock(${COURSE_WORKER_LEADER_LOCK.namespace}::integer, ${COURSE_WORKER_LEADER_LOCK.key}::integer) AS acquired`;
@@ -31,13 +33,16 @@ export async function runCourseGenerationWorker(signal: AbortSignal): Promise<vo
       let sweep: Promise<void> | undefined;
       let nextSweep = 0;
       try {
+        if (signal.aborted) return;
         await initializeEventBus();
+        if (signal.aborted) return;
         schedulingStarted = true;
         await initializeGenerationScheduling();
-        await startCourseGenerationWorker();
-        await startCourseDesignWorker();
-        await startCourseQualityReviewWorker();
-        await startCourseResourceRepairWorker();
+        for (const start of [startCourseGenerationWorker, startCourseDesignWorker, startCourseQualityReviewWorker, startCourseResourceRepairWorker]) {
+          if (signal.aborted) return;
+          await start();
+        }
+        if (signal.aborted) return;
         console.info('Course generation worker ready; durable design/content queues are active');
         while (!signal.aborted) {
           if (!sweep && Date.now() >= nextSweep) {
@@ -58,12 +63,18 @@ export async function runCourseGenerationWorker(signal: AbortSignal): Promise<vo
       } finally {
         // Both unregister synchronously before waiting, so one source cannot
         // claim new work while the other's cancellation checkpoints flush.
-        await Promise.all([stopCourseGenerationWorker(), stopCourseDesignWorker(), stopCourseQualityReviewWorker(), stopCourseResourceRepairWorker(), sweep]);
+        const drained = await Promise.allSettled([stopCourseGenerationWorker(), stopCourseDesignWorker(),
+          stopCourseQualityReviewWorker(), stopCourseResourceRepairWorker(), sweep]);
+        const failure = drained.find(result => result.status === 'rejected');
+        if (failure?.status === 'rejected') throw failure.reason;
       }
     }, { maxWait: 10_000, timeout: 24 * 60 * 60_000 });
   } finally {
-    if (schedulingStarted) await stopGenerationScheduling();
-    await Promise.allSettled([closeSlideLayoutAuditBrowser(), closeTeachingAnimationAuditBrowser(), closeEventBus(), closeRedisClient()]);
-    await Promise.allSettled([prisma.$disconnect(), ...(providerPrisma !== prisma ? [providerPrisma.$disconnect()] : [])]);
+    try {
+      if (schedulingStarted) await stopGenerationScheduling();
+    } finally {
+      await Promise.allSettled([closeSlideLayoutAuditBrowser(), closeTeachingAnimationAuditBrowser(), closeEventBus(), closeRedisClient()]);
+      await Promise.allSettled([prisma.$disconnect(), ...(providerPrisma !== prisma ? [providerPrisma.$disconnect()] : [])]);
+    }
   }
 }

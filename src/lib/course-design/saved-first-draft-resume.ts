@@ -21,7 +21,7 @@ import { adaptTeachingBlueprintResourceCapabilities, generateTeachingBlueprint, 
 import { canResumeCourseDesignWithPackageState } from "./resume-policy";
 import type { QuickDesignRequest } from "./job-runner";
 import { activeCourseResourcePackage, hasCurrentPreparationSource, preparationIdentity } from './preparation-source';
-import { buildSpokenSectionRequest, compileSpokenSection,
+import { buildSpokenSectionRequest, compileSavedSpokenSection,
   generateSpokenTeachingBlueprint, savedSpokenSectionPolicy } from "./teaching-section-authoring";
 import { invalidGeneratedOutput, isInvalidGeneratedOutput } from '@/lib/openmaic/generation/generated-output-retry';
 import { compatibleSpokenSectionRequestFingerprints } from './spoken-section-request-identity';
@@ -168,7 +168,7 @@ export async function resumeSavedCourseDesignFirstDraft(
   if (LIVE_STATUSES.includes(job.status) || (job.status === "completed" && request.savedFirstDraftReplay)) return job;
   if (job.status !== "failed" && job.status !== "cancelled") stopped("SAVED_FIRST_DRAFT_NOT_FAILED", "当前设计没有可恢复的失败首稿。");
   const [course, saved, rawRow] = await Promise.all([
-    getCourse(courseId), loadGenerationCheckpoints(job.id),
+    getCourse(courseId), loadGenerationCheckpoints(job.id, { designStage: 'replay' }),
     prisma.generationCheckpoint.findUnique({ where: { jobId_step: { jobId: job.id, step: "design-authoring:teachingBlueprint" } },
       select: { state: true } }),
   ]);
@@ -219,12 +219,14 @@ export async function resumeSavedCourseDesignFirstDraft(
     stopped("SAVED_FIRST_DRAFT_RESPONSE_MISSING", "已保存完整蓝图原文不可用或来源不一致，不能自动重新创作。");
   }
   const prepared = await prepareReplayInput(course, request);
-  const { input, modelFingerprint, textbookFigureResources, legacyFingerprints, runner } = prepared;
+  const { input, modelFingerprint, textbookFigureResources, getLegacyFingerprints, runner } = prepared;
   const inputFingerprint = teachingBlueprintInputFingerprint(input);
   const contentFingerprint = teachingBlueprintContentFingerprint(input);
-  const legacyFingerprint = legacyTeachingBlueprintInputFingerprint(input);
-  const compatibleInputs = [inputFingerprint, legacyFingerprint, legacyFingerprints.inputFingerprint,
-    ...legacyFingerprints.previousInputs];
+  const needsLegacy = !spokenReplay && [checkpoint, storedResponse, attempt].some(row =>
+    row?.modelFingerprint === modelFingerprint && row.inputFingerprint !== inputFingerprint);
+  const legacyFingerprint = needsLegacy ? legacyTeachingBlueprintInputFingerprint(input) : inputFingerprint;
+  const legacy = needsLegacy ? getLegacyFingerprints() : undefined;
+  const compatibleInputs = [inputFingerprint, legacyFingerprint, ...(legacy ? [legacy.inputFingerprint, ...legacy.previousInputs] : [])];
   const matches = (value: Record<string, unknown> | undefined) => value?.schemaVersion === 1
     && value.modelFingerprint === modelFingerprint && typeof value.inputFingerprint === "string"
     && compatibleInputs.includes(value.inputFingerprint);
@@ -297,6 +299,7 @@ export async function resumeSavedCourseDesignFirstDraft(
     let preserveAcceptedPagePlans = false;
     if (spokenReplay) {
       const spokenInput = { ...input, generationModelFingerprint: narrationModelFingerprint };
+      const savedSections = { checkpoints: sectionResponses, authoringRequestId: request.authoringRequestId };
       const readResponse = (sectionRequest: ReturnType<typeof buildSpokenSectionRequest>, index: number) => {
         const step = `spoken-section:${index + 1}`;
         const response = sectionResponses.get(`design-authoring:${step}`)!;
@@ -304,6 +307,7 @@ export async function resumeSavedCourseDesignFirstDraft(
         const fingerprints = compatibleSpokenSectionRequestFingerprints(sectionRequest, narrationModelFingerprint);
         if (typeof response.inputFingerprint !== 'string' || !fingerprints.includes(response.inputFingerprint)
           || response.modelFingerprint !== narrationModelFingerprint
+          || [response, sectionAttempt].some(row => row?.authoringRequestId !== undefined && row.authoringRequestId !== request.authoringRequestId)
           || sectionAttempt?.schemaVersion !== 1 || typeof sectionAttempt.inputFingerprint !== 'string'
           || !fingerprints.includes(sectionAttempt.inputFingerprint)
           || sectionAttempt.modelFingerprint !== narrationModelFingerprint
@@ -319,20 +323,20 @@ export async function resumeSavedCourseDesignFirstDraft(
           const sectionRequest = buildSpokenSectionRequest(spokenInput, index, partialSpokenSections, authoringPolicy);
           const response = readResponse(sectionRequest, index);
           try {
-            partialSpokenSections.push(compileSpokenSection(response, spokenInput, index, sectionRequest));
+            partialSpokenSections.push(compileSavedSpokenSection(response, spokenInput, index, sectionRequest, savedSections).section);
           } catch (error) {
             throw invalidGeneratedOutput(error, `${spokenInput.sectionPlans![index]!.title}：小节口播无法编译`);
           }
         }
       } else {
         blueprint = await generateSpokenTeachingBlueprint(spokenInput, inputFingerprint,
-          async (sectionRequest, index) => readResponse(sectionRequest, index), undefined, authoringPolicy);
+          async (sectionRequest, index) => readResponse(sectionRequest, index), undefined, authoringPolicy, { savedSections });
         blueprint = adaptTeachingBlueprintResourceCapabilities(blueprint, resourceCapabilities);
       }
     } else {
       const migrated = runner.migrateCourseDesignCheckpointIdentity(checkpoint, inputFingerprint, modelFingerprint, compatibleInputs);
       const source = runner.restoreTeachingBlueprintRepairSource(migrated, inputFingerprint, contentFingerprint,
-        legacyFingerprint, modelFingerprint, [legacyFingerprints.contentFingerprint], input);
+        legacyFingerprint, modelFingerprint, legacy ? [legacy.contentFingerprint] : [], input);
       preserveAcceptedPagePlans = source?.preserveAcceptedPagePlans === true;
       blueprint = await generateTeachingBlueprint(input, async () => {
         stopped("SAVED_FIRST_DRAFT_AUTHORING_FORBIDDEN", "首稿恢复禁止新的模型创作请求。");

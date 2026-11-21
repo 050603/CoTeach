@@ -63,6 +63,18 @@ describe('semantic review durable authoring ledger with the real parser', () => 
     expect(provider).toHaveBeenCalledOnce();
   });
 
+  it('saves a response arriving during shutdown and replays it under the next owner without another charge', async () => {
+    const controller = new AbortController();
+    const first = adapter({ afterStarted: () => controller.abort() });
+    await actualReview(durableReviewSectionCall({ identity, sectionId: 'section-one', aiCall: first.call,
+      assertCurrentSource: async () => {}, signal: controller.signal }));
+    expect(mocks.events).toEqual(['started', 'provider', 'response']);
+    const next = { ...identity, version: identity.version + 1 }; restoreOwner(next);
+    const replay = adapter();
+    expect(await actualReview(wrapped(replay.call, next))).toEqual([]);
+    expect(replay.provider).not.toHaveBeenCalled();
+  });
+
   it('reuses a complete response after restart under a new current owner version', async () => {
     const first = adapter(); await actualReview(wrapped(first.call));
     const next = { ...identity, version: 8 }; restoreOwner(next);

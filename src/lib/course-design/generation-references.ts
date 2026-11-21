@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extractText, getDocumentProxy } from "unpdf";
 import { readBoundedZip, ResourcePackageError } from '@/lib/resource-package/archive';
@@ -49,6 +50,53 @@ export function generationReferenceMarker(courseId: string): string {
   return `course-design-reference:${courseId}`;
 }
 
+// Local to this parser version and process. Always read the authorized file
+// before looking it up so replacement, deletion and revoked access take effect.
+const parsedFiles = new Map<string, { material: GenerationReferenceMaterial; size: number }>();
+const parsingFiles = new Map<string, Promise<GenerationReferenceMaterial>>();
+const parsedFileBudget = 16 * 1024 * 1024;
+let parsedFileBytes = 0;
+
+async function parseReferenceFile(record: { id: string; originalName: string; mimeType: string }, buffer: Buffer) {
+  const key = JSON.stringify([record.id, record.originalName, record.mimeType, createHash("sha256").update(buffer).digest("hex")]);
+  const cached = parsedFiles.get(key);
+  let material: GenerationReferenceMaterial;
+  if (cached) {
+    parsedFiles.delete(key);
+    parsedFiles.set(key, cached);
+    material = cached.material;
+  } else {
+    let pending = parsingFiles.get(key);
+    if (!pending) {
+      pending = (async () => {
+        const extracted = await extractGenerationReferenceText(record.originalName, record.mimeType, buffer);
+        const content = normalizeExtractedText(extracted);
+        if (!content) throw new GenerationReferenceError(
+          `无法从“${record.originalName}”中读取文字，请上传包含可选择文本的 PDF、Word、PPT、TXT 或 Markdown 文件。`,
+          "GENERATION_REFERENCE_HAS_NO_TEXT", 422,
+        );
+        const sourceDocument = indexGenerationReferenceDocument(record.id, content);
+        const parsed = { id: record.id, fileName: record.originalName, mimeType: record.mimeType, content, sourceDocument };
+        const size = content.length * 2 + sourceDocument.blocks.length * 384;
+        if (size <= parsedFileBudget) {
+          while (parsedFiles.size >= 32 || parsedFileBytes + size > parsedFileBudget) {
+            const oldest = parsedFiles.keys().next().value!;
+            parsedFileBytes -= parsedFiles.get(oldest)!.size;
+            parsedFiles.delete(oldest);
+          }
+          parsedFiles.set(key, { material: parsed, size });
+          parsedFileBytes += size;
+        }
+        return parsed;
+      })().finally(() => parsingFiles.delete(key));
+      parsingFiles.set(key, pending);
+    }
+    material = await pending;
+  }
+  const source = material.sourceDocument!;
+  return { ...material, sourceDocument: { ...source, blocks: source.blocks.map(block => ({ ...block })) } };
+}
+
 export async function resolveGenerationReferenceMaterials(input: {
   courseId: string;
   uploadIds: readonly string[];
@@ -92,22 +140,7 @@ export async function resolveGenerationReferenceMaterials(input: {
       throw new GenerationReferenceError("知识资料的存储路径无效。", "INVALID_GENERATION_REFERENCE");
     }
     const buffer = await readFile(/* turbopackIgnore: true */ path.join(dataDir, record.storageKey));
-    const extracted = await extractGenerationReferenceText(record.originalName, record.mimeType, buffer);
-    const content = normalizeExtractedText(extracted);
-    if (!content) {
-      throw new GenerationReferenceError(
-        `无法从“${record.originalName}”中读取文字，请上传包含可选择文本的 PDF、Word、PPT、TXT 或 Markdown 文件。`,
-        "GENERATION_REFERENCE_HAS_NO_TEXT",
-        422,
-      );
-    }
-    materials.push({
-      id: record.id,
-      fileName: record.originalName,
-      mimeType: record.mimeType,
-      content,
-      sourceDocument: indexGenerationReferenceDocument(record.id, content),
-    });
+    materials.push(await parseReferenceFile(record, buffer));
   }
   return materials;
 }

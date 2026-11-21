@@ -376,7 +376,7 @@ async function transcribeOpenAIWhisper(
 }
 
 /**
- * Qwen ASR implementation (DashScope API - Qwen3 ASR Flash)
+ * Batch transcription for Qwen Audio ASR and Qwen3 ASR.
  */
 async function transcribeQwenASR(
   config: ASRModelConfig,
@@ -387,7 +387,8 @@ async function transcribeQwenASR(
     .replace(/\/+$/, '')
     .replace(/\/compatible-mode\/v1$/i, '/api/v1');
   const modelId = config.modelId || ASR_PROVIDERS['qwen-asr'].defaultModelId;
-  const isQwenAudio3 = modelId.startsWith('qwen-audio-3.0-asr-flash');
+  const isQwenAudio3 = modelId.startsWith('qwen-audio-3.0-asr-flash')
+    || modelId === 'qwen-audio-3.1-asr-flash';
   const { dataUri, format } = await encodeAudioDataUri(audioBuffer);
   const language = normalizeASRLanguage(config.language);
 

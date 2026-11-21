@@ -13,6 +13,10 @@ import path from 'path';
 import type { PromptId, LoadedPrompt, SnippetId } from './types';
 import { createLogger } from '@openmaic/lib/logger';
 const log = createLogger('PromptLoader');
+// Release assets are immutable for the lifetime of a pinned Web or worker process.
+// Keep course-specific interpolation and conditionals outside these caches.
+const templates = new Map<string, LoadedPrompt>();
+const snippets = new Map<string, string>();
 
 /**
  * Get the prompts directory path
@@ -29,8 +33,13 @@ function getPromptsDir(): string {
 export function loadSnippet(snippetId: SnippetId): string {
   const snippetPath = path.join(getPromptsDir(), 'snippets', `${snippetId}.md`);
 
+  const pinned = Boolean(process.env.OPENPBL_RUNTIME_BUILD_ID);
+  const cached = pinned ? snippets.get(snippetPath) : undefined;
+  if (cached !== undefined) return cached;
   try {
-    return fs.readFileSync(snippetPath, 'utf-8').trim();
+    const text = fs.readFileSync(snippetPath, 'utf-8').trim();
+    if (pinned) snippets.set(snippetPath, text);
+    return text;
   } catch {
     // Fail loud rather than silently shipping `{{snippet:foo}}` to the LLM.
     // A missing snippet is always a config/typo bug — surface at load time.
@@ -74,6 +83,9 @@ export function processConditionalBlocks(
 export function loadPrompt(promptId: PromptId): LoadedPrompt | null {
   const promptDir = path.join(getPromptsDir(), 'templates', promptId);
 
+  const pinned = Boolean(process.env.OPENPBL_RUNTIME_BUILD_ID);
+  const cached = pinned ? templates.get(promptDir) : undefined;
+  if (cached) return { ...cached };
   try {
     // Load system.md
     const systemPath = path.join(promptDir, 'system.md');
@@ -85,16 +97,13 @@ export function loadPrompt(promptId: PromptId): LoadedPrompt | null {
     let userPromptTemplate = '';
     try {
       userPromptTemplate = fs.readFileSync(userPath, 'utf-8').trim();
-      userPromptTemplate = processSnippets(userPromptTemplate);
-    } catch {
-      // user.md is optional
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-
-    return {
-      id: promptId,
-      systemPrompt,
-      userPromptTemplate,
-    };
+    userPromptTemplate = processSnippets(userPromptTemplate);
+    const prompt = { id: promptId, systemPrompt, userPromptTemplate };
+    if (pinned) templates.set(promptDir, prompt);
+    return { ...prompt };
   } catch (error) {
     log.error(`Failed to load prompt ${promptId}:`, error);
     return null;

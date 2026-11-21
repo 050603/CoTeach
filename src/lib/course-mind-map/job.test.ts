@@ -32,7 +32,10 @@ beforeEach(() => {
   mocks.currentFingerprint.mockReturnValue(true);
   mocks.bindingFingerprint.mockReturnValue('aligned-audio');
   mocks.aiCall.mockReturnValue(vi.fn());
-  mocks.generate.mockResolvedValue(map);
+  mocks.generate.mockImplementation(async ({ checkpoint, resolveAiCall }) => {
+    if (!checkpoint?.complete) await resolveAiCall();
+    return map;
+  });
   mocks.updateCourse.mockImplementation(async (_id, update) => { course = update(course); return course; });
 });
 const input = () => ({ courseId: 'course', classroomId: 'classroom', modelString: 'original-model',
@@ -91,6 +94,21 @@ describe('saved classroom concept map finalization', () => {
   it('keeps completed course pages when the independent model stage fails', async () => {
     mocks.generate.mockRejectedValue(new Error('model unavailable'));
     await expect(generateAndSaveCourseMindMap(input())).rejects.toThrow('model unavailable');
+    expect(mocks.updateCourse).not.toHaveBeenCalled();
+  });
+  it('replays a completed candidate with its provider offline', async () => {
+    mocks.resolveModel.mockRejectedValue(new Error('provider offline'));
+    const checkpoint = { schemaVersion: 1 as const, sourceFingerprint: 'source', attempts: 1, bestCandidate: map, complete: true };
+    await expect(generateAndSaveCourseMindMap({ ...input(), checkpoint })).resolves.toEqual(map);
+    expect(mocks.initialize).not.toHaveBeenCalled();
+    expect(mocks.resolveModel).not.toHaveBeenCalled();
+  });
+  it('reports an unavailable provider during new map setup without replacing the saved course', async () => {
+    const error = new Error('provider offline');
+    mocks.resolveModel.mockRejectedValue(error);
+    const onUnavailable = vi.fn();
+    await expect(generateAndSaveCourseMindMap({ ...input(), onUnavailable })).resolves.toBeUndefined();
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(error);
     expect(mocks.updateCourse).not.toHaveBeenCalled();
   });
   it('reports an unavailable supplementary map and lets the saved classroom finish without replacing it', async () => {

@@ -127,4 +127,18 @@ describe("textbook reading and graph workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "重新解析" }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/textbooks/book-1/retry", { method: "POST" }));
   });
+
+  it("offers an index retry after a failed embedding job without hiding the parsed textbook", async () => {
+    mockFetch({ ...fixture, canMaintain: true,
+      revision: { ...fixture.revision, status: "WAITING_EMBEDDING" },
+      job: { revisionId: fixture.revision.id, status: "failed", step: "embedding" },
+    });
+    render(<TeacherTextbookDetailPage />);
+
+    expect(await screen.findByText("语义索引构建失败，正文与关键词检索仍可用。")).toBeInTheDocument();
+    expect(screen.getByRole("status").querySelector(".animate-spin")).toBeNull();
+    expect(screen.getByRole("heading", { name: "从一个章节开始探索" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试语义索引" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/textbooks/book-1/retry", { method: "POST" }));
+  });
 });

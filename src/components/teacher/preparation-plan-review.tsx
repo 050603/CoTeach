@@ -30,6 +30,9 @@ export function PreparationPlanReview({ plan, fieldOrigins = {}, confirmed = fal
   const reflectionQuestions = stagePlan?.reflectionQuestionSet?.questions.length
     ? stagePlan.reflectionQuestionSet.questions.map((question) => `${question.prompt}${question.required ? "（必答）" : ""}`)
     : stagePlan?.reflectionQuestions ?? [];
+  const showDefaultOutcomes = stagePlan?.stageMode !== "explicit";
+  const hasDeliverables = Boolean(stagePlan?.finalDeliverables?.length);
+  const hasEvaluation = Boolean(stagePlan?.evaluationCriteria || rubric);
 
   function origin(field: keyof PreparationPlan) {
     return <span className={styles.origin}>{confirmed ? "教师已确认" : fieldOrigins[field] === "teacher-stated" ? "教师已明确" : "AI 建议 · 待确认"}</span>;
@@ -90,6 +93,7 @@ export function PreparationPlanReview({ plan, fieldOrigins = {}, confirmed = fal
           <div className={styles.stageDetails}>
             <Detail title="学习任务">{activeStage.requirements}</Detail><Detail title="阶段成果">{activeStage.outputs}</Detail>
             <Detail title="教师职责">{activeStage.teacherActions}</Detail><Detail title="AI 支持">{activeStage.aiActions}</Detail>
+            {activeStage.key === "ai-learning" && stagePlan?.lectureSections?.length ? <Detail title="讲授分段"><TextList items={stagePlan.lectureSections.map((section) => `${section.title} · ${section.durationMin === null ? "由剩余时间分配" : `${section.durationMin} 分钟`}`)} /></Detail> : null}
             {activeStage.checkpoints?.length ? <Detail title="检查点"><TextList items={activeStage.checkpoints} /></Detail> : null}
             {activeStage.observationPoints?.length ? <Detail title="观察与介入"><TextList items={activeStage.observationPoints} /></Detail> : null}
           </div>
@@ -100,13 +104,17 @@ export function PreparationPlanReview({ plan, fieldOrigins = {}, confirmed = fal
     <section className={styles.section} aria-label="知识范围与深度">
       <div className={styles.sectionHeading}><h3>知识范围与深度</h3>{plan.knowledgePoints?.length ? origin("knowledgePoints") : null}</div>
       {plan.knowledgePoints?.length ? <div className={styles.knowledgeGrid}>{plan.knowledgePoints.map((point, index) => <article key={point.id} className={styles.knowledge}><h4><span>{String(index + 1).padStart(2, "0")}</span>{point.name}</h4><Detail title="讲到什么程度">{point.depth}</Detail>{point.teachingApproach && <Detail title="如何讲">{point.teachingApproach}</Detail>}</article>)}</div> : <p className={styles.pending}>知识范围与深度待明确。</p>}
+      {plan.teachingHighlights?.length || plan.teachingDifficulties?.length ? <div className={`${styles.columns} ${styles.secondaryRow}`}>
+        {plan.teachingHighlights?.length ? <Detail title="教学重点">{origin("teachingHighlights")}<TextList items={plan.teachingHighlights} /></Detail> : null}
+        {plan.teachingDifficulties?.length ? <Detail title="教学难点">{origin("teachingDifficulties")}<TextList items={plan.teachingDifficulties} /></Detail> : null}
+      </div> : null}
     </section>
 
-    {stagePlan && <section className={styles.section} aria-label="成果与评价">
+    {stagePlan && (showDefaultOutcomes || hasDeliverables || hasEvaluation || reflectionQuestions.length > 0 || showcase) && <section className={styles.section} aria-label="成果与评价">
       <div className={styles.sectionHeading}><h3>成果与评价</h3>{origin("stagePlan")}</div>
       <div className={styles.columns}>
-        <div><h4 className={styles.columnTitle}>最终交付</h4>{stagePlan.finalDeliverables?.length ? <ul className={styles.deliverables}>{stagePlan.finalDeliverables.map((deliverable) => <li key={deliverable.id}><div><strong>{deliverable.name}</strong><span>{deliverable.required ? "必交" : "选交"}</span></div><p className={styles.hint}>成果形式：{deliverable.format}</p><p className={styles.bodyText}>{deliverable.requirements}</p></li>)}</ul> : <p className={styles.pending}>最终交付物待明确。</p>}</div>
-        <div><h4 className={styles.columnTitle}>评价标准</h4><p className={styles.bodyText}>{stagePlan.evaluationCriteria || "评价标准待明确。"}</p>{rubric && <><p className={styles.evaluationMode}>{rubric.scoringMode === "teacher-final" ? "教师终审 · AI 提供评价建议" : `评价分工：教师 ${rubric.sourceWeights.teacher}% · AI ${rubric.sourceWeights.ai}%`}</p><ul className={styles.rubric}>{rubric.dimensions.map((dimension) => <li key={dimension.id}><div><strong>{dimension.name}</strong><span>{dimension.weight}%</span></div><p>{dimension.description}</p></li>)}</ul></>}</div>
+        {(showDefaultOutcomes || hasDeliverables) && <div><h4 className={styles.columnTitle}>最终交付</h4>{stagePlan.finalDeliverables?.length ? <ul className={styles.deliverables}>{stagePlan.finalDeliverables.map((deliverable) => <li key={deliverable.id}><div><strong>{deliverable.name}</strong><span>{deliverable.required ? "必交" : "选交"}</span></div><p className={styles.hint}>成果形式：{deliverable.format}</p><p className={styles.bodyText}>{deliverable.requirements}</p></li>)}</ul> : <p className={styles.pending}>最终交付物待明确。</p>}</div>}
+        {(showDefaultOutcomes || hasEvaluation) && <div><h4 className={styles.columnTitle}>评价标准</h4>{(stagePlan.evaluationCriteria || showDefaultOutcomes) && <p className={styles.bodyText}>{stagePlan.evaluationCriteria || "评价标准待明确。"}</p>}{rubric && <><p className={styles.evaluationMode}>{rubric.scoringMode === "teacher-final" ? "教师终审 · AI 提供评价建议" : `评价分工：教师 ${rubric.sourceWeights.teacher}% · AI ${rubric.sourceWeights.ai}%`}</p><ul className={styles.rubric}>{rubric.dimensions.map((dimension) => <li key={dimension.id}><div><strong>{dimension.name}</strong><span>{dimension.weight}%</span></div><p>{dimension.description}</p></li>)}</ul></>}</div>}
       </div>
       {(reflectionQuestions.length > 0 || showcase) && <div className={`${styles.columns} ${styles.secondaryRow}`}>
         {reflectionQuestions.length > 0 && <Detail title="反思问题"><TextList items={reflectionQuestions} /></Detail>}

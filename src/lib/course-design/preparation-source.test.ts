@@ -8,6 +8,20 @@ import { knowledgeLectureBudgetBounds } from '@/lib/classroom/knowledge-lecture-
 import { activeCourseResourcePackage, hasCurrentPreparationSource, preparationIdentity, preparationTeachingPoints } from './preparation-source';
 import { buildCourseTeachingRequirements } from './teaching-requirements';
 import { isSameCourseDesignRequest } from './resume-policy';
+import { preparationScheduleFixture } from '@/lib/collaborative-preparation/fixtures.test-support';
+import { createClassroomTimingState } from '@/lib/classroom/timing';
+import { normalizeNewSystemAiDurationRecommendation } from '@/lib/classroom/new-system-ai-duration';
+import { buildNewSystemAiTimingPlan, getNewSystemCourseReadiness } from '@/lib/classroom/new-system-course';
+import { generateKnowledgeStructureOnce } from '@/lib/knowledge-structure-generation';
+import { buildCourseGenerationInput } from '@/lib/teacher/course-generation-input';
+import { generateSpokenTeachingBlueprint } from './teaching-section-authoring';
+import { teachingBlueprintToOutlines, validateTeachingBlueprintBudget } from './teaching-blueprint';
+import { bindTeachingManuscript, teachingManuscripts } from './teaching-manuscript';
+import { readMarkdown } from '@/lib/resource-package/parser';
+import { parseSkillResourcePackageDraft } from '@/lib/resource-package/skill-parser';
+import { normalizePreparationResult, preparationPlanSchema } from '@/lib/collaborative-preparation/schema';
+import { resourcePackageTeachingPoints } from './resource-package-knowledge';
+import { generateSceneContent } from '@/lib/openmaic/generation/scene-generator';
 
 const modelCall = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/llm/client', () => ({ callLLM: modelCall, parseLLMJson: JSON.parse }));
@@ -55,6 +69,144 @@ describe('confirmed collaborative preparation generation source', () => {
     expect(requirements.items.find((item) => item.text.includes('能耗'))).toMatchObject({ source: 'teacher', sourceKnowledgePointIds: ['energy'], responsibility: 'instruction' });
     expect(requirements.items.some((item) => item.text === '保留单位换算过程')).toBe(true);
   });
+
+  it.each(['resource-package', 'collaborative-preparation'] as const)('compiles the same timed lesson and assessment contract from %s', async (source) => {
+    const { applyConfirmedPreparationGenerationInput, applyResourcePackageGenerationInput, buildTeachingBlueprintInput } = await import('./job-runner');
+    const topics = [
+      { title: '常温蒸发', fact: '水在常温下可以从液态变为气态，这个过程叫蒸发。',
+        question: '湿手帕在常温下变干，水发生了什么变化？', correct: '液态变为气态', incorrect: '液态变为固态' },
+      { title: '影响蒸发快慢的因素', fact: '水面上的空气流动加快时，相同条件下水蒸发得更快。',
+        question: '其他条件相同时，两块湿手帕哪一块先变干？', correct: '放在通风处的', incorrect: '放在空气静止处的' },
+    ];
+    const prepared = preparationScheduleFixture();
+    const plan = { ...prepared,
+      knowledgePoints: [
+        { ...prepared.knowledgePoints[0]!, name: '常温蒸发与水的状态变化' },
+        { ...prepared.knowledgePoints[1]!, name: '影响蒸发快慢的因素与单变量比较' },
+      ],
+      teachingHighlights: ['常温蒸发中水从液态变为气态'],
+      teachingDifficulties: ['判断影响蒸发快慢的因素时须保持其他条件相同'],
+    };
+    const teacherBrief = '小学四年级。前10分钟用湿手帕导入，之后讲授90分钟，分为常温蒸发60分钟和影响蒸发快慢的因素30分钟。';
+    const references = [{ id: 'evaporation-facts', fileName: '蒸发的原始事实.md', mimeType: 'text/markdown',
+      content: topics.map(({ title, fact }) => `${title}\n${fact}`).join('\n\n') }];
+    const lesson = `# 水的蒸发
+
+## 教学基本信息
+
+| 项目 | 内容 |
+| --- | --- |
+| 课程名称 | 科学 |
+| 授课主题 | 水的蒸发 |
+| 授课对象 | 四年级 |
+| 教学时长 | 100分钟 |
+
+## 学情分析
+
+${plan.learnerContext}
+
+## 教学目标
+
+- ${plan.learningObjectives[0]}
+
+## 教学重点
+
+- ${plan.teachingHighlights[0]}
+
+## 教学难点
+
+- ${plan.teachingDifficulties[0]}
+
+## 教学过程设计
+
+| 教学阶段 | 讲授主题 | 时段 | 教师活动 | 学生活动 | AI活动 |
+| --- | --- | --- | --- | --- | --- |
+| 项目启动 | 湿手帕导入 | 第0分钟至第10分钟 | 展示湿手帕 | 观察手帕变化 | 不参与 |
+| 知识讲授 | 常温蒸发 | 第10分钟至第70分钟 | 引导观察 | 解释常温下变干 | 讲解蒸发 |
+| 知识讲授 | 影响蒸发快慢的因素 | 第70分钟至第100分钟 | 比较示例 | 判断通风条件 | 讲解蒸发快慢 |`;
+    const base = createPblTemplateCourse('timed-course');
+    const sourceInput = source === 'resource-package' ? { resourcePackage: {
+      schemaVersion: 2 as const, id: 'timed-package', revision: 2, confirmedAt: '2026-10-23T01:00:00Z',
+      source: { id: 'zip', fileName: '蒸发.zip', url: '/private/zip' }, documents: {},
+      draft: parseSkillResourcePackageDraft(
+        readMarkdown(Buffer.from(`# 水的蒸发\n\n${topics.map(({ title, fact }) => `## ${title}\n\n${fact}`).join('\n\n')}`), 'references/知识点.md'),
+        readMarkdown(Buffer.from(lesson), 'SKILL.md'),
+      ).draft,
+    } } : { confirmedPreparation: { ...confirmed(), plan: preparationPlanSchema.parse(normalizePreparationResult({
+      message: teacherBrief, question: null, plan, readyToConfirm: true,
+    }).plan) } };
+    const course = sourceInput.resourcePackage
+      ? applyResourcePackageGenerationInput(base, sourceInput.resourcePackage)
+      : applyConfirmedPreparationGenerationInput(base, sourceInput.confirmedPreparation!);
+    const teacherKnowledgePoints = sourceInput.resourcePackage
+      ? resourcePackageTeachingPoints(sourceInput.resourcePackage) : preparationTeachingPoints(sourceInput.confirmedPreparation);
+    const priorities = course.content.teachingRequirements!.items.filter(({ kind }) => kind === 'highlight' || kind === 'difficulty');
+    expect(priorities.map(({ kind, sourceKnowledgePointIds }) => [kind, sourceKnowledgePointIds]))
+      .toEqual([['highlight', [teacherKnowledgePoints[0]!.id]], ['difficulty', [teacherKnowledgePoints[1]!.id]]]);
+    const stagePlan = course.content.stagePlan!;
+    const classroomClock = createClassroomTimingState({ stages: course.stages, totalMinutes: 100, stagePlan });
+    expect(classroomClock.stages.map((stage) => [stage.stageKey, stage.basePlannedSec])).toEqual([['launch', 600], ['ai-learning', 5400]]);
+    const readiness = getNewSystemCourseReadiness(course);
+    expect(readiness.find((check) => check.id === 'stages')?.ok).toBe(true);
+    expect(readiness.some((check) => check.id === 'launch-resources')).toBe(source === 'resource-package');
+
+    const planner = vi.fn<(system: string, prompt: string) => Promise<string>>().mockResolvedValue(JSON.stringify({ knowledgePoints: [
+      { id: 'slow', name: '通风与湿手帕变干', groupId: 'model-group-1', sourceKnowledgePointIds: [teacherKnowledgePoints[1]!.id] },
+      { id: 'evaporation', name: '常温下的蒸发', groupId: 'model-group-2', sourceKnowledgePointIds: [teacherKnowledgePoints[0]!.id] },
+    ] }));
+    const knowledge = await generateKnowledgeStructureOnce(buildCourseGenerationInput(course),
+      { lectureSections: stagePlan.lectureSections, teacherKnowledgePoints, referenceMaterials: references }, { aiCall: planner });
+    expect(planner.mock.calls[0]?.[1]).toContain('"durationMin":60');
+    expect(knowledge.knowledgePoints.map((point) => [point.id, point.groupId]))
+      .toEqual([['evaporation', 'teacher-lecture-section-1'], ['slow', 'teacher-lecture-section-2']]);
+    const recommendation = normalizeNewSystemAiDurationRecommendation({ authoringContract: 'duration-v1', rationale: '参考教师教案',
+      teachingClusterBudgets: [
+        { clusterId: 'teacher-lecture-section-1', relativeWeight: 1, rationale: topics[0]!.fact, requirementIds: [priorities[0]!.id] },
+        { clusterId: 'teacher-lecture-section-2', relativeWeight: 10, rationale: topics[1]!.fact, requirementIds: [priorities[1]!.id] },
+      ] }, { course, ...knowledge, stagePlan, teachingRequirements: course.content.teachingRequirements,
+      teacherBrief: '', generationMode: 'standard', studentTimeReservePercent: 15 });
+    const timing = buildNewSystemAiTimingPlan(recommendation, knowledge.knowledgePoints, undefined, 15);
+    expect(timing.allocations.map((allocation) => allocation.durationMin)).toEqual([60, 30]);
+    expect(timing.knowledgeLectureContentBudget).toMatchObject({ totalDurationSec: 5400, studentReserveDurationSec: 810 });
+    const input = buildTeachingBlueprintInput(course, { ...course.content, ...knowledge, moduleTimingPlan: timing }, {
+      courseId: course.id, teacherBrief, ...sourceInput, referenceMaterials: references, studentTimeReservePercent: 15,
+    }, 90);
+    expect(input.sectionPlans?.map((section) => section.totalBudgetSec)).toEqual([3060, 1530]);
+    const blueprint = await generateSpokenTeachingBlueprint(input, 'timed-course', async (_request, index) => {
+      const point = knowledge.knowledgePoints[index]!;
+      const wording = topics[index]!.fact;
+      return JSON.stringify({ learningObjective: point.name, assessmentPlan: { questionTypes: ['single', 'true_false'] },
+        segments: [{ id: 'concept', kind: 'concept', text: wording, knowledgePointIds: [point.id], sourceRefs: [], requirementIds: [priorities[index]!.id] }],
+        pages: [{ type: 'slide', title: point.name, description: wording, keyPoints: [wording], segmentIds: ['concept'] }],
+      });
+    });
+    const outlines = teachingBlueprintToOutlines(blueprint, '中文');
+    expect(blueprint.sections.map((section) => section.title)).toEqual(stagePlan.lectureSections?.map((section) => section.title));
+    expect(blueprint.sections.map((section) => outlines.filter((outline) => outline.lectureSectionId === section.id)
+      .reduce((sum, outline) => sum + (outline.targetDurationSec ?? 0), 0))).toEqual([3060, 1530]);
+    expect(validateTeachingBlueprintBudget(blueprint, outlines, { reviewContent: false })).toEqual([]);
+    const manuscripts = teachingManuscripts(blueprint);
+    for (const [index, section] of blueprint.sections.entries()) {
+      const topic = topics[index]!;
+      const slide = outlines.find((outline) => outline.type === 'slide' && outline.lectureSectionId === section.id)!;
+      const quiz = outlines.find((outline) => outline.type === 'quiz' && outline.lectureSectionId === section.id)!;
+      const speech = bindTeachingManuscript(slide, manuscripts).segments.map(({ text }) => text).join('');
+      expect(JSON.stringify(slide)).toContain(topic.fact);
+      expect(speech).toContain(topic.fact);
+      expect(quiz.quizConfig).toMatchObject({ coveragePolicy: 'section-synthesis', qualityContract: 'grounded-v1' });
+      const pointId = section.knowledgePointIds[0]!;
+      const questions = [
+        { id: 'q1', type: 'single', question: topic.question, options: [{ value: 'a', label: topic.correct }, { value: 'b', label: topic.incorrect }],
+          answer: ['a'], knowledgePointIds: [pointId], analysis: topic.fact },
+        { id: 'q2', type: 'true_false', question: topic.fact, answer: ['true'], knowledgePointIds: [pointId], analysis: topic.fact },
+      ];
+      const quizAuthor = vi.fn().mockResolvedValue(JSON.stringify(questions));
+      expect(await generateSceneContent(quiz, quizAuthor, { quizNarrationContext: speech })).toMatchObject({
+        questions: questions.map(({ id, analysis, answer }) => ({ id, analysis, answer, teachingUnitIds: quiz.assessmentUnitIds })),
+      });
+      expect(quizAuthor).toHaveBeenCalledOnce();
+    }
+  }, 15_000);
 
   it('invalidates old requests when the plan changes, confirmation is cleared, or the active source switches', () => {
     const preparation = confirmed();

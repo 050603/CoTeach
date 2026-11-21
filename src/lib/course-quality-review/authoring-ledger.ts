@@ -25,7 +25,7 @@ const unknown = () => Object.assign(new Error('该小节核查请求已发送但
  * identity is a conflict, not permission to silently buy another review. */
 export function durableReviewSectionCall(input: {
   identity: ReviewAuthoringIdentity; sectionId: string; aiCall: AICallFn;
-  assertCurrentSource: () => Promise<void>;
+  signal?: AbortSignal; assertCurrentSource: () => Promise<void>;
 }): AICallFn {
   return async (system, prompt, images) => {
     const { identity } = input;
@@ -51,6 +51,7 @@ export function durableReviewSectionCall(input: {
         return operation(tx, saved);
       });
     };
+    input.signal?.throwIfAborted();
     await input.assertCurrentSource();
     const saved = await locked(async (_tx, value) => value);
     if (saved?.complete === true && typeof saved.text === 'string') return saved.text;
@@ -64,6 +65,9 @@ export function durableReviewSectionCall(input: {
     const persist = async (next: Ledger, startingAttempt?: number) => {
       await input.assertCurrentSource();
       return locked(async (tx, existing) => {
+        // Stop prevents a new dispatch. An already returned response can still
+        // be saved while this source, run and lease are current.
+        if (startingAttempt) input.signal?.throwIfAborted();
         if (startingAttempt === 1 && existing) throw unknown();
         if (!startingAttempt && !existing) throw conflict();
         // A late partial response cannot downgrade an already complete draft.

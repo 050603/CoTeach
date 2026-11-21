@@ -214,9 +214,10 @@ async function main(): Promise<void> {
           executionBudget,
         }) : state.modelFingerprint;
         if (!currentModelFingerprint) throw new Error("原任务检查点缺少模型指纹，不能忠实重放");
-        const { input, textbookFigureResources: resources, legacyFingerprints } = await prepareTeachingBlueprintInput(
+        const { input, textbookFigureResources: resources, getLegacyFingerprints } = await prepareTeachingBlueprintInput(
           course, content, request, aiDurationMin, currentModelFingerprint,
         );
+        const legacyFingerprints = getLegacyFingerprints();
         await save("textbook-resources.json", resources);
         const inputFingerprint = teachingBlueprintInputFingerprint(input);
         const contentFingerprint = teachingBlueprintContentFingerprint(input);

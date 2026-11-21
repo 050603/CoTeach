@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   classroom: null as unknown,
   job: null as unknown,
   claimable: false,
+  findCandidate: vi.fn(),
+  afterClaim: vi.fn(),
   template: vi.fn(),
   source: "教师资料",
   preparationIdentity: undefined as PreparationIdentity | undefined,
@@ -33,7 +35,7 @@ vi.mock("@/lib/openmaic/server/course-generation-ai-call", () => ({ createCourse
 vi.mock("@/lib/openmaic/server/provider-config", () => ({ findServerDefaultModelString: () => undefined }));
 vi.mock("./semantic-review", async (original) => ({ ...await original<typeof import("./semantic-review")>(), reviewCourseSection: mocks.review }));
 vi.mock("@/lib/course-generation/job-storage", () => ({ contentGenerationJobs: { findUnique: async () => ({ request: { teachingSourceContext: mocks.source, generationModelString: mocks.generationModelString, preparationIdentity: mocks.preparationIdentity } }) }, qualityReviewJobs: {
-  findUnique: async () => mocks.job, findFirst: async () => null,
+  findUnique: async () => mocks.job, findWorkerCandidate: mocks.findCandidate,
   upsert: async (args: { create: Record<string, unknown>; update: Record<string, unknown> }) => {
     mocks.upsert(args);
     const previous = mocks.job as Record<string, unknown> | null;
@@ -45,10 +47,11 @@ vi.mock("@/lib/course-generation/job-storage", () => ({ contentGenerationJobs: {
     if (!job || (where.status === "queued" && !mocks.claimable) || Object.entries(where).some(([key, value]) => job[key] !== value)) return { count: 0 };
     mocks.updates.push(data);
     mocks.job = { ...job, ...data };
+    if (data.executionId && data.status === "running") await mocks.afterClaim();
     return { count: 1 };
   },
 } }));
-import { enqueueCourseQualityReview, initializeReviewSections, mergeReviewIssues, runCourseQualityReviewJob } from "./job-runner";
+import { enqueueCourseQualityReview, initializeReviewSections, mergeReviewIssues, runCourseQualityReviewJob, startCourseQualityReviewWorker, stopCourseQualityReviewWorker } from "./job-runner";
 
 function fixture() {
   const course = createPblTemplateCourse("course");
@@ -62,6 +65,8 @@ function fixture() {
 beforeEach(() => {
   vi.unstubAllEnvs();
   vi.clearAllMocks();
+  mocks.findCandidate.mockReset().mockResolvedValue(null);
+  mocks.afterClaim.mockReset();
   const { course, classroom } = fixture();
   mocks.course = course; mocks.classroom = classroom; mocks.job = null; mocks.claimable = false; mocks.source = "教师资料"; mocks.generationModelString = "saved:model"; mocks.reviewModelString = undefined; mocks.updates = [];
   mocks.preparationIdentity = undefined;
@@ -71,6 +76,33 @@ beforeEach(() => {
 });
 
 describe("durable background quality review", () => {
+  it.each(['selection', 'claim'])('drains a worker stopped during %s without dispatching a review', async phase => {
+    vi.stubEnv('COURSE_GENERATION_WORKER_MODE', 'external');
+    await enqueueCourseQualityReview('course');
+    mocks.claimable = true;
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>(done => { enter = done; });
+    const gate = new Promise<void>(done => { release = done; });
+    mocks.findCandidate.mockImplementation(async () => {
+      if (phase === 'selection') { enter(); await gate; }
+      return { id: 'job' };
+    });
+    if (phase === 'claim') mocks.afterClaim.mockImplementation(async () => { enter(); await gate; });
+    await startCourseQualityReviewWorker();
+    await entered;
+    let drained = false;
+    const stop = stopCourseQualityReviewWorker().then(() => { drained = true; });
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    release();
+    await stop;
+    expect(mocks.job).toMatchObject({ status: 'queued' });
+    expect(mocks.resolveModel).not.toHaveBeenCalled();
+    expect(mocks.review).not.toHaveBeenCalled();
+    if (phase === 'claim') expect(mocks.job).toMatchObject({ executionId: null });
+    else expect(mocks.afterClaim).not.toHaveBeenCalled();
+  });
+
   it.each(['ARCHIVED', 'DELETED'])('stops queued review for a %s course without dispatching a model', async status => {
     await enqueueCourseQualityReview('course');
     mocks.claimable = true;

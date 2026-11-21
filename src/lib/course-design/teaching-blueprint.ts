@@ -194,6 +194,8 @@ export type TeachingBlueprintTextbookFigure = {
 export type TeachingBlueprintSectionPlan = {
   title: string;
   knowledgePointIds: readonly string[];
+  /** Page, activity and quiz seconds after the classroom reserve is applied. */
+  totalBudgetSec?: number;
   teachingBudgetSec?: number;
 };
 

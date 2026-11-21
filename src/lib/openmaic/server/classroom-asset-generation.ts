@@ -8,6 +8,7 @@
 
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { hasReferencedMediaReceipt } from './classroom-media-checkpoint';
 import { createLogger } from '@openmaic/lib/logger';
 import {
   CLASSROOMS_DIR,
@@ -132,36 +133,61 @@ export function reconcileMediaFailures(
   });
 }
 
-/** Reuse a generated asset only when the current slide still references its file. */
+type AcceptedTrialMedia = { classroomId: string; outlineIds: readonly string[] };
+
+/** Historical filenames identify their resource slot. Current filenames identify a full
+ * provider request and must also match its receipt and the request computed at dispatch. */
 export async function collectPersistedClassroomMedia(
-  requests: MediaGenerationRequest[],
-  scenes: Scene[],
-): Promise<Record<string, string>> {
-  const urls = scenes.flatMap((scene) => scene.content.type === 'slide'
-    ? scene.content.canvas.elements.flatMap((element) => element.type === 'image' || element.type === 'video' ? [element.src] : [])
-    : []);
-  const found: Record<string, string> = {};
-  for (const url of urls) {
-    if (!url) continue;
-    let parts: string[];
-    try {
-      const pathname = new URL(url, 'http://localhost').pathname;
+  requests: MediaGenerationRequest[], scenes: Scene[], classroomId: string, acceptedTrial?: AcceptedTrialMedia,
+) {
+  const byElementId: Record<string, string> = {};
+  const byFingerprint = new Map<string, string>();
+  const requestIds = new Set(requests.map(mediaRequestKey));
+  const acceptedPages = new Set(acceptedTrial?.outlineIds);
+  for (const scene of scenes) {
+    if (scene.content.type !== 'slide') continue;
+    const references = [
+      ...scene.content.canvas.elements.flatMap(el => el.type === 'image' || el.type === 'video' ? [{ type: el.type, src: el.src, canvas: true }] : []),
+      ...(scene.actions ?? []).flatMap(action => action.type === 'wb_draw_image' ? [{ type: 'image' as const, src: action.src, canvas: false }] : []),
+    ];
+    for (const { type, src, canvas } of references) {
+      if (!src) continue;
       const prefix = '/api/openmaic/classroom-media/';
-      if (!pathname.startsWith(prefix)) continue;
-      parts = pathname.slice(prefix.length).split('/').map(decodeURIComponent);
-    } catch { continue; }
-    if (parts.length !== 3 || !isValidClassroomId(parts[0]) || parts[1] !== 'media'
-      || parts.some((part) => part === '.' || part === '..' || !/^[a-zA-Z0-9_.:-]+$/.test(part))) continue;
-    const request = requests.find((item) => parts[2].slice(0, -path.extname(parts[2]).length) === item.elementId);
-    if (!request) continue;
-    const available = await fs.stat(path.join(CLASSROOMS_DIR, ...parts))
-      .then((stat) => stat.isFile() && stat.size > 0, () => false);
-    if (available) found[request.elementId] = url;
+      let parts: string[];
+      try {
+        const pathname = new URL(src, 'http://localhost').pathname;
+        if (!pathname.startsWith(prefix)) continue;
+        parts = pathname.slice(prefix.length).split('/').map(decodeURIComponent);
+      } catch { continue; }
+      const [ownerId, directory, filename] = parts;
+      if (parts.length !== 3 || !ownerId || !isValidClassroomId(ownerId) || directory !== 'media'
+        || !filename || filename === '.' || filename === '..' || !/^[a-zA-Z0-9_.:-]+$/u.test(filename)) continue;
+      const ext = path.extname(filename);
+      if (!(type === 'video' ? /^\.mp4$/iu : /^\.(?:png|webp|jpe?g|gif)$/iu).test(ext)) continue;
+      const stem = path.basename(filename, ext);
+      const fingerprint = /^generated-([a-f0-9]{64})$/u.exec(stem)?.[1];
+      // Legacy canvases may already refer to another namespace by the exact requested
+      // element filename. Reading that same URL retains the original access controls.
+      if ((fingerprint || !canvas) && ownerId !== classroomId && (!acceptedTrial || ownerId !== acceptedTrial.classroomId
+        || !scene.outlineId || !acceptedPages.has(scene.outlineId))) continue;
+      if (!fingerprint && !requestIds.has(`${type}:${stem}`)) continue;
+      const mediaDir = path.join(CLASSROOMS_DIR, ownerId, 'media');
+      if (fingerprint && (byFingerprint.has(fingerprint) || !await hasReferencedMediaReceipt(
+        mediaDir, fingerprint, filename, `${prefix}${ownerId}/media/${filename}`))) continue;
+      const available = await fs.stat(path.join(mediaDir, filename))
+        .then(stat => stat.isFile() && stat.size > 0, (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return false;
+          throw error;
+        });
+      if (available && fingerprint) byFingerprint.set(fingerprint, src);
+      else if (available) byElementId[stem] = src;
+    }
   }
-  return found;
+  return { byElementId, byFingerprint };
 }
 
 export interface ClassroomAssetGenerationInput {
+  acceptedTrialMedia?: AcceptedTrialMedia;
   outlines: SceneOutline[];
   baseUrl: string;
   studentClassroomId: string;
@@ -344,12 +370,12 @@ export function prewarmClassroomPageAssets(input: Omit<PageAssetInput, 'scene'> 
     fingerprint = imageWarmupFingerprint(input.outline, input.classroomId);
     operation = async () => {
       const requests = collectRequestedClassroomMedia([input.outline], { image: true, video: false });
-      const retained = input.scene ? await collectPersistedClassroomMedia(requests, [input.scene]) : {};
-      const missing = requests.filter(request => !retained[request.elementId]);
-      if (!missing.length) return { mediaMap: retained, failures: [] };
+      const retained = await collectPersistedClassroomMedia(requests, input.scene ? [input.scene] : [], input.classroomId);
+      const missing = requests.filter(request => !retained.byElementId[request.elementId]);
+      if (!missing.length) return { mediaMap: retained.byElementId, failures: [] };
       const result = await generateMediaForClassroom([{ ...input.outline, mediaGenerations: missing }], input.classroomId,
-        '', { image: true, video: false }, input.signal);
-      return { ...result, mediaMap: { ...retained, ...result.mediaMap } };
+        '', { image: true, video: false }, input.signal, undefined, { referencedMedia: retained.byFingerprint });
+      return { ...result, mediaMap: { ...retained.byElementId, ...result.mediaMap } };
     };
   } else {
     const scene = input.scene;
@@ -479,10 +505,13 @@ export async function generateClassroomAssets(
         message: `正在生成并插入 ${requestedMedia.length} 项图片与视频资源`,
       });
       await updateAssetStatus('running', 0, []);
-      const retainedMedia = await collectPersistedClassroomMedia(requestedMedia, allScenes);
+      const retainedMedia = await collectPersistedClassroomMedia(requestedMedia, allScenes, input.studentClassroomId, input.acceptedTrialMedia);
+      const acceptedOutlineIds = new Set(input.acceptedTrialMedia?.outlineIds);
+      const acceptedMediaKeys = new Set(input.outlines.filter(outline => acceptedOutlineIds.has(outline.id))
+        .flatMap(outline => (outline.mediaGenerations ?? []).map(mediaRequestKey)));
       const pendingOutlines = input.outlines.map((outline) => ({
         ...outline,
-        mediaGenerations: outline.mediaGenerations?.filter((request) => !retainedMedia[request.elementId]),
+        mediaGenerations: outline.mediaGenerations?.filter((request) => !retainedMedia.byElementId[request.elementId]),
       }));
       const result = await generateMediaForClassroom(
         pendingOutlines, input.studentClassroomId, input.baseUrl, capabilities, input.signal,
@@ -490,9 +519,9 @@ export async function generateClassroomAssets(
           await input.onProgress?.({ phase: 'media', status: 'running', completed: item.completed,
             total: item.total, message: formatClassroomMediaItemProgress(item) });
         },
-        { retryUnknownMediaRequestId: input.retryUnknownMediaRequestId },
+        { retryUnknownMediaRequestId: input.retryUnknownMediaRequestId, referencedMedia: retainedMedia.byFingerprint, acceptedMediaKeys },
       );
-      Object.assign(result.mediaMap, retainedMedia);
+      Object.assign(result.mediaMap, retainedMedia.byElementId);
       replaceMediaPlaceholders(allScenes, result.mediaMap, input.outlines);
       await persistSceneGroups(groups);
       const failures = reconcileMediaFailures(requestedMedia, result.mediaMap, result.failures);

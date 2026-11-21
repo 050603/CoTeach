@@ -79,6 +79,11 @@ describe('three-phase quiz narration', () => {
       { type: 'text', phase: 'handoff', content: '进入下一节。' },
     ])],
     ['incomplete', [{ type: 'text', phase: 'intro', content: '请作答。' }]],
+    ['duplicate phase', [
+      { type: 'text', phase: 'intro', content: '请作答。' },
+      { type: 'text', phase: 'intro', content: '请看题。' },
+      { type: 'text', phase: 'handoff', content: '进入下一节。' },
+    ]],
     ['invalid text', [
       { type: 'text', phase: 'intro', content: '请作答。' },
       { type: 'text', phase: 'review-guidance', content: null },
@@ -117,5 +122,33 @@ describe('three-phase quiz narration', () => {
     ]));
     await expect(generateSceneActions(outline, content, ai)).rejects.toThrow('expected intro, review-guidance, handoff');
     expect(ai).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains a standalone executable question array from combined authoring', async () => {
+    const question = content.questions[0];
+    const ai = vi.fn().mockResolvedValue(JSON.stringify([question]));
+    const generated = await generateSceneContent(outline, ai, { singlePassQuiz: true }) as GeneratedQuizContent;
+    expect(generated.questions[0]).toMatchObject(question);
+    expect(generated.phaseNarration).toBeUndefined();
+    expect(generated.qualityDiagnostics).toContainEqual(expect.stringContaining('separate actions stage'));
+    expect(ai).toHaveBeenCalledOnce();
+    for (const invalid of [[], [{ type: 'text', phase: 'intro', content: '开始检测。' }]]) {
+      await expect(generateSceneContent(outline, async () => JSON.stringify(invalid), { singlePassQuiz: true }))
+        .rejects.toThrow('invalid questions');
+    }
+  });
+
+  it('uses every uniquely labelled utterance in playback order even when returned out of order', async () => {
+    const intro = { type: 'text', phase: 'intro', content: '完成本节学习后，先独立判断抽样方式。' };
+    const review = { type: 'text', phase: 'review-guidance', content: '请对照解析核查入样机会。' };
+    const handoff = { type: 'text', phase: 'handoff', content: '接下来区分实验条件。' };
+    const response = { questions: content.questions, phaseNarration: [review, handoff, intro] };
+    const ai = vi.fn().mockResolvedValue(JSON.stringify(response));
+    const generated = await generateSceneContent(outline, ai, { singlePassQuiz: true }) as GeneratedQuizContent;
+    expect(generated.phaseNarration).toEqual([intro, review, handoff]);
+    const actions = await generateSceneActions(outline, generated, ai);
+    expect(actions.flatMap(action => action.type === 'speech' ? [action.text] : []))
+      .toEqual([intro.content, review.content, handoff.content]);
+    expect(ai).toHaveBeenCalledOnce();
   });
 });

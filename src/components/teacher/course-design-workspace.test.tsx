@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import type { TeachingBlueprint } from '@/lib/session/types';
@@ -144,6 +144,40 @@ function editableWorkspace() {
     pendingUpdates: [], publication: { latestVersion: null, publishedVersion: null, draftVersion: null },
     jobs: { design: null, classroom: null } };
 }
+
+it('edits saved lecture section minutes in the stage plan', async () => {
+  navigation.search = 'section=stage-plan';
+  const payload = editableWorkspace();
+  payload.course.content.stagePlan = {
+    schemaVersion: 2, source: 'teacher-input', stageMode: 'configurable', totalMinutes: 60,
+    lessonCount: null, minutesPerLesson: null, evaluationCriteria: '', reflectionQuestions: [],
+    stages: emptyResourcePackageDraft().stages.map(stage => stage.key === 'ai-learning' ? { ...stage, durationMin: 30 } : stage),
+    lectureSections: [{ title: '观察现象', durationMin: 20, knowledgePointIds: ['observation'] }, { title: '归纳规律', durationMin: 10 }],
+  };
+  const save = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, options?: RequestInit) => {
+    if (options?.method === 'PATCH') {
+      const request = JSON.parse(String(options.body));
+      save(request);
+      payload.course.content.stagePlan = request.data;
+    }
+    return { ok: true, json: async () => payload };
+  }));
+  render(<CourseDesignWorkspace />);
+  const firstSection = await screen.findByLabelText('观察现象（分钟）');
+  const stage = within(firstSection.closest('article')!);
+  expect(firstSection).toHaveValue(20);
+  fireEvent.change(stage.getByLabelText('时长（分钟）', { exact: true }), { target: { value: '35' } });
+  expect(stage.getByText(/分段须共同安排在知识讲授的 35 分钟内/)).toBeVisible();
+  fireEvent.change(firstSection, { target: { value: '25' } });
+  fireEvent.change(stage.getByLabelText('归纳规律（分钟）'), { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存教学安排' }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ section: 'stage-plan', data: expect.objectContaining({
+    stages: expect.arrayContaining([expect.objectContaining({ key: 'ai-learning', durationMin: 35 })]),
+    lectureSections: [{ title: '观察现象', durationMin: 25, knowledgePointIds: ['observation'] }, { title: '归纳规律', durationMin: null }],
+  }) })));
+  await waitFor(() => expect(screen.getByLabelText('保存状态')).toHaveTextContent('saved'));
+});
 
 describe('collaborative preparation source isolation in the editor', () => {
   it.each(['materials', 'knowledge'])('does not reuse a retained package in %s', async (section) => {

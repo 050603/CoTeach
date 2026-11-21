@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => {
   class PreparationError extends Error {
     constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
   }
-  return { after: vi.fn(), background: vi.fn(() => true), claim: vi.fn(), run: vi.fn(), find: vi.fn(), packageJob: vi.fn(), create: vi.fn(), update: vi.fn(), replace: vi.fn(), resolve: vi.fn(), preparation: vi.fn(), references: vi.fn(), promote: vi.fn(), resume: vi.fn(), savedResume: vi.fn(), checkpoints: vi.fn(), authorize: vi.fn(), course: vi.fn(), recover: vi.fn(), managedRecover: vi.fn(), recoveryCapability: vi.fn(), textbookEvidence: vi.fn(), GenerationRecoveryError, TestLessonPromotionError, TestLessonSelectionError, SavedCourseDesignFirstDraftResumeError, PreparationError };
+  return { speechKey: vi.fn(), speechVoice: vi.fn(), speechProviders: vi.fn(), after: vi.fn(), background: vi.fn(() => true), claim: vi.fn(), run: vi.fn(), find: vi.fn(), packageJob: vi.fn(), create: vi.fn(), update: vi.fn(), replace: vi.fn(), resolve: vi.fn(), preparation: vi.fn(), references: vi.fn(), promote: vi.fn(), resume: vi.fn(), savedResume: vi.fn(), checkpoints: vi.fn(), authorize: vi.fn(), course: vi.fn(), recover: vi.fn(), managedRecover: vi.fn(), recoveryCapability: vi.fn(), textbookEvidence: vi.fn(), GenerationRecoveryError, TestLessonPromotionError, TestLessonSelectionError, SavedCourseDesignFirstDraftResumeError, PreparationError };
 });
 vi.mock('next/server', async (importOriginal) => ({ ...await importOriginal<typeof import('next/server')>(), after: mocks.after }));
 vi.mock("@/lib/platform/template-access", () => ({ authorizeTemplateRequest: mocks.authorize }));
@@ -51,9 +51,17 @@ vi.mock("@/lib/session/server-store", () => ({ getCourse: mocks.course }));
 vi.mock("@/lib/course-design/generation-references", () => ({ GenerationReferenceError: class extends Error {}, resolveGenerationReferenceMaterials: mocks.references }));
 vi.mock("@/lib/resource-package/server", () => ({ ResourcePackageError: class extends Error {}, resolveConfirmedResourcePackage: mocks.resolve }));
 vi.mock('@/lib/collaborative-preparation/server', () => ({ PreparationError: mocks.PreparationError, resolveConfirmedPreparation: mocks.preparation }));
-vi.mock("@openmaic/lib/server/classroom-media-readiness", () => ({ assertRequestedClassroomMediaProviders: vi.fn(), classroomMediaConfigurationErrorResponse: vi.fn() }));
 vi.mock("@/lib/openmaic/server/provider-config", () => ({
   findServerDefaultModelString: () => "deepseek:deepseek-v4-flash",
+  getServerTTSProviders: mocks.speechProviders,
+  getServerImageProviders: () => ({ 'qwen-image': {} }),
+  getServerVideoProviders: () => ({ seedance: {} }),
+  resolveImageApiKey: () => 'fixture-key',
+  resolveVideoApiKey: () => 'fixture-key',
+  resolveTTSApiKey: mocks.speechKey,
+  resolveTTSBaseUrl: () => undefined,
+  resolveTTSModel: (_provider: string, fallback: string) => fallback,
+  resolveTTSVoice: mocks.speechVoice,
 }));
 vi.mock("@/lib/textbook/course-evidence", () => ({
   CourseEvidenceError: class extends Error {},
@@ -65,7 +73,11 @@ vi.mock('@/lib/course-generation/recovery', () => ({ recoverCourseGeneration: mo
 import { GET, PATCH, POST } from "./route";
 
 const context = { params: Promise.resolve({ courseId: "course-1" }) };
-beforeEach(() => { vi.stubEnv('COURSE_GENERATION_SINGLE_PASS_QUALITY_ACCEPTED', 'false'); mocks.background.mockReturnValue(true); mocks.claim.mockReset();
+beforeEach(() => {
+  mocks.speechKey.mockReturnValue('fixture-key');
+  mocks.speechVoice.mockImplementation((_provider: string, fallback: string) => fallback);
+  mocks.speechProviders.mockReturnValue({ 'qwen-tts': {} });
+  vi.stubEnv('COURSE_GENERATION_SINGLE_PASS_QUALITY_ACCEPTED', 'false'); mocks.background.mockReturnValue(true); mocks.claim.mockReset();
   mocks.managedRecover.mockReset(); mocks.recoveryCapability.mockResolvedValue({ available: false, action: 'wait', remainingContentCalls: 0 }); });
 function request(body: unknown) {
   return new NextRequest("http://localhost/api/courses/course-1/design-generation", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -95,6 +107,79 @@ describe("saved course design details", () => {
     mocks.checkpoints.mockResolvedValue({});
     mocks.recover.mockResolvedValue(null);
     mocks.course.mockResolvedValue({ id: "course-1", content });
+  });
+
+  it.each([
+    { source: 'resource-package', generationScope: 'full-course' },
+    { source: 'resource-package', generationScope: 'test-lesson' },
+    { source: 'collaborative', generationScope: 'full-course' },
+    { source: 'collaborative', generationScope: 'test-lesson' },
+  ])('validates new speech before enqueue for $source $generationScope and preserves an identical recovery', async ({ source, generationScope }) => {
+    mocks.resolve.mockResolvedValue({ resourcePackage: { schemaVersion: 1, id: 'package-1', revision: 3,
+      source: { id: 'zip-1' }, documents: {}, draft: emptyResourcePackageDraft(), confirmedAt: '2026-11-05T00:00:00Z' }, referenceMaterials: [] });
+    mocks.preparation.mockResolvedValue({ sessionId: 'prep-1', revision: 1, plan: { teacherRequirements: [] },
+      referenceIds: [], textbookSelections: [] });
+    mocks.references.mockResolvedValue([]);
+    mocks.create.mockImplementation(({ data }) => Promise.resolve(storedJob(data.request, 'queued')));
+    const body = { ...(source === 'resource-package' ? { resourcePackageId: 'package-1', resourcePackageRevision: 3 }
+      : { preparationSessionId: 'prep-1', preparationRevision: 1 }), generationScope };
+    const noSpeech = { 'browser-native-tts': {}, 'qwen-tts': { disabled: true } };
+    mocks.speechProviders.mockReturnValue(noSpeech);
+    const blocked = await POST(request(body), context);
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toMatchObject({ error: 'TTS_PROVIDER_NOT_CONFIGURED' });
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+
+    const silent = await POST(request({ ...body, options: { enableTTS: false } }), context);
+    expect(silent.status).toBe(202);
+    expect(mocks.create.mock.lastCall?.[0].data.request.options.enableTTS).toBe(false);
+
+    mocks.speechProviders.mockReturnValue({ 'qwen-tts': {} });
+    expect((await POST(request(body), context)).status).toBe(202);
+    const saved = mocks.create.mock.lastCall![0].data.request;
+    mocks.find.mockResolvedValue(storedJob(saved, 'failed'));
+    mocks.managedRecover.mockResolvedValue(storedJob(saved, 'queued'));
+    mocks.speechProviders.mockReturnValue(noSpeech);
+    mocks.speechProviders.mockClear();
+    expect((await POST(request(body), context)).status).toBe(202);
+    expect(mocks.managedRecover).toHaveBeenCalledExactlyOnceWith('design', 'course-1',
+      { requestId: 'legacy-post:job-1:3', expectedVersion: 3 }, 'teacher-1');
+    expect(mocks.speechProviders).not.toHaveBeenCalled();
+    expect(mocks.replace).not.toHaveBeenCalled();
+
+    const freshReplacement = await POST(request({ ...body, generationMode: 'deep-interaction' }), context);
+    expect(freshReplacement.status).toBe(409);
+    expect(await freshReplacement.json()).toMatchObject({ error: 'TTS_PROVIDER_NOT_CONFIGURED' });
+    expect(mocks.replace).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing key', 'agent-only voice', 'unknown provider'])('rejects a configured but unusable classroom speech runtime (%s)', async reason => {
+    mocks.resolve.mockResolvedValue({ resourcePackage: { schemaVersion: 1, id: 'package-1', revision: 3,
+      source: { id: 'zip-1' }, documents: {}, draft: emptyResourcePackageDraft(), confirmedAt: '2026-11-05T00:00:00Z' }, referenceMaterials: [] });
+    mocks.references.mockResolvedValue([]);
+    if (reason === 'missing key') mocks.speechKey.mockReturnValue('');
+    else if (reason === 'unknown provider') mocks.speechProviders.mockReturnValue({ 'unrecognized-speech': {} });
+    else {
+      mocks.speechProviders.mockReturnValue({ 'voxcpm-tts': {} });
+      mocks.speechVoice.mockReturnValue('voxcpm:auto');
+    }
+    const response = await POST(request({ resourcePackageId: 'package-1', resourcePackageRevision: 3 }), context);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'TTS_PROVIDER_NOT_CONFIGURED' });
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('accepts an explicitly configured custom speech provider supported by the transport', async () => {
+    mocks.resolve.mockResolvedValue({ resourcePackage: { schemaVersion: 1, id: 'package-1', revision: 3,
+      source: { id: 'zip-1' }, documents: {}, draft: emptyResourcePackageDraft(), confirmedAt: '2026-11-05T00:00:00Z' }, referenceMaterials: [] });
+    mocks.references.mockResolvedValue([]);
+    mocks.speechProviders.mockReturnValue({ 'custom-tts-campus': {} });
+    mocks.create.mockImplementation(({ data }) => Promise.resolve(storedJob(data.request, 'queued')));
+    const response = await POST(request({ resourcePackageId: 'package-1', resourcePackageRevision: 3 }), context);
+    expect(response.status).toBe(202);
+    expect(mocks.create.mock.lastCall?.[0].data.request.options.enableTTS).toBe(true);
   });
 
   it.each([undefined, true, false])('persists the whiteboard selection %s for both preparation sources', async (enabled) => {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as prompts from "@/lib/llm/prompts";
 import type { GenerateInput } from "@/lib/llm/types";
 import type { KnowledgeStructureGenerationContext } from "@/lib/knowledge-structure-generation";
 import {
@@ -81,6 +82,20 @@ describe("durable knowledge-structure response recovery", () => {
     expect(run.aiCall).toHaveBeenCalledOnce();
     expect(run.setOutputPhase).toHaveBeenCalledWith("validating-output", expect.stringContaining("JSON 无法解析"));
     expect(run.setOutputPhase.mock.calls.some(([status]) => status === "correcting-output")).toBe(false);
+  });
+
+  it("skips authoring and material projection when replaying a saved response, including empty text", async () => {
+    const buildPrompt = vi.spyOn(prompts, "buildKnowledgeGraphPrompt");
+    try {
+      const valid = harness({ storedCheckpoint: responseCheckpoint(validRaw), attemptsStarted: 2 });
+      await valid.run();
+      const empty = harness({ storedCheckpoint: responseCheckpoint(""), attemptsStarted: 2 });
+      await expect(empty.run()).rejects.toThrow("知识结构模型输出为空");
+      expect(buildPrompt).not.toHaveBeenCalled();
+      expect(empty.network).not.toHaveBeenCalled();
+    } finally {
+      buildPrompt.mockRestore();
+    }
   });
 
   it("revalidates a completed valid response without spending another model request", async () => {

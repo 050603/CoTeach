@@ -257,6 +257,25 @@ describe("CollaborativePreparation", () => {
     expect(input.onConfirmed).not.toHaveBeenCalled();
   });
 
+  it("replays the frozen confirmation after a lost response with an empty answer", async () => {
+    const ready = snapshot({ status: "ready", readyToConfirm: true, currentQuestion: null });
+    const confirmed = { sessionId: ready.id, revision: ready.revision + 1, confirmedAt: "2026-10-23T00:03:00Z",
+      confirmedBy: "teacher-1", plan: plan(), referenceIds: [], textbookSelections: [] };
+    const mutations: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url, init?: RequestInit) => {
+      if (!init?.method) return Response.json({ session: ready });
+      mutations.push(JSON.parse(String(init.body)));
+      if (mutations.length === 1) throw new Error("确认响应丢失");
+      return Response.json({ session: { ...ready, revision: confirmed.revision, status: "confirmed", confirmed } });
+    }));
+    const input = props();
+    render(<CollaborativePreparation {...input} />);
+    fireEvent.click(await screen.findByRole("button", { name: "开始生成" }));
+    fireEvent.click(await screen.findByRole("button", { name: "重试本次提交" }));
+    await waitFor(() => expect(input.onConfirmed).toHaveBeenCalledExactlyOnceWith(confirmed));
+    expect(mutations).toEqual([expect.objectContaining({ action: "confirm" }), mutations[0]]);
+  });
+
   it("keeps the plan concise and opens complete read-only details without losing the answer", async () => {
     const saved = snapshot();
     const mutations: Record<string, unknown>[] = [];
@@ -307,7 +326,7 @@ describe("CollaborativePreparation", () => {
     expect(within(sidebar).getByText("时长待明确")).toBeVisible();
     const missing = within(sidebar).getByText("还需明确 3 项").closest("details")!;
     expect(missing).not.toHaveAttribute("open");
-    expect(within(missing).getByText("五阶段安排")).not.toBeVisible();
+    expect(within(missing).getByText("教学阶段与时间安排")).not.toBeVisible();
     fireEvent.click(within(sidebar).getByRole("button", { name: "查看教师要求" }));
     const dialog = screen.getByRole("dialog", { name: "课程方案详情" });
     const group = within(dialog).getByText("教师要求").closest("details")!;
@@ -436,7 +455,8 @@ describe("FastCourseGenerator collaborative entry", () => {
     const requests: string[] = [];
     const textbook = { id: "book", title: "校园数据分析教材", currentRevision: { id: "book-v1", version: 1, status: "WAITING_EMBEDDING" } };
     const section = { id: "water-analysis", title: "校园用水分析", level: 1 };
-    const selections = [{ revisionId: "book-v1", sectionIds: [section.id], primary: true }];
+    const subsection = { id: "water-records", title: "记录用水量", level: 2, parentId: section.id };
+    const selections = [{ revisionId: "book-v1", sectionIds: [section.id, subsection.id], primary: true }];
     vi.stubGlobal("fetch", vi.fn(async (url, init?: RequestInit) => {
       requests.push(String(url));
       if (String(url).endsWith("/collaborative-preparation")) {
@@ -446,7 +466,7 @@ describe("FastCourseGenerator collaborative entry", () => {
         }
         return Response.json({ session: saved });
       }
-      if (String(url).includes("?view=sections")) return Response.json({ sections: [section] });
+      if (String(url).includes("?view=sections")) return Response.json({ sections: [section, subsection] });
       return Response.json({ backgroundEnabled: true, job: null, textbooks: [textbook] });
     }));
     const input = { course: { id: "entry-course", content: {} } as Course, teacherId: "teacher-1", onOpenDetailed: vi.fn(), simplified: true };
@@ -457,9 +477,10 @@ describe("FastCourseGenerator collaborative entry", () => {
     expect(screen.getByRole("button", { name: "开始协同备课" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText("课程想法"), { target: { value: "我想带学生分析校园用水量" } });
     fireEvent.click(screen.getByText("选择参考教材", { exact: false }));
-    fireEvent.click(await screen.findByRole("button", { name: new RegExp(textbook.title) }));
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^${textbook.title}`) }));
     expect(screen.queryByRole("radio", { name: `设为主参考：${textbook.title}` })).toBeNull();
     fireEvent.click(await screen.findByRole("checkbox", { name: section.title }));
+    expect(screen.getByRole("checkbox", { name: subsection.title })).toBeChecked();
     expect(screen.getByRole("radio", { name: `设为主参考：${textbook.title}` })).toBeChecked();
     expect(window.sessionStorage.getItem("openpbl:preparation-message:v1:teacher-1:entry-course")).toBe("我想带学生分析校园用水量");
     first.unmount();

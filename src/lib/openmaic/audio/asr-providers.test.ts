@@ -6,9 +6,12 @@ afterEach(() => {
 });
 
 describe('Qwen ASR', () => {
-  it('uses the DashScope endpoint and payload for the recommended Qwen Audio model', async () => {
+  it.each([
+    { modelId: 'qwen-audio-3.0-asr-flash', response: { text: '这是学生的课堂发言。' } },
+    { modelId: 'qwen-audio-3.1-asr-flash', response: { output: { text: '这是学生的课堂发言。' } } },
+  ])('uses the DashScope audio payload for $modelId', async ({ modelId, response }) => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      Response.json({ text: '这是学生的课堂发言。', request_id: 'request-1' }),
+      Response.json({ ...response, request_id: 'request-1' }),
     );
     vi.stubGlobal('fetch', fetchMock);
     const wav = new Blob(['RIFFxxxxWAVEaudio'], { type: 'audio/wav' });
@@ -17,7 +20,7 @@ describe('Qwen ASR', () => {
       transcribeAudio(
         {
           providerId: 'qwen-asr',
-          modelId: 'qwen-audio-3.0-asr-flash',
+          modelId,
           apiKey: 'test-key',
           baseUrl: 'https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
           language: 'zh-CN',
@@ -32,7 +35,7 @@ describe('Qwen ASR', () => {
     );
     expect(init?.headers).toMatchObject({ 'X-DashScope-SSE': 'disable' });
     expect(JSON.parse(String(init?.body))).toMatchObject({
-      model: 'qwen-audio-3.0-asr-flash',
+      model: modelId,
       input: {
         messages: [
           {

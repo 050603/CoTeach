@@ -13,7 +13,7 @@ vi.mock("@/lib/course-generation/job-storage", () => ({
 vi.mock("@/lib/session/server-store", () => ({ getCourse: mocks.course, updateCourse: vi.fn() }));
 vi.mock("@/lib/course-generation/checkpoint-storage", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/course-generation/checkpoint-storage")>(),
-  countGenerationPageCheckpoints: mocks.countPages, loadGenerationCheckpoints: mocks.checkpoints,
+  countGenerationPageCheckpoints: mocks.countPages, loadGenerationCheckpoint: mocks.checkpoints,
 }));
 vi.mock("@/lib/textbook/course-evidence", () => ({
   hydrateCourseEvidenceFigureReferences: mocks.hydrate, resolveCourseTextbookFigures: mocks.figures,
@@ -58,7 +58,7 @@ describe("saved design repair for early source failures", () => {
     const f = fixture();
     mocks.content.mockResolvedValue(f.content); mocks.design.mockResolvedValue(f.design);
     mocks.course.mockResolvedValue(f.course); mocks.countPages.mockResolvedValue(0);
-    mocks.checkpoints.mockResolvedValue({ preparedOutlines: [] });
+    mocks.checkpoints.mockResolvedValue([]);
     mocks.hydrate.mockImplementation(async (items) => items.map((item: object) => ({ ...item, sourceSequencePolicyVersion: 2 })));
     mocks.figures.mockResolvedValue([]); mocks.contracts.mockReturnValue([{ knowledgePointIds: ["point-1"] }]);
     mocks.bind.mockImplementation((outlines) => outlines);
@@ -104,7 +104,7 @@ describe("saved design repair for early source failures", () => {
   });
 
   it("detects a stale preparation checkpoint even when request outlines already pass", async () => {
-    mocks.checkpoints.mockResolvedValue({ preparedOutlines: [{ id: "stale-page", knowledgePointIds: ["point-1"] }] });
+    mocks.checkpoints.mockResolvedValue([{ id: "stale-page", knowledgePointIds: ["point-1"] }]);
     mocks.assert.mockImplementation((outlines) => {
       if (outlines[0].id === "stale-page") throw new Error("教材完整步骤遗漏教材条目");
     });

@@ -665,6 +665,23 @@ describe("final course resource audit", () => {
     return { course, classroom, need, elements };
   }
 
+  it("audits required images on every planned trial page even when the stored outline also includes future sections", async () => {
+    const { course, classroom, need } = inlineSourceImageFixture();
+    course.content._openmaicSceneOutlines!.push({ id: "future", type: "slide" } as never);
+    course.content.teachingBlueprint!.sections[0]!.pages.push({ id: "future", resourceNeeds: [need] } as never);
+    course.content.classroomGenerationRun = { scope: "test-lesson", status: "completed",
+      testLesson: { sectionId: "first", sectionTitle: "试讲", sceneOutlineIds: ["page-inline"], durationSeconds: 60 },
+      generatedOutlineIds: ["page-inline"], fullOutlineCount: 2 } as NonNullable<Course["content"]["classroomGenerationRun"]>;
+    const { auditCourseGeneratedResources } = await import("./resource-audit-server");
+    const issues = async () => (await auditCourseGeneratedResources(course.id, { course, classroom }, { reviewContent: false }))
+      .issues.filter(issue => issue.id.startsWith("media:source-image:"));
+    expect(await issues()).toEqual([]);
+    classroom.scenes = [];
+    expect(await issues()).toMatchObject([{ id: `media:source-image:page-inline:${need.assetId}`, detail: "指定教材原图的课堂页面尚未生成" }]);
+    delete course.content.classroomGenerationRun;
+    expect(await issues()).toHaveLength(2);
+  });
+
   it("audits an adopted inline SVG without requiring a textbook figure or uploaded file", async () => {
     const fixture = inlineSourceImageFixture();
     const { auditCourseGeneratedResources } = await import("./resource-audit-server");

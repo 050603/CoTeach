@@ -20,6 +20,8 @@ export type CourseGenerationJob = {
   createdAt: Date; updatedAt: Date;
 };
 export type CourseDesignGenerationJob = CourseGenerationJob;
+export type WorkerClaimCandidate = Pick<CourseGenerationJob,
+  'id' | 'courseId' | 'requestedBy' | 'status' | 'step' | 'version' | 'executionId' | 'reviewStatus' | 'reviewAvailableUntil' | 'startedAt'>;
 type ProgressSnapshot = Pick<CourseGenerationJob,
   'step' | 'progress' | 'message' | 'scenesGenerated' | 'totalScenes' | 'estimatedRemainingSeconds'
   | 'activePages' | 'stageProgress' | 'currentStage' | 'events' | 'lastHeartbeatAt' | 'leaseExpiresAt'>;
@@ -236,6 +238,16 @@ function storage(kind: JobKind) {
     return projectGenerationJob(await tx.generationJob.update({ where: { id: row.id }, data: updateData(projectGenerationJob(row), data) }));
   }
   return {
+    async findIdByCourseId(courseId: string): Promise<string | null> {
+      const row = await prisma.generationJob.findFirst({ where: sqlWhere(kind, { courseId }),
+        orderBy: { createdAt: 'desc' }, select: { id: true } });
+      return row?.id ?? null;
+    },
+    async findWorkerCandidate(input: Find): Promise<WorkerClaimCandidate | null> {
+      const omit = Object.fromEntries((['request', 'result', 'qualityReport'] as const)
+        .map(field => [field, !filtersField(input.where, field)]));
+      return (await findIn(prisma, input, omit))[0] ?? null;
+    },
     async findUnique(input: Find): Promise<CourseGenerationJob | null> { return (await findIn(prisma, input))[0] ?? null; },
     async findFirst(input: Find): Promise<CourseGenerationJob | null> { return (await findIn(prisma, input))[0] ?? null; },
     async create(input: { data: Patch; handoff?: { courseId: string; identity: string } }) { return runMutationTransaction(async (tx) => {

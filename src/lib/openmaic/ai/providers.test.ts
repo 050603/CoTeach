@@ -16,7 +16,7 @@ describe('OpenMAIC provider catalog synchronization', () => {
     expect((gateway.model as { modelId: string }).modelId).toBe('gpt-5.6');
   });
 
-  it.each(['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna'])(
+  it.each(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna'])(
     'matches official text, vision, reasoning and API capabilities for %s', (modelId) => {
       const supportsNone = modelId === 'gpt-6.1-terra' || modelId === 'gpt-6-luna';
       expect(getModelInfo('openai', modelId)).toMatchObject({

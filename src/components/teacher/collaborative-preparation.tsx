@@ -189,7 +189,7 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
     if (inFlight.current || disabled || processing || !loaded) return;
     const selectedOption = session?.currentQuestion?.options.find((option) => option.id === selected);
     const answer = customMessage ?? [selectedOption?.label, message.trim()].filter(Boolean).join("\n补充：");
-    if (!action && !answer) return;
+    if (!replay && !action && !answer) return;
     const request = replay ? pending.current : {
       method: action ? "PATCH" as const : "POST" as const,
       body: { revision: session?.revision ?? 0, requestId: crypto.randomUUID(), ...(action ? { action } : {}), ...(answer ? { message: answer } : {}), ...(!action && selectedOption ? { selectedOptionId: selectedOption.id } : {}), referenceIds: referenceMaterials.map((item) => item.id), textbookSelections },
@@ -276,8 +276,9 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
       </div>
     </section>
   ) : null;
+  const retryAction = session?.retryRequiresGeneration ? "regenerate" : "retry";
   const feedback = <>
-    {error || session?.status === "failed" ? <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm leading-6 text-red-800"><p>{error || `本轮备课讨论未完成，已保存的备课内容仍可查看。${GENERATION_SUPPORT_MESSAGE}`}</p><button className="mt-2 min-h-11 font-semibold underline" disabled={busy || disabled} onClick={() => void (pending.current ? submit(undefined, undefined, true) : session?.status === "failed" ? submit("retry") : load().then(() => setError("")).catch((cause) => setError(cause instanceof Error ? cause.message : GENERATION_SUPPORT_MESSAGE)))} type="button">{retryPending ? "重试本次提交" : session?.status === "failed" ? "重试本轮讨论" : "重新读取会话"}</button></div> : null}
+    {error || session?.status === "failed" ? <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm leading-6 text-red-800"><p>{error || session?.error || `本轮备课讨论未完成，已保存的备课内容仍可查看。${GENERATION_SUPPORT_MESSAGE}`}</p><button className="mt-2 min-h-11 font-semibold underline" disabled={busy || disabled} onClick={() => void (pending.current ? submit(undefined, undefined, true) : session?.status === "failed" ? submit(retryAction) : load().then(() => setError("")).catch((cause) => setError(cause instanceof Error ? cause.message : GENERATION_SUPPORT_MESSAGE)))} type="button">{retryPending ? "重试本次提交" : session?.status === "failed" ? (retryAction === "regenerate" ? "重新生成本轮回答" : "恢复本轮讨论") : "重新读取会话"}</button></div> : null}
     {sourcesChanged && <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900"><p>资料已调整，请更新方案后再确认生成。</p><button className="mt-2 min-h-11 font-semibold underline" disabled={locked} onClick={() => void submit("revise", "请根据本次选用的教材和参考资料更新课程方案，保留此前明确的教师要求，并说明需要进一步讨论的变化。")} type="button">根据新资料更新方案</button></div>}
   </>;
 
@@ -295,7 +296,7 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
           {resolvedTextbooks?.length ? <TextbookList books={resolvedTextbooks} /> : null}
         </div>
       </div>
-      <p className="mt-4 border-t border-slate-100 pt-3 text-slate-500">项目启动使用教学方案说明卡，可在生成后补充启动 PPT。</p>
+      {session.plan.stagePlan?.stages.some(({ key }) => key === "launch") && <p className="mt-4 border-t border-slate-100 pt-3 text-slate-500">项目启动使用教学方案说明卡，可在生成后补充启动 PPT。</p>}
     </section>
     {session.suggestions.length > 0 && <section className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm leading-7"><h3 className="font-semibold">需要留意的教学取舍</h3><ul className="list-disc pl-5">{session.suggestions.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
     <fieldset className="min-w-0" disabled={locked}>{generationSettings}</fieldset>

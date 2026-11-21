@@ -3,7 +3,7 @@ import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import type { Scene } from '@openmaic/lib/types/stage';
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
 import { fingerprintGenerationValue, fingerprintSceneOutline, type SceneStageCheckpointSnapshot } from './page-checkpoints';
-import { courseGenerationResourceClassroomId, testLessonGenerationEnvelopeSceneCount, hasExactTestLessonBudget, fingerprintCourseFinalizationRequest, restoreCourseFinalizationCheckpoint, restoreCompletedTestLessonContext, restoreOrGenerateFinalizedClassroom, assertTestLessonExpansionCanResume, type PersistedCourseGenerationRequest } from './job-runner';
+import { applyGeneratedClassroomRun, courseGenerationResourceClassroomId, testLessonGenerationEnvelopeSceneCount, hasExactTestLessonBudget, fingerprintCourseFinalizationRequest, restoreCourseFinalizationCheckpoint, restoreCompletedTestLessonContext, restoreOrGenerateFinalizedClassroom, assertTestLessonExpansionCanResume, type PersistedCourseGenerationRequest } from './job-runner';
 import type { TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
 import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
 
@@ -19,6 +19,25 @@ const expanded: SceneOutline[] = [
 const request = { courseId: 'isolated', courseTitle: 'Course', requirement: 'Confirmed input', sceneOutlines: original, enableTTS: true } as PersistedCourseGenerationRequest;
 const generated = { stage: { id: 'classroom' }, scenes: expanded.map((outline) => ({ id: outline.id, outlineId: outline.id, actions: [{ id: `${outline.id}:speech`, type: 'speech', text: '讲解', audioUrl: `/audio/${outline.id}.wav` }] })), assetContext: { outlines: expanded } };
 const checkpoint = (inputFingerprint: string) => ({ schemaVersion: 1, inputFingerprint, generated, split: { studentClassroomId: 'classroom', studentScenes: generated.scenes, teacherScenes: [] }, assetsCompletedAt: 'legacy-incorrect-completed-marker' });
+
+describe('linking finished generation to the course', () => {
+  it('promotes a one-section course even if legacy two-step linking already stored the new classroom ID', () => {
+    const course = createPblTemplateCourse('promoted-trial');
+    course.aiLearningClassroomId = 'full-classroom';
+    const previous = { scope: 'test-lesson' as const, status: 'completed' as const, generatedOutlineIds: ['a', 'b'],
+      fullOutlineCount: 2, testLesson: { sectionId: 'first', sectionTitle: '开篇',
+        sceneOutlineIds: ['a', 'b'], durationSeconds: 150 } };
+    course.content.classroomGenerationRun = previous;
+    const result = { assetContext: { outlines: original }, teacherReviewItems: [], teacherReviewSummary: '',
+      teacherReviewVersion: { classroomId: 'full-classroom', generationPolicyVersion: 'test', generatedAt: '2026-11-21' } };
+    const full = applyGeneratedClassroomRun(course, { ...request, generationScope: 'full-course' }, result, 'full-classroom');
+    expect(full.content.classroomGenerationRun).toMatchObject({ scope: 'full-course', status: 'completed', generatedOutlineIds: ['a', 'b'] });
+    expect(full.content.classroomGenerationRun?.testLesson).toBeUndefined();
+    expect(applyGeneratedClassroomRun(full, request, result, 'full-classroom')).toBe(full);
+    const replacement = applyGeneratedClassroomRun(full, request, result, 'other-classroom');
+    expect(replacement.content.designWorkspaceRevision!.revision).toBe(full.content.designWorkspaceRevision!.revision + 1);
+  });
+});
 
 describe('accepted first-section expansion guard', () => {
   const expansion: PersistedCourseGenerationRequest = { ...request, generationScope: 'full-course', testLessonPlanning: 'first-section-v1' };

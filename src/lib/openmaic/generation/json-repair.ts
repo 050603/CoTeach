@@ -71,6 +71,20 @@ function logJsonParseError(stage: string, jsonStr: string, error: unknown): void
 }
 
 export function parseJsonResponse<T>(response: string): T | null {
+  // A valid response can contain fenced code examples inside the teaching text.
+  // Parse the complete document before inspecting any embedded Markdown.
+  const trimmed = response.trim();
+  const document = trimmed.startsWith('```')
+    ? trimmed.match(/^```(?:json)?[^\S\r\n]*\r?\n([\s\S]*)\r?\n```$/iu)?.[1]?.trim()
+    : trimmed;
+  if (document?.startsWith('{') || document?.startsWith('[')) {
+    try {
+      return JSON.parse(document) as T;
+    } catch {
+      // Retain the existing extraction and repair paths for malformed responses.
+    }
+  }
+
   // Strategy 1: Try to extract JSON from markdown code blocks (may have multiple)
   const codeBlockMatches = response.matchAll(/```(?:json)?\s*([\s\S]*?)```/g);
   for (const match of codeBlockMatches) {

@@ -26,6 +26,7 @@ import type { AICallFn } from "@/lib/openmaic/generation/pipeline-types";
 import { invalidGeneratedOutput, isInvalidGeneratedOutput } from "@/lib/openmaic/generation/generated-output-retry";
 import { jsonrepair } from "jsonrepair";
 import { normalizeKnowledgeAuthoring, type KnowledgeAuthoring } from '@/lib/course-design/knowledge-authoring';
+import { lectureSectionGroupId, type TeacherLectureSection } from '@/lib/resource-package/types';
 
 import { upfrontInteractionPlanningPrompt, type teachingInteractionCapabilities } from '@/lib/openmaic/generation/interaction-mode-policy';
 import { INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, baselineInteractiveDesignGuidance, type InteractiveGenerationPolicy } from '@openmaic/generation';
@@ -74,6 +75,7 @@ export type KnowledgeStructureGenerationContext = {
   teacherRequiredKnowledgePoints?: string[];
   referenceMaterials?: GenerationReferenceMaterial[];
   textbookEvidence?: CourseEvidenceSnapshot;
+  lectureSections?: readonly TeacherLectureSection[];
   teachingCapacity?: {
     durationRangeMin: number;
     durationRangeMax: number;
@@ -369,6 +371,22 @@ function prepareKnowledgeStructureForTeacherReview(
   const objectiveCount = input.learningObjectives?.length ?? 0;
   const sourcePointById = new Map((context.teacherKnowledgePoints ?? []).map((point) => [point.id, point]));
   const sourcePointByName = new Map((context.teacherKnowledgePoints ?? []).map((point) => [normalizeKnowledgePointName(point.name), point]));
+  const lectureSections = (context.lectureSections ?? []).map((section, index) => ({ ...section, groupId: lectureSectionGroupId(index), index }));
+  const lectureSectionByGroupId = new Map(lectureSections.map((section) => [section.groupId, section]));
+  const topicKey = (title: string) => title.normalize("NFKC").replace(/\s+/gu, "").toLowerCase();
+  const lectureSectionByTitle = new Map<string, (typeof lectureSections)[number] | undefined>();
+  for (const section of lectureSections) {
+    const key = topicKey(section.title);
+    lectureSectionByTitle.set(key, lectureSectionByTitle.has(key) ? undefined : section);
+  }
+  const lectureSectionBySourceId = new Map(lectureSections.flatMap((section) => (section.knowledgePointIds ?? []).map((id) => [id, section] as const)));
+  // A timed topic can name a confirmed knowledge point or a full source group.
+  // Keep that binding when the model renames or splits it into teaching nodes.
+  if (lectureSections.length) for (const point of context.teacherKnowledgePoints ?? []) {
+    if (lectureSectionBySourceId.has(point.id)) continue;
+    const section = lectureSectionByTitle.get(topicKey(point.name)) ?? lectureSectionByTitle.get(topicKey(point.groupName ?? ""));
+    if (section) lectureSectionBySourceId.set(point.id, section);
+  }
   const rawScopePlan = record(firstValue(nested, ["knowledgeScopePlan", "scopePlan", "scope"]));
   const rawDecisions = !singleAuthoring && Array.isArray(rawScopePlan.decisions) ? rawScopePlan.decisions.map(record) : [];
   const rawDecisionById = new Map<string, JsonRecord>();
@@ -433,10 +451,17 @@ function prepareKnowledgeStructureForTeacherReview(
       ? sourceKnowledgePoints[0]
       : undefined;
     const requestedGroupName = firstText(source, ["groupName", "group_name", "sectionTitle", "section_title"]);
-    const groupName = requestedGroupName
+    const requestedGroupId = firstText(source, ["groupId", "group_id", "sectionId", "section_id"]);
+    const sourceSections = new Set([id, ...sourceKnowledgePointIds].flatMap((sourceId) => lectureSectionBySourceId.get(sourceId) ?? []));
+    const lectureSection = (sourceSections.size === 1 ? [...sourceSections][0] : undefined)
+      ?? lectureSectionByGroupId.get(requestedGroupId)
+      ?? lectureSectionByTitle.get(topicKey(requestedGroupName))
+      ?? lectureSectionByTitle.get(topicKey(name))
+      ?? (lectureSections.length === 1 ? lectureSections[0] : undefined);
+    const groupName = lectureSection?.title || requestedGroupName
       || inheritedGroup?.groupName
       || "本课核心知识";
-    const groupId = firstText(source, ["groupId", "group_id", "sectionId", "section_id"])
+    const groupId = lectureSection?.groupId || requestedGroupId
       || inheritedGroup?.groupId
       || (requestedGroupName ? `section-${normalizeKnowledgePointName(requestedGroupName)}` : "section-unplanned");
     const objectiveIndexes = Array.isArray(source.objectiveIndexes)
@@ -730,6 +755,10 @@ function prepareKnowledgeStructureForTeacherReview(
     && context.instructionalDesignPolicy !== 'teacher-led-selection-v3'
     && context.instructionalDesignPolicy !== 'teacher-led-selection-v4')
     || context.textbookEvidence?.selections.filter((selection) => selection.primary).length === 1;
+  if (lectureSections.length) {
+    const rank = (point: CourseContent["knowledgePoints"][number]) => lectureSectionByGroupId.get(point.groupId ?? "")?.index ?? lectureSections.length;
+    knowledgePoints.sort((left, right) => rank(left) - rank(right));
+  }
   const baseline = textbookDriven && context.textbookEvidence && primaryIdentityResolved
     ? textbookTeachingBaseline(knowledgePoints, context.textbookEvidence)
     : undefined;
@@ -794,26 +823,33 @@ export async function generateKnowledgeStructureOnce(
     onRejected?: (candidate: { rawResponse: string; attempt: number; issues: string[] }) => Promise<void> | void;
   } = {},
 ): Promise<ReviewedKnowledgeStructure> {
-  const prompt = buildKnowledgeGraphPrompt(input, context);
-  const existingPlanningMode = context.teachingCapabilities
-    ? upfrontInteractionPlanningPrompt({ generationMode: context.teachingCapabilities.mode }) : '';
-  const planningMode = context.teachingCapabilities?.mode === 'deep-interaction'
-    && isInteractiveGenerationPolicy(context.interactiveGenerationPolicy)
-    ? [existingPlanningMode, baselineInteractiveDesignGuidance(context.interactiveGenerationPolicy),
-      context.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY
-        ? '当前只规划知识范围和有直观探索价值的关系：互动通过操控变量、结构、代码或视角并即时观察与解释帮助理解。原始资料中的题目、独立判断和说明推理要求保留为章节小测的检测责任，不预先变成互动问答、填写记录、正确性或操作次数门槛；学习表现不等于互动必须收集答案。具体互动选题、形式、步骤、即时讲解与讲稿在后续同一次小节首稿中共同确定，不预定执行器；保留来源事实、确认目标、教学顺序、完整讲授及现有时间预算，不占学生机动时间。'
-        : '当前只规划知识范围和有探索价值的关系。具体互动选题、形式、步骤与讲稿在后续同一次小节首稿中共同确定，不预定执行器或把操作门槛写成必教知识。'].join('\n\n')
-    : existingPlanningMode;
-  const messages = [
-    { role: "system", content: `${planningMode ? `${planningMode}\n\n` : ''}${prompt.system}\n上游节点中的 teachingRole=core-concept 表示该父概念自身具有教学含义，必须作为基本含义、核心主张及其与下位知识关系的解释责任保留，不能降为分组标签。parentKnowledgePointId 指出的下位机制、原则或应用必须在上位概念建立之后或同页展开。纯目录不会带 core-concept 标记，不得为目录机械新增课程节点。masteryBoundary 表示学生完成本课后应达到的表现，不代表学生在课程开始前已经掌握。目录和学习目标可以预告后续概念名称，但前段讲解、例子、比较和练习不得把尚未讲授的概念当作已知；跨概念综合判断只能安排在相关概念均已建立之后。` },
-    { role: "user", content: [prompt.user,
-      "缺乏明确依据的先修关系保留待核对，不能按节点顺序或为了连通图谱编造必要关系。课程目标映射也必须有实质依据。",
-      "本次仅生成知识规划：description/masteryBoundary 保留教师可确认的范围和目标，evidenceItemIds 定位采用原文，不生成正文、案例故事或答案。完整教材列表由实际来源机械绑定，不把规划说明当作已讲授全文；sourceSequenceReferences 不由模型编造或改写。"].join("\n\n") },
-  ] as const;
   const attempt = 1;
   const restoring = options.initialResponse !== undefined;
-  const raw = restoring ? options.initialResponse!
-    : options.aiCall
+  let raw: string;
+  if (options.initialResponse !== undefined) {
+    raw = options.initialResponse;
+  } else {
+    const prompt = buildKnowledgeGraphPrompt(input, context);
+    const existingPlanningMode = context.teachingCapabilities
+      ? upfrontInteractionPlanningPrompt({ generationMode: context.teachingCapabilities.mode }) : '';
+    const planningMode = context.teachingCapabilities?.mode === 'deep-interaction'
+      && isInteractiveGenerationPolicy(context.interactiveGenerationPolicy)
+      ? [existingPlanningMode, baselineInteractiveDesignGuidance(context.interactiveGenerationPolicy),
+        context.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY
+          ? '当前只规划知识范围和有直观探索价值的关系：互动通过操控变量、结构、代码或视角并即时观察与解释帮助理解。原始资料中的题目、独立判断和说明推理要求保留为章节小测的检测责任，不预先变成互动问答、填写记录、正确性或操作次数门槛；学习表现不等于互动必须收集答案。具体互动选题、形式、步骤、即时讲解与讲稿在后续同一次小节首稿中共同确定，不预定执行器；保留来源事实、确认目标、教学顺序、完整讲授及现有时间预算，不占学生机动时间。'
+          : '当前只规划知识范围和有探索价值的关系。具体互动选题、形式、步骤与讲稿在后续同一次小节首稿中共同确定，不预定执行器或把操作门槛写成必教知识。'].join('\n\n')
+      : existingPlanningMode;
+    const messages = [
+      { role: "system", content: `${planningMode ? `${planningMode}\n\n` : ''}${prompt.system}\n上游节点中的 teachingRole=core-concept 表示该父概念自身具有教学含义，必须作为基本含义、核心主张及其与下位知识关系的解释责任保留，不能降为分组标签。parentKnowledgePointId 指出的下位机制、原则或应用必须在上位概念建立之后或同页展开。纯目录不会带 core-concept 标记，不得为目录机械新增课程节点。masteryBoundary 表示学生完成本课后应达到的表现，不代表学生在课程开始前已经掌握。目录和学习目标可以预告后续概念名称，但前段讲解、例子、比较和练习不得把尚未讲授的概念当作已知；跨概念综合判断只能安排在相关概念均已建立之后。` },
+      { role: "user", content: [prompt.user,
+        ...(context.lectureSections?.length ? [
+          "教师安排的知识讲授分段如下。按其顺序、主题和时间组织全部必教知识。每个节点用指定 groupId 和 title（写入 groupName）归属一段，不增减小节，不把不同段的教师指定知识合成一个节点。knowledgePointIds 是相应教师知识点的来源 ID，拆分后也要保留 sourceKnowledgePointIds。根据各段可用时间安排解释深度和可选材料，必教责任仍完整保留。",
+          JSON.stringify(context.lectureSections.map((section, index) => ({ ...section, groupId: lectureSectionGroupId(index) }))),
+        ] : []),
+        "缺乏明确依据的先修关系保留待核对，不能按节点顺序或为了连通图谱编造必要关系。课程目标映射也必须有实质依据。",
+        "本次仅生成知识规划：description/masteryBoundary 保留教师可确认的范围和目标，evidenceItemIds 定位采用原文，不生成正文、案例故事或答案。完整教材列表由实际来源机械绑定，不把规划说明当作已讲授全文；sourceSequenceReferences 不由模型编造或改写。"].join("\n\n") },
+    ] as const;
+    raw = options.aiCall
       ? await options.aiCall(messages[0].content, messages[1].content)
       : await (options.modelCall ?? callLLM)([...messages], {
           jsonMode: true,
@@ -822,6 +858,7 @@ export async function generateKnowledgeStructureOnce(
           thinkingScenario: "course-planning",
           maxTransientRetries: 0,
         });
+  }
   // Persist before validation; a storage failure never replays the completed call.
   if (!restoring) await options.onCandidate?.({ rawResponse: raw, attempt });
   try {

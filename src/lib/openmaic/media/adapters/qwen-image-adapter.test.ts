@@ -20,7 +20,11 @@ describe('Qwen image throttling metadata', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
-  it('forwards cover controls and cancellation to Qwen Image 3.0 Pro', async () => {
+  it.each([
+    { model: 'qwen-image-3.0-pro', nativeNegativePrompt: true },
+    { model: 'qwen-image-2.1-pro', nativeNegativePrompt: false },
+    { model: 'qwen-image-2.1-turbo', nativeNegativePrompt: false },
+  ])('forwards cover controls and cancellation to $model', async ({ model, nativeNegativePrompt }) => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       output: {
         choices: [{ message: { content: [{ image: 'https://cdn.example.test/cover.png' }] } }],
@@ -30,9 +34,10 @@ describe('Qwen image throttling metadata', () => {
     const controller = new AbortController();
 
     await generateWithQwenImage(
-      { providerId: 'qwen-image', apiKey: 'test-key', model: 'qwen-image-3.0-pro' },
+      { providerId: 'qwen-image', apiKey: 'test-key', model },
       {
         prompt: 'specific course scene',
+        negativePrompt: 'watermarks',
         width: 2688,
         height: 1536,
         promptExtend: false,
@@ -45,10 +50,18 @@ describe('Qwen image throttling metadata', () => {
     expect(request.signal?.aborted).toBe(false);
     controller.abort();
     expect(request.signal?.aborted).toBe(true);
-    expect(JSON.parse(String(request.body))).toMatchObject({
-      model: 'qwen-image-3.0-pro',
+    const body = JSON.parse(String(request.body));
+    expect(body).toMatchObject({
+      model,
       parameters: { prompt_extend: false, seed: 1_234_567, size: '2688*1536' },
     });
+    if (nativeNegativePrompt) {
+      expect(body.parameters.negative_prompt).toBe('watermarks');
+      expect(body.input.messages[0].content[0].text).toBe('specific course scene');
+    } else {
+      expect(body.parameters).not.toHaveProperty('negative_prompt');
+      expect(body.input.messages[0].content[0].text).toContain('watermarks');
+    }
   });
 });
 

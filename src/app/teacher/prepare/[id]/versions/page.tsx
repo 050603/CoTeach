@@ -162,7 +162,7 @@ export default function CourseVersionsPage() {
               {selected.summary ? <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-stone-700">{selected.summary}</p> : null}
               {selected.drivingQuestion ? <p className="mt-3 rounded-lg bg-stone-50 p-3 text-sm text-stone-800"><strong>驱动问题：</strong>{selected.drivingQuestion}</p> : null}
               {selected.learningObjectives.length ? <div className="mt-4"><h3 className="text-sm font-bold text-stone-900">学习目标</h3><ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-stone-700">{selected.learningObjectives.map((item, index) => <li key={index}>{item}</li>)}</ul></div> : null}
-              {selected.stagePlan.length ? <div className="mt-4"><h3 className="text-sm font-bold text-stone-900">五阶段时间安排</h3><ol className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-5">{selected.stagePlan.map((stage) => <li className="rounded-lg border border-stone-200 bg-stone-50 p-3" key={stage.key}><span className="block text-xs font-bold text-stone-900">{stage.title}</span><span className="mt-1 block text-sm text-stone-600">{stage.minutes} 分钟</span></li>)}</ol></div> : null}
+              {selected.stagePlan.length ? <div className="mt-4"><h3 className="text-sm font-bold text-stone-900">教学阶段时间安排</h3><ol className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-5">{selected.stagePlan.map((stage) => <li className="rounded-lg border border-stone-200 bg-stone-50 p-3" key={stage.key}><span className="block text-xs font-bold text-stone-900">{stage.title}</span><span className="mt-1 block text-sm text-stone-600">{stage.minutes} 分钟</span></li>)}</ol></div> : null}
             </section>
 
             <section className="rounded-xl border border-stone-200 bg-white p-5 sm:p-6">

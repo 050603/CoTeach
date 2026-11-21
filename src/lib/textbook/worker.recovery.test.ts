@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => {
   return {
     jobFind: vi.fn(), jobUpdate: vi.fn(), sectionCount: vi.fn(), readSource: vi.fn(), pdf: vi.fn(),
     docx: vi.fn(), markdown: vi.fn(), profile: vi.fn(), apiKey: vi.fn(), transaction: vi.fn(), leaseRows: vi.fn(),
+    embed: vi.fn(), vectorUpsert: vi.fn(), vectorLiteral: vi.fn(),
     txJobUpdate: vi.fn(), txJobFind: vi.fn(), txRevisionUpdate: vi.fn(), txRevisionFind: vi.fn(), txActivationFind: vi.fn(), txBookUpdate: vi.fn(), txBookUpdateMany: vi.fn(),
     checkpointFind: vi.fn(), checkpointUpsert: vi.fn(), writeCheckpoint: vi.fn(), bindingCount: vi.fn(), profileUpsert: vi.fn(),
     models: { textbookRetrievalItem: model(), textbookConceptRelation: model(), textbookConceptEvidence: model(),
@@ -21,12 +22,13 @@ vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: () => true, prisma: {
   user: { findUnique: async () => null },
   textbookSection: { count: mocks.sectionCount }, generationCheckpoint: { findUnique: mocks.checkpointFind },
   textbookRetrievalItem: mocks.models.textbookRetrievalItem, textbookSourceBlock: mocks.models.textbookSourceBlock,
+  textbookEmbedding: { upsert: mocks.vectorUpsert },
   embeddingProfile: { upsert: mocks.profileUpsert }, $transaction: mocks.transaction, $executeRaw: mocks.writeCheckpoint,
 } }));
 vi.mock("./pdf-parser", () => ({ parseTextbookPdf: mocks.pdf }));
 vi.mock("./docx-parser", () => ({ parseTextbookDocx: mocks.docx }));
 vi.mock("./markdown-parser", () => ({ parseTextbookMarkdown: mocks.markdown }));
-vi.mock("./embedding", () => ({ embeddingProfile: mocks.profile, embedTextbookTexts: vi.fn(), vectorSqlLiteral: vi.fn() }));
+vi.mock("./embedding", () => ({ embeddingProfile: mocks.profile, embedTextbookTexts: mocks.embed, vectorSqlLiteral: mocks.vectorLiteral }));
 vi.mock("@/lib/openmaic/server/provider-config", () => ({ resolvePDFApiKey: mocks.apiKey, resolvePDFBaseUrl: () => "https://mineru.example",
   ensureServerProviderConfigInitialized: vi.fn().mockResolvedValue(undefined), getServerPDFProviders: () => ({ "mineru-cloud": { enabled: true } }),
 }));
@@ -312,6 +314,37 @@ describe("textbook ingest recovery and lease fencing", () => {
     expect(mocks.txJobUpdate).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({
       status: configured ? "COMPLETED" : "WAITING_CONFIGURATION", step: configured ? "ready" : "embedding",
     }) }));
+  });
+
+  it.each([
+    { model: "text-embedding-v4", sizes: [10, 10, 10, 3] },
+    { model: "qwen3-embedding:0.6b", sizes: [32, 1] },
+  ])("reuses parsed content and sends $model batches of $sizes", async ({ model, sizes }) => {
+    const source = await mocks.readSource();
+    source.revision.status = "WAITING_EMBEDDING";
+    source.revision.metadata.usableBlockCount = 33;
+    mocks.readSource.mockResolvedValue(source);
+    mocks.sectionCount.mockResolvedValue(1);
+    mocks.jobFind.mockResolvedValue({ id: "job", attempt: 0, step: "embedding", startedAt: null,
+      request: { reason: "embedding-profile-changed" } });
+    const profile = { fingerprint: "configured", providerId: "test", model, baseUrl: "https://embedding.example", dimensions: 1024 };
+    mocks.profile.mockReturnValue(profile);
+    const items = Array.from({ length: 33 }, (_, i) => ({ id: `item-${i}`, content: `第 ${i} 段`, contentFingerprint: `text-${i}` }));
+    mocks.models.textbookRetrievalItem.findMany.mockResolvedValue(items);
+    mocks.embed.mockImplementation(async (texts: string[]) => ({ profile, vectors: texts.map(() => [0.5]) }));
+    mocks.vectorUpsert.mockResolvedValue({ id: "vector" });
+    mocks.vectorLiteral.mockReturnValue("[0.5]");
+
+    await runTextbookIngestJob("revision");
+
+    const batches = mocks.embed.mock.calls.map(([texts]) => texts as string[]);
+    expect(batches.map(batch => batch.length)).toEqual(sizes);
+    expect(batches.flat()).toEqual(items.map(item => item.content));
+    expect(mocks.vectorUpsert).toHaveBeenCalledTimes(items.length);
+    expect(mocks.pdf).not.toHaveBeenCalled();
+    expect(mocks.txJobUpdate).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: "COMPLETED", step: "ready" }),
+    }));
   });
 
   it.each(["already-changed", "changed-during-publication"])("finishes a publication conflict as FAILED without retrying activation (%s)", async conflict => {

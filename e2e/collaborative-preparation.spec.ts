@@ -4,7 +4,7 @@ import { SignJWT } from 'jose';
 import { authCookieName, authTokenAudience, isSecureCookieDeployment } from '../src/lib/auth/deployment';
 import { DEFAULT_STAGES } from '../src/lib/session/types';
 import type { PreparationMutationInput, PreparationQuestion, PreparationSessionSnapshot } from '../src/lib/collaborative-preparation/types';
-import { preparationPlanFixture } from '../src/lib/collaborative-preparation/fixtures.test-support';
+import { preparationPlanFixture, preparationScheduleFixture } from '../src/lib/collaborative-preparation/fixtures.test-support';
 
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://localhost:3000';
 const courseId = 'e2e-collaborative-preparation';
@@ -78,7 +78,7 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     await expect(missingFields).toHaveJSProperty('open', false);
     await missingFields.locator('summary').click();
     await expect(missingFields).toHaveJSProperty('open', true);
-    for (const field of ['教学方式', '教师特别要求', '五阶段安排']) await expect(missingFields).toContainText(field);
+    for (const field of ['教学方式', '教师特别要求', '教学阶段与时间安排']) await expect(missingFields).toContainText(field);
     await missingFields.locator('summary').click();
 
     const groups = ['课程概况', '目标与教学', '阶段与成果', '教师要求'];
@@ -120,6 +120,53 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
       await expect(answer).toHaveValue(draft);
       await expect(option).toBeChecked();
     }
+    expect(result.discussionRequests).toHaveLength(0);
+    expect(result.generationRequests).toHaveLength(0);
+    expect(result.errors).toEqual([]);
+    expect(result.unexpected).toEqual([]);
+  });
+
+  test(`shows two chosen stages, lecture budgets and teaching priorities at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const plan = preparationScheduleFixture();
+    const highlight = '常温蒸发：用观察证据解释液体表面发生的蒸发。';
+    const difficulty = '影响蒸发快慢的因素：区分改变的条件与证据支持的原因。';
+    plan.teachingHighlights = [highlight];
+    plan.teachingDifficulties = [difficulty];
+    const session: PreparationSessionSnapshot = { ...longDiscussion(), plan, currentQuestion: null,
+      status: 'ready', fieldOrigins: { stagePlan: 'teacher-stated', teachingHighlights: 'teacher-stated', teachingDifficulties: 'teacher-stated' },
+      missingFields: [], readyToConfirm: true };
+    const expectPriorities = async (section: Locator) => {
+      await expect(section.getByRole('heading', { name: '教学重点', exact: true })).toBeVisible();
+      await expect(section.getByRole('heading', { name: '教学难点', exact: true })).toBeVisible();
+      await expect(section.getByText(highlight, { exact: true })).toBeVisible();
+      await expect(section.getByText(difficulty, { exact: true })).toBeVisible();
+      await expect(section.getByText('教师已明确', { exact: true })).toHaveCount(2);
+    };
+    const result = await mockPreparation(page, { initialSession: session });
+    await openDiscussion(page, false);
+    const summary = page.getByRole('complementary', { name: '课程方案摘要', exact: true });
+    await expect(summary).toContainText('2 个阶段', { timeout: 15_000 });
+    await summary.getByRole('button', { name: '查看阶段与成果' }).click();
+    const dialog = page.getByRole('dialog', { name: '课程方案详情', exact: true });
+    await expect(dialog.getByRole('list', { name: '讲授分段' }).getByRole('listitem')).toHaveText([
+      '常温蒸发 · 60 分钟', '影响蒸发快慢的因素 · 30 分钟',
+    ]);
+    const teachingGroup = dialog.locator('details').filter({ has: page.locator('summary').filter({ hasText: '目标与教学' }) });
+    await teachingGroup.locator('summary').click();
+    await expectPriorities(teachingGroup);
+    await expect.poll(() => dialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await dialog.getByRole('button', { name: '返回备课', exact: true }).click();
+    await page.getByRole('button', { name: '方案与设置', exact: true }).click();
+    const review = page.getByLabel('完整课程方案', { exact: true });
+    const tabs = review.getByRole('tablist', { name: '教学阶段', exact: true });
+    await expect(tabs.getByRole('tab')).toHaveCount(2);
+    await tabs.getByRole('tab', { name: '知识讲授', exact: true }).click();
+    const lecture = review.getByRole('tabpanel', { name: '知识讲授', exact: true });
+    await expect(lecture).toContainText('90 分钟');
+    await expect(lecture.getByRole('listitem')).toHaveText(['常温蒸发 · 60 分钟', '影响蒸发快慢的因素 · 30 分钟']);
+    await expectPriorities(review.getByRole('region', { name: '知识范围与深度', exact: true }));
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     expect(result.discussionRequests).toHaveLength(0);
     expect(result.generationRequests).toHaveLength(0);
     expect(result.errors).toEqual([]);
@@ -213,11 +260,12 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
   };
 }
 
-async function openDiscussion(page: Page) {
+async function openDiscussion(page: Page, expectQuestion = true) {
   await page.addInitScript((id) => {
     localStorage.setItem(`openpbl:preparation-mode:v1:e2e-teacher:${encodeURIComponent(id)}`, 'collaborative-preparation');
   }, courseId);
-  await page.goto(`/teacher/prepare/${courseId}/verify`);
+  await page.goto(`/teacher/prepare/${courseId}/verify`, { waitUntil: expectQuestion ? 'load' : 'domcontentloaded' });
+  if (!expectQuestion) return;
   await expect(page.getByRole('region', { name: '当前备课问题' }).getByRole('heading', { name: latestPrompt, exact: true })).toBeVisible();
   await page.locator('[data-preparation-conversation]').evaluate((element) => element.scrollIntoView({ block: 'start' }));
 }
@@ -271,6 +319,75 @@ async function expectUnifiedNavigation(page: Page) {
     });
     expect(positions.navigationLeft).toBeGreaterThanOrEqual(positions.contextRight);
   }
+}
+
+for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 }, { width: 1024, height: 576 }]) {
+  test(`reference textbook scopes follow the chapter tree at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const result = await mockPreparation(page);
+    const mainRevision = '7b6c70bc-05a3-4b29-8787-539b203964a1';
+    const supplementalRevision = '383d02ec-d3b8-4f00-9732-db11a45b390c';
+    const chapterId = 'c6238bf0-b43c-45de-8a30-5beb83a5da01';
+    const topicId = 'c6238bf0-b43c-45de-8a30-5beb83a5da02';
+    const sections = [
+      { id: chapterId, title: '第一章 物态变化', level: 0, parentId: null },
+      { id: topicId, title: '第一节 汽化', level: 1, parentId: chapterId },
+      { id: 'c6238bf0-b43c-45de-8a30-5beb83a5da03', title: '蒸发实验', level: 2, parentId: topicId },
+      { id: 'c6238bf0-b43c-45de-8a30-5beb83a5da04', title: '第二节 液化', level: 1, parentId: chapterId },
+    ];
+    await page.route('**/api/textbooks?status=USABLE', (route) => route.fulfill({ json: { textbooks: [
+      { id: 'science', title: '小学科学', currentRevision: { id: mainRevision, version: 1, status: 'READY' } },
+      { id: 'experiments', title: '实验活动手册', currentRevision: { id: supplementalRevision, version: 1, status: 'READY' } },
+    ] } }));
+    await page.route('**/api/textbooks/science?view=sections&*', (route) => route.fulfill({ json: { sections } }));
+
+    await page.goto(`/teacher/prepare/${courseId}/verify`);
+    await page.getByText('选择参考教材', { exact: false }).click();
+    const selector = page.getByRole('region', { name: '教材引用范围' });
+    const book = selector.getByRole('button', { name: /^小学科学/ });
+    const quoteBook = selector.getByRole('button', { name: '整本引用《小学科学》' });
+    const quoteSupplement = selector.getByRole('button', { name: '整本引用《实验活动手册》' });
+    const chapter = selector.getByRole('checkbox', { name: sections[0].title });
+    const topic = selector.getByRole('checkbox', { name: sections[1].title });
+    const experiment = selector.getByRole('checkbox', { name: sections[2].title });
+    const sibling = selector.getByRole('checkbox', { name: sections[3].title });
+    await quoteBook.click();
+    await expect(book).toContainText('已引用整本');
+    await expect(chapter).toHaveCount(0);
+    await book.click();
+    for (const row of [chapter, topic, experiment, sibling]) await expect(row).toBeChecked();
+    await experiment.click();
+    await expect(chapter).toHaveJSProperty('indeterminate', true);
+    await expect(topic).not.toBeChecked();
+    await expect(sibling).toBeChecked();
+    await chapter.click();
+    for (const row of [chapter, topic, experiment, sibling]) await expect(row).toBeChecked();
+    await quoteSupplement.click();
+    await selector.getByRole('button', { name: '清空《小学科学》的选择' }).click();
+    await expect(selector.getByRole('radio', { name: '设为主参考：实验活动手册' })).toBeChecked();
+    await selector.getByRole('button', { name: '清空全部选择' }).click();
+    await expect(selector.getByRole('radio')).toHaveCount(0);
+    for (const row of [chapter, topic, experiment, sibling]) await expect(row).not.toBeChecked();
+
+    await chapter.click();
+    await topic.click();
+    await expect(chapter).toHaveJSProperty('indeterminate', true);
+    await expect(experiment).not.toBeChecked();
+    await expect(sibling).toBeChecked();
+    await quoteSupplement.click();
+    await expect.poll(() => selector.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+
+    const entry = page.getByRole('region', { name: 'AI 协同备课', exact: true });
+    await entry.getByRole('textbox', { name: '课程想法', exact: true }).fill('我想上一节关于蒸发的课程。');
+    await entry.getByRole('button', { name: '开始协同备课' }).click();
+    await expect.poll(() => result.discussionRequests[0]?.textbookSelections).toEqual([
+      { revisionId: mainRevision, primary: true, sectionIds: [sections[3].id] },
+      { revisionId: supplementalRevision, primary: false, sectionIds: [] },
+    ]);
+    expect(result.errors).toEqual([]);
+    expect(result.unexpected).toEqual([]);
+  });
 }
 
 for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 }, { width: 844, height: 390 }, { width: 1024, height: 576 }]) {

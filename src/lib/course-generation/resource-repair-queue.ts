@@ -123,7 +123,7 @@ let started = false;
 let stopping = false;
 export async function claimCourseResourceRepair(mode: CourseResourceRepairMode, exclusions: JobWhere[] = []) {
   const jobs = storage(mode), now = new Date();
-  const candidate = await jobs.findFirst({ where: { AND: exclusions, OR: [{ status: 'queued' },
+  const candidate = await jobs.findWorkerCandidate({ where: { AND: exclusions, OR: [{ status: 'queued' },
     { status: 'running', OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lte: now } }] }] }, orderBy: { createdAt: 'asc' } });
   if (!candidate) return null;
   const executionId = randomUUID();

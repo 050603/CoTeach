@@ -87,6 +87,8 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
     models: [
       ...[
         { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' },
+        { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+        { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra' },
         { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra' },
         { id: 'gpt-6-astra', name: 'GPT-6 Astra' },
         { id: 'gpt-6-sol', name: 'GPT-6 Sol' },

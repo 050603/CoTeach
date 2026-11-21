@@ -17,12 +17,12 @@ import type { SourceSequenceUse } from '@/lib/textbook/source-sequence-use';
 import type { CourseEvidenceItem } from '@/lib/textbook/course-evidence-types';
 import { loadSnippet } from '@/lib/openmaic/prompts';
 import { baselineInteractiveDesignGuidance, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, validateDiagramPlan } from '@openmaic/generation';
-import { spokenSectionRequestFingerprint } from './spoken-section-request-identity';
+import { compatibleSpokenSectionRequestFingerprints, spokenSectionRequestFingerprint } from './spoken-section-request-identity';
 import { normalizeInteractiveWidgetContract, resolveInteractiveLearningTaskAlias } from '@/lib/openmaic/generation/interactive-widget-contract';
 import { GUIDED_TEACHING_CONTRACT, GUIDED_TEACHING_CONTRACT_V2, GUIDED_TEACHING_CONTRACT_V3, GUIDED_TEACHING_CONTRACT_V4 } from './legacy-guided-prompt-compat';
 import { compileSavedCasePresentation, includeSavedCasePresentation, CONTINUOUS_TEACHING_CONTRACT } from './continuous-teaching';
 import { projectInteractivePageToLecture, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from '@/lib/openmaic/generation/interaction-mode-policy';
-import { recoverPageDisplayGroups, projectPageDisplayGroups } from './page-display-groups';
+import { normalizePageDisplayGroups, recoverPageDisplayGroups, projectPageDisplayGroups } from './page-display-groups';
 import { projectSelectionLearnerConstraints, projectTeachingSelectionSources } from './teaching-material-selection';
 import { normalizePageTeachingMaterials } from './page-teaching-materials';
 import { INVALID_SPOKEN_SECTION_STRUCTURE, InvalidSpokenSectionStructure, isSpokenSectionRecord,
@@ -615,6 +615,10 @@ function nativeSequenceUses(value: unknown, page: TeachingBlueprintPage, nodes: 
 
 function sectionBudget(input: TeachingBlueprintInput, index: number) {
   const plans = input.sectionPlans!;
+  const section = plans[index]!;
+  if (section.totalBudgetSec !== undefined) {
+    return { total: section.totalBudgetSec, assessment: section.totalBudgetSec - (section.teachingBudgetSec ?? section.totalBudgetSec) };
+  }
   const weights = plans.map((plan) => Math.max(1, plan.teachingBudgetSec ?? 1));
   const weight = weights.reduce((sum, value) => sum + value, 0);
   const before = weights.slice(0, index).reduce((sum, value) => sum + value, 0);
@@ -622,7 +626,7 @@ function sectionBudget(input: TeachingBlueprintInput, index: number) {
     - Math.round(input.totalDurationSec * before / weight);
   // sectionPlans already excludes the assessment reserve. Attribute the
   // remainder once, rather than subtracting another assessment from speech.
-  const reserved = Math.max(0, total - Math.round(plans[index]!.teachingBudgetSec ?? total * 0.8));
+  const reserved = Math.max(0, total - Math.round(section.teachingBudgetSec ?? total * 0.8));
   return { total, assessment: reserved };
 }
 
@@ -1950,7 +1954,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   for (const id of backgroundReferences) priorAllowed.add(id);
   const sourceDiagnostics = new Set<string>();
   if (isCompleteLectureSpokenPolicy(request.authoringPolicy)
-    && (JSON.parse(request.prompt).referenceRetrieval as { fallbackReason?: string } | undefined)?.fallbackReason === 'no-lexical-match') {
+    && (sent.referenceRetrieval as { fallbackReason?: string } | undefined)?.fallbackReason === 'no-lexical-match') {
     sourceDiagnostics.add(`${plan.title}：参考资料未获得词面匹配，已按真实来源身份保留完整确认原段，原始资料输入保持完整，须按本节范围核对实际采用情况`);
   }
   // Requirements are planning instructions, not original passages. Only IDs
@@ -2363,9 +2367,13 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
 }
 
 export function spokenBlueprintIssues(blueprint: TeachingBlueprint): string[] {
+  return spokenSectionIssues(blueprint.sections);
+}
+
+function spokenSectionIssues(sections: readonly TeachingBlueprintSection[]): string[] {
   const issues: string[] = [];
   const globalIds = new Set<string>();
-  for (const section of blueprint.sections) {
+  for (const section of sections) {
     if (section.contentMode !== 'spoken') continue;
     const nodes = section.units.flatMap((unit) => unit.explanationNodes ?? []);
     const ids = new Set(nodes.map((node) => node.id));
@@ -2385,11 +2393,88 @@ export function spokenBlueprintIssues(blueprint: TeachingBlueprint): string[] {
   return issues;
 }
 
+type SavedSpokenSections = { checkpoints: ReadonlyMap<string, unknown>; authoringRequestId?: string };
+
+/** Pair the accepted projection with its own completed response and spent request.
+ * Recompile the raw response first so today's source and structural checks still run.
+ * Preserve only verified differences from the retired guided presentation contract. */
+export function compileSavedSpokenSection(response: string, input: TeachingBlueprintInput, index: number,
+  request: SpokenSectionRequest, saved?: SavedSpokenSections): { section: TeachingBlueprintSection; reused: boolean } {
+  const compiled = compileSpokenSection(response, input, index, request);
+  const fallback = { section: compiled, reused: false };
+  if (!saved?.authoringRequestId || !input.generationModelFingerprint) return fallback;
+  const step = `spoken-section:${index + 1}`;
+  const accepted = saved.checkpoints.get(`course-design:${step}`);
+  if (!isSpokenSectionRecord(accepted) || accepted.status !== 'validated' || !isSpokenSectionRecord(accepted.section)) return fallback;
+  const raw = saved.checkpoints.get(`design-authoring:${step}`), attempt = saved.checkpoints.get(`course-design-attempt:${step}`);
+  if (!isSpokenSectionRecord(raw) || !isSpokenSectionRecord(attempt) || raw.status !== 'response-complete'
+    || raw.complete !== true || raw.rawResponse !== response || !Number.isInteger(attempt.attemptsStarted)
+    || Number(attempt.attemptsStarted) < 1 || accepted.rawFingerprint !== fingerprintGenerationValue(response)) return fallback;
+  if (typeof raw.inputFingerprint !== 'string' || (raw.inputFingerprint !== request.fingerprint
+    && !compatibleSpokenSectionRequestFingerprints(request, input.generationModelFingerprint).includes(raw.inputFingerprint))
+    || [accepted, attempt, raw].some(row => row.schemaVersion !== 1 || row.inputFingerprint !== raw.inputFingerprint
+      || row.modelFingerprint !== input.generationModelFingerprint || row.authoringPolicy !== request.authoringPolicy
+      || (row.authoringRequestId !== undefined && row.authoringRequestId !== saved.authoringRequestId))) return fallback;
+  const historical = accepted.section as unknown as TeachingBlueprintSection;
+  const same = (a: unknown, b: unknown) => fingerprintGenerationValue(a) === fingerprintGenerationValue(b);
+  const unusedDisplayRepairs = new Set<string>();
+  // For server-owned receipts without a section digest, compare the entire
+  // executable projection. The current compiler adds recovered display rows and
+  // reclaims retired passive pauses. Neither change should rewrite a saved slide.
+  try {
+    if (spokenSectionIssues([historical]).length
+      || historical.qualityDiagnostics?.some(issue => typeof issue !== 'string')) return fallback;
+    const comparable = structuredClone(historical);
+    comparable.qualityDiagnostics = compiled.qualityDiagnostics;
+    if (historical.guidedTeachingPolicy && isGuidedSpokenPolicy(request.authoringPolicy)) {
+      if (!['guided-case-v1', 'guided-case-v2'].includes(historical.guidedTeachingPolicy)) return fallback;
+      const source = object(parseJsonResponse(response));
+      if (!Array.isArray(source.segments) || !Array.isArray(source.pages)) return fallback;
+      const pauseById = new Map(source.segments.map(value => {
+        const segment = object(value);
+        return [`${request.sectionId}:${text(segment.id)}`, segment.pauseAfter];
+      }));
+      let pauseSec = 0;
+      for (const unit of comparable.units) for (const node of unit.explanationNodes ?? []) {
+        if (!node.pauseAfter) continue;
+        if (pauseById.get(node.id) !== node.pauseAfter || !['thinking', 'observation'].includes(node.pauseAfter)) return fallback;
+        pauseSec += node.pauseAfter === 'thinking' ? 3 : 5;
+        delete node.pauseAfter;
+      }
+      delete comparable.guidedTeachingPolicy;
+      comparable.learnerActivityDurationSec -= pauseSec;
+      comparable.teachingDurationSec += pauseSec;
+      for (const [pageIndex, page] of comparable.pages.entries()) {
+        const current = compiled.pages[pageIndex];
+        if (!current) return fallback;
+        if (same([page.displayGroups, page.keyPoints], [current.displayGroups, current.keyPoints])) continue;
+        // The former strict group parser retained the page's authored text
+        // and case facts when the complete display-group array was invalid.
+        const rawPage = object(source.pages[pageIndex]);
+        try { normalizePageDisplayGroups(rawPage.displayGroups); return fallback; }
+        catch { /* Reconstruct only the former invalid-group fallback. */ }
+        const original = { ...current, displayGroups: undefined, keyPoints: list(rawPage.keyPoints) };
+        includeSavedCasePresentation(original);
+        if (!same([page.displayGroups, page.keyPoints], [original.displayGroups, original.keyPoints])) return fallback;
+        for (const diagnostic of recoverPageDisplayGroups(rawPage.displayGroups).diagnostics) {
+          unusedDisplayRepairs.add(`${current.title}：${diagnostic}`);
+        }
+        page.displayGroups = current.displayGroups;
+        page.keyPoints = current.keyPoints;
+      }
+    }
+    if (!same(comparable, compiled)) return fallback;
+  } catch { return fallback; }
+  const currentDiagnostics = compiled.qualityDiagnostics?.filter(issue => !unusedDisplayRepairs.has(issue)) ?? [];
+  const diagnostics = [...new Set([...(historical.qualityDiagnostics ?? []), ...currentDiagnostics])];
+  return { section: diagnostics.length ? { ...historical, qualityDiagnostics: diagnostics } : historical, reused: true };
+}
+
 export async function generateSpokenTeachingBlueprint(input: TeachingBlueprintInput, inputFingerprint: string,
   author: (request: ReturnType<typeof buildSpokenSectionRequest>, index: number) => Promise<string>,
   onSectionCompiled?: (section: TeachingBlueprintSection, request: ReturnType<typeof buildSpokenSectionRequest>,
     index: number, response: string) => Promise<void>, authoringPolicy: SpokenSectionPolicy = SPOKEN_SECTION_POLICY,
-  options: { sectionLimit?: number; retainedSections?: readonly TeachingBlueprintSection[] } = {}): Promise<TeachingBlueprint> {
+  options: { sectionLimit?: number; retainedSections?: readonly TeachingBlueprintSection[]; savedSections?: SavedSpokenSections } = {}): Promise<TeachingBlueprint> {
   if (!input.sectionPlans?.length) throw new Error('连续口播创作需要已确认的小节规划');
   const limit = options.sectionLimit ?? input.sectionPlans.length;
   if (!Number.isInteger(limit) || limit < 1 || limit > input.sectionPlans.length) throw new Error('小节创作范围无效');
@@ -2399,17 +2484,18 @@ export async function generateSpokenTeachingBlueprint(input: TeachingBlueprintIn
   for (let index = sections.length; index < limit; index++) {
     const request = buildSpokenSectionRequest(input, index, sections, authoringPolicy);
     const response = await author(request, index);
+    let reused: boolean;
     try {
-      sections.push(compileSpokenSection(response, input, index, request));
+      const result = compileSavedSpokenSection(response, input, index, request, options.savedSections);
+      sections.push(result.section);
+      reused = result.reused;
     } catch (error) {
       const failure = invalidGeneratedOutput(error, `${input.sectionPlans[index]!.title}：小节口播无法编译`);
-      if (error instanceof InvalidSpokenSectionStructure) {
-        Object.assign(failure, { code: INVALID_SPOKEN_SECTION_STRUCTURE, stage: 'teaching-narration',
-          artifactId: `spoken-section:${index + 1}`, responseFingerprint: fingerprintGenerationValue(response) });
-      }
-      throw failure;
+      throw Object.assign(failure, { stage: 'teaching-narration', artifactId: `spoken-section:${index + 1}`,
+        responseFingerprint: fingerprintGenerationValue(response),
+        ...(error instanceof InvalidSpokenSectionStructure ? { code: INVALID_SPOKEN_SECTION_STRUCTURE } : {}) });
     }
-    await onSectionCompiled?.(sections[index]!, request, index, response);
+    if (!reused) await onSectionCompiled?.(sections[index]!, request, index, response);
   }
   const teachingDurationSec = sections.reduce((sum, section) => sum + section.teachingDurationSec, 0);
   const learnerActivityDurationSec = sections.reduce((sum, section) => sum + section.learnerActivityDurationSec, 0);

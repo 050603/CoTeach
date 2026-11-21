@@ -75,10 +75,14 @@ export default function TeacherTextbookDetailPage() {
   const jobStatus = payload?.job?.status?.toUpperCase();
   const completedCandidate = hasPendingJob && ["COMPLETED", "SUCCEEDED"].includes(jobStatus || "") && candidate;
   const status = (completedCandidate ? completedCandidate.status || "NEEDS_REVIEW" : (hasPendingJob || pendingRevisionId ? payload?.job?.status : revision?.status) || payload?.job?.status || "PENDING").toUpperCase();
+  const embeddingJob = payload?.job?.step === "embedding";
+  const indexing = embeddingJob && (jobStatus === "QUEUED" || jobStatus === "RUNNING");
+  const embeddingFailed = embeddingJob && jobStatus === "FAILED"
+    && (hasPendingJob ? candidate : revision)?.status === "WAITING_EMBEDDING";
   const failed = ["FAILED", "ERROR", "CANCELLED"].includes(status);
   const waitingForReview = status === "NEEDS_REVIEW";
-  const working = !failed && !waitingForReview && (!['READY', 'COMPLETED', 'SUCCEEDED'].includes(status) || Boolean(pendingRevisionId));
-  const waitingForService = working && status.includes("WAITING");
+  const working = indexing || (!embeddingFailed && !failed && !waitingForReview && (!['READY', 'COMPLETED', 'SUCCEEDED'].includes(status) || Boolean(pendingRevisionId)));
+  const waitingForService = working && !indexing && status.includes("WAITING");
   const facts = textbookPageFacts(revision);
   const isPdf = (payload?.source?.format || revision?.format || "").toUpperCase() === "PDF";
   const parseWarnings = Array.isArray(revision?.metadata?.warnings) ? revision.metadata.warnings.filter((warning): warning is string => typeof warning === "string" && Boolean(warning.trim())) : [];
@@ -86,11 +90,32 @@ export default function TeacherTextbookDetailPage() {
   const reviewCountKnown = Boolean(payload?.sourceBlocks && ["READY", "WAITING_EMBEDDING", "WAITING_OCR", "NEEDS_REVIEW"].includes(revision?.status || ""));
   const needsReview = facts.needsReviewCount ?? (reviewCountKnown ? reviewBlocks.length : null);
   const pdfBlock = payload?.sourceBlocks?.find(block => block.id === pdfBlockId) || (pdfBlockKey ? payload?.sourceBlocks?.find(block => block.blockKey === pdfBlockKey) : null) || null;
+  const retryLabel = embeddingFailed ? "重试语义索引" : "重新解析";
+  let statusMessage = "可用内容已入库。";
+  if (embeddingFailed) {
+    statusMessage = hasPendingJob ? "新版本的语义索引构建失败，当前版本仍可阅读。" : "语义索引构建失败，正文与关键词检索仍可用。";
+  } else if (failed) {
+    statusMessage = payload?.job?.error || "解析未完成，可重新尝试。";
+  } else if (waitingForReview) {
+    statusMessage = hasPendingJob ? "新版本等待校对，当前可用版本仍可阅读。可通过版本选择查看待核对内容。" : "等待校对。当前识别内容均待核对，确认后才能用于自动生成。";
+  } else if (working) {
+    if (indexing) statusMessage = "正在构建语义索引，已解析的正文可继续使用。";
+    else if (payload?.job?.message) statusMessage = payload.job.message;
+    else if (waitingForService && (status.includes("OCR") || payload?.job?.step === "ocr")) {
+      statusMessage = facts.usableBlockCount ? "可用正文已可检索和用于课程；扫描页等待识别服务配置。" : "等待识别服务配置，已提取的内容仍可浏览。";
+    } else if (embeddingJob && jobStatus === "WAITING_CONFIGURATION") {
+      statusMessage = "等待教材语义检索配置，正文与关键词检索已可用。";
+    } else if (waitingForService) {
+      statusMessage = "语义索引尚未就绪，已解析的正文可继续使用。";
+    } else {
+      statusMessage = pendingRevisionId ? "正在整理新版本，当前可用版本仍可阅读。" : "正在识别与整理教材，页面会自动更新。";
+    }
+  }
   useEffect(() => {
-    if (!payload || !working) return;
+    if (!payload || (!working && !embeddingFailed)) return;
     const timer = setTimeout(() => void load(true), 5000);
     return () => clearTimeout(timer);
-  }, [load, payload, working]);
+  }, [load, payload, working, embeddingFailed]);
   function openPage(block?: TextbookSourceBlock) {
     if (block) { setPdfPage(textbookBlockPage(block) || 1); setPdfBlockId(block.id); setPdfBlockKey(block.blockKey || null); }
     setPdfOpen(true); setMobilePdf(true);
@@ -105,9 +130,9 @@ export default function TeacherTextbookDetailPage() {
     try {
       const response = await teacherPlatformFetch(`/api/textbooks/${encodeURIComponent(id)}/retry`, { method: "POST" });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "重新解析失败");
+      if (!response.ok) throw new Error(data.message || `${retryLabel}失败`);
       await load(true);
-    } catch (e) { setError(e instanceof Error ? e.message : "重新解析失败"); }
+    } catch (e) { setError(e instanceof Error ? e.message : `${retryLabel}失败`); }
     finally { setRetrying(false); }
   }
   const selected = payload?.concepts?.find(c => c.id === state.conceptId);
@@ -128,7 +153,15 @@ export default function TeacherTextbookDetailPage() {
         </div>
         {error && <PlatformError message={error} onRetry={() => void load(true)} />}
         {parseWarnings.length > 0 && <details className={styles.parseWarnings}><summary>解析提示（{parseWarnings.length}）</summary><ul>{parseWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
-        {(working || failed || waitingForReview || (needsReview != null && needsReview > 0)) && <div className={styles.parseStatus} role="status">{working && !waitingForService ? <LoaderCircle size={17} className="animate-spin" /> : <RefreshCw size={17} />}<span>{failed ? payload.job?.error || "解析未完成，可重新尝试。" : waitingForReview ? hasPendingJob ? "新版本等待校对，当前可用版本仍可阅读。可通过版本选择查看待核对内容。" : "等待校对。当前识别内容均待核对，确认后才能用于自动生成。" : working ? payload.job?.message || ((status.includes("OCR") || payload.job?.step === "ocr") && status.includes("WAITING") ? facts.usableBlockCount ? "可用正文已可检索和用于课程；扫描页等待识别服务配置。" : "等待识别服务配置，已提取的内容仍可浏览。" : status.includes("WAITING") ? facts.usableBlockCount ? "可用正文已可检索和用于课程；等待检索服务配置。" : "等待检索服务就绪，已解析的章节仍可浏览。" : pendingRevisionId ? "正在整理新版本，当前可用版本仍可阅读。" : "正在识别与整理教材，页面会自动更新。") : "可用内容已入库。"}{facts.processedPages != null && ` 已处理 ${facts.processedPages}${facts.pageCount != null ? ` / ${facts.pageCount}` : ""} 页。`}{needsReview != null && needsReview > 0 && ` ${needsReview} 处待核对。`}</span>{failed && payload.canMaintain !== false && <button type="button" disabled={retrying} onClick={() => void retry()}>{retrying ? "正在重试…" : "重新解析"}</button>}</div>}
+        {(working || failed || embeddingFailed || waitingForReview || (needsReview != null && needsReview > 0)) && <div className={styles.parseStatus} role="status">
+          {working && !waitingForService ? <LoaderCircle size={17} className="animate-spin" /> : <RefreshCw size={17} />}
+          <span>
+            {statusMessage}
+            {facts.processedPages != null && ` 已处理 ${facts.processedPages}${facts.pageCount != null ? ` / ${facts.pageCount}` : ""} 页。`}
+            {needsReview != null && needsReview > 0 && ` ${needsReview} 处待核对。`}
+          </span>
+          {(failed || embeddingFailed) && payload.canMaintain !== false && <button type="button" disabled={retrying} onClick={() => void retry()}>{retrying ? "正在重试…" : retryLabel}</button>}
+        </div>}
         <div className={styles.workbench} data-testid="textbook-workbench" data-view={state.view} data-detail-open={state.view === "read" && selected && !narrow && !pdfOpen ? "true" : undefined} data-pdf-open={isPdf && pdfOpen && state.view === "read" || undefined} data-mobile-pdf={mobilePdf}>
           <div className={styles.desktopNav}>{nav}</div>
           {state.view === "read" ? <><TextbookReadingPane payload={payload} state={state} navigate={go} onVisibleBlock={rememberBlock} onViewPage={isPdf ? openPage : undefined} />{isPdf && pdfOpen ? <TextbookPdfReview textbookId={id} payload={payload} pageNumber={pdfPage} block={pdfBlock} onClose={() => setPdfOpen(false)} onPageChange={page => { setPdfPage(page); setPdfBlockId(null); setPdfBlockKey(null); }} onSelectBlock={block => { openPage(block); go({ view: "read", sectionId: block.sectionId || "unassigned", blockId: block.id, conceptId: null }); }} onQueued={revisionId => { setPendingRevisionId(revisionId); void load(true); }} /> : !narrow && detail}</> : <TextbookGraphExplorer concepts={payload.concepts || []} relations={payload.relations || []} sections={payload.sections || []} focusedSectionId={state.sectionId} selectedId={state.conceptId} onSelectSection={sectionId => go({ sectionId, conceptId: null, blockId: null })} onSelect={conceptId => go({ conceptId, blockId: null })} detail={detail} />}

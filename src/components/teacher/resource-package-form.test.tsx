@@ -80,6 +80,32 @@ describe("ResourcePackageForm", () => {
     await waitFor(() => expect(onConfirmed).toHaveBeenLastCalledWith(expect.objectContaining({ id: "package-1", revision: 2, confirmedAt: expect.any(String) })));
   });
 
+  it("saves edited lecture section minutes with the adjusted stage duration", async () => {
+    const pack = makePackage();
+    pack.draft.stageMode = "configurable";
+    pack.draft.lectureSections = [{ title: "建构主义", durationMin: 20 }, { title: "认知主义", durationMin: 10 }];
+    const confirm = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== "PATCH") return Response.json({ job: ready(pack) });
+      const body = JSON.parse(String(init.body));
+      confirm(body);
+      return Response.json({ job: ready({ ...pack, draft: body.draft, revision: 2, confirmedAt: "2026-09-12T01:00:00Z" }) });
+    }));
+    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    const save = await screen.findByRole("button", { name: "确认并保存教学要求" });
+    expect(screen.getByLabelText("建构主义（分钟）")).toHaveValue(20);
+    fireEvent.change(screen.getByLabelText("知识讲授分钟数"), { target: { value: "35" } });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("建构主义（分钟）"), { target: { value: "25" } });
+    fireEvent.change(screen.getByLabelText("认知主义（分钟）"), { target: { value: "" } });
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ draft: expect.objectContaining({
+      stages: expect.arrayContaining([expect.objectContaining({ key: "ai-learning", durationMin: 35 })]),
+      lectureSections: [{ title: "建构主义", durationMin: 25 }, { title: "认知主义", durationMin: null }],
+    }) })));
+  });
+
   it("shows the lesson-plan package metadata without requiring retired version fields", async () => {
     const pack = makePackage();
     pack.handoff = { handoffFormatVersion: 2, name: "classroom-lesson-plan", description: "人工智能的理解——从数据到语义", rootPath: "lesson-plan-skill",

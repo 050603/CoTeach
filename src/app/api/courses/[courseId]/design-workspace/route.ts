@@ -347,6 +347,7 @@ function syncResourcePackage(course: Course, patch: Partial<{
     lessonCount: patch.stagePlan.lessonCount,
     minutesPerLesson: patch.stagePlan.minutesPerLesson,
     stages: patch.stagePlan.stages,
+    lectureSections: patch.stagePlan.lectureSections,
     evaluationCriteria: patch.stagePlan.evaluationCriteria,
     reflectionQuestions: patch.stagePlan.reflectionQuestions,
     evaluationRubric: patch.stagePlan.evaluationRubric,
@@ -389,7 +390,8 @@ function applySectionSave(course: Course, section: CourseDesignWorkspaceSectionK
     const previousKnowledgeStage = course.content.stagePlan?.stages.find((stage) => stage.key === "ai-learning");
     const nextKnowledgeStage = stagePlan.stages.find((stage) => stage.key === "ai-learning");
     const knowledgeGenerationInputChanged = course.content.stagePlan?.totalMinutes !== stagePlan.totalMinutes
-      || JSON.stringify(previousKnowledgeStage) !== JSON.stringify(nextKnowledgeStage);
+      || JSON.stringify(previousKnowledgeStage) !== JSON.stringify(nextKnowledgeStage)
+      || JSON.stringify(course.content.stagePlan?.lectureSections) !== JSON.stringify(stagePlan.lectureSections);
     impactTargets = knowledgeGenerationInputChanged ? undefined : [];
     next = {
       ...next,

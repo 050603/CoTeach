@@ -58,6 +58,12 @@ export type ResourcePackageStage = {
   checkpoints?: string[];
   observationPoints?: string[];
 };
+export type TeacherLectureSection = {
+  title: string;
+  /** Nominal classroom minutes. Null lets generation allocate the remaining time. */
+  durationMin: number | null;
+  knowledgePointIds?: string[];
+};
 export type ResourcePackageKnowledge = { id?: string; name: string; description: string; subPoints: string[]; source?: ResourcePackageSource;
   evidenceStatus?: "SUPPORTED" | "PARTIAL" | "UNSUPPORTED"; evidenceGap?: string; taskAssociation?: string; sources?: string[];
   children?: { id: string; name: string; description: string; taskAssociation?: string; sources?: string[]; source?: ResourcePackageSource }[] };
@@ -97,6 +103,7 @@ export type ResourcePackageDraft = {
   textbookReference?: string;
   teachingContent?: string;
   teachingSchedule?: ResourcePackageTeachingPeriod[];
+  lectureSections?: TeacherLectureSection[];
   /** New imports retain five configurable slots; explicit is the legacy subset format. */
   stageMode?: ResourcePackageStageMode;
   lessonCount: number | null;
@@ -152,6 +159,7 @@ export type CourseStagePlan = {
   lessonCount: number | null;
   minutesPerLesson: number | null;
   stages: ResourcePackageStage[];
+  lectureSections?: TeacherLectureSection[];
   evaluationCriteria: string;
   reflectionQuestions: string[];
   evaluationRubric?: ResourcePackageEvaluationRubric;
@@ -199,10 +207,34 @@ export function getEnabledResourcePackageStages(plan: Pick<CourseStagePlan, "sta
     : plan.stages;
 }
 
+export function lectureSectionGroupId(index: number): string {
+  return `teacher-lecture-section-${index + 1}`;
+}
+
+export function lectureSectionTimingIssue(sections: TeacherLectureSection[] | undefined, lectureMinutes: number | null | undefined): string | undefined {
+  if (sections === undefined) return;
+  if (!Array.isArray(sections) || !sections.length || sections.some((section) => !section
+    || typeof section.title !== "string" || !section.title.trim()
+    || (section.durationMin !== null && (!Number.isInteger(section.durationMin) || section.durationMin <= 0))
+    || (section.knowledgePointIds !== undefined && (!Array.isArray(section.knowledgePointIds)
+      || section.knowledgePointIds.some((id) => typeof id !== "string" || !id.trim()))))) {
+    return "讲授分段须有明确主题，指定时长须为正整数分钟。";
+  }
+  if (new Set(sections.map((section) => section.title.trim())).size !== sections.length) return "讲授分段主题不能重复。";
+  if (!lectureMinutes) return "请确认知识讲授总时长，再分配各讲授分段。";
+  const specifiedMinutes = sections.reduce((sum, section) => sum + (section.durationMin ?? 0), 0);
+  const unspecifiedCount = sections.filter((section) => section.durationMin === null).length;
+  if (unspecifiedCount ? specifiedMinutes + unspecifiedCount > lectureMinutes : specifiedMinutes !== lectureMinutes) {
+    return `讲授分段须共同安排在知识讲授的 ${lectureMinutes} 分钟内，请核对各段分钟数和待分配时间。`;
+  }
+}
+
 /** The timing contract is shared by package confirmation, generation and classroom scheduling. */
-export function resourcePackageStageTimingIssues(plan: Pick<CourseStagePlan, "stageMode" | "stages"> & { totalMinutes: number | null }): ResourcePackageDraftIssue[] {
+export function resourcePackageStageTimingIssues(plan: Pick<CourseStagePlan, "stageMode" | "stages" | "lectureSections"> & { totalMinutes: number | null }): ResourcePackageDraftIssue[] {
   const issues: ResourcePackageDraftIssue[] = [];
   const add = (id: string, message: string) => issues.push({ id, section: "stages" as const, message });
+  const lectureSectionIssue = lectureSectionTimingIssue(plan.lectureSections, plan.stages.find((stage) => stage.key === "ai-learning")?.durationMin);
+  if (lectureSectionIssue) add("lecture-section-timing", lectureSectionIssue);
   if (isConfigurableResourcePackageStagePlan(plan)) {
     if (plan.stages.length !== RESOURCE_PACKAGE_STAGE_KEYS.length
       || RESOURCE_PACKAGE_STAGE_KEYS.some((key, index) => plan.stages[index]?.key !== key)) {
@@ -291,7 +323,8 @@ export function stagePlanFromResourcePackage(draft: ResourcePackageDraft): Cours
     stages: draft.stages.map((stage) => draft.parsingVersion === 2 ? { ...stage } : ({ ...stage,
       requirements: adaptPersonalProjectText(stage.requirements), outputs: adaptPersonalProjectText(stage.outputs),
       teacherActions: adaptPersonalProjectText(stage.teacherActions), aiActions: adaptPersonalProjectText(stage.aiActions),
-    })), evaluationCriteria: draft.parsingVersion === 2 ? draft.evaluationCriteria : adaptPersonalProjectText(draft.evaluationCriteria),
+    })), ...(draft.lectureSections ? { lectureSections: draft.lectureSections.map((section) => ({ ...section })) } : {}),
+    evaluationCriteria: draft.parsingVersion === 2 ? draft.evaluationCriteria : adaptPersonalProjectText(draft.evaluationCriteria),
     reflectionQuestions: draft.reflectionQuestionSet?.questions.map((question) => question.prompt) ?? draft.reflectionQuestions.map(adaptPersonalProjectText),
     evaluationRubric: draft.evaluationRubric, reflectionQuestionSet: draft.reflectionQuestionSet, finalDeliverables: draft.finalDeliverables,
     aiUsagePolicy: draft.aiUsagePolicy, showcasePlan: draft.showcasePlan ?? inferResourcePackageShowcasePlan(draft.stages.find((stage) => stage.key === "showcase")) };

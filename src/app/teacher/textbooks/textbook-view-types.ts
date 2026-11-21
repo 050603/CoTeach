@@ -2,6 +2,7 @@ export type TextbookRevisionSummary = {
   id: string;
   version?: number;
   status?: string;
+  error?: string | null;
   progress?: number | null;
   createdAt?: string;
   format?: string;

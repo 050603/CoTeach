@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -85,11 +85,23 @@ async function main() {
       const unit = `openpbl-build-${randomUUID()}.scope`;
       console.error(`Isolated ${task}: total memory ${budget.memoryMiB} MiB, Node heap allowance ${budget.heapMiB} MiB; host reserve 2048 MiB.`);
       return (await runCommand('systemd-run', ['--user', '--scope', '--quiet', `--unit=${unit}`,
-        `--property=MemoryMax=${budget.memoryMiB}M`, '--property=MemorySwapMax=0', '--property=OOMPolicy=kill',
+        `--property=MemoryMax=${budget.memoryMiB}M`, '--property=MemorySwapMax=0',
         '--property=CPUWeight=10', '--property=IOWeight=10',
         process.execPath, filename, '--scoped', task, ...extra], false, unit)).code;
     }
     throw new Error('Production host has no usable systemd user manager; refusing to build without resource isolation.');
+  }
+  if (args[0] === '--scoped' && heavy) {
+    // systemd 249 accepts OOMPolicy on services but rejects it on scopes.
+    // Set the equivalent group-kill flag inside our delegated cgroup before
+    // starting any compiler, keeping its descendants under the same limit.
+    const group = /^0::([^\n]+)$/m.exec(readFileSync('/proc/self/cgroup', 'utf8'))?.[1];
+    if (!group || !/^openpbl-build-[0-9a-f-]+\.scope$/.test(path.basename(group))) {
+      throw new Error('Production compiler did not enter its isolated build scope.');
+    }
+    const oomGroup = path.join('/sys/fs/cgroup', group, 'memory.oom.group');
+    if (readFileSync(oomGroup, 'utf8').trim() !== '1') writeFileSync(oomGroup, '1');
+    process.env.OPENPBL_SCOPED_BUILD = '1';
   }
   // The full Next.js type-check worker can exceed Node's default 4 GiB heap.
   // This applies only to build children; explicit operator limits still win.

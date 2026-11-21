@@ -26,6 +26,20 @@ describe("PreparationPlanReview", () => {
     expect(review).toHaveTextContent(plan.teacherRequirements[0]);
   });
 
+  it("displays supplied teaching priorities with their own provenance", () => {
+    const plan = preparationPlanFixture();
+    plan.teachingHighlights = ["蒸发：说明常温下也会发生蒸发。"];
+    plan.teachingDifficulties = ["蒸发：区分观察证据与对原因的解释。"];
+    render(<PreparationPlanReview plan={plan} fieldOrigins={{ teachingHighlights: "teacher-stated" }} />);
+    const region = screen.getByRole("region", { name: "知识范围与深度" });
+    const highlights = within(region).getByRole("heading", { name: "教学重点" }).parentElement!;
+    const difficulties = within(region).getByRole("heading", { name: "教学难点" }).parentElement!;
+    expect(highlights).toHaveTextContent(plan.teachingHighlights[0]);
+    expect(highlights).toHaveTextContent("教师已明确");
+    expect(difficulties).toHaveTextContent(plan.teachingDifficulties[0]);
+    expect(difficulties).toHaveTextContent("AI 建议 · 待确认");
+  });
+
   it("shows one stage at a time and switches all stage details without mutating the plan", () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);

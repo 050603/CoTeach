@@ -226,11 +226,16 @@ async function buildEmbeddings(revisionId: string, jobId: string, attempt: numbe
     where: { revisionId, NOT: { embeddings: { some: { profileId: profile.id, status: "READY" } } } },
     select: { id: true, content: true, contentFingerprint: true }, orderBy: [{ kind: "asc" }, { position: "asc" }],
   });
-  for (let offset = 0; offset < items.length; offset += 32) {
+  // DashScope's OpenAI-compatible text-embedding-v4 accepts at most 10 inputs.
+  const batchSize = configured.model === "text-embedding-v4" ? 10 : 32;
+  for (let offset = 0; offset < items.length; offset += batchSize) {
     await updateJob(jobId, { step: "embedding", progress: Math.min(98, 88 + Math.floor((offset / Math.max(items.length, 1)) * 10)) }, attempt);
-    const batch = items.slice(offset, offset + 32);
+    const batch = items.slice(offset, offset + batchSize);
     const embedded = await embedTextbookTexts(batch.map((item) => item.content));
     await updateJob(jobId, {}, attempt);
+    if (embedded.profile.fingerprint !== configured.fingerprint) {
+      throw new Error("教材语义检索配置在索引构建期间发生变化，请重试。");
+    }
     for (let index = 0; index < batch.length; index++) {
       const item = batch[index];
       const record = await prisma.textbookEmbedding.upsert({

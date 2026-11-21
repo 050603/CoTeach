@@ -602,6 +602,20 @@ describe("course textbook evidence", () => {
     expect(mocks.sections).not.toHaveBeenCalled();
   });
 
+  it('shares the selected revision directory across parent introduction and section context reads', async () => {
+    const { item, adopted, introduction } = parentIntroductionFixture();
+    mocks.sourceBlocks.mockImplementation(async ({ where }) =>
+      where.id || !where.blockType ? [adopted] : [introduction]);
+
+    const [hydrated] = await hydrateCourseEvidenceFigureReferences([item], {
+      includeAncestorIntroductions: true, includeSectionContext: true,
+    });
+    expect(mocks.sections).toHaveBeenCalledTimes(1);
+    expect(hydrated?.completeSourceBlocks?.map((block) => block.sourceBlockId))
+      .toEqual([introduction.id, adopted.id]);
+    expect(hydrated?.sourceContext).toMatchObject({ status: 'complete', sourceBlockIds: [adopted.id] });
+  });
+
   it('rejects sibling prose, later parent prose, non-prose, other revisions and broader chapter text', async () => {
     const { item, adopted, introduction } = parentIntroductionFixture();
     const outside = [

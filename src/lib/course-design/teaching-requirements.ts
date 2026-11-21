@@ -2,8 +2,7 @@ import { createHash } from "node:crypto";
 import { teachingRequirementResponsibility, type CourseTeachingRequirement, type CourseTeachingRequirements } from "@/lib/session/types";
 import type { CourseResourcePackage } from "@/lib/resource-package/types";
 import { resourcePackageTeachingPoints } from "./resource-package-knowledge";
-import type { ConfirmedPreparation } from '@/lib/collaborative-preparation/types';
-import { preparationTeachingPoints } from './preparation-source';
+import type { ConfirmedPreparation, PreparationPlan } from '@/lib/collaborative-preparation/types';
 
 function normalized(value: string): string {
   return value.normalize("NFC").replace(/\s+/gu, "").trim().toLocaleLowerCase("zh-CN");
@@ -72,6 +71,17 @@ function relatedPointIds(text: string, resourcePackage?: CourseResourcePackage):
   return points.filter((point) => matches(point.groupName)).map((point) => point.id);
 }
 
+function preparationRequirementPointIds(item: Pick<CourseTeachingRequirement, "kind" | "text">, plan: PreparationPlan): string[] {
+  const text = normalized(item.text);
+  const direct = plan.knowledgePoints.filter((point) => text.includes(normalized(point.name))).map((point) => point.id);
+  if (direct.length || (item.kind !== "highlight" && item.kind !== "difficulty")) return direct;
+  const sectionPointIds = new Set((plan.stagePlan.lectureSections ?? []).flatMap((section) => {
+    const title = normalized(section.title);
+    return title.length >= 2 && text.includes(title) ? section.knowledgePointIds ?? [] : [];
+  }));
+  return plan.knowledgePoints.filter((point) => sectionPointIds.has(point.id)).map((point) => point.id);
+}
+
 export function buildCourseTeachingRequirements(input: {
   resourcePackage?: CourseResourcePackage;
   confirmedPreparation?: ConfirmedPreparation;
@@ -79,6 +89,9 @@ export function buildCourseTeachingRequirements(input: {
 }): CourseTeachingRequirements {
   const draft = input.resourcePackage?.draft;
   const preparation = input.confirmedPreparation?.plan;
+  const priorities = preparation ?? draft;
+  const prioritySource = preparation ? "teacher" as const : "resource-package" as const;
+  const priorityEvidence = preparation ? undefined : draft?.sourceEvidence;
   const aiStage = (preparation?.stagePlan.stages ?? draft?.stages)?.find((stage) => stage.key === "ai-learning");
   const teacherBrief = input.teacherBrief?.trim() ?? "";
   const teacherDirectives = teacherBrief.split(/\r?\n/u).map((text) => text.trim()).filter(Boolean);
@@ -88,8 +101,8 @@ export function buildCourseTeachingRequirements(input: {
       ...preparation.knowledgePoints.map((point) => `${point.name}：教学深度：${point.depth}；讲授方式：${point.teachingApproach}`)]
       .filter((text) => text.trim()).map((text) => ({ kind: "teacher-directive" as const, source: "teacher" as const,
         text, appliesTo: teacherDirectiveApplicability(text), responsibility: "instruction" as const })) : []),
-    ...(draft?.teachingHighlights ?? []).map((text) => ({ kind: "highlight" as const, source: "resource-package" as const, text, appliesTo: "ai-learning" as const, responsibility: "instruction" as const, sourceEvidence: draft?.sourceEvidence?.teachingHighlights })),
-    ...(draft?.teachingDifficulties ?? []).map((text) => ({ kind: "difficulty" as const, source: "resource-package" as const, text, appliesTo: "ai-learning" as const, responsibility: "instruction" as const, sourceEvidence: draft?.sourceEvidence?.teachingDifficulties })),
+    ...(priorities?.teachingHighlights ?? []).map((text) => ({ kind: "highlight" as const, source: prioritySource, text, appliesTo: "ai-learning" as const, responsibility: "instruction" as const, sourceEvidence: priorityEvidence?.teachingHighlights })),
+    ...(priorities?.teachingDifficulties ?? []).map((text) => ({ kind: "difficulty" as const, source: prioritySource, text, appliesTo: "ai-learning" as const, responsibility: "instruction" as const, sourceEvidence: priorityEvidence?.teachingDifficulties })),
     ...(aiStage?.requirements?.trim() ? [{ kind: "stage-requirement" as const, source: preparation ? "teacher" as const : "resource-package" as const, text: aiStage.requirements.trim(), appliesTo: "ai-learning" as const, responsibility: "learner-activity" as const }] : []),
     ...(aiStage?.aiActions?.trim() ? [{ kind: "stage-requirement" as const, source: preparation ? "teacher" as const : "resource-package" as const, text: aiStage.aiActions.trim(), appliesTo: "ai-learning" as const, responsibility: "instruction" as const }] : []),
   ];
@@ -99,7 +112,7 @@ export function buildCourseTeachingRequirements(input: {
       ...item,
       id,
       sourceKnowledgePointIds: preparation
-        ? preparationTeachingPoints(input.confirmedPreparation).filter((point) => normalized(item.text).includes(normalized(point.name))).map((point) => point.id)
+        ? preparationRequirementPointIds(item, preparation)
         : relatedPointIds(item.text, input.resourcePackage),
     } satisfies CourseTeachingRequirement];
   })).values()];

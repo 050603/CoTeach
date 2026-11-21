@@ -112,6 +112,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
   useEffect(() => { onUploadAvailabilityChange?.(!locked); }, [locked, onUploadAvailabilityChange]);
   const validationIssues = useMemo(() => draft ? resourcePackageDraftIssues(draft) : [], [draft]);
   const validation = validationIssues.map((issue) => issue.message);
+  const lectureSections = draft?.lectureSections;
   const stageTotal = draft ? getEnabledResourcePackageStages(draft).reduce((sum, stage) => sum + (stage.durationMin || 0), 0) : 0;
   const configurableStages = draft?.stageMode === "configurable";
   const flexibleStages = draft?.stageMode === "explicit" || configurableStages;
@@ -409,6 +410,15 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
           <summary className="min-h-11 cursor-pointer py-2 font-medium text-stone-800"><span className="inline-flex items-center gap-2"><span className="grid size-7 place-items-center rounded-full bg-stone-100 text-xs">{index + 1}</span>{configurableStages ? RESOURCE_PACKAGE_STAGE_LABELS[stage.key] : flexibleStages && stage.title ? stage.title : RESOURCE_PACKAGE_STAGE_LABELS[stage.key]} · {configurableStages ? stage.key === "ai-learning" ? "始终开启" : stage.enabled === true ? "默认开启" : "默认关闭" : `${stage.durationMin ?? "待填写"} 分钟`}</span></summary>
           <div className="space-y-3 pt-2">
             <div className="grid gap-3 sm:grid-cols-2"><Field label={`${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}标题`} onChange={(value) => updateStage(index, { title: value })} value={stage.title} /><Field invalid={configurableStages ? stage.key === "ai-learning" && validationIssues.some((issue) => issue.id === "ai-stage-duration") : !Number.isInteger(stage.durationMin) || (stage.durationMin ?? 0) <= 0} label={`${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}分钟数`} min={configurableStages ? 0 : undefined} numeric onChange={(value) => updateStage(index, { durationMin: value === "" ? null : Number(value) })} value={stage.durationMin} /></div>
+            {stage.key === "ai-learning" && lectureSections?.length ? <fieldset className="min-w-0 space-y-2">
+              <legend className="text-sm font-semibold text-stone-900">讲授分段时长</legend>
+              <p className="text-xs leading-5 text-stone-500">留空的分段由系统分配剩余时间。</p>
+              <div className="grid gap-3 break-words sm:grid-cols-2">
+                {lectureSections.map((section, sectionIndex) => <Field key={section.title} label={`${section.title}（分钟）`} numeric value={section.durationMin} onChange={(value) => change({
+                  ...draft, lectureSections: lectureSections.map((item, i) => i === sectionIndex ? { ...item, durationMin: optionalNumber(value) ?? null } : item),
+                })} />)}
+              </div>
+            </fieldset> : null}
             {([['requirements', '学生行动'], ['outputs', '阶段产出'], ['teacherActions', '教师行动'], ['aiActions', 'AI职责']] as const).filter(([key]) => stage[key].trim() || snapshot.package?.draft.stages[index]?.[key]?.trim()).map(([key, label]) => <Field key={key} label={`${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}：${label}`} multiline onChange={(value) => updateStage(index, { [key]: value }, true)} value={stage[key]} />)}
             {([['checkpoints', '课次检查点'], ['observationPoints', '观察与介入']] as const).filter(([key]) => stage[key]?.length || snapshot.package?.draft.stages[index]?.[key]?.length).map(([key, label]) => <Field key={key} label={`${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}：${label}（每行一项）`} multiline onChange={(value) => updateStage(index, { [key]: value.split("\n").filter(Boolean) })} value={stage[key]?.join("\n") ?? ""} />)}
             {stage.key === "showcase" && (draft.showcasePlan && Object.values(draft.showcasePlan).some((value) => value !== undefined) || snapshot.package?.draft.showcasePlan && Object.values(snapshot.package.draft.showcasePlan).some((value) => value !== undefined)) ? <div className="space-y-3 border-l-2 border-stone-200 pl-4"><div><h3 className="text-sm font-semibold text-stone-900">现场展示安排</h3><p className="mt-1 text-xs leading-5 text-stone-500">从成果展示文本自动识别，教师可以明确修正。</p></div><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

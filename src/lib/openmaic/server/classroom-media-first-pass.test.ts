@@ -36,6 +36,7 @@ vi.mock('@openmaic/lib/generation/generation-retry', async (original) => {
   return { ...real, withGenerationRetry: <T>(operation: (attempt: number) => Promise<T>, options: import('@openmaic/lib/generation/generation-retry').GenerationRetryOptions<T>) => real.withGenerationRetry(operation, { ...options, sleep: async () => undefined }) };
 });
 import { generateMediaForClassroom, generateTTSForClassroom } from './classroom-media-generation';
+import { collectPersistedClassroomMedia } from './classroom-asset-generation';
 import { SpeechAlignmentError } from './speech-alignment';
 import { prepareVideoTimingRequests } from './video-timing-plan';
 
@@ -113,6 +114,61 @@ describe('first-pass media request boundaries', () => {
     expect(mocks.generateVideo).toHaveBeenCalledOnce();
     expect(mocks.generateVideo.mock.calls[0][0]).toMatchObject({ providerId: 'seedance' });
     expect(mocks.generateVideo.mock.calls[0][1]).toMatchObject({ duration: prepared.videoSec });
+  });
+
+  it('reuses only the receipted image and video actually displayed by an accepted trial page', async () => {
+    const requests = [
+      { type: 'image' as const, elementId: 'gen_img_1', prompt: 'Visible specimens' },
+      { type: 'video' as const, elementId: 'gen_video_1', prompt: 'Observe a phase transition', duration: 10, videoProviderId: 'seedance' as const },
+    ];
+    const outline = { id: 'trial-page', mediaGenerations: requests } as SceneOutline;
+    const enabled = { image: true, video: true };
+    const image = await sharp({ create: { width: 1280, height: 720, channels: 3, background: '#fff' } }).png().toBuffer();
+    mocks.generateImage.mockResolvedValue({ base64: image.toString('base64') });
+    mocks.generateVideo.mockResolvedValue({ url: 'https://cdn.example.test/synthetic.mp4' });
+    mocks.download.mockResolvedValue(new Response('video bytes'));
+    const trial = await generateMediaForClassroom([outline], 'trial', '', enabled);
+    expect(trial.failures).toEqual([]);
+    const urls = Object.values(trial.mediaMap);
+    const receipts = new Map(vi.mocked(fs.writeFile).mock.calls.flatMap(([name, bytes]) => {
+      const path = String(name);
+      return path.includes('.ready.json.') ? [[path.slice(0, path.indexOf('.ready.json.') + 11), String(bytes)] as const] : [];
+    }));
+    const missing = Object.assign(new Error('missing'), { code: 'ENOENT' });
+    vi.mocked(fs.readFile).mockImplementation(async filename => receipts.get(String(filename)) ?? Promise.reject(missing));
+    const stat = vi.spyOn(fs, 'stat').mockResolvedValue({ isFile: () => true, size: 100 } as never);
+    const trialPage = { outlineId: outline.id, content: { type: 'slide', canvas: { elements: [
+      { type: 'video', src: trial.mediaMap.gen_video_1 },
+    ] } }, actions: [{ type: 'wb_draw_image', src: trial.mediaMap.gen_img_1 }] } as Scene;
+    const accepted = { classroomId: 'trial', outlineIds: [outline.id] };
+    const collect = (page: Scene, approved = accepted) => collectPersistedClassroomMedia(requests, [page], 'full-course', approved);
+    const referencedMedia = (await collect(trialPage)).byFingerprint;
+    expect([...referencedMedia.values()].sort()).toEqual(urls.sort());
+    const full = await generateMediaForClassroom([outline], 'full-course', '', enabled, undefined, undefined, { referencedMedia });
+    expect(full).toEqual(trial);
+    expect(mocks.generateImage).toHaveBeenCalledOnce();
+    expect(mocks.generateVideo).toHaveBeenCalledOnce();
+    expect((await collect({ ...trialPage, outlineId: 'unrelated-page' })).byFingerprint.size).toBe(0);
+    expect((await collect(trialPage, { ...accepted, classroomId: 'unrelated-course' })).byFingerprint.size).toBe(0);
+    const cachedPage = { ...trialPage, actions: [{ type: 'wb_draw_image', src: `${trial.mediaMap.gen_img_1}?v=1` }] } as Scene;
+    expect((await collect(cachedPage)).byFingerprint.size).toBe(2);
+    stat.mockResolvedValueOnce({ isFile: () => true, size: 0 } as never);
+    expect((await collect(trialPage)).byFingerprint.size).toBe(1);
+    receipts.clear();
+    const missingMedia = (await collect(trialPage)).byFingerprint;
+    expect(missingMedia.size).toBe(0);
+    const acceptedMediaKeys = new Set(requests.map(request => `${request.type}:${request.elementId}`));
+    const blocked = await generateMediaForClassroom([outline], 'full-course', '', enabled, undefined, undefined,
+      { referencedMedia: missingMedia, acceptedMediaKeys });
+    expect(blocked.mediaMap).toEqual({});
+    expect(blocked.failures).toHaveLength(2);
+    expect(mocks.generateImage).toHaveBeenCalledOnce();
+    expect(mocks.generateVideo).toHaveBeenCalledOnce();
+    const changed = { ...outline, mediaGenerations: [{ ...requests[0]!, prompt: 'Different specimens' }] };
+    const fresh = await generateMediaForClassroom([changed], 'full-course', '', enabled, undefined, undefined, { referencedMedia });
+    expect(fresh.failures).toEqual([]);
+    expect(fresh.mediaMap.gen_img_1).not.toEqual(trial.mediaMap.gen_img_1);
+    expect(mocks.generateImage).toHaveBeenCalledTimes(2);
   });
 
   it('fails a persisted duration incompatible with the selected provider without synthesizing a replacement', async () => {

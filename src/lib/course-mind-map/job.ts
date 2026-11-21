@@ -27,13 +27,7 @@ type MindMapAuthoringOptions = {
 
 export type CourseMindMapDraft = { sourceFingerprint: string; map?: CourseMindMap };
 
-export async function prepareCourseMindMap(input: MindMapAuthoringOptions & {
-  course: Course;
-  scenes: Scene[];
-}): Promise<CourseMindMapDraft> {
-  await input.assertExecution();
-  const { course, scenes } = input;
-  const sourceFingerprint = computeCourseMindMapSourceFingerprint(course, scenes);
+async function resolveMindMapAiCall(input: MindMapAuthoringOptions) {
   await initializeServerProviderConfig();
   const model = await resolveModel({ modelString: input.modelString });
   const configuredThinking = resolveServerThinkingConfig(model.providerId, 'generate-classroom') ?? model.thinkingConfig;
@@ -43,13 +37,22 @@ export async function prepareCourseMindMap(input: MindMapAuthoringOptions & {
   const outputBudget = Object.assign((system: string, prompt: string) => Math.max(
     configuredBudget(system, prompt), selectedBudget(system, prompt),
   ), { policyVersion: configuredBudget.policyVersion });
-  const aiCall = createCourseGenerationAiCall({
+  return createCourseGenerationAiCall({
     model: model.model, modelContextWindow: model.modelInfo?.contextWindow, vision: false, source: 'course-mind-map', thinking, signal: input.signal,
     outputBudget,
     executionBudget: resolveCourseExecutionBudgetOptions(),
     timeoutMs: resolveLlmRequestTimeoutMs('long-generation'), maxRetries: 1,
     streamResponse: true, responseFormat: 'json',
   });
+}
+
+export async function prepareCourseMindMap(input: MindMapAuthoringOptions & {
+  course: Course;
+  scenes: Scene[];
+}): Promise<CourseMindMapDraft> {
+  await input.assertExecution();
+  const { course, scenes } = input;
+  const sourceFingerprint = computeCourseMindMapSourceFingerprint(course, scenes);
   const existing = course.content.courseMindMap;
   const checkpoint = input.checkpoint ?? (existing && isCourseMindMapSourceFingerprintCurrent(existing.sourceFingerprint, course, scenes)
     ? { schemaVersion: 1 as const, sourceFingerprint: existing.sourceFingerprint, attempts: 1, bestCandidate: existing,
@@ -57,7 +60,7 @@ export async function prepareCourseMindMap(input: MindMapAuthoringOptions & {
   let checkpointFailure: unknown;
   let checkpointFailed = false;
   try {
-    const map = await generateCourseMindMap({ course, scenes, aiCall, checkpoint,
+    const map = await generateCourseMindMap({ course, scenes, resolveAiCall: () => resolveMindMapAiCall(input), checkpoint,
       omitEmptyTextbookEvidence: input.omitEmptyTextbookEvidence,
       saveCheckpoint: async (state) => {
         try { await input.assertExecution(); await input.saveCheckpoint(state); }

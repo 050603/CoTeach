@@ -93,11 +93,17 @@ describe('OpenAI reasoning request compatibility', () => {
     },
   );
 
-  it.each(['baseline', 'low', 'medium', 'high', 'xhigh', 'max'] as const)(
-    'sends the selected GPT-6.1 Sol scenario preset %s through the real SDK', async (preset) => {
+  it.each(
+    ['gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra'].flatMap((modelId) =>
+      (['baseline', 'none', 'low', 'medium', 'high', 'xhigh', 'max'] as const)
+        .map((preset) => ({ modelId, preset })),
+    ),
+  )(
+    'sends the $preset scenario preset for $modelId through the real SDK', async ({ modelId, preset }) => {
       const requests: Record<string, unknown>[] = [];
-      const { model } = getModel({ providerId: 'openai', modelId: 'gpt-6.1-sol', apiKey: 'test-key',
-        fetchImpl: async (_url, init) => {
+      const { model } = getModel({ providerId: 'openai', modelId, apiKey: 'test-key',
+        fetchImpl: async (url, init) => {
+          expect(new URL(String(url)).pathname).toBe('/v1/responses');
           const body = JSON.parse(String(init?.body));
           requests.push(body);
           return openAIResponse(body);
@@ -106,9 +112,11 @@ describe('OpenAI reasoning request compatibility', () => {
       const thinking = thinkingConfigFromPreset(preset);
       expect((await callLLM(params, 'scene-content', undefined, thinking)).text).toBe('OK');
       expect(await streamLLM(params, 'scene-content', thinking).text).toBe('OK');
+      expect(requests).toHaveLength(2);
       for (const body of requests) {
+        expect(body).toMatchObject({ model: modelId });
         if (preset === 'baseline') expect(body).not.toHaveProperty('reasoning');
-        else expect(body).toMatchObject({ reasoning: { effort: preset } });
+        else expect(body).toMatchObject({ reasoning: { effort: preset === 'none' ? 'low' : preset } });
       }
     },
   );
@@ -127,7 +135,12 @@ describe('OpenAI reasoning request compatibility', () => {
 });
 
 describe('streamed Alibaba thinking request', () => {
-  it.each(['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017'])('carries concurrent %s request preferences through the SDK to the HTTP body', async (modelId) => {
+  it.each([
+    'deepseek-v4.1-flash',
+    'deepseek-v4.1-flash-1017',
+    'deepseek-v4-pro-0813',
+    'deepseek-v4-flash-0731',
+  ])('carries concurrent %s request preferences through the SDK to the HTTP body', async (modelId) => {
     const bodies: Record<string, unknown>[] = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
       bodies.push(JSON.parse(String(init.body)));
@@ -139,7 +152,7 @@ describe('streamed Alibaba thinking request', () => {
     }));
     const { model } = getModel({ providerId: 'deepseek', modelId,
       apiKey: 'test-key', baseUrl: 'https://deployment.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' });
-    await Promise.all((['none', 'low', 'high', 'baseline'] as const).map(async (preset) => {
+    await Promise.all((['none', 'low', 'high', 'max', 'baseline'] as const).map(async (preset) => {
       const result = streamLLM({ model, prompt: preset, maxOutputTokens: 24000, maxRetries: 0 },
         'wire-test', thinkingConfigFromPreset(preset));
       expect(await result.text).toBe('{}');
@@ -148,7 +161,9 @@ describe('streamed Alibaba thinking request', () => {
     expect(find('none')).toMatchObject({ enable_thinking: false, max_tokens: 24000 });
     expect(find('low')).toMatchObject({ enable_thinking: true, reasoning_effort: 'low' });
     expect(find('high')).toMatchObject({ enable_thinking: true, reasoning_effort: 'high' });
+    expect(find('max')).toMatchObject({ enable_thinking: true, reasoning_effort: 'max' });
     expect(find('baseline')).not.toHaveProperty('enable_thinking');
+    expect(bodies.every((body) => body.model === modelId)).toBe(true);
     expect(bodies.every((body) => !('thinking_budget' in body))).toBe(true);
   });
 });

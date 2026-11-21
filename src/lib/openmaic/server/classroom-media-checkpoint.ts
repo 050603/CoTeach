@@ -26,6 +26,13 @@ async function readJson<T>(filename: string): Promise<T | undefined> {
   }
 }
 
+/** A cross-classroom reference can satisfy only the exact original supplier request. */
+export async function hasReferencedMediaReceipt(mediaDir: string, fingerprint: string, filename: string, url: string): Promise<boolean> {
+  const receipt = await readJson<{ fingerprint: string; filename: string; url: string }>(
+    path.join(mediaDir, `.resource-${fingerprint}.ready.json`));
+  return receipt?.fingerprint === fingerprint && receipt.filename === filename && receipt.url === url;
+}
+
 /** One durable provider reservation per exact resource request. Download and
  * persistence can resume independently; an interrupted unknown provider call
  * is never treated as permission to purchase a second resource. */

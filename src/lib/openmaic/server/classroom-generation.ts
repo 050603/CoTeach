@@ -459,6 +459,7 @@ export interface GenerateClassroomResult {
   /** Server-only context consumed by the post-response media task. */
   assetContext: {
     outlines: SceneOutline[];
+    acceptedTrialMedia?: { classroomId: string; outlineIds: string[] };
     /** Immutable full progression used to author a bounded trial. */
     narrationProgression?: SceneOutline[];
     narrationSourceFingerprint?: string;
@@ -592,6 +593,7 @@ export interface GenerateClassroomOptions extends AuxiliaryAuthoringHooks {
   /** Completed trial linked to this course. Reconstruct its original first-section
    * context; saved stages still require exact page, source, body and model hashes. */
   completedTestLesson?: {
+    classroomId?: string;
     target: TestLessonGenerationTarget;
     outlines: readonly SceneOutline[];
     progression?: readonly SceneOutline[];
@@ -4046,6 +4048,9 @@ async function generateClassroomInternal(
       generatedAt: new Date().toISOString(),
     },
     assetContext: {
+      ...(acceptedTrial?.classroomId ? { acceptedTrialMedia: {
+        classroomId: acceptedTrial.classroomId, outlineIds: [...acceptedTrialOutlines.keys()],
+      } } : {}),
       outlines: withGeneratedQuizQuestionCounts(outlines.map((outline) => {
         const scene = scenes.find((candidate) => candidate.outlineId === outline.id);
         // Actual quiz advice belongs to its executable scene. Feeding it back

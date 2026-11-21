@@ -44,6 +44,20 @@ function statusView(item: TextbookListItem): StatusView {
   return { label: "正在解析", tone: "working", group: "working" };
 }
 
+function textbookAvailability(item: TextbookListItem, status: StatusView) {
+  if (status.group === "archived") return "已有课程仍可读取固定版本";
+  if (status.group !== "ready") return "页面会自动更新识别与整理状态";
+  const revision = item.currentRevision;
+  if (revision?.status !== "WAITING_EMBEDDING") return "章节、图谱和检索索引已就绪";
+  const waitingForOcr = revision.metadata?.waitingForOcr === true;
+  if (revision.error) return waitingForOcr
+    ? "语义索引构建失败，扫描页等待识别配置"
+    : "关键词检索已可用，语义索引构建失败";
+  return waitingForOcr
+    ? "已识别正文可检索与选课；扫描页等待识别配置"
+    : "关键词检索已可用，语义索引尚未就绪";
+}
+
 type UploadResult = { deduplicated?: boolean; message?: string; error?: string };
 
 /** XHR exposes transferred bytes, unlike the background parser's stage estimates. */
@@ -293,7 +307,7 @@ export default function TeacherTextbooksPage() {
                 {item.currentRevision?.format && <span>{item.currentRevision.format.toUpperCase()}</span>}
               </div>
               {(facts.pageCount != null || facts.processedPages != null || facts.needsReviewCount != null) && <small>{facts.processedPages != null ? `已处理 ${facts.processedPages}${facts.pageCount != null ? ` / ${facts.pageCount}` : ""} 页` : facts.pageCount != null ? `共 ${facts.pageCount} 页` : ""}{facts.needsReviewCount != null ? ` · ${facts.needsReviewCount} 处待核对` : ""}</small>}
-              <small>{status.group === "ready" ? item.currentRevision?.status === "WAITING_EMBEDDING" ? item.currentRevision.metadata?.waitingForOcr === true ? "已识别正文可检索与选课；扫描页等待识别配置" : "正文与关键词检索已可用；等待检索服务配置" : "章节、图谱和检索索引已就绪" : status.group === "archived" ? "已有课程仍可读取固定版本" : "页面会自动更新识别与整理状态"}</small>
+              <small>{textbookAvailability(item, status)}</small>
             </div>
             <div className={styles.rowActions}>
               <Link aria-label="查看教材" className={styles.openBookButton} href={`/teacher/textbooks/${encodeURIComponent(item.id)}${returnQuery}`}><span>打开教材</span><ArrowRight size={15} /></Link>

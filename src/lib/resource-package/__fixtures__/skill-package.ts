@@ -90,3 +90,19 @@ export function plainMarkdownSkillPackageFixture() {
 `);
   return { knowledge: fixture.knowledge, lesson };
 }
+
+/** A lecture split across two named topics, with the original stage and clock columns. */
+export function splitLectureSkillPackageFixture() {
+  const fixture = skillPackageFixture();
+  const lesson = fixture.lesson
+    .replace("3课时，每课时45分钟，共135分钟", "100分钟")
+    .replace(/\| 教学安排（时段与活动）[\s\S]*?\n\n## 配套文件/u,
+      `| 教学阶段 | 讲授主题 | 时段 | 时长 | 教师活动 | 学生活动 | AI活动 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 知识讲授 | 符号表示 | 第0分钟至第60分钟 | 60分钟 | 核对进度 | 梳理三元组 | 讲解符号表示 |
+| 知识讲授 | 向量表示 | 第60分钟至第90分钟 | 30分钟 | 核对进度 | 比较表示方法 | 讲解向量表示 |
+| 项目实践 | 比较表示方法 | 第90分钟至第100分钟 | 10分钟 | 组织实践 | 整理比较记录 | 不参与 |
+
+## 配套文件`);
+  return { knowledge: fixture.knowledge, lesson };
+}

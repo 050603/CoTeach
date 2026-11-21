@@ -26,7 +26,8 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 it('holds the DB transaction leader lock while both durable queues run and drains them before releasing it', async () => {
-  const controller = new AbortController(); controller.abort();
+  const controller = new AbortController();
+  mocks.startResource.mockImplementationOnce(() => { controller.abort(); });
   const { runCourseGenerationWorker } = await import('./worker-runtime');
   await runCourseGenerationWorker(controller.signal);
   expect(mocks.query.mock.calls[0]![0].join('')).toContain('pg_try_advisory_xact_lock');
@@ -65,4 +66,49 @@ it('does not register queues when scheduling initialization fails and stops its 
   expect(mocks.startContent).not.toHaveBeenCalled();expect(mocks.startDesign).not.toHaveBeenCalled();
   expect(mocks.stopScheduling).toHaveBeenCalledOnce();
   expect(mocks.stopScheduling.mock.invocationCallOrder[0]).toBeLessThan(mocks.closeRedis.mock.invocationCallOrder[0]!);
+});
+
+it('does not claim course work after a stop request during scheduler initialization', async () => {
+  const controller = new AbortController();
+  mocks.initializeScheduling.mockImplementationOnce(async () => { controller.abort(); });
+  const { runCourseGenerationWorker } = await import('./worker-runtime');
+  await runCourseGenerationWorker(controller.signal);
+  expect(mocks.startContent).not.toHaveBeenCalled();
+  expect(mocks.startDesign).not.toHaveBeenCalled();
+  expect(mocks.startReview).not.toHaveBeenCalled();
+  expect(mocks.startResource).not.toHaveBeenCalled();
+  expect(mocks.stopScheduling).toHaveBeenCalledOnce();
+});
+
+it('keeps Redis, the database and the leader lock alive until the other queues drain after one stop fails', async () => {
+  const controller = new AbortController();
+  mocks.startResource.mockImplementationOnce(() => { controller.abort(); });
+  const failure = new Error('content cleanup failed');
+  mocks.stopContent.mockRejectedValueOnce(failure);
+  let finishDesign!: () => void;
+  mocks.stopDesign.mockImplementationOnce(() => new Promise<void>(resolve => { finishDesign = resolve; }));
+  const unlock = vi.fn();
+  mocks.transaction.mockImplementationOnce(async fn => {
+    try { return await fn({ $queryRaw: mocks.query }); } finally { unlock(); }
+  });
+  const { runCourseGenerationWorker } = await import('./worker-runtime');
+  const stopped = runCourseGenerationWorker(controller.signal).catch(error => error);
+  await vi.waitFor(() => expect(mocks.stopDesign).toHaveBeenCalledOnce());
+  try {
+    expect(unlock).not.toHaveBeenCalled();
+    expect(mocks.closeRedis).not.toHaveBeenCalled();
+    expect(mocks.disconnect).not.toHaveBeenCalled();
+  } finally { finishDesign(); }
+  expect(await stopped).toBe(failure);
+  expect(mocks.disconnect).toHaveBeenCalledOnce();
+});
+
+it('closes shared clients if stopping the scheduling controller itself fails', async () => {
+  const controller = new AbortController();
+  mocks.startResource.mockImplementationOnce(() => { controller.abort(); });
+  mocks.stopScheduling.mockRejectedValueOnce(new Error('scheduler cleanup failed'));
+  const { runCourseGenerationWorker } = await import('./worker-runtime');
+  await expect(runCourseGenerationWorker(controller.signal)).rejects.toThrow('scheduler cleanup failed');
+  expect(mocks.closeRedis).toHaveBeenCalledOnce();
+  expect(mocks.disconnect).toHaveBeenCalledOnce();
 });

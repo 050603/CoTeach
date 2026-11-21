@@ -41,6 +41,19 @@ describe("linkClassroomToCourse", () => {
     expect(saved.content.teacherResources?.scenes).toHaveLength(1);
   });
 
+  it('saves a replacement classroom and its generation metadata in one callback using the previous identity', async () => {
+    const prepareCourse = vi.fn((current: Course) => ({ ...current, content: { ...current.content,
+      classroomGenerationRun: { scope: 'full-course' as const, status: 'completed' as const, generatedOutlineIds: ['page'], fullOutlineCount: 1 } } }));
+    await linkClassroomToCourse('course', 'full', { scenesCount: 1, stageName: '一节整课' }, { prepareCourse });
+    expect(store.updateCourse).toHaveBeenCalledTimes(1);
+    const current = { aiLearningClassroomId: 'trial', content: { classroomGenerationRun: { scope: 'test-lesson' } } } as Course;
+    const saved = store.updateCourse.mock.calls[0]![1](current) as Course;
+    expect(prepareCourse).toHaveBeenCalledWith(current);
+    expect(saved.aiLearningClassroomId).toBe('full');
+    expect(saved.content.classroomGenerationRun?.scope).toBe('full-course');
+    expect(current.aiLearningClassroomId).toBe('trial');
+  });
+
   it('checks the current confirmed source inside the course write before replacing its classroom', async () => {
     const validateCourse = vi.fn(() => { throw new Error('PREPARATION_SOURCE_CHANGED'); });
     await linkClassroomToCourse('course-1', 'stale-classroom', { scenesCount: 2, stageName: '旧方案' }, { validateCourse });

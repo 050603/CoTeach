@@ -7,7 +7,7 @@ import type { PreparationPlan, PreparationSessionSnapshot } from "@/lib/collabor
 import { preparationThemeClassName } from "./preparation-shell";
 import styles from "./preparation-plan-summary.module.css";
 
-const fieldLabels: Record<string, string> = { courseName: "课程主题", subject: "学科", grade: "教学对象", totalMinutes: "课程总时长", learnerContext: "学生基础与需要", learningObjectives: "学习目标", knowledgePoints: "知识范围与深度", teachingApproach: "教学方式", teacherRequirements: "教师特别要求", stagePlan: "五阶段安排" };
+const fieldLabels: Record<string, string> = { courseName: "课程主题", subject: "学科", grade: "教学对象", totalMinutes: "课程总时长", learnerContext: "学生基础与需要", learningObjectives: "学习目标", knowledgePoints: "知识范围与深度", teachingApproach: "教学方式", teachingHighlights: "教学重点", teachingDifficulties: "教学难点", teacherRequirements: "教师特别要求", stagePlan: "教学阶段与时间安排" };
 
 export function PreparationPlanSummary({ plan, fieldOrigins = {}, complete = false, confirmed = false, fields }: {
   plan: Partial<PreparationPlan>;
@@ -30,15 +30,22 @@ export function PreparationPlanSummary({ plan, fieldOrigins = {}, complete = fal
     {section("learningObjectives", plan.learningObjectives?.length ? <ul className="list-disc space-y-1 pl-5">{plan.learningObjectives.map((item, index) => <li key={index}>{item}</li>)}</ul> : null)}
     {section("knowledgePoints", plan.knowledgePoints?.length ? <ul className="space-y-3">{plan.knowledgePoints.map((point) => <li key={point.id}><strong>{point.name}</strong><p>讲到什么程度：{point.depth}</p>{point.teachingApproach && <p>如何讲：{point.teachingApproach}</p>}</li>)}</ul> : null)}
     {section("teachingApproach", plan.teachingApproach)}
+    {section("teachingHighlights", plan.teachingHighlights?.length ? <ul className="list-disc pl-5">{plan.teachingHighlights.map((item, index) => <li key={index}>{item}</li>)}</ul> : null)}
+    {section("teachingDifficulties", plan.teachingDifficulties?.length ? <ul className="list-disc pl-5">{plan.teachingDifficulties.map((item, index) => <li key={index}>{item}</li>)}</ul> : null)}
     {section("teacherRequirements", plan.teacherRequirements?.length ? <ul className="list-disc pl-5">{plan.teacherRequirements.map((item, index) => <li key={index}>{item}</li>)}</ul> : null)}
     {section("stagePlan", stagePlan ? <div className="space-y-4">
       {stagePlan.drivingQuestion && <p><strong>驱动问题：</strong>{stagePlan.drivingQuestion}</p>}
       {stagePlan.projectTask && <p><strong>项目任务：</strong>{stagePlan.projectTask}</p>}
-      {stagePlan.stages?.map((stage) => <div key={stage.key} className="border-l-2 border-[var(--pbl-teacher-border)] pl-3"><h4 className="font-semibold">{stage.title} · {stage.durationMin} 分钟</h4><p>{stage.requirements}</p>{complete && <><p>成果：{stage.outputs}</p><p>教师行动：{stage.teacherActions}</p><p>AI 支持：{stage.aiActions}</p>{stage.checkpoints?.length ? <p>检查点：{stage.checkpoints.join("；")}</p> : null}{stage.observationPoints?.length ? <p>观察与介入：{stage.observationPoints.join("；")}</p> : null}</>}</div>)}
+      {stagePlan.stages?.map((stage) => <div key={stage.key} className="border-l-2 border-[var(--pbl-teacher-border)] pl-3">
+        <h4 className="font-semibold">{stage.title} · {stage.durationMin} 分钟</h4>
+        <p>{stage.requirements}</p>
+        {stage.key === "ai-learning" && stagePlan.lectureSections?.length ? <ul aria-label="讲授分段" className="list-disc pl-5">{stagePlan.lectureSections.map((section) => <li key={section.title}>{section.title} · {section.durationMin === null ? "由剩余时间分配" : `${section.durationMin} 分钟`}</li>)}</ul> : null}
+        {complete && <><p>成果：{stage.outputs}</p><p>教师行动：{stage.teacherActions}</p><p>AI 支持：{stage.aiActions}</p>{stage.checkpoints?.length ? <p>检查点：{stage.checkpoints.join("；")}</p> : null}{stage.observationPoints?.length ? <p>观察与介入：{stage.observationPoints.join("；")}</p> : null}</>}
+      </div>)}
       {stagePlan.lessonCount && stagePlan.minutesPerLesson ? <p>共 {stagePlan.lessonCount} 课次，每课次 {stagePlan.minutesPerLesson} 分钟</p> : null}
       {complete && <>
         {stagePlan.finalDeliverables?.length ? <div><strong>最终交付</strong><ul className="list-disc pl-5">{stagePlan.finalDeliverables.map((item) => <li key={item.id}>{item.name}（{item.format}，{item.required ? "必交" : "选交"}）：{item.requirements}</li>)}</ul></div> : null}
-        <p><strong>评价标准：</strong>{stagePlan.evaluationCriteria}</p>
+        {stagePlan.evaluationCriteria && <p><strong>评价标准：</strong>{stagePlan.evaluationCriteria}</p>}
         {stagePlan.evaluationRubric && <div><p>评价分工：教师 {stagePlan.evaluationRubric.sourceWeights.teacher}% · AI {stagePlan.evaluationRubric.sourceWeights.ai}%</p><ul className="list-disc pl-5">{stagePlan.evaluationRubric.dimensions.map((item) => <li key={item.id}>{item.name} {item.weight}%：{item.description}</li>)}</ul></div>}
         {stagePlan.reflectionQuestionSet?.questions.length ? <div><strong>反思问题</strong><ul className="list-disc pl-5">{stagePlan.reflectionQuestionSet.questions.map((item) => <li key={item.id}>{item.prompt}{item.required ? "（必答）" : ""}</li>)}</ul></div> : stagePlan.reflectionQuestions?.length ? <p><strong>反思问题：</strong>{stagePlan.reflectionQuestions.join("；")}</p> : null}
         {stagePlan.aiUsagePolicy && <p><strong>AI 使用边界：</strong>{stagePlan.aiUsagePolicy}</p>}
@@ -51,7 +58,7 @@ export function PreparationPlanSummary({ plan, fieldOrigins = {}, complete = fal
 
 const planGroups: { id: string; title: string; fields: readonly (keyof PreparationPlan)[] }[] = [
   { id: "overview", title: "课程概况", fields: ["courseName", "subject", "grade", "totalMinutes", "learnerContext"] },
-  { id: "teaching", title: "目标与教学", fields: ["learningObjectives", "knowledgePoints", "teachingApproach"] },
+  { id: "teaching", title: "目标与教学", fields: ["learningObjectives", "knowledgePoints", "teachingApproach", "teachingHighlights", "teachingDifficulties"] },
   { id: "stages", title: "阶段与成果", fields: ["stagePlan"] },
   { id: "requirements", title: "教师要求", fields: ["teacherRequirements"] },
 ];

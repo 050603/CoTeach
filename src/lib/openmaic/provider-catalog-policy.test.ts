@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   QWEN_AUDIO_TTS_FLASH_MODEL_ID,
+  QWEN_AUDIO_TTS_MODELS,
   QWEN_AUDIO_TTS_PLUS_MODEL_ID,
   QWEN_AUDIO_TTS_VOICES,
   normalizeQwenAudioTtsSelection,
@@ -67,14 +68,17 @@ describe('managed OpenAI provider catalogs', () => {
 
 describe('managed Qwen provider catalogs', () => {
   it('keeps each Audio 3.0 voice attached to its supported model', () => {
-    expect(QWEN_AUDIO_TTS_VOICES).toHaveLength(14);
+    const legacyModels: readonly string[] = [QWEN_AUDIO_TTS_PLUS_MODEL_ID, QWEN_AUDIO_TTS_FLASH_MODEL_ID];
+    expect(QWEN_AUDIO_TTS_VOICES.filter((voice) =>
+      voice.compatibleModels?.some((model) => legacyModels.includes(model)),
+    )).toHaveLength(14);
     expect(normalizeQwenAudioTtsSelection(QWEN_AUDIO_TTS_PLUS_MODEL_ID, 'longanlingxin'))
       .toEqual({ modelId: QWEN_AUDIO_TTS_PLUS_MODEL_ID, voiceId: 'longanlingxin' });
     expect(normalizeQwenAudioTtsSelection(QWEN_AUDIO_TTS_FLASH_MODEL_ID, 'longanlingxin'))
       .toEqual({ modelId: QWEN_AUDIO_TTS_FLASH_MODEL_ID, voiceId: 'longanfengyue' });
   });
 
-  it('migrates stale shared TTS metadata to the Audio 3.0 catalog', () => {
+  it('refreshes stale shared TTS metadata and keeps the 3.0 defaults', () => {
     expect(normalizeManagedProviderCatalog('tts', 'qwen-tts', {
       apiKey: 'secret',
       models: ['qwen3-tts-flash'],
@@ -86,7 +90,7 @@ describe('managed Qwen provider catalogs', () => {
       ],
     })).toEqual({
       apiKey: 'secret',
-      models: [QWEN_AUDIO_TTS_PLUS_MODEL_ID, QWEN_AUDIO_TTS_FLASH_MODEL_ID],
+      models: QWEN_AUDIO_TTS_MODELS.map((model) => model.id),
       defaultModel: QWEN_AUDIO_TTS_FLASH_MODEL_ID,
       defaultVoice: 'longanfengyue',
       scenarioConfigs: {
@@ -129,16 +133,19 @@ describe('managed Qwen provider catalogs', () => {
     });
   });
 
-  it('exposes only Qwen Image 3.0 and migrates stale image defaults to Pro', () => {
-    expect(QWEN_IMAGE_MODELS.map((model) => model.id)).toEqual([
+  it('exposes compatible Qwen Image models and migrates stale defaults to 3.0 Pro', () => {
+    const models = [
       'qwen-image-3.0-pro',
       'qwen-image-3.0',
-    ]);
+      'qwen-image-2.1-pro',
+      'qwen-image-2.1-turbo',
+    ];
+    expect(QWEN_IMAGE_MODELS.map((model) => model.id)).toEqual(models);
     expect(normalizeManagedProviderCatalog('image', 'qwen-image', {
       models: ['qwen-image-max'],
       defaultModel: 'qwen-image-max',
     })).toEqual({
-      models: ['qwen-image-3.0-pro', 'qwen-image-3.0'],
+      models,
       defaultModel: 'qwen-image-3.0-pro',
     });
   });

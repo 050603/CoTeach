@@ -1,4 +1,4 @@
-import { loadGenerationCheckpoints } from "./checkpoint-storage";
+import { loadGenerationCheckpoint, PREPARED_OUTLINES_STEP } from "./checkpoint-storage";
 import { contentGenerationJobs } from "@/lib/course-generation/job-storage";
 import type { OpenMaicSceneOutlineSnapshot } from "@/lib/session/types";
 
@@ -17,14 +17,10 @@ export async function resolveDurableCourseSceneOutlines(
   courseId: string,
   current: OpenMaicSceneOutlineSnapshot[],
 ): Promise<OpenMaicSceneOutlineSnapshot[]> {
-  const job = await contentGenerationJobs.findUnique({
-    where: { courseId },
-    select: { preparedOutlines: true },
-  });
-  const checkpoint = job ? await loadGenerationCheckpoints(job.id) : null;
-  const prepared = Array.isArray(checkpoint?.preparedOutlines)
-    ? checkpoint.preparedOutlines as unknown as OpenMaicSceneOutlineSnapshot[]
-    : [];
+  if (current.length && current.every(hasMediaPlan)) return current;
+  const jobId = await contentGenerationJobs.findIdByCourseId(courseId);
+  const saved = jobId ? await loadGenerationCheckpoint(jobId, PREPARED_OUTLINES_STEP) : null;
+  const prepared = Array.isArray(saved) ? saved as unknown as OpenMaicSceneOutlineSnapshot[] : [];
   if (prepared.length === 0) return current;
   if (current.length === 0) return prepared;
 

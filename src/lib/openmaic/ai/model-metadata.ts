@@ -173,7 +173,7 @@ const deepseekEffort: ThinkingCapability = {
   defaultEnabled: true,
 };
 
-const deepseekV41Effort: ThinkingCapability = {
+const deepseekEffortWithLow: ThinkingCapability = {
   ...deepseekEffort,
   effortValues: ['none', 'low', 'high', 'max'],
 };
@@ -264,13 +264,15 @@ const openaiGpt56Effort: ThinkingCapability = {
   defaultEnabled: true,
 };
 
+const openaiRequiredThinkingEffort = effortCapability(
+  'openai', ['low', 'medium', 'high', 'xhigh', 'max'], 'medium',
+);
+
 const THINKING_CAPABILITIES: Record<string, ThinkingCapability> = {
-  [getModelMetadataKey('openai', 'gpt-6.1-sol')]: effortCapability(
-    'openai', ['low', 'medium', 'high', 'xhigh', 'max'], 'medium',
-  ),
-  [getModelMetadataKey('openai', 'gpt-6-astra')]: effortCapability(
-    'openai', ['low', 'medium', 'high', 'xhigh', 'max'], 'medium',
-  ),
+  [getModelMetadataKey('openai', 'gpt-6.2-sol')]: openaiRequiredThinkingEffort,
+  [getModelMetadataKey('openai', 'gpt-6.2-astra')]: openaiRequiredThinkingEffort,
+  [getModelMetadataKey('openai', 'gpt-6.1-sol')]: openaiRequiredThinkingEffort,
+  [getModelMetadataKey('openai', 'gpt-6-astra')]: openaiRequiredThinkingEffort,
   [getModelMetadataKey('openai', 'gpt-6.1-terra')]: { ...openaiGpt56Effort },
   [getModelMetadataKey('openai', 'gpt-6-sol')]: { ...openaiGpt56Effort },
   [getModelMetadataKey('openai', 'gpt-6-luna')]: { ...openaiGpt56Effort },
@@ -375,8 +377,10 @@ const THINKING_CAPABILITIES: Record<string, ThinkingCapability> = {
   [getModelMetadataKey('qwen', 'qwen3-max')]: qwenBudgetDisabled,
   [getModelMetadataKey('qwen', 'qwen3-vl-plus')]: qwenBudgetDisabled,
 
-  [getModelMetadataKey('deepseek', 'deepseek-v4.1-flash')]: deepseekV41Effort,
-  [getModelMetadataKey('deepseek', 'deepseek-v4.1-flash-1017')]: deepseekV41Effort,
+  [getModelMetadataKey('deepseek', 'deepseek-v4.1-flash')]: deepseekEffortWithLow,
+  [getModelMetadataKey('deepseek', 'deepseek-v4.1-flash-1017')]: deepseekEffortWithLow,
+  [getModelMetadataKey('deepseek', 'deepseek-v4-pro-0813')]: deepseekEffortWithLow,
+  [getModelMetadataKey('deepseek', 'deepseek-v4-flash-0731')]: deepseekEffortWithLow,
   [getModelMetadataKey('deepseek', 'deepseek-flash')]: deepseekEffort,
   [getModelMetadataKey('deepseek', 'deepseek-v4-pro')]: deepseekEffort,
   [getModelMetadataKey('deepseek', 'deepseek-v4-flash')]: deepseekEffort,

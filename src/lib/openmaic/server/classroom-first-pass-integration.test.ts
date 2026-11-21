@@ -2995,12 +2995,15 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
         completedTestLesson: { target: { sectionId: first.lectureSectionId!, sectionTitle: '试生成小节',
           sceneOutlineIds: [first.id, quiz.id], durationSeconds: 36 }, outlines: trial.assetContext.outlines,
           progression: trial.assetContext.narrationProgression,
-          ...(recoveryKind === 'finalized-only' ? { scenes: paidScenes } : {}) },
+          ...(recoveryKind === 'finalized-only' ? { classroomId: trial.id, scenes: paidScenes } : {}) },
       });
       if (recoveryKind.startsWith('changed-')) await expect(generate).rejects.toThrow('already started');
       else if (recoveryKind === 'incomplete-raw') await expect(generate).rejects.toThrow('截断');
       else {
         const restored = await generate;
+        if (recoveryKind === 'finalized-only') expect(restored.assetContext.acceptedTrialMedia).toEqual({
+          classroomId: trial.id, outlineIds: trial.assetContext.outlines.map(page => page.id),
+        });
         const restoredQuiz = restored.scenes.find((scene) => scene.outlineId === quiz.id)!;
         expect(restoredQuiz.content).toMatchObject(paidQuiz.content);
         if (restoredQuiz.content.type === 'quiz') {

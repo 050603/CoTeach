@@ -390,7 +390,7 @@ export function getNewSystemCourseReadiness(
         ? "课堂阶段、顺序及总时长须与已确认教案一致，各阶段不得重复。"
         : "课堂须依次包含项目启动、知识讲授、项目实践、成果展示和反思评价。",
     },
-    ...((explicit || configurable) && expectedStageKeys.includes("launch") ? [{
+    ...((explicit || configurable) && stagePlan?.source !== "collaborative-preparation" && expectedStageKeys.includes("launch") ? [{
       id: "launch-resources",
       label: "项目启动资料",
       ok: resourcesForStage(course.resources, "launch").some((resource) => Boolean(resource.url?.trim() || resource.previewUrl?.trim())),

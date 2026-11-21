@@ -1,10 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ user: vi.fn(), list: vi.fn(), textbook: vi.fn(), update: vi.fn(), jobs: vi.fn(), latestJob: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  user: vi.fn(), list: vi.fn(), textbook: vi.fn(), update: vi.fn(),
+  jobs: vi.fn(), latestJob: vi.fn(), updateJob: vi.fn(),
+  countSections: vi.fn(), updateRevision: vi.fn(),
+}));
 vi.mock("@/lib/db/client", () => ({ prisma: {
   user: { findUnique: mocks.user },
   textbook: { findMany: mocks.list, findUnique: mocks.textbook, update: mocks.update },
-  generationJob: { findMany: mocks.jobs, findFirst: mocks.latestJob },
+  generationJob: { findMany: mocks.jobs, findFirst: mocks.latestJob, update: mocks.updateJob },
+  textbookSection: { count: mocks.countSections },
+  textbookRevision: { update: mocks.updateRevision },
 } }));
 import { listTextbooks, retryTextbookIngest, updateTextbook } from "./service";
 
@@ -55,5 +61,24 @@ describe("textbook administrator permissions", () => {
     mocks.latestJob.mockResolvedValue({ status: "RUNNING" });
     await expect(retryTextbookIngest("textbook", "admin")).rejects.toMatchObject({ code: "TEXTBOOK_JOB_BUSY" });
     expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed embedding step using the saved PDF structure even when OCR is still pending", async () => {
+    const revision = { id: "revision", status: "WAITING_EMBEDDING", parseVersion: "previous",
+      metadata: { format: "PDF", waitingForOcr: true } };
+    mocks.textbook.mockResolvedValue({ ...textbook, currentRevisionId: revision.id, currentRevision: revision });
+    mocks.latestJob.mockResolvedValue({ id: "job", status: "FAILED", step: "embedding" });
+    mocks.countSections.mockResolvedValue(1);
+    mocks.updateJob.mockResolvedValue({ id: "job", status: "QUEUED", step: "embedding", createdAt: now, updatedAt: now });
+
+    await expect(retryTextbookIngest("textbook", "admin")).resolves.toMatchObject({
+      revisionId: revision.id, job: { status: "queued", step: "embedding" },
+    });
+    expect(mocks.updateJob).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "job" }, data: expect.objectContaining({ status: "QUEUED", step: "embedding" }),
+    }));
+    expect(mocks.updateRevision).toHaveBeenCalledWith({ where: { id: revision.id }, data: {
+      status: "WAITING_EMBEDDING", readyAt: null, error: null,
+    } });
   });
 });

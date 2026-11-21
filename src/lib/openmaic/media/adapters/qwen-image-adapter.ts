@@ -5,11 +5,7 @@ import { proxyFetch } from '@openmaic/lib/server/proxy-fetch';
  * Uses DashScope multimodal generation API (synchronous, no polling needed).
  * Endpoint: https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation
  *
- * Supported models:
- * - qwen-image-3.0-pro
- * - qwen-image-3.0
- *
- * API docs: https://help.aliyun.com/zh/model-studio/qwen-image-api
+ * API docs: https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference
  */
 
 import { fetchMediaRequest, mediaGenerationFailure } from '../media-request';
@@ -92,6 +88,12 @@ export async function generateWithQwenImage(
   options: ImageGenerationOptions,
 ): Promise<ImageGenerationResult> {
   const baseUrl = resolveBaseUrl(config.baseUrl);
+  const model = normalizeQwenImageModel(config.model);
+  const supportsNegativePrompt = !model.startsWith('qwen-image-2.1-');
+  const negativePrompt = options.negativePrompt?.trim();
+  const prompt = !supportsNegativePrompt && negativePrompt
+    ? `${options.prompt}\nAvoid including the following content.\n${negativePrompt}`
+    : options.prompt;
 
   const response = await fetchMediaRequest(`${baseUrl}/api/v1/services/aigc/multimodal-generation/generation`, {
     method: 'POST',
@@ -101,21 +103,21 @@ export async function generateWithQwenImage(
       Authorization: `Bearer ${config.apiKey}`,
     },
     body: JSON.stringify({
-      model: normalizeQwenImageModel(config.model || DEFAULT_QWEN_IMAGE_MODEL_ID),
+      model,
       input: {
         messages: [
           {
             role: 'user',
             content: [
               {
-                text: options.prompt,
+                text: prompt,
               },
             ],
           },
         ],
       },
       parameters: {
-        negative_prompt: options.negativePrompt || undefined,
+        negative_prompt: supportsNegativePrompt ? options.negativePrompt || undefined : undefined,
         prompt_extend: options.promptExtend ?? true,
         watermark: false,
         size: resolveDashScopeSize(options),

@@ -35,6 +35,8 @@ const json = (value: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringif
 let started = false;
 let stopping = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
+let activeTick: Promise<void> | undefined;
+const activeRuns = new Set<Promise<void>>();
 const controllers = new Map<string, AbortController>();
 const STALE_MS = 120000;
 
@@ -146,21 +148,35 @@ export async function enqueueCourseQualityReview(courseId: string, options: { mo
 }
 
 export async function runCourseQualityReviewJob(jobId: string): Promise<void> {
+  if (stopping) return;
+  const run = executeReview(jobId);
+  activeRuns.add(run);
+  try { await run; } finally { activeRuns.delete(run); }
+}
+
+async function executeReview(jobId: string): Promise<void> {
   const executionId = randomUUID();
   const claim = await qualityReviewJobs.updateMany({ where: { id: jobId, status: "queued" },
     data: { status: "running", executionId, startedAt: new Date(), lastHeartbeatAt: new Date(), attempt: { increment: 1 } } });
   if (!claim.count) return;
   const job = await qualityReviewJobs.findUnique({ where: { id: jobId } });
   if (!job || job.executionId !== executionId) return;
+  const owner = { id: jobId, version: job.version, status: "running", executionId };
+  const release = () => qualityReviewJobs.updateMany({ where: owner, data: { status: "queued", executionId: null,
+    version: { increment: 1 }, message: "服务恢复后继续核对已保存的小节" } });
+  // Stop may arrive after the durable claim but before the controller exists.
+  if (stopping) { await release(); return; }
   const request = job.request as unknown as ReviewRequest;
   const controller = new AbortController();
   controllers.set(jobId, controller);
-  const owner = { id: jobId, version: job.version, status: "running", executionId };
+  let heartbeatWrite: Promise<void> | undefined;
   const heartbeat = setInterval(() => {
-    void assertGenerationCourseActive(job.courseId)
+    if (heartbeatWrite) return;
+    heartbeatWrite = assertGenerationCourseActive(job.courseId)
       .then(() => qualityReviewJobs.updateMany({ where: owner, data: { lastHeartbeatAt: new Date() } }))
       .then(({ count }) => { if (!count) controller.abort(new Error('Quality review execution lost')); })
-      .catch((error) => { if (error instanceof CourseGenerationInactiveError) controller.abort(error); });
+      .catch((error) => { if (error instanceof CourseGenerationInactiveError) controller.abort(error); })
+      .finally(() => { heartbeatWrite = undefined; });
   }, 10_000);
   heartbeat.unref?.();
   const storedReport = job.result as unknown as CourseQualityReport;
@@ -242,8 +258,7 @@ export async function runCourseQualityReviewJob(jobId: string): Promise<void> {
           jobId: job.id, courseId: request.courseId, version: job.version, runId: request.runId!,
           signature: request.signature, sourceContext: request.sourceContext,
           reviewModelString: request.reviewModelString!, reviewPolicyVersion: request.reviewPolicyVersion!, classroomId: request.classroomId,
-        }, sectionId: sections[sectionIndex].id, aiCall: reviewAiCall, assertCurrentSource: async () => {
-          controller.signal.throwIfAborted();
+        }, sectionId: sections[sectionIndex].id, aiCall: reviewAiCall, signal: controller.signal, assertCurrentSource: async () => {
           const latestCourse = await getCourse(request.courseId), latestClassroom = await readClassroom(request.classroomId);
           if (!latestCourse || !latestClassroom || computeCourseQualitySignature(latestCourse, latestClassroom) !== request.signature) {
             throw Object.assign(new Error('核查采用的课程来源已改变。'), { code: 'REVIEW_AUTHORING_SOURCE_CHANGED', isRetryable: false });
@@ -275,29 +290,36 @@ export async function runCourseQualityReviewJob(jobId: string): Promise<void> {
       await qualityReviewJobs.updateMany({ where: owner, data: { status: 'cancelled', executionId: null,
         completedAt: new Date(), message: '课程已归档或删除，后台核查已停止' } });
     } else if (controller.signal.aborted) {
-      await qualityReviewJobs.updateMany({ where: owner, data: { status: "queued", message: "服务恢复后继续核对课堂内容" } });
+      await release();
     } else {
       await persist({ ...report, status: "failed", error: "后台内容核对暂不可用，请教师复核或重试检查" }, "failed");
     }
-  } finally { clearInterval(heartbeat); if (controllers.get(jobId) === controller) controllers.delete(jobId); }
+  } finally { clearInterval(heartbeat); await heartbeatWrite; if (controllers.get(jobId) === controller) controllers.delete(jobId); }
 }
 
 async function tick(): Promise<void> {
   if (stopping) return;
   try {
     await qualityReviewJobs.updateMany({ where: { status: "running", OR: [{ lastHeartbeatAt: null }, { lastHeartbeatAt: { lt: new Date(Date.now() - STALE_MS) } }] }, data: { status: "queued", version: { increment: 1 } } });
-    const next = await qualityReviewJobs.findFirst({ where: { status: "queued" }, orderBy: { createdAt: "asc" } });
-    if (next) await runCourseQualityReviewJob(next.id);
+    if (stopping) return;
+    const next = await qualityReviewJobs.findWorkerCandidate({ where: { status: "queued" }, orderBy: { createdAt: "asc" } });
+    if (next && !stopping) await runCourseQualityReviewJob(next.id);
   } catch { /* A temporarily unavailable database will be retried. */ }
-  finally { if (!stopping) { timer = setTimeout(() => void tick(), 2000); timer.unref?.(); } }
+  finally { if (!stopping) { timer = setTimeout(startTick, 2000); timer.unref?.(); } }
+}
+function startTick() {
+  activeTick = tick();
 }
 export async function startCourseQualityReviewWorker(): Promise<void> {
   if (started) return;
-  started = true; stopping = false; void tick();
+  started = true; stopping = false; startTick();
 }
 export async function stopCourseQualityReviewWorker(): Promise<void> {
-  started = false; stopping = true;
+  stopping = true;
   if (timer) clearTimeout(timer);
   for (const controller of controllers.values()) controller.abort();
-  if (controllers.size) await qualityReviewJobs.updateMany({ where: { id: { in: [...controllers.keys()] }, status: "running" }, data: { status: "queued", version: { increment: 1 }, message: "服务恢复后继续核对已保存的小节" } });
+  await Promise.allSettled([activeTick, ...activeRuns]);
+  activeTick = undefined;
+  started = false;
+  stopping = false;
 }

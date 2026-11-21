@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { lectureSectionGroupId } from "@/lib/resource-package/types";
 import {
   buildNewSystemAiDurationMessages,
   deriveKnowledgeTeachingClusters,
   generateNewSystemAiDurationRecommendation,
+  parseNewSystemAiDurationResponse,
   normalizeNewSystemAiDurationRecommendation,
   type NewSystemAiDurationInput,
 } from "./new-system-ai-duration";
@@ -41,6 +43,26 @@ function durationInput(): NewSystemAiDurationInput {
 }
 
 describe("new-system AI duration judgment", () => {
+  it("reserves the teacher's locked minutes before weighing the remaining sections", () => {
+    const input = durationInput();
+    input.stagePlan = { schemaVersion: 2, source: "collaborative-preparation", stageMode: "explicit", totalMinutes: 90,
+      lessonCount: null, minutesPerLesson: null, evaluationCriteria: "", reflectionQuestions: [],
+      stages: [{ key: "ai-learning", title: "知识讲授", durationMin: 90, requirements: "", outputs: "", teacherActions: "", aiActions: "" }],
+      lectureSections: [{ title: "能耗", durationMin: 60 }, { title: "节能判断", durationMin: null }, { title: "节能方案", durationMin: null }] };
+    input.knowledgePoints = [...input.knowledgePoints, { id: "kp-3", name: "节能方案", description: "提出方案" }]
+      .map((point, index) => ({ ...point, groupId: lectureSectionGroupId(index) }));
+    const raw = { authoringContract: "duration-v1", rationale: "按教师安排分配预算", teachingClusterBudgets: [100, 2, 1]
+      .map((relativeWeight, index) => ({ clusterId: lectureSectionGroupId(index), relativeWeight })) };
+    const planned = normalizeNewSystemAiDurationRecommendation(raw, input);
+    expect(planned.teachingClusterBudgets.map((budget) => budget.durationMin)).toEqual([60, 20, 10]);
+    expect(normalizeNewSystemAiDurationRecommendation(planned, input).teachingClusterBudgets).toEqual(planned.teachingClusterBudgets);
+
+    const unresolved = normalizeNewSystemAiDurationRecommendation(raw, { ...input, knowledgePoints: input.knowledgePoints.slice(0, 2) },
+      { qualityMode: "diagnostic" });
+    expect(unresolved.qualityDiagnostics?.join("\n")).toContain("未能完整对应教师指定的讲授分段");
+    expect(unresolved.teachingClusterBudgets.flatMap((budget) => budget.knowledgePointIds)).toEqual(["kp-1", "kp-2"]);
+  });
+
   it.each([0, 10, 15])("plans the chosen %s percent reserve while retaining nominal teacher minutes", (percent) => {
     const input = durationInput();
     input.studentTimeReservePercent = percent;
@@ -249,6 +271,8 @@ describe("new-system AI duration judgment", () => {
       modelCall,
     });
 
+    expect(parseNewSystemAiDurationResponse(payload, durationInput())).toEqual(result);
+    expect(() => parseNewSystemAiDurationResponse("", durationInput())).toThrow("知识讲授时长结果无法解析");
     expect(result.durationMin).toBe(42);
     expect(result.teachingClusterBudgets.map((item) => item.durationMin)).toEqual([12, 30]);
     expect(aiCall).toHaveBeenCalledOnce();
