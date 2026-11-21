@@ -413,13 +413,14 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 720 
     await screenshot(page, info, "package-confirmed");
     await page.getByLabel("补充课程生成要求（可选）").fill("多用真实教学案例，配图突出核心概念之间的关系。");
     await page.locator("summary").filter({ hasText: "生成设置" }).click();
+    await expect(page.getByRole("button", { name: /互动白板：/ })).toHaveAttribute("aria-pressed", "false");
     await page.getByRole("button", { name: "开启深度交互模式", exact: true }).click();
     await generate.click();
     await expect.poll(() => fixture.writes.filter((entry) => entry.path.endsWith("/design-generation")).length).toBe(1);
     expect(fixture.writes.find((entry) => entry.path.endsWith("/design-generation"))?.body).toMatchObject({
       resourcePackageId: "resource-package-1", resourcePackageRevision: 2,
       supplementalAnswers: { brief: "多用真实教学案例，配图突出核心概念之间的关系。" }, generationMode: "deep-interaction",
-      options: { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false },
+      options: { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false, enableInteractiveWhiteboard: false },
     });
     expect(fixture.unexpected).toEqual([]);
     expect(fixture.pageErrors).toEqual([]);

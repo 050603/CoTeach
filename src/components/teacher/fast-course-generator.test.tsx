@@ -88,7 +88,7 @@ describe("FastCourseGenerator knowledge references", () => {
     fireEvent.change(screen.getByLabelText("补充课程生成要求（可选）"), { target: { value: "重点解释学生容易混淆的条件" } });
     fireEvent.click(screen.getByText("生成设置", { exact: false, selector: "summary" }));
     const whiteboard = screen.getByRole("button", { name: /互动白板：/ });
-    expect(whiteboard).toHaveAttribute("aria-pressed", "true");
+    expect(whiteboard).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(whiteboard);
     fireEvent.click(screen.getByRole("button", { name: "开启深度交互模式" }));
     await waitFor(() => expect(JSON.parse(window.sessionStorage.getItem(courseGenerationDraftKey("teacher-1", "draft-course"))!).generationMode).toBe("deep-interaction"));
@@ -97,7 +97,7 @@ describe("FastCourseGenerator knowledge references", () => {
     await waitFor(() => expect(screen.getByLabelText("补充课程生成要求（可选）")).toHaveValue("重点解释学生容易混淆的条件"));
     expect(screen.getByText("生成设置", { exact: false, selector: "summary" })).toHaveTextContent("深度交互");
     fireEvent.click(screen.getByText("生成设置", { exact: false, selector: "summary" }));
-    expect(screen.getByRole("button", { name: /互动白板：/ })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: /互动白板：/ })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(screen.getByRole("button", { name: "查看或修改资料" }));
     expect(screen.getByRole("heading", { name: "核对课程资料" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "继续：补充要求与生成" }));
@@ -150,6 +150,7 @@ describe("FastCourseGenerator knowledge references", () => {
     fireEvent.click(screen.getByText("生成设置", { selector: "summary", exact: false }));
     fireEvent.click(screen.getByRole("button", { name: "开启深度交互模式" }));
     fireEvent.click(screen.getByRole("button", { name: /语音：/ }));
+    fireEvent.click(screen.getByRole("button", { name: /互动白板：/ }));
     fireEvent.change(screen.getByLabelText("上传知识资料"), { target: { files: [new File(["案例"], "教师案例.md")] } });
     await screen.findByText("教师案例.md");
     fireEvent.click(screen.getByText("选用教材（可选）", { selector: "summary", exact: false }));
@@ -169,7 +170,7 @@ describe("FastCourseGenerator knowledge references", () => {
     expect(confirms).toEqual([expect.objectContaining({ action: "confirm", revision: replacement ? 1 : 3, draft: expect.objectContaining({ drivingQuestion: "如何验证分类模型的可靠性？" }) })]);
     await waitFor(() => expect(JSON.parse(window.sessionStorage.getItem(key)!)).toMatchObject({
       sourceKey: replacement ? "replacement-package:2" : "package-1:4", brief: expectedBrief,
-      generationMode: replacement ? "standard" : "deep-interaction", options: { enableTTS: replacement },
+      generationMode: replacement ? "standard" : "deep-interaction", options: { enableTTS: replacement, enableInteractiveWhiteboard: !replacement },
       referenceMaterials: replacement ? [] : [expect.objectContaining({ id: "reference-1" })],
       textbookSelections: replacement ? [] : [{ revisionId: "book-revision-1", primary: true, sectionIds: ["book-section-1"] }],
     }));
@@ -244,7 +245,7 @@ describe("FastCourseGenerator knowledge references", () => {
     expect(screen.getByRole("group", { name: "生成内容选项" })).toBeTruthy();
     expect(screen.getByLabelText(/图片：/).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByLabelText(/语音：/).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("button", { name: /互动白板：/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /互动白板：/ })).toHaveAttribute("aria-pressed", "false");
     const videoToggle = screen.getByLabelText(/视频：/);
     expect(videoToggle.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(videoToggle);
@@ -279,7 +280,7 @@ describe("FastCourseGenerator knowledge references", () => {
           enableImageGeneration: true,
           enableTTS: true,
           enableVideoGeneration: true,
-          enableInteractiveWhiteboard: true,
+          enableInteractiveWhiteboard: false,
         },
       });
     });
@@ -419,7 +420,7 @@ describe("FastCourseGenerator knowledge references", () => {
       generationScope: "test-lesson",
       generationMode: "standard",
       assessmentMode: "adaptive",
-      options: expect.objectContaining({ enableInteractiveWhiteboard: false }),
+      options: expect.objectContaining({ enableInteractiveWhiteboard: true }),
     })));
   });
 

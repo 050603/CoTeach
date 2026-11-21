@@ -182,6 +182,13 @@ type GenerationOptions = {
   enableInteractiveWhiteboard: boolean;
 };
 
+const DEFAULT_GENERATION_OPTIONS: GenerationOptions = {
+  enableImageGeneration: true,
+  enableTTS: true,
+  enableVideoGeneration: false,
+  enableInteractiveWhiteboard: false,
+};
+
 type CourseGenerationMode = "standard" | "deep-interaction";
 type AssessmentMode = "adaptive" | "constructed-response";
 
@@ -431,12 +438,7 @@ export function FastCourseGenerator({
     loadedScenesCount: number;
     revision: number;
   } | null>(null);
-  const [options, setOptions] = useState<GenerationOptions>({
-    enableImageGeneration: true,
-    enableTTS: true,
-    enableVideoGeneration: false,
-    enableInteractiveWhiteboard: true,
-  });
+  const [options, setOptions] = useState(DEFAULT_GENERATION_OPTIONS);
   const running = job?.status === "queued"
     || job?.status === "running"
     || job?.status === "review_available"
@@ -488,7 +490,7 @@ export function FastCourseGenerator({
     setGenerationScope(settings?.generationScope ?? "full-course");
     setAssessmentMode(settings?.assessmentMode ?? "adaptive");
     setStudentTimeReservePercent(settings ? settings.studentTimeReservePercent : DEFAULT_STUDENT_TIME_RESERVE_PERCENT);
-    setOptions(settings?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false, enableInteractiveWhiteboard: true });
+    setOptions(settings?.options ?? DEFAULT_GENERATION_OPTIONS);
     setPreparationMode(mode);
   }
 
@@ -529,7 +531,7 @@ export function FastCourseGenerator({
         setGenerationScope(saved?.generationScope ?? "full-course");
         setAssessmentMode(saved?.assessmentMode ?? "adaptive");
         setStudentTimeReservePercent(saved ? saved.studentTimeReservePercent : DEFAULT_STUDENT_TIME_RESERVE_PERCENT);
-        setOptions(saved?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false, enableInteractiveWhiteboard: true });
+        setOptions(saved?.options ?? DEFAULT_GENERATION_OPTIONS);
         setReferenceMaterials(saved?.referenceMaterials ?? []);
         setTextbookSelections(saved?.textbookSelections ?? []);
       }
@@ -587,7 +589,7 @@ export function FastCourseGenerator({
       setGenerationScope(settings?.generationScope ?? "full-course");
       setAssessmentMode(settings?.assessmentMode ?? "adaptive");
       setStudentTimeReservePercent(settings ? settings.studentTimeReservePercent : DEFAULT_STUDENT_TIME_RESERVE_PERCENT);
-      setOptions(settings?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false, enableInteractiveWhiteboard: true });
+      setOptions(settings?.options ?? DEFAULT_GENERATION_OPTIONS);
       if (payload.job?.requestPreview && !payload.job.requestPreview.preparationSessionId && !payload.job.requestPreview.resourcePackageId && ["failed", "cancelled"].includes(payload.job.status)) {
         legacyInput.current = true;
         setInputStep(2);
