@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [master, main, codex/core-system]
+    branches: &checked_branches [master, main, codex/core-system]
   push:
-    branches: [master, main, codex/core-system]
+    branches: *checked_branches
 
 permissions:
   contents: read
@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/validate
 

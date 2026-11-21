@@ -2,25 +2,21 @@ name: CodeQL
 
 on:
   push:
-    branches: [master, main, codex/core-system]
+    branches: &checked_branches [master, main, codex/core-system]
   pull_request:
-    branches: [master, main, codex/core-system]
+    branches: *checked_branches
   schedule:
     - cron: "17 3 * * 1"
 
 permissions:
-  actions: read
   contents: read
-  security-events: write
+  security-events: read
 
 jobs:
   applicability:
     name: Check CodeQL availability
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
-      security-events: read
     outputs:
       enabled: ${{ steps.policy.outputs.enabled }}
     steps:
@@ -39,6 +35,10 @@ jobs:
     name: Analyze and upload CodeQL results
     needs: applicability
     if: needs.applicability.outputs.enabled == 'true'
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

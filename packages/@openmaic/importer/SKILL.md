@@ -1,30 +1,16 @@
 ---
 name: maic-importer
-description: 修复或扩展 CoTeach 的 PPTX 导入、OOXML 解析及导入还原质量。适用于 packages/@openmaic/importer；纯 UI 或仅渲染器修改无需加载。
+description: 排查或修改 CoTeach 的 PPTX 导入器，包括 OOXML 解析、导入还原和可编辑幻灯片转换。纯界面或渲染器改动无需加载。
 ---
 
 # PPTX 导入器维护
 
-目标是修复输入到 JSON 的真实差异，并保持下游兼容。以下路径相对本包目录；从仓库根执行命令时使用 `pnpm --dir packages/@openmaic/importer`。
+用失败样本或现有回归用例，对照源 OOXML、中间 JSON 和可编辑幻灯片，找到首次出现差异的一层。需要检查原始 XML 或导出中间 JSON 时，在包目录运行[诊断脚本](DESIGN.md#脚本)，将输出放入临时目录。
 
-## 定位与实现
+- 节点类型或几何错误查 `src/model/`。中间 JSON 的样式或数值错误查 `src/serializer/` 和 `RenderContext`。母版、版式装饰先于幻灯片内容绘制，层级问题须同时查看 `layoutElements` 和 `elements`。
+- JSON 正确时，检查 `parsedToSlides` 输出的 DSL，再定位到 [import-pipeline](src/import-pipeline/index.ts) 或渲染器。中间 JSON 的几何单位是 pt，DSL 使用 CSS px。角度、颜色与透明值遵循[单位约定](DESIGN.md#单位约定)。
+- 修改[对外 JSON 类型](src/adapter/types.ts)时保留字段名、类型和可选性。兼容扩展使用有明确语义的可选字段。任务要求破坏性变更时，同步调用方和迁移说明。复用现有单位换算并保留函数签名。
 
-- 分层或跨模块修改先读 [DESIGN.md](DESIGN.md) 对应章节。依赖方向为 `adapter → serializer → model → parser`；模型层不解析视觉样式。复用 `parser/units.ts`、`SafeXmlNode` 和 `utils/color.ts`。
-- 先用现有测试或用户样本复现。JSON 数值/样式错误查 serializer 与 RenderContext，节点类型查 model；JSON 正确但画面错误查相邻 renderer 包。master/layout 装饰需同时检查 `layoutElements` 和 `elements`。
-- 对实际解析问题，可在本包执行 `node scripts/extract-pptx-structure.js <样本.pptx> <临时目录>` 查看 XML，以及 `pnpm exec tsx scripts/transvert.ts <样本.pptx> <输出.json>` 对比修改前后 JSON。已有最小回归用例足够时无需重复解压整份 PPTX。
-- 新实现行为难以解释时，先核对 [DESIGN.md](DESIGN.md)、当前协议与最小回归样本。公开源码快照不携带私有维护仓库的旧实现或 Git 历史；验证不能依赖这些未随发行版提供的文件。
+涉及组填充时，用[继承回归用例](test/shapeSerializer.grpFill.test.ts)核对有、无父组填充两种情况。前者继承父组填充，后者保持无填充，跳过主题的 `fillRef`。显式 `ln/noFill` 优先于 `lnRef`。组坐标改动要覆盖 `chOff/chExt` 与翻转、旋转的组合。修改共享 preset 时检查其调用方，裁剪改动要核对 `custGeom` 和 `prstGeom`。
 
-## 协议与易错点
-
-- `src/adapter/types.ts` 是下游协议：默认保持已有字段名称、类型和可选性；兼容扩展使用可选字段并写明语义。任务明确要求破坏性变更时同步调用方与迁移说明。长度 pt、颜色 `#RRGGBB`、角度 deg；透明值沿用现有协议。
-- 保持单位工具签名兼容；新增单位优先新增函数。内部重构遵循上述分层。
-- `grpFill` 根据父组上下文解析：存在父组填充时保留继承，无父组填充时不回退到 `fillRef`。以 `test/shapeSerializer.grpFill.test.ts` 覆盖两种情况，避免把历史 Logo 案例推广成“一律透明”。
-- 显式 `ln/noFill` 优先于 `lnRef`。图片裁剪同时考虑 `custGeom` 与 `prstGeom`。
-- 调整组坐标时覆盖 chOff/chExt、flip 和 rotation 的组合；修改共享 preset 辅助函数时检查受影响调用方。渲染顺序为 layout/master 装饰在前、slide 元素在后。
-
-## 验证与交付
-
-- 本包定向测试：`pnpm exec vitest run test/<相关测试>.test.ts`；跨解析模块修改运行 `pnpm test`。只为有实际回归风险的行为增加测试。
-- 验证应用内导入前，从仓库根执行 `pnpm --filter @openmaic/importer build`，再执行 `node scripts/sync-maic-importer.mjs`，使浏览器使用新产物；仅测源码无需构建。DSL 变化时先构建 DSL。
-- 临时 PPTX/XML/JSON 放在临时目录，交付前检查差异，避免混入生成物。
-- 只有用户请求批量还原质量迭代且提供比较数据时才按批次记录结果；缺少外部评分系统不阻塞本地修复。交付说明样本或回归用例、修复层、检查结果及协议影响。
+在包目录运行 `pnpm exec vitest run test/<相关测试>.test.ts`，跨解析模块修改运行 `pnpm test`。应用内验证前，按[浏览器产物同步步骤](README.md#构建与浏览器产物)从仓库根构建导入器并同步到 `public/vendor/`。若 DSL 也有改动，先构建 DSL。交付时说明样本、差异所在层、验证结果和协议影响。
