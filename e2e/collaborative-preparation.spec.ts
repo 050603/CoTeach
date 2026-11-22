@@ -484,9 +484,9 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     const settings = page.getByRole('region', { name: '生成设置', exact: true });
     await expect(settings).toBeVisible();
     const whiteboard = settings.getByRole('button', { name: /互动白板：/ });
-    await expect(whiteboard).toHaveAttribute('aria-pressed', 'true');
-    await whiteboard.click();
     await expect(whiteboard).toHaveAttribute('aria-pressed', 'false');
+    await whiteboard.click();
+    await expect(whiteboard).toHaveAttribute('aria-pressed', 'true');
     expect(await settings.locator('summary').count()).toBe(0);
     const scope = settings.getByRole('radiogroup', { name: '生成范围', exact: true });
     const assessment = settings.getByRole('radiogroup', { name: '课堂检测', exact: true });
@@ -512,7 +512,7 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     expect(geometry.content).toBeLessThanOrEqual(geometry.viewport + 1);
     await page.getByRole('button', { name: '确认方案并开始生成' }).click();
     await expect.poll(() => result.generationRequests.length).toBe(1);
-    expect(result.generationRequests[0]).toMatchObject({ preparationSessionId: 'preparation-1', preparationRevision: 3, generationMode: 'deep-interaction', assessmentMode: 'constructed-response', generationScope: 'full-course', options: expect.objectContaining({ enableInteractiveWhiteboard: false }) });
+    expect(result.generationRequests[0]).toMatchObject({ preparationSessionId: 'preparation-1', preparationRevision: 3, generationMode: 'deep-interaction', assessmentMode: 'constructed-response', generationScope: 'full-course', options: expect.objectContaining({ enableInteractiveWhiteboard: true }) });
     expect(result.generationRequests[0]).not.toHaveProperty('resourcePackageId');
     expect(result.errors).toEqual([]);
     expect(result.unexpected).toEqual([]);
