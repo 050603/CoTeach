@@ -99,6 +99,7 @@ async function waitForProviderSlot(
   signal: AbortSignal | undefined,
   operation: () => Promise<Awaited<ReturnType<typeof generateImage>>>,
 ) {
+  throwIfAborted(signal);
   const prior = imageProviderQueue.get(providerId) ?? Promise.resolve();
   const ready = prior.catch(() => undefined).then(async () => {
     throwIfAborted(signal);
@@ -123,7 +124,22 @@ async function waitForProviderSlot(
     imageProviderLastStartedAt.set(providerId, Date.now());
   });
   imageProviderQueue.set(providerId, ready.catch(() => undefined));
-  await ready;
+  if (signal) {
+    let cancel: (() => void) | undefined;
+    try {
+      // The cancelled queue entry still passes through its predecessor, so
+      // later callers keep their spacing. Its caller can release immediately.
+      await Promise.race([ready, new Promise<never>((_resolve, reject) => {
+        cancel = () => reject(new DOMException('Aborted', 'AbortError'));
+        signal.addEventListener('abort', cancel, { once: true });
+      })]);
+    } finally {
+      if (cancel) signal.removeEventListener('abort', cancel);
+    }
+  } else {
+    await ready;
+  }
+  throwIfAborted(signal);
   return operation();
 }
 
@@ -386,7 +402,7 @@ export async function persistGeneratedClassroomImage(input: {
   const mediaDir = path.join(CLASSROOMS_DIR, input.classroomId, 'media');
   await ensureDir(mediaDir);
   const filename = `${input.elementId}.${validated.extension}`;
-  await writeClassroomMediaAtomically(path.join(mediaDir, filename), buffer);
+  await writeClassroomMediaAtomically(path.join(mediaDir, filename), buffer, false, input.signal);
   return mediaServingUrl(input.baseUrl, input.classroomId, `media/${filename}`);
 }
 
@@ -594,7 +610,7 @@ export async function generateMediaForClassroom(
             throwIfAborted(signal);
             if (!buf.length) throw new Error('视频生成服务返回了空文件');
             const filename = `${storageId}.mp4`;
-            await writeClassroomMediaAtomically(path.join(mediaDir, filename), buf);
+            await writeClassroomMediaAtomically(path.join(mediaDir, filename), buf, false, signal);
             return mediaServingUrl(baseUrl, classroomId, `media/${filename}`);
           },
         });
@@ -1022,7 +1038,7 @@ export async function generateTTSForClassroom(
       // may contain blueprint separators such as `:` without leaking into a
       // filesystem path.
       const filename = `${prepared.storageId}.${prepared.format}`;
-      await writeClassroomMediaAtomically(path.join(audioDir, filename), prepared.audio);
+      await writeClassroomMediaAtomically(path.join(audioDir, filename), prepared.audio, false, signal);
       if (usesSeparatedLetterSpeech(delivery)) {
         task.speechAction.initialismPronunciation = 'separate-letters-v1';
       } else delete task.speechAction.initialismPronunciation;

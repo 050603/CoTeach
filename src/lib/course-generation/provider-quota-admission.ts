@@ -1,6 +1,7 @@
 import type { ProviderQuotaLeaseReceipt } from './shared-provider-quota';
 
 export const PROVIDER_QUOTA_ADMISSION_RELEASE_PREFIX = 'course-generation-quota-admission-release:';
+export const PROVIDER_QUOTA_RETIREMENT_STEP_PREFIX = 'provider-quota:v1:retired:';
 export const providerQuotaAdmissionReleaseName = (receipt: ProviderQuotaLeaseReceipt) =>
   `${PROVIDER_QUOTA_ADMISSION_RELEASE_PREFIX}${receipt.leaseId}`;
 

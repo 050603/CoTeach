@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { resolveCourseExecutionBudgetOptions } from '@openmaic/lib/generation/course-output-budget';
-import { isProviderQuotaAdmissionReleased, providerQuotaAdmissionReleaseName, sameProviderQuotaReceipt,
+import { isProviderQuotaAdmissionReleased, providerQuotaAdmissionReleaseName, PROVIDER_QUOTA_RETIREMENT_STEP_PREFIX, sameProviderQuotaReceipt,
   validProviderQuotaReceipt, type ProviderQuotaAdmissionRelease } from './provider-quota-admission';
 import type { ProviderQuotaLeaseReceipt } from './shared-provider-quota';
 
@@ -16,11 +16,13 @@ type Authority = { epoch: string; settingsFingerprint: string; bindingFingerprin
 type Checkpoint = NonNullable<ProviderQuotaAdmissionRelease['checkpoint']>;
 type Target = { receipt: ProviderQuotaLeaseReceipt; checkpoint: Checkpoint | null; job: {
   status: string; executionId: string | null; version: number | null;
-} | null; lifecycle?: { observedAt: number; outcome: string; heartbeatAt: number; templateStatus: string | null } };
+} | null; lifecycle?: { observedAt: number; outcome: string; heartbeatAt: number; retiredAt?: number; templateStatus: string | null } };
 const OWNER_STALE_MS = 120_000;
 const ABANDONED_QUOTA_GRACE_MS = 3 * 60 * 60_000;
+export const RETIRED_COURSE_QUOTA_GRACE_MS = 90_000;
 const ACTIVE_JOB_STATUSES = ['RUNNING', 'REVIEW_AVAILABLE', 'PAUSED', 'CANCELLING'];
 const TERMINAL_OUTCOMES = ['response', 'rejected', 'not-sent'];
+class ProviderQuotaLedgerMismatchError extends Error {}
 export type ProviderQuotaRecoveryPlan = { schemaVersion: 1; createdAt: string; authority: Authority; targets: Target[] };
 type LockedStore = {
   authority(): Promise<Authority>;
@@ -99,17 +101,26 @@ export function createProviderQuotaReconciliation(dependencies: Dependencies) {
           const existing = await store.certificate(receipt);
           if (isProviderQuotaAdmissionReleased(existing, receipt)) { releases.push(receipt); continue; }
           if (existing != null) continue;
-          const { checkpoint, job, lifecycle } = await store.inspect(receipt, true);
+          let target: Target;
+          try { target = await store.inspect(receipt, true); }
+          catch (error) {
+            if (!(error instanceof ProviderQuotaLedgerMismatchError)) throw error;
+            console.warn('[generation-quota] Skipped a conflicting course admission ledger entry');
+            continue;
+          }
+          const { checkpoint, job, lifecycle } = target;
           if (!checkpoint || !job || !lifecycle) continue;
           if (TERMINAL_OUTCOMES.includes(lifecycle.outcome)) { releases.push(receipt); continue; }
-          if (!['reserved', 'unknown'].includes(lifecycle.outcome)
-            || !(lifecycle.observedAt <= now - graceMs)) continue;
-          const hasOwner = job.executionId === checkpoint.executionId && ACTIVE_JOB_STATUSES.includes(job.status)
-            && lifecycle.heartbeatAt > now - OWNER_STALE_MS;
-          if (hasOwner) continue;
-          const reason = lifecycle.templateStatus === 'ARCHIVED' || lifecycle.templateStatus === 'DELETED' || lifecycle.templateStatus === null
-            ? 'Course archived or deleted; owning execution ended or lost its lease'
-            : 'Owning course execution ended, was replaced or lost its lease';
+          if (!['reserved', 'unknown'].includes(lifecycle.outcome)) continue;
+          const sameExecution = job.executionId === checkpoint.executionId && ACTIVE_JOB_STATUSES.includes(job.status);
+          if (sameExecution && lifecycle.heartbeatAt > now - OWNER_STALE_MS) continue;
+          // Explicit course removal has its own durable clock. A late unknown
+          // settlement or a later restore must not restart the grace period.
+          const retiredAt = sameExecution ? undefined : lifecycle.retiredAt;
+          const eligibleAt = retiredAt === undefined ? lifecycle.observedAt + graceMs : retiredAt + RETIRED_COURSE_QUOTA_GRACE_MS;
+          if (!(eligibleAt <= now)) continue;
+          const reason = retiredAt === undefined ? 'Owning course execution ended, was replaced or lost its lease'
+            : 'Course removal retired this execution and its unowned admission grace elapsed';
           await store.record({ schemaVersion: 1, disposition: 'released-concurrency', receipt, checkpoint,
             confirmation: { kind: 'inactive-course-execution', at: new Date(now).toISOString(), reason },
             authorityFingerprint: fingerprint(authority) });
@@ -167,7 +178,7 @@ export const providerQuotaReconciliation = createProviderQuotaReconciliation({
         async inspect(receipt, includeLifecycle) {
           const step = `provider-quota:v1:${receipt.leaseId}`;
           const found = await tx.generationCheckpoint.findMany({ where: { step }, select: { id: true, jobId: true } });
-          if (found.length > 1) throw new Error('Duplicate receipt ledger identity');
+          if (found.length > 1) throw new ProviderQuotaLedgerMismatchError('Duplicate receipt ledger identity');
           if (!found.length) return { receipt, checkpoint: null, job: null };
           const row = found[0]!;
           // Follow ordinary checkpoint writers' job-before-checkpoint lock order.
@@ -176,21 +187,32 @@ export const providerQuotaReconciliation = createProviderQuotaReconciliation({
             SELECT state, "createdAt" FROM "GenerationCheckpoint" WHERE id = ${row.id} FOR UPDATE`;
           const state = object(locked[0]?.state);
           if (!validProviderQuotaReceipt(state.receipt) || !sameProviderQuotaReceipt(state.receipt, receipt)
-            || typeof state.executionId !== 'string') throw new Error('Receipt or historical execution identity does not match checkpoint');
+            || typeof state.executionId !== 'string') throw new ProviderQuotaLedgerMismatchError('Receipt or historical execution identity does not match checkpoint');
           const job = await tx.generationJob.findUniqueOrThrow({ where: { id: row.jobId },
             select: { status: true, trace: true, targetType: true, targetId: true, heartbeatAt: true } });
           const execution = object(object(job.trace).state);
-          const template = includeLifecycle && job.targetType === 'CLASSROOM_TEMPLATE'
-            ? await tx.classroomTemplate.findUnique({ where: { id: job.targetId }, select: { status: true } }) : undefined;
-          const observedAt = typeof state.at === 'string' ? Date.parse(state.at) : 0;
+          let lifecycle: Target['lifecycle'];
+          if (includeLifecycle && job.targetType === 'CLASSROOM_TEMPLATE') {
+            const createdAt = locked[0]!.createdAt.getTime();
+            const observedAt = typeof state.at === 'string' ? Date.parse(state.at) : createdAt;
+            const outcome = String(state.outcome);
+            const template = await tx.classroomTemplate.findUnique({ where: { id: job.targetId }, select: { status: true, updatedAt: true } });
+            const templateStatus = template?.status.toUpperCase() ?? null;
+            lifecycle = { observedAt: Math.max(createdAt, observedAt || 0), outcome,
+              heartbeatAt: job.heartbeatAt?.getTime() ?? 0, templateStatus };
+            if (outcome === 'reserved' || outcome === 'unknown') {
+              const retirement = await tx.generationCheckpoint.findUnique({ where: { jobId_step: { jobId: row.jobId,
+                step: PROVIDER_QUOTA_RETIREMENT_STEP_PREFIX + state.executionId } }, select: { state: true } });
+              const explicitAt = object(retirement?.state).retiredAt;
+              const retiredAt = typeof explicitAt === 'string' ? Date.parse(explicitAt)
+                : templateStatus === 'ARCHIVED' || templateStatus === 'DELETED' ? template?.updatedAt.getTime() : undefined;
+              if (retiredAt !== undefined && Number.isFinite(retiredAt) && retiredAt >= createdAt) lifecycle.retiredAt = retiredAt;
+            }
+          }
           return { receipt, checkpoint: { id: row.id, jobId: row.jobId, executionId: state.executionId, stateFingerprint: fingerprint(state) },
             job: { status: job.status, executionId: typeof execution.executionId === 'string' ? execution.executionId : null,
               version: typeof execution.version === 'number' ? execution.version : null },
-            ...(template !== undefined ? { lifecycle: {
-              observedAt: Math.max(locked[0]!.createdAt.getTime(), observedAt || 0),
-              outcome: String(state.outcome), heartbeatAt: job.heartbeatAt?.getTime() ?? 0,
-              templateStatus: template?.status.toUpperCase() ?? null,
-            } } : {}) };
+            ...(lifecycle ? { lifecycle } : {}) };
         },
         async certificate(receipt) {
           const row = await tx.providerCredential.findFirst({ where: { ...selector, name: providerQuotaAdmissionReleaseName(receipt) }, select: { config: true } });
@@ -210,7 +232,7 @@ export const providerQuotaReconciliation = createProviderQuotaReconciliation({
 });
 
 /** Bound database work to IDs that currently hold capacity in Redis. */
-export async function sweepAbandonedCourseProviderQuota(): Promise<number> {
+export async function sweepAbandonedCourseProviderQuota(now = Date.now()): Promise<number> {
   const { readUnownedProviderQuotaAdmissions } = await import('./shared-provider-quota');
   const unowned = await readUnownedProviderQuotaAdmissions();
   if (!unowned.length) return 0;
@@ -220,12 +242,13 @@ export async function sweepAbandonedCourseProviderQuota(): Promise<number> {
     const byStep = new Map(unowned.slice(index, index + 100).map(({ account, leaseId }) => [`provider-quota:v1:${leaseId}`, account]));
     const rows = await prisma.generationCheckpoint.findMany({ where: { step: { in: [...byStep.keys()] },
       job: { targetType: 'CLASSROOM_TEMPLATE' } }, select: { state: true, step: true } });
-    const exact = rows.flatMap(row => {
+    const exact = new Map<string, ProviderQuotaLeaseReceipt>();
+    for (const row of rows) {
       const { receipt } = object(row.state);
-      return validProviderQuotaReceipt(receipt) && row.step === `provider-quota:v1:${receipt.leaseId}`
-        && byStep.get(row.step) === receipt.account ? [receipt] : [];
-    });
-    if (exact.length) released += await providerQuotaReconciliation.reconcileUnowned(exact);
+      if (validProviderQuotaReceipt(receipt) && row.step === `provider-quota:v1:${receipt.leaseId}`
+        && byStep.get(row.step) === receipt.account) exact.set(receipt.leaseId, receipt);
+    }
+    if (exact.size) released += await providerQuotaReconciliation.reconcileUnowned([...exact.values()], now);
   }
   return released;
 }

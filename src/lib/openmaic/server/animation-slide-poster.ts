@@ -92,7 +92,7 @@ export async function createTeachingAnimationPosterSlide(input: {
         const png = await capturePoster(resource, input.signal);
         await assertClassroomMutationOwnership(classroomId);
         await fs.mkdir(directory, { recursive: true });
-        await writeClassroomMediaAtomically(filename, png);
+        await writeClassroomMediaAtomically(filename, png, false, input.signal);
       })();
       inFlight.set(filename, pending);
       try { await pending; }

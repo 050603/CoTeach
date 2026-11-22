@@ -179,7 +179,7 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
   const key = `course-action:${claims.sub}:${envelope.requestId}`;
   const fingerprint = createHash("sha256").update(JSON.stringify([courseId, envelope.action])).digest("hex");
   const result = await runMutationTransaction(async tx => {
-    await lockProjectedCourse(tx, courseId);
+    await lockProjectedCourse(tx, courseId, action.type === "DELETE_COURSE");
     if (personalSubmission) return savePersonalSubmission(tx, courseId, envelope, claims, key, fingerprint);
     if (personalAiRecord) {
       try {
@@ -245,7 +245,7 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
       envelope = { ...envelope, action: { ...envelope.action, payload: { ...envelope.action.payload, submission: { ...submission, version } } } };
     }
     let after;
-    try { after = await mutateProjectedCourse(tx, envelope.action, isTeacherRole(claims.role) ? claims.sub : undefined, { id: claims.sub!, role: claims.role }, before, { skipStageReadback: envelope.action.type === "SET_STAGE" || classroomStageTransition }); }
+    try { after = await mutateProjectedCourse(tx, envelope.action, isTeacherRole(claims.role) ? claims.sub : undefined, { id: claims.sub!, role: claims.role }, before, { projectedCourseLocked: true, skipStageReadback: envelope.action.type === "SET_STAGE" || classroomStageTransition }); }
     catch (error) {
       if (error instanceof ClassroomProjectionError || error instanceof PlatformError) throw new CourseActionError(error.code, error.message, error.status);
       if (error instanceof CourseReflectionValidationError) throw new CourseActionError("INVALID_COURSE_REFLECTION", error.message, 422);

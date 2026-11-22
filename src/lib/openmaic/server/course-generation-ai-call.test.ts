@@ -998,6 +998,29 @@ describe('course generation model input', () => {
     expect(onRetry).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('retains provider settlement evidence (%s) when cancellation arrives first', async (finished) => {
+    const controller = new AbortController();
+    const reason = new DOMException('Course archived', 'AbortError');
+    const outcome = vi.fn();
+    const scheduled = vi.spyOn(sharedQuota, 'withScheduledProviderCall').mockImplementation(async (request, work) => {
+      try { return await work(); }
+      catch (error) { outcome(request.outcomeIsKnown?.(error)); throw error; }
+    });
+    mocks.stream.mockReset().mockImplementation(async () => {
+      controller.abort(reason);
+      throw Object.assign(new Error('Transport ended'), { providerExecutionFinished: finished });
+    });
+    const model = registerModelProviderIdentity({} as LanguageModel, {
+      providerId: 'test-provider', modelId: 'test-model', apiKey: 'synthetic-key', baseUrl: 'https://synthetic.invalid/v1',
+    });
+    try {
+      await expect(createCourseGenerationAiCall({ model, vision: false, source: 'test', signal: controller.signal,
+        streamResponse: true })('system', 'prompt')).rejects.toBe(reason);
+      expect(outcome).toHaveBeenCalledExactlyOnceWith(finished ? true : undefined);
+      expect(mocks.stream).toHaveBeenCalledOnce();
+    } finally { scheduled.mockRestore(); }
+  });
+
   it('preserves external cancellation when it races the execution deadline', async () => {
     vi.useFakeTimers();
     try {

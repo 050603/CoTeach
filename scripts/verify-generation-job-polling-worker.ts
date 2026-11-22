@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import type { GenerationJob } from "@prisma/client";
 import type { CourseGenerationJob, JobWhere } from "../src/lib/course-generation/job-storage";
 // Independent legacy predicate retained as the before/after equivalence oracle.
@@ -24,9 +25,19 @@ async function main() {
   const { prisma: db } = await import("../src/lib/db/client");
   try {
     assert.equal((await db.$queryRaw<Array<{ marker: string }>>`SELECT marker FROM "_OpenpblVerification" WHERE marker = ${marker}`).length, 1);
-    const { contentGenerationJobs: jobs, projectGenerationJob } = await import("../src/lib/course-generation/job-storage");
+    const { contentGenerationJobs: jobs, projectGenerationJob, stopArchivedTemplateGenerationJobs } = await import("../src/lib/course-generation/job-storage");
+    const { archivePrivateTemplate, changePrivateTemplatesStatus, deleteArchivedPrivateTemplate, restorePrivateTemplate } = await import("../src/lib/platform/repository");
+    const { watchGenerationCancellation } = await import("../src/lib/course-generation/cancellation-watch");
+    const { createCourseWorkerScheduler } = await import("../src/lib/course-generation/worker-scheduler");
+    const { runWithCourseGenerationLlmContext, setCourseGenerationLlmConcurrency, withCourseGenerationLlmSlot } = await import("../src/lib/course-generation/llm-concurrency");
     const now = new Date("2026-09-27T00:00:00.000Z");
     const past = new Date(now.getTime() - 10000), future = new Date(now.getTime() + 10000);
+    const [teacher, otherTeacher] = await Promise.all(["teacher-archive", "teacher-next"].map(username => db.user.create({
+      data: { username, usernameKey: username, displayName: username, role: "TEACHER", passwordHash: "fixture" },
+    })));
+    await db.classroomTemplate.createMany({ data: Array.from({ length: 15 }, (_, index) => ({
+      id: `active-template-${Math.floor(index / 3)}-${index % 3}`, ownerId: teacher.id, title: "Polling fixture",
+    })) });
     const terminal = Array.from({ length: 62 }, (_, i) => ({ id: `history-${i}`, targetType: "CLASSROOM_TEMPLATE", targetId: `template-${i}`, jobType: "COURSE_CONTENT", status: i % 2 ? "COMPLETED" : "FAILED", result: { payload: "historical evidence ".repeat(39000) }, createdAt: new Date(now.getTime() - 100000 - i) }));
     await db.generationJob.createMany({ data: terminal });
     for (const [index, status] of ["QUEUED", "RUNNING", "PENDING", "CANCELLING", "REVIEW_AVAILABLE"].entries()) {
@@ -83,8 +94,8 @@ async function main() {
     const summary = Object.fromEntries(Object.entries(samples).map(([key, values]) => [key, { samples: values.length, p95Ms: Math.max(...values) }]));
     console.log(JSON.stringify({ pollingComparison: summary, previousRows: all.length, previousBytes: Buffer.byteLength(JSON.stringify(all)), optimized: captures[0] }));
     // Same advisory-locked read/CAS/update semantics still claim at most one worker.
-    const claims = await Promise.all([0, 1].map(() => jobs.updateMany({ where: { id: "QUEUED-0", status: "queued" }, data: { status: "running", attempt: { increment: 1 } } })));
-    assert.deepEqual(claims.map(c => c.count).sort(), [0, 1]);
+    const claimResults = await Promise.all([0, 1].map(() => jobs.updateMany({ where: { id: "QUEUED-0", status: "queued" }, data: { status: "running", attempt: { increment: 1 } } })));
+    assert.deepEqual(claimResults.map(result => result.count).sort(), [0, 1]);
     const claimed = await jobs.findUnique({ where: { id: "QUEUED-0" } });
     assert.equal(claimed?.attempt, 1); assert.equal(claimed?.message, "preserve");
     const stateBefore = await nativeFind({ where: { status: "PENDING" }, orderBy: { id: "asc" } });
@@ -100,6 +111,97 @@ async function main() {
     assert.equal(await jobs.findFirst({ where: workerWhere }), null); assert.equal(emptyRows.length, 0);
     db.generationJob.findMany = nativeFind;
     console.log("PASS idle worker with all terminal history transfers zero job/payload rows; workers remain enabled");
+
+    const [removed, next, legacy, submissionRace] = await Promise.all([
+      ["Archived", teacher.id], ["Second teacher", otherTeacher.id], ["Legacy", teacher.id], ["Submission race", teacher.id],
+    ].map(([title, ownerId]) => db.classroomTemplate.create({ data: { title, ownerId, status: "ACTIVE" } })));
+    const claims = { sub: teacher.id, role: "teacher" as const, sv: teacher.sessionVersion,
+      username: teacher.username, displayName: teacher.displayName };
+    const saved = { classroomId: "adopted-draft" };
+    const first = await jobs.create({ data: { courseId: removed.id, requestedBy: teacher.id, request: { source: "saved" }, result: saved } });
+    const second = await jobs.create({ data: { courseId: next.id, requestedBy: otherTeacher.id } });
+    await db.generationCheckpoint.create({ data: { jobId: first.id, step: "page:one", state: saved } });
+    await db.generationJob.createMany({ data: [
+      { targetId: removed.id, jobType: "COURSE_DESIGN", status: "PAUSED" },
+      { targetId: removed.id, jobType: "COURSE_RESOURCE_REPAIR", status: "QUEUED", retryAt: new Date(Date.now() + 60_000) },
+      { targetId: legacy.id, jobType: "COURSE_SPEECH_SYNC", status: "CANCELLING" },
+    ].map(job => ({ ...job, targetType: "CLASSROOM_TEMPLATE" })) });
+    await db.classroomTemplate.update({ where: { id: legacy.id }, data: { status: "ARCHIVED" } });
+    await stopArchivedTemplateGenerationJobs();
+    assert.equal((await db.generationJob.findFirstOrThrow({ where: { targetId: legacy.id } })).status, "CANCELLED");
+
+    setCourseGenerationLlmConcurrency(1);
+    let firstHoldingSlot = false, secondStartedAt = 0;
+    const errors: unknown[] = [];
+    const scheduler = createCourseWorkerScheduler({ limit: 1, onError: error => errors.push(error) });
+    const waitFor = async (predicate: () => boolean) => {
+      const deadline = performance.now() + 4_000;
+      while (!predicate() && performance.now() < deadline) await delay(15);
+      assert.ok(predicate(), "Generation slot was not handed over in time");
+    };
+    scheduler.register("test", {
+      async claim(exclusions) {
+        const candidate = await jobs.findWorkerCandidate({ where: { status: "queued", AND: exclusions }, orderBy: { createdAt: "asc" } });
+        if (!candidate) return null;
+        const executionId = `execution-${candidate.id}`;
+        const claimed = await jobs.updateMany({ where: { id: candidate.id, status: "queued" },
+          data: { status: "running", executionId, executionOwner: "test-worker", leaseExpiresAt: new Date(Date.now() + 60_000), attempt: { increment: 1 } } });
+        return claimed.count ? jobs.findUnique({ where: { id: candidate.id, executionId } }) : null;
+      },
+      async run(candidate) {
+        const job = await jobs.findUnique({ where: { id: candidate.id } });
+        assert.ok(job);
+        const controller = new AbortController();
+        const stopWatching = watchGenerationCancellation(job, controller);
+        try {
+          await runWithCourseGenerationLlmContext(() => withCourseGenerationLlmSlot(async () => {
+            if (job.id === first.id) {
+              firstHoldingSlot = true;
+              await delay(10_000, undefined, { signal: controller.signal }).catch(error => {
+                if (!controller.signal.aborted) throw error;
+              });
+            } else if (job.id === second.id) secondStartedAt = performance.now();
+          }, { signal: controller.signal }), { courseId: job.courseId });
+        } finally { stopWatching(); }
+      },
+    });
+    try {
+      await waitFor(() => firstHoldingSlot);
+      await assert.rejects(changePrivateTemplatesStatus(claims, [removed.id, next.id], "archive"), { code: "NOT_FOUND" });
+      assert.equal((await jobs.findUnique({ where: { id: first.id } }))?.status, "running");
+      assert.equal(secondStartedAt, 0);
+      await archivePrivateTemplate(claims, removed.id);
+      const committedAt = performance.now();
+      await restorePrivateTemplate(claims, removed.id);
+      await waitFor(() => secondStartedAt > 0);
+      const stopped = await jobs.findUnique({ where: { id: first.id } });
+      assert.equal(stopped?.status, "cancelled");
+      assert.equal(stopped.executionId, null);
+      assert.equal(stopped.leaseExpiresAt, null);
+      assert.deepEqual(stopped.result, saved);
+      assert.deepEqual((await db.generationCheckpoint.findFirstOrThrow({ where: { jobId: first.id, step: "page:one" } })).state, saved);
+      assert.equal(await db.generationJob.count({ where: { targetId: removed.id, status: "CANCELLED" } }), 3);
+      assert.deepEqual(errors, []);
+      console.log(`PASS archived running/delayed/paused jobs, restored without auto-requeue, and handed the only course and model slots to the second teacher in ${Math.round(secondStartedAt - committedAt)} ms`);
+    } finally {
+      await scheduler.unregister("test");
+      await scheduler.drain("test");
+    }
+
+    await archivePrivateTemplate(claims, removed.id);
+    await db.generationJob.create({ data: { targetType: "CLASSROOM_TEMPLATE", targetId: removed.id, jobType: "COURSE_RESOURCE_PACKAGE", status: "RUNNING" } });
+    await deleteArchivedPrivateTemplate(claims, removed.id);
+    assert.equal(await db.generationJob.count({ where: { targetId: removed.id, status: "CANCELLED" } }), 4);
+    assert.equal((await db.classroomTemplate.findUniqueOrThrow({ where: { id: removed.id } })).status, "DELETED");
+    const [submission, archive] = await Promise.allSettled([
+      jobs.create({ data: { courseId: submissionRace.id, requestedBy: teacher.id } }),
+      archivePrivateTemplate(claims, submissionRace.id),
+    ]);
+    assert.equal(archive.status, "fulfilled");
+    if (submission.status === "rejected") assert.match(submission.reason.message, /生成已停止/);
+    const lostRace = await jobs.findUnique({ where: { courseId: submissionRace.id } });
+    assert.ok(!lostRace || lostRace.status === "cancelled");
+    console.log("PASS deletion fences legacy work, and concurrent submission cannot leave runnable work on the archived course");
   } finally { await db.$disconnect(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

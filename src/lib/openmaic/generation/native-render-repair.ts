@@ -133,7 +133,7 @@ export async function repairNativeRenderOnce(input: {
   throwIfAborted(input.signal);
   if (input.outline.type !== 'slide' || input.outline.teachingBrief?.pptPlanningVersion !== 'joint-native-pages-4615-v1') return result;
   const audit = input.audit ?? auditSlideLayout;
-  const initial = input.initialAudit ?? await audit(input.content, input.outline.id);
+  const initial = input.initialAudit ?? await audit(input.content, input.outline.id, input.signal);
   result.initialAudit = initial;
   result.finalAudit = initial;
   throwIfAborted(input.signal);
@@ -173,7 +173,7 @@ export async function repairNativeRenderOnce(input: {
   }
   const applied = applyPatch(input.content, parsed, rigid);
   if (typeof applied === 'string') return retain(applied);
-  const candidateAudit = await audit(applied.content, input.outline.id);
+  const candidateAudit = await audit(applied.content, input.outline.id, input.signal);
   throwIfAborted(input.signal);
   if (candidateAudit.status !== 'checked') return retain(`修复候选的实际渲染计量不可用：${candidateAudit.reason ?? '未知原因'}`);
   const before = new Set((initial.findings ?? []).map(findingKey));

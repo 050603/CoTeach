@@ -3,10 +3,13 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 /** Publish a complete file; a killed writer can leave only an unused temp file. */
-export async function writeClassroomMediaAtomically(filename: string, value: string | Uint8Array, exclusive = false): Promise<void> {
+export async function writeClassroomMediaAtomically(filename: string, value: string | Uint8Array,
+  exclusive = false, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   const temporary = `${filename}.${randomUUID()}.tmp`;
   try {
-    await fs.writeFile(temporary, value, { mode: 0o600 });
+    await fs.writeFile(temporary, value, { mode: 0o600, signal });
+    signal?.throwIfAborted();
     if (exclusive) await fs.link(temporary, filename).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error;
     });

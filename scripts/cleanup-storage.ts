@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../src/lib/db/client';
 import { cleanupExpiredFiles, cleanupOrphanFiles, type CleanupResult } from '../src/lib/uploads/cleanup';
 import { cleanupClassroomStorage, type ClassroomCleanupResult } from '../src/lib/openmaic/server/classroom-cleanup';
@@ -18,28 +19,67 @@ function classroomSummary(result: ClassroomCleanupResult) {
   result.missingReferences.forEach((item) => console.error(`  missing ${item}`));
 }
 
+const page = { take: 24, orderBy: { id: 'asc' } } as const;
+
+async function* readReferenceRows<T extends { id: string }>(read: (after: string) => Promise<T[]>) {
+  let after = '';
+  for (;;) {
+    const rows = await read(after);
+    yield* rows;
+    if (rows.length < page.take) return;
+    after = rows[rows.length - 1].id;
+  }
+}
+
+async function* durableClassroomReferences() {
+  yield* readReferenceRows(after => prisma.classroomTemplateVersion.findMany({
+    ...page,
+    where: { id: { gt: after }, OR: [
+      { template: { status: { not: 'DELETED', mode: 'insensitive' } } },
+      { instances: { some: {} } },
+      { libraryEntries: { some: {} } },
+    ] },
+    select: { id: true, snapshot: true, mediaRefs: true, libraryAssets: true },
+  }));
+  yield* readReferenceRows(after => prisma.courseOffering.findMany({
+    ...page,
+    where: { id: { gt: after }, archivedAt: null, status: { not: 'DELETED' } },
+    select: { id: true, coverImageUrl: true },
+  }));
+  yield* readReferenceRows(after => prisma.generationJob.findMany({
+    ...page,
+    where: { id: { gt: after }, status: { in: ['PENDING', 'QUEUED', 'RUNNING', 'REVIEW_AVAILABLE', 'PAUSED', 'CANCELLING'] } },
+    select: { id: true, request: true, result: true, trace: true, qualityReport: true },
+  }));
+  // Archiving cancels execution while keeping saved content recoverable.
+  // Read media-bearing checkpoints in bounded pages, without loading raw model ledgers.
+  yield* readReferenceRows(after => prisma.generationJob.findMany({
+    ...page,
+    where: { id: { gt: after }, targetType: 'CLASSROOM_TEMPLATE', result: { not: Prisma.AnyNull } },
+    select: { id: true, result: true },
+  }));
+  yield* readReferenceRows(after => prisma.generationCheckpoint.findMany({
+    ...page,
+    where: { id: { gt: after }, job: { targetType: 'CLASSROOM_TEMPLATE' }, OR: [
+      { step: { in: ['course-finalization', 'source-narration-baseline'] } },
+      { step: { startsWith: 'classroom-media-origin:' } },
+      { step: { startsWith: 'page:' } },
+      { step: { startsWith: 'authoring-history:', contains: ':page:' } },
+      { step: { startsWith: 'adaptive-resource:v1:' }, OR: [
+        { step: { endsWith: ':generated' } }, { step: { endsWith: ':split' } }, { step: { contains: ':page:' } },
+      ] },
+    ] },
+    select: { id: true, state: true },
+  }));
+}
+
 async function main() {
   await prisma.$connect();
-  const [versions, offerings, activeJobs] = await Promise.all([
-    prisma.classroomTemplateVersion.findMany({
-      where: { OR: [{ template: { status: { not: 'DELETED' } } }, { instances: { some: {} } }] },
-      select: { snapshot: true, mediaRefs: true },
-    }),
-    prisma.courseOffering.findMany({
-      where: { archivedAt: null, status: { not: 'DELETED' } },
-      select: { coverImageUrl: true },
-    }),
-    prisma.generationJob.findMany({
-      where: { status: { in: ['PENDING', 'QUEUED', 'RUNNING'] } },
-      select: { request: true, result: true, trace: true, qualityReport: true },
-    }),
-  ]);
-
   uploadSummary('upload-orphans', await cleanupOrphanFiles());
   uploadSummary('upload-tombstones-7d', await cleanupExpiredFiles(7));
   classroomSummary(await cleanupClassroomStorage({
     rootDir: classroomDir,
-    durableReferences: [...versions, ...offerings, ...activeJobs],
+    durableReferences: durableClassroomReferences(),
   }));
 }
 

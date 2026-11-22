@@ -51,6 +51,57 @@ it('keeps referenced classroom media and removes its superseded files', async ()
   expect(result.missingReferences).toEqual([]);
 });
 
+it('indexes retained classroom and checkpoint references before deleting a shared source', async () => {
+  const root = await fixture();
+  await mkdir(path.join(root, 'a-source', 'audio'), { recursive: true });
+  await mkdir(path.join(root, 'b-preview', 'media'), { recursive: true });
+  await writeFile(path.join(root, 'a-source.json'), JSON.stringify({ id: 'a-source' }));
+  await writeFile(path.join(root, 'z-retained.json'), JSON.stringify({
+    id: 'z-retained', audioUrl: '/api/openmaic/classroom-media/a-source/audio/shared.wav',
+  }));
+  const shared = path.join(root, 'a-source', 'audio', 'shared.wav');
+  const preview = path.join(root, 'b-preview', 'media', 'preview.png');
+  await writeFile(shared, 'shared');
+  await writeFile(preview, 'preview');
+  await old(shared);
+  await old(preview);
+  await old(path.join(root, 'a-source.json'));
+
+  async function* references() {
+    yield { snapshot: { aiLearningClassroomId: 'z-retained' } };
+    yield { state: { scene: { src: '/api/openmaic/classroom-media/b-preview/media/preview.png' } } };
+  }
+  const result = await cleanupClassroomStorage({ rootDir: root, durableReferences: references() });
+  expect(result.deleted).toEqual([]);
+  expect(await readFile(shared, 'utf8')).toBe('shared');
+  expect(await readFile(preview, 'utf8')).toBe('preview');
+});
+
+it('keeps the media request fence and paid file when generation stopped before saving a checkpoint', async () => {
+  const root = await fixture();
+  const media = path.join(root, 'worker-preview', 'media');
+  await mkdir(media, { recursive: true });
+  const prefix = `.resource-${'a'.repeat(64)}`;
+  const files = {
+    [`${prefix}.started`]: '',
+    [`${prefix}.result.json`]: JSON.stringify({ result: { url: 'https://provider.example/paid' } }),
+    [`${prefix}.ready.json`]: JSON.stringify({ filename: 'paid.mp4' }),
+    'paid.mp4': 'paid',
+    'unused.tmp': 'orphaned write',
+  };
+  for (const [name, content] of Object.entries(files)) {
+    const filename = path.join(media, name);
+    await writeFile(filename, content);
+    await old(filename);
+  }
+
+  const result = await cleanupClassroomStorage({ rootDir: root, durableReferences: [] });
+  expect(result.deleted).toEqual(['worker-preview/media/unused.tmp']);
+  expect(await readFile(path.join(media, `${prefix}.started`), 'utf8')).toBe('');
+  expect(await readFile(path.join(media, `${prefix}.result.json`), 'utf8')).toBe(files[`${prefix}.result.json`]);
+  expect(await readFile(path.join(media, 'paid.mp4'), 'utf8')).toBe('paid');
+});
+
 it('keeps fresh orphans and never follows symbolic links', async () => {
   const root = await fixture();
   const outside = path.join(root, '..', `${path.basename(root)}-outside`);

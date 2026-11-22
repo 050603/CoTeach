@@ -37,6 +37,7 @@ export class SharedProviderQuotaUnavailable extends Error {
 }
 
 const LOCAL_WORK_LEASE_MS = 45_000;
+const CANCELLED_PROVIDER_DRAIN_MS = 5_000;
 const REDIS_CLOCK = `
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
@@ -492,6 +493,20 @@ async function getClient(): Promise<RedisQuotaClient> {
   } catch (error) { throw new SharedProviderQuotaUnavailable(error); }
 }
 function abortReason(signal: AbortSignal) { return signal.reason ?? new DOMException('Aborted', 'AbortError'); }
+function drainCancelledProvider(signal: AbortSignal, stopHeartbeat: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort!: () => void;
+  const deadline = new Promise<{ kind: 'abandoned'; error: unknown }>(resolve => {
+    abort = () => {
+      stopHeartbeat();
+      timer = setTimeout(() => resolve({ kind: 'abandoned', error: abortReason(signal) }), CANCELLED_PROVIDER_DRAIN_MS);
+      timer.unref?.();
+    };
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+  });
+  return { deadline, dispose() { clearTimeout(timer); signal.removeEventListener('abort', abort); } };
+}
 async function wait(ms: number, signal?: AbortSignal) {
   if (signal?.aborted) throw abortReason(signal);
   await new Promise<void>((resolve, reject) => {
@@ -553,7 +568,12 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
   const model = digest(request.modelId ?? request.kind);
   let identity = `${quota.account}:${model}:${request.kind}`;
   // Inherited admission already owns the exact account/model permit.
-  if (held.getStore()?.identities.has(identity)) { queueRecorded = true; return work(); }
+  const inherited = held.getStore();
+  if (inherited?.request.durableLedger === 'postgres') inherited.request.signal?.throwIfAborted();
+  if (inherited?.identities.has(identity)) {
+    queueRecorded = true;
+    return work();
+  }
   let epoch = await ensureProviderQuotaEpoch(request.durableLedger === 'postgres');
   const receipt: ProviderQuotaLeaseReceipt = { schemaVersion: 1, account: quota.account, model, leaseId: randomUUID(), epoch, kind: request.kind };
   const waitingAccounts = new Set<string>();
@@ -613,6 +633,9 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
       let started = false;
       let startedAt = 0;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
+      const stopHeartbeat = () => { if (heartbeat) clearInterval(heartbeat); };
+      let cancellation: ReturnType<typeof drainCancelledProvider> | undefined;
+      let abandoned = false;
       const touch = (phase: 'pending' | 'running') => boundedQuotaEval(client, TOUCH_LOCAL_WORK_SCRIPT, {
         keys: [...keys(receipt).slice(0, 2), localWorkKey(receipt.account), PROVIDER_QUOTA_EPOCH_KEY],
         arguments: [receipt.leaseId, epoch, phase],
@@ -632,33 +655,54 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
           throw new SharedProviderQuotaUnavailable(new Error('供应商额度身份或派发许可在发送前失效'));
         }
         admission.signal.throwIfAborted();
+        if (inherited?.request.durableLedger === 'postgres') inherited.request.signal?.throwIfAborted();
         admission.stop();
         heartbeat = setInterval(() => { void touch('running').catch(() => {}); }, LOCAL_WORK_LEASE_MS / 3);
         heartbeat.unref?.();
+        if (request.durableLedger === 'postgres' && request.signal) {
+          cancellation = drainCancelledProvider(request.signal, stopHeartbeat);
+        }
         recordQueue(); started = true; startedAt = performance.now();
         const pending = Promise.resolve(held.run({ identities: new Set([...(held.getStore()?.identities ?? []), identity]), request,
           recordUsage: window?.tokens ? usage => { pacedUsage = usage; } : undefined,
           publishResult: () => { signalResult(); return released; } }, work));
         const settled = pending.then(value => ({ kind: 'value' as const, value }), error => ({ kind: 'error' as const, error }));
-        const next = await Promise.race([settled, published.then(() => ({ kind: 'published' as const }))]);
+        const choices = [settled, published.then(() => ({ kind: 'published' as const })), ...(cancellation ? [cancellation.deadline] : [])];
+        const next = await Promise.race(choices);
+        if (next.kind === 'abandoned') { abandoned = true; throw next.error; }
         if (next.kind === 'error') throw next.error;
         outcome = 'response';
         reportGenerationResourceCompletion(request.kind, Math.max(0, performance.now() - startedAt));
-        if (next.kind === 'published') { early = true; return { admitted: true, value: pending }; }
+        if (next.kind === 'published') {
+          early = true;
+          if (!cancellation) return { admitted: true, value: pending };
+          const remaining = Promise.race([settled, cancellation.deadline]).then(result => {
+            if (result.kind !== 'value') throw result.error;
+            return result.value;
+          }).finally(cancellation.dispose);
+          // Quota settlement may still be in progress when download exits.
+          void remaining.catch(() => undefined);
+          return { admitted: true, value: remaining };
+        }
         return { admitted: true, value: next.value };
       } catch (error) {
         const status = error && typeof error === 'object' ? Number((error as { status?: number; statusCode?: number }).statusCode
           ?? (error as { status?: number }).status) : 0;
         const finished = Boolean(error && typeof error === 'object' && 'providerExecutionFinished' in error && error.providerExecutionFinished === true);
-        const known = finished || (request.outcomeIsKnown?.(error) ?? (status >= 400 && status <= 599));
-        outcome = !started || request.wasProviderInvoked?.() === false ? 'not-sent' : known ? 'rejected' : 'unknown';
-        if (status === 429 || status === 503) {
+        // Gateway/transport errors do not prove the provider stopped remote execution.
+        const gatewayUncertain = request.durableLedger === 'postgres' && [408, 502, 504].includes(status);
+        const known = !abandoned && (finished || (request.outcomeIsKnown?.(error) ?? (!gatewayUncertain && status >= 400 && status <= 599)));
+        // A stalled callback may resume after we leave. Only a settled callback
+        // can use a false invocation marker as proof of a not-sent request.
+        outcome = abandoned ? 'unknown' : !started || request.wasProviderInvoked?.() === false ? 'not-sent' : known ? 'rejected' : 'unknown';
+        if (!abandoned && (status === 429 || status === 503)) {
           const backoff = retryAfter(error) ?? (status === 429 ? 30_000 : 5_000);
           await boundedQuotaEval(client, BACKOFF_PROVIDER_QUOTA_SCRIPT, { keys: keys(receipt).slice(6,8), arguments: [String(backoff), String(status), String(quota.accountQuota.concurrency)] }).catch(() => {});
         }
         throw error;
       } finally {
-        if (heartbeat) clearInterval(heartbeat);
+        stopHeartbeat();
+        if (!early) cancellation?.dispose();
         const elapsed = started ? Math.max(0, performance.now() - startedAt) : 0;
         if (started) recordGenerationTiming(request.kind === 'llm' ? 'model' : request.kind, elapsed);
         // DB settlement precedes deletion. Bootstrap holds a row lock while
@@ -686,13 +730,14 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
             console.error('[generation-quota] release requires reconciliation', { receipt, message: error instanceof Error ? error.message : 'Redis unavailable' });
           }
         } else {
-          // The transport has left this host. Keep uncertain accounting and
-          // remove it from the live, short-window pacing lane immediately.
+          // Local execution has relinquished the slot. Keep uncertain accounting
+          // and remove it from the live short-window pacing lane.
           await boundedQuotaEval(client, "return redis.call('HDEL', KEYS[1], ARGV[1])", {
             keys: [localWorkKey(receipt.account)], arguments: [receipt.leaseId],
           }).catch(() => {});
         }
-        if (early) releaseResult();
+        // A callback that publishes after the bounded drain can still unwind.
+        releaseResult();
       }
     }, { signal: admission.signal, key: request.key, llmClass: request.kind === 'llm' ? request.llmClass ?? 'core' : undefined, recordCompletion: false, recordQueue: false });
     if (result.admitted) return result.value;

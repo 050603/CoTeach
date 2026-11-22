@@ -1,4 +1,5 @@
 import type { Browser, Page } from 'playwright-core';
+import { createFifoConcurrencyLimiter } from '@/lib/course-generation/llm-concurrency';
 import { withGenerationResource } from '@/lib/course-generation/scheduling-controller';
 import { launchSlideBrowser } from './slide-browser';
 import type { PPTElement, SlidePresentationItem, SlidePresentationProjection } from '@openmaic/dsl';
@@ -88,27 +89,23 @@ const PIXEL =
   'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=';
 let browser: Browser | undefined;
 let page: Page | undefined;
-let queue: Promise<unknown> = Promise.resolve();
+const pageQueue = createFifoConcurrencyLimiter(1);
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
-async function getPage(): Promise<Page> {
-  if (page && browser?.isConnected()) return page;
-  browser = await launchSlideBrowser();
-  page = await browser.newPage({ viewport: { width: 1000, height: 563 } });
+async function preparePage(target: Page): Promise<void> {
   const auditUrl = layoutAuditUrl();
   const allowedOrigin = new URL(auditUrl).origin;
-  await page.route('**/*', (route) => {
+  await target.route('**/*', (route) => {
     const url = route.request().url();
     if (url.startsWith(allowedOrigin) || url.startsWith('data:') || url.startsWith('blob:')) {
       return route.continue();
     }
     return route.abort();
   });
-  await page.goto(auditUrl, { waitUntil: 'networkidle', timeout: 15_000 });
-  await page.waitForFunction(() => typeof window.__openPblAuditSlide === 'function', undefined, {
+  await target.goto(auditUrl, { waitUntil: 'networkidle', timeout: 15_000 });
+  await target.waitForFunction(() => typeof window.__openPblAuditSlide === 'function', undefined, {
     timeout: 10_000,
   });
-  return page;
 }
 
 function layoutAuditUrl(): string {
@@ -128,18 +125,48 @@ async function resetBrowser(): Promise<void> {
   await current?.close().catch(() => undefined);
 }
 
-function serialized<T>(work: (target: Page) => Promise<T>): Promise<T> {
-  const run = queue.catch(() => undefined).then(() => withGenerationResource('browser', async () => {
+function serialized<T>(work: (target: Page) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  return pageQueue.run(() => withGenerationResource('browser', async () => {
     if (idleTimer) clearTimeout(idleTimer);
+    let target: Page | undefined;
+    let closing: Promise<void> | undefined;
+    const cancel = () => {
+      if (!target || closing) return;
+      if (page === target) page = undefined;
+      closing = target.close().catch(() => undefined);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
     try {
-      return await work(await getPage());
+      signal?.throwIfAborted();
+      if (page && browser?.isConnected()) {
+        target = page;
+      } else {
+        if (!browser?.isConnected()) browser = await launchSlideBrowser();
+        signal?.throwIfAborted();
+        target = await browser.newPage({ viewport: { width: 1000, height: 563 } });
+        signal?.throwIfAborted();
+        await preparePage(target);
+        signal?.throwIfAborted();
+        page = target;
+      }
+      const result = await work(target);
+      signal?.throwIfAborted();
+      return result;
+    } catch (error) {
+      if (signal?.aborted) {
+        cancel();
+        signal.throwIfAborted();
+      }
+      await resetBrowser();
+      throw error;
     } finally {
+      signal?.removeEventListener('abort', cancel);
+      // Hand off both permits only after the cancelled page has stopped.
+      await closing;
       idleTimer = setTimeout(() => void resetBrowser(), 30_000);
       idleTimer.unref?.();
     }
-  }));
-  queue = run;
-  return run;
+  }, { signal }), { signal });
 }
 
 function auditSafeElements(elements: readonly PPTElement[]): PPTElement[] {
@@ -212,13 +239,15 @@ export function structuralSlideIssues(elements: readonly PPTElement[]): string[]
 export async function auditSlideLayout(
   content: GeneratedSlideContent,
   outlineId: string,
+  signal?: AbortSignal,
 ): Promise<SlideLayoutAudit> {
+  signal?.throwIfAborted();
   const frameCount = getRelationshipFrameCount(content);
   if (frameCount > 1) {
     const audits: SlideLayoutAudit[] = [];
     for (let index = 0; index < frameCount; index++) {
       const projected = projectRelationshipSlide(content, index);
-      audits.push(await auditSlideLayout({ ...projected, relationshipPresentation: undefined }, `${outlineId}:frame-${index + 1}`));
+      audits.push(await auditSlideLayout({ ...projected, relationshipPresentation: undefined }, `${outlineId}:frame-${index + 1}`, signal));
     }
     const unavailable = audits.find((audit) => audit.status === 'unavailable');
     return { status: unavailable ? 'unavailable' : 'checked', method: 'openmaic-renderer-chromium-v1',
@@ -233,7 +262,7 @@ export async function auditSlideLayout(
     ...relationshipPresentationDiagnostics(content),
   ];
   try {
-    const inspected = await serialized((target) => inspectRenderedElements(target, content, outlineId));
+    const inspected = await serialized((target) => inspectRenderedElements(target, content, outlineId), signal);
     const findings = inspected.issues.filter(concreteIssue);
     const rendered = findings.map((issue) =>
       `${issue.title}：${issue.evidence}${issue.elementId ? `（${issue.elementId}）` : ''}`,
@@ -246,7 +275,7 @@ export async function auditSlideLayout(
       measurements: inspected.measurements,
     };
   } catch (error) {
-    await resetBrowser();
+    signal?.throwIfAborted();
     return {
       status: 'unavailable',
       method: 'openmaic-renderer-chromium-v1',
@@ -1417,7 +1446,8 @@ export async function auditAndRepairSlideOnce(input: {
 }
 
 export async function closeSlideLayoutAuditBrowser(): Promise<void> {
-  await queue.catch(() => undefined);
-  if (idleTimer) clearTimeout(idleTimer);
-  await resetBrowser();
+  await pageQueue.run(async () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    await resetBrowser();
+  });
 }

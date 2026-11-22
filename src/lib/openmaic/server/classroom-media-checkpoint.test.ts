@@ -25,6 +25,24 @@ function resource(fingerprint = 'request-one') {
 }
 
 describe('durable classroom media resource recovery', () => {
+  it('removes an aborted output write while retaining the already paid result', async () => {
+    const input = resource();
+    const controller = new AbortController();
+    const writeFile = fs.writeFile.bind(fs);
+    vi.spyOn(fs, 'writeFile').mockImplementation(async (file, value, options) => {
+      await writeFile(file, value, options);
+      if (String(file).includes('generated-request-one.mp4.')) controller.abort();
+    });
+    input.persist.mockImplementationOnce(async (_result, storageId) => {
+      await writeClassroomMediaAtomically(path.join(mediaDir, `${storageId}.mp4`), Buffer.from('video'), false, controller.signal);
+      throw new Error('The interrupted media output was unexpectedly published');
+    });
+    await expect(restoreOrGenerateClassroomMedia(input)).rejects.toMatchObject({ name: 'AbortError' });
+    expect((await fs.readdir(mediaDir)).sort()).toEqual(['.resource-request-one.result.json', '.resource-request-one.started']);
+    await expect(restoreOrGenerateClassroomMedia(input)).resolves.toContain('generated-request-one.mp4');
+    expect(input.generate).toHaveBeenCalledOnce();
+  });
+
   it('keeps the provider result across failed downloads and completed files across missing scene backfill', async () => {
     const input = resource();
     input.persist.mockRejectedValueOnce(new Error('download failed'));

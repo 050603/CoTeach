@@ -7,6 +7,7 @@ import { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
+import { lockTemplateGenerationForRemoval, stopTemplateGenerationJobs } from "@/lib/course-generation/job-storage";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { generateInviteCode, normalizeInviteCode } from "@/lib/session/invite-code";
 import { ActivityConfigSchema, type ActivityType } from "./activity";
@@ -680,6 +681,7 @@ export async function changePrivateTemplatesStatus(claims: AuthClaims, templateI
   return runMutationTransaction(async (tx) => {
     const teacher = await requireTeacherUser(claims, tx);
     const ownerFilter = isAdminRole(teacher.role) ? Prisma.empty : Prisma.sql`AND "ownerId" = ${teacher.id}`;
+    if (action !== "restore") await lockTemplateGenerationForRemoval(tx, ids);
     const templates = await tx.$queryRaw<Array<{ status: string }>>`
       SELECT "status" FROM "ClassroomTemplate"
       WHERE "id" = ANY(${ids}::text[]) ${ownerFilter}
@@ -693,6 +695,7 @@ export async function changePrivateTemplatesStatus(claims: AuthClaims, templateI
     if (action === "archive") {
       await tx.classroomTemplateVersion.updateMany({ where: { templateId: { in: ids }, librarySharedAt: { not: null } }, data: { librarySharedAt: null } });
     }
+    if (action !== "restore") await stopTemplateGenerationJobs(tx, ids);
     const status = { archive: "ARCHIVED", restore: "ACTIVE", delete: "DELETED" }[action];
     // Keep immutable versions for classroom instances and research records.
     return tx.classroomTemplate.updateManyAndReturn({ where: { id: { in: ids } }, data: { status } });

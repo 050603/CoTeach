@@ -10,6 +10,7 @@ import { applySessionAction, type SessionAction, type SessionState } from "@/lib
 import type { Course } from "@/lib/session/types";
 import { actionCourseId } from "@/lib/courses/contracts";
 import { lockGenerationExecution } from '@/lib/course-generation/execution-context';
+import { lockTemplateGenerationForRemoval, stopTemplateGenerationJobs } from "@/lib/course-generation/job-storage";
 
 export class CourseNotFoundError extends Error { constructor(public readonly courseId: string) { super(`Course not found: ${courseId}`); this.name = "CourseNotFoundError"; } }
 export class CourseVersionConflictError extends Error { constructor(public readonly courseId: string, public readonly expectedVersion: number) { super(`Course version conflict: ${courseId}`); this.name = "CourseVersionConflictError"; } }
@@ -24,7 +25,8 @@ export async function loadCourseByInviteCode(inviteCode: string): Promise<Course
   const instance = await prisma.classroomInstance.findFirst({ where: { activity: { chapter: { offeringId: invitation.offeringId } }, status: "TEACHING" }, orderBy: { startedAt: "desc" } });
   return instance ? loadCourse(instance.id) : undefined;
 }
-export async function lockProjectedCourse(tx: Prisma.TransactionClient, id: string) {
+export async function lockProjectedCourse(tx: Prisma.TransactionClient, id: string, archiveTemplate = false) {
+  if (archiveTemplate) await lockTemplateGenerationForRemoval(tx, [id]);
   if (!hasCourseMutationAdmission(tx, id)) {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`v2-course:${id}`}, 0))::text`;
   }
@@ -35,14 +37,15 @@ export async function lockProjectedCourse(tx: Prisma.TransactionClient, id: stri
 export async function saveCourse(course: Course): Promise<Course> {
   return runMutationTransaction(async tx => { await lockProjectedCourse(tx, course.id); const before = await loadCourse(course.id, tx); if (!before) throw new CourseNotFoundError(course.id); if (course.version !== undefined && before.version !== course.version) throw new CourseVersionConflictError(course.id, course.version); const instance = await tx.classroomInstance.findUnique({ where: { id: course.id }, select: { id: true } }); if (instance) await persistInstanceCourse(tx, before, course); else return savePblTemplateCourse(course, undefined, tx); return (await loadCourse(course.id, tx))!; });
 }
-export async function mutateProjectedCourse(tx: Prisma.TransactionClient, action: SessionAction, ownerId?: string, actor?: { id: string; role: string }, loadedBefore?: Course, options?: { skipStageReadback?: boolean }): Promise<Course | undefined> {
+export async function mutateProjectedCourse(tx: Prisma.TransactionClient, action: SessionAction, ownerId?: string, actor?: { id: string; role: string }, loadedBefore?: Course, options?: { skipStageReadback?: boolean; projectedCourseLocked?: boolean }): Promise<Course | undefined> {
   const id = actionCourseId(action); if (!id) return undefined;
-  await lockProjectedCourse(tx, id);
+  if (!options?.projectedCourseLocked) await lockProjectedCourse(tx, id, action.type === "DELETE_COURSE");
   if (action.type === "CREATE_COURSE") return savePblTemplateCourse(action.payload, ownerId, tx);
   const before = loadedBefore ?? await loadCourse(id, tx); if (!before) throw new CourseNotFoundError(id);
   const instance = await tx.classroomInstance.findUnique({ where: { id }, select: { id: true } });
   if (action.type === "DELETE_COURSE") {
     if (instance) throw new Error("归档课堂请结束当前场次，不可删除研究记录");
+    await stopTemplateGenerationJobs(tx, [id]);
     await tx.classroomTemplate.update({ where: { id }, data: { status: "ARCHIVED" } }); return undefined;
   }
   if (!instance && ["START_TEACHING", "RESTART_TEACHING"].includes(action.type)) throw new Error("请先将模板绑定到教学班活动，再从课堂场次开始授课");

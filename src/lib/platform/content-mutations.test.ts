@@ -5,7 +5,7 @@ import { createPblTemplateCourse, encodePblTemplate } from "./pbl-template";
 
 const mocks = vi.hoisted(() => {
   const model = () => ({ findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), aggregate: vi.fn(), count: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() });
-  const tx = { $queryRaw: vi.fn(), courseTeacher: model(), courseOffering: model(), chapter: model(), activity: model(), activitySubmission: model(), resource: model(), classroomTemplate: { ...model(), updateManyAndReturn: vi.fn() }, classroomTemplateVersion: model(), classroomInstance: model(), activityProgress: model(), courseInvitation: model(), generationJob: model() };
+  const tx = { $queryRaw: vi.fn(), $executeRaw: vi.fn(), courseTeacher: model(), courseOffering: model(), chapter: model(), activity: model(), activitySubmission: model(), resource: model(), classroomTemplate: { ...model(), updateManyAndReturn: vi.fn() }, classroomTemplateVersion: model(), classroomInstance: model(), activityProgress: model(), courseInvitation: model(), generationJob: model() };
   return { tx, transaction: vi.fn(), teacher: vi.fn(), student: vi.fn(), activity: vi.fn(), enrollment: vi.fn(), offerings: vi.fn(), experiments: vi.fn(), assignments: vi.fn(), participations: vi.fn(), events: vi.fn(), ensureAssignment: vi.fn() };
 });
 vi.mock("@/lib/db/client", () => ({ prisma: { classroomParticipation: { findMany: mocks.participations }, activity: { findUnique: mocks.activity }, enrollment: { findUnique: mocks.enrollment }, courseOffering: { findMany: mocks.offerings }, classroomTemplate: mocks.tx.classroomTemplate, generationJob: mocks.tx.generationJob, experimentAssessmentSubmission: { findMany: mocks.experiments }, experimentAssessmentAssignment: { findMany: mocks.assignments } } }));
@@ -328,6 +328,7 @@ describe("course library lifecycle", () => {
     const updated = mocks.tx.classroomTemplate.updateManyAndReturn;
     updated.mockResolvedValueOnce([{ id: "template", status: "ACTIVE" }]).mockResolvedValueOnce([{ id: "template", status: "DELETED" }]);
     await expect(restorePrivateTemplate(teacherClaims, "template")).resolves.toMatchObject({ id: "template", status: "ACTIVE" });
+    expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
     await expect(deleteArchivedPrivateTemplate(teacherClaims, "template")).resolves.toMatchObject({ id: "template", status: "DELETED" });
     await expect(deleteArchivedPrivateTemplate(teacherClaims, "active")).rejects.toMatchObject({ code: "TEMPLATE_NOT_ARCHIVED" });
     expect(updated).toHaveBeenCalledTimes(2);
@@ -346,6 +347,13 @@ describe("course library lifecycle", () => {
     expect(mocks.tx.$queryRaw.mock.calls[0][1]).toEqual(ids);
     expect(mocks.tx.$queryRaw.mock.calls[0][2]).toMatchObject({ values: ["teacher"] });
     expect(mocks.tx.classroomTemplateVersion.updateMany).toHaveBeenCalledWith({ where: { templateId: { in: ids }, librarySharedAt: { not: null } }, data: { librarySharedAt: null } });
+    const [writerLock, executionRows, stopJobs] = mocks.tx.$executeRaw.mock.calls;
+    expect(writerLock[0].join("")).toContain("pg_advisory_xact_lock");
+    expect(executionRows[0].join("")).toContain('ORDER BY id FOR UPDATE');
+    expect(stopJobs[0].join("")).toContain("status = 'CANCELLED'");
+    expect(stopJobs).toContainEqual(ids);
+    expect(mocks.tx.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(mocks.tx.$queryRaw.mock.invocationCallOrder[0]);
+    expect(mocks.tx.$executeRaw.mock.invocationCallOrder[2]).toBeLessThan(mocks.tx.classroomTemplate.updateManyAndReturn.mock.invocationCallOrder[0]);
     expect(mocks.tx.classroomTemplate.updateManyAndReturn).toHaveBeenCalledWith({ where: { id: { in: ids } }, data: { status: "ARCHIVED" } });
   });
 
@@ -355,6 +363,7 @@ describe("course library lifecycle", () => {
     await expect(changePrivateTemplatesStatus(teacherClaims, ["archived", "restored"], "delete")).rejects.toMatchObject({ code: "TEMPLATE_NOT_ARCHIVED" });
     expect(mocks.tx.classroomTemplateVersion.updateMany).not.toHaveBeenCalled();
     expect(mocks.tx.classroomTemplate.updateManyAndReturn).not.toHaveBeenCalled();
+    expect(mocks.tx.$executeRaw.mock.calls.some(([sql]) => sql.join("").includes("status = 'CANCELLED'"))).toBe(false);
   });
 });
 

@@ -2815,7 +2815,7 @@ async function generateClassroomInternal(
               if (safeOutline.type === 'slide' && safeOutline.teachingBrief?.pptPlanningVersion !== 'joint-native-pages-4615-v1') {
                 const slide = generated as GeneratedSlideContent;
                 for (const [pageIndex, page] of [slide, ...(slide.continuationPages ?? [])].entries()) {
-                  const layout = await auditSlideLayout(page, `${safeOutline.id}:draft-${pageIndex + 1}`);
+                  const layout = await auditSlideLayout(page, `${safeOutline.id}:draft-${pageIndex + 1}`, options.signal);
                   if (layout.status !== 'checked') {
                     recordQualityDiagnostic(`First-draft rendered layout audit unavailable for "${safeOutline.title}": ${layout.reason ?? 'unknown reason'}`);
                     continue;
@@ -2856,7 +2856,7 @@ async function generateClassroomInternal(
             // restored content above bypasses repair and further model calls.
             const nativeRepairAudit = safeOutline.type === 'slide' && 'elements' in content
               && safeOutline.teachingBrief?.pptPlanningVersion === 'joint-native-pages-4615-v1'
-              ? await auditSlideLayout(content, safeOutline.id) : undefined;
+              ? await auditSlideLayout(content, safeOutline.id, options.signal) : undefined;
             const originalRenderDiagnostics = nativeRepairAudit?.status === 'unavailable'
               ? [`${safeOutline.title}：首稿实际渲染计量不可用：${nativeRepairAudit.reason ?? '未知原因'}`]
               : (nativeRepairAudit?.findings ?? []).filter((finding) =>

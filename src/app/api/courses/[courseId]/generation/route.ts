@@ -10,6 +10,7 @@ import { teachingAnimationAuthoringVersionForNewRequest } from '@/lib/openmaic/t
 import { Prisma } from "@prisma/client";
 import { after, type NextRequest } from "next/server";
 import { contentGenerationJobs } from "@/lib/course-generation/job-storage";
+import { CourseGenerationInactiveError } from "@/lib/course-generation/execution-context";
 import { isBackgroundCourseGenerationEnabled } from "@/lib/course-generation/capability";
 import {
   cancelCourseGeneration,
@@ -325,5 +326,17 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
   return Response.json({ backgroundEnabled, job: await responseJob(job) }, { status: 202 });
 }
 
-export const POST = withOrganizationAiRequest(handlePost, "teacher");
-export const PATCH = withOrganizationAiRequest(handlePatch, "teacher");
+function generationMutation(handler: typeof handlePost) {
+  return withOrganizationAiRequest(async (...args: Parameters<typeof handlePost>) => {
+    try { return await handler(...args); }
+    catch (error) {
+      if (error instanceof CourseGenerationInactiveError) {
+        return Response.json({ error: 'TEMPLATE_ARCHIVED', detail: error.message }, { status: 409 });
+      }
+      throw error;
+    }
+  }, 'teacher');
+}
+
+export const POST = generationMutation(handlePost);
+export const PATCH = generationMutation(handlePatch);

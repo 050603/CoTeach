@@ -22,10 +22,14 @@ export class CourseGenerationInactiveError extends Error {
   constructor() { super('课程已归档或删除，生成已停止，已保存内容保留。'); }
 }
 
+export function isGenerationCourseInactive(status: string): boolean {
+  return ['ARCHIVED', 'DELETED'].includes(status.toUpperCase());
+}
+
 export async function assertGenerationCourseActive(courseId: string): Promise<void> {
   const { prisma } = await import('@/lib/db/client');
   const template = await prisma.classroomTemplate.findUnique({ where: { id: courseId }, select: { status: true } });
-  if (!template || ['ARCHIVED', 'DELETED'].includes(template.status.toUpperCase())) throw new CourseGenerationInactiveError();
+  if (!template || isGenerationCourseInactive(template.status)) throw new CourseGenerationInactiveError();
 }
 
 /** Hold the job row until the course mutation commits. Cancellation and lease

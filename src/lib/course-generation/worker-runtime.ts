@@ -12,6 +12,7 @@ import { startCourseDesignWorker, stopCourseDesignWorker } from '@/lib/course-de
 import { startCourseQualityReviewWorker, stopCourseQualityReviewWorker } from '@/lib/course-quality-review/job-runner';
 import { initializeGenerationScheduling, stopGenerationScheduling } from './scheduling-controller';
 import { sweepAbandonedCourseProviderQuota } from './provider-quota-reconciliation';
+import { stopArchivedTemplateGenerationJobs } from './job-storage';
 
 /** PostgreSQL owns leader lifetime, not a filesystem PID or process-local
  * flag. The transaction connection is dedicated to the leader lock; ordinary
@@ -38,6 +39,7 @@ export async function runCourseGenerationWorker(signal: AbortSignal): Promise<vo
         if (signal.aborted) return;
         schedulingStarted = true;
         await initializeGenerationScheduling();
+        await stopArchivedTemplateGenerationJobs();
         for (const start of [startCourseGenerationWorker, startCourseDesignWorker, startCourseQualityReviewWorker, startCourseResourceRepairWorker]) {
           if (signal.aborted) return;
           await start();

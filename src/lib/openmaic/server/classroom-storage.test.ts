@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { Scene, Stage } from '@openmaic/lib/types/stage';
 import type { Action } from '@openmaic/lib/types/action';
 import {
@@ -6,7 +9,24 @@ import {
   normalizePersistedClassroom,
   removeLegacySyntheticWhiteboardActions,
   resolveClassroomsDir,
+  writeJsonFileAtomic,
 } from './classroom-storage';
+
+it('cleans the unpublished snapshot when an atomic rename fails', async () => {
+  const directory = await fs.mkdtemp(path.join(tmpdir(), 'openpbl-classroom-write-'));
+  const filename = path.join(directory, 'classroom.json');
+  const initial = { id: 'classroom' };
+  try {
+    await writeJsonFileAtomic(filename, initial);
+    vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('rename failed'));
+    await expect(writeJsonFileAtomic(filename, { id: 'candidate' })).rejects.toThrow('rename failed');
+    expect(await fs.readdir(directory)).toEqual(['classroom.json']);
+    expect(JSON.parse(await fs.readFile(filename, 'utf8'))).toEqual(initial);
+  } finally {
+    vi.restoreAllMocks();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
 
 describe('resolveClassroomsDir', () => {
   it('keeps configured classroom storage outside replaceable build output', () => {

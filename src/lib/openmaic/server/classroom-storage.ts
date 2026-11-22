@@ -1,5 +1,6 @@
 import { promises as fs } from 'fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { isExternalCourseGenerationWorkerEnabled } from '@/lib/course-generation/capability';
 import { currentClassroomMutationGuard, withClassroomMutationTransaction } from './classroom-mutation-context';
 import { lockGenerationExecution, currentGenerationExecution } from '@/lib/course-generation/execution-context';
@@ -29,10 +30,14 @@ export async function writeJsonFileAtomic(filePath: string, data: unknown) {
   const dir = path.dirname(filePath);
   await ensureDir(dir);
 
-  const tempFilePath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tempFilePath = `${filePath}.${randomUUID()}.tmp`;
   const content = JSON.stringify(data, null, 2);
-  await fs.writeFile(tempFilePath, content, 'utf-8');
-  await fs.rename(tempFilePath, filePath);
+  try {
+    await fs.writeFile(tempFilePath, content, 'utf-8');
+    await fs.rename(tempFilePath, filePath);
+  } finally {
+    await fs.rm(tempFilePath, { force: true });
+  }
 }
 
 /** Serialize read-modify-write updates for one classroom snapshot. */

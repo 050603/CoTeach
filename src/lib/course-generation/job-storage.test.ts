@@ -6,13 +6,26 @@ import { contentGenerationJobs, designGenerationJobs, resourcePackageJobs, proje
 const now = new Date("2026-09-01T00:00:00Z");
 function row(): GenerationJob { return { id: "job", targetId: "template", targetType: "CLASSROOM_TEMPLATE", jobType: "COURSE_CONTENT", status: "QUEUED", step: "queued", progress: 0, request: {}, result: null, trace: null, qualityReport: null, error: null, attempt: 0, startedAt: null, completedAt: null, heartbeatAt: null, retryAt: null, createdAt: now, updatedAt: now }; }
 beforeEach(() => {
-  vi.resetAllMocks(); mocks.find.mockResolvedValue([row()]); mocks.template.mockResolvedValue({ id: "template" });
+  vi.resetAllMocks(); mocks.find.mockResolvedValue([row()]); mocks.template.mockResolvedValue({ status: "ACTIVE" });
   mocks.update.mockImplementation(async ({ data }) => ({ ...row(), ...data, updatedAt: now }));
   mocks.create.mockResolvedValue(row());
   mocks.drafts.mockResolvedValue([]);
   mocks.transaction.mockImplementation((fn) => fn({ $executeRaw: mocks.lock, generationJob: { findMany: mocks.find, create: mocks.create, update: mocks.update }, generationCheckpoint: { findMany: mocks.drafts, deleteMany: mocks.deleteCheckpoints, findUnique: mocks.checkpoint, upsert: mocks.saveCheckpoint }, classroomTemplate: { findUnique: mocks.template } }));
 });
 describe("V2 generation job persistence", () => {
+  it.each(['ARCHIVED', 'deleted'])('rejects submission and removes a stale claim for a %s course', async (status) => {
+    mocks.template.mockResolvedValue({ status });
+    await expect(contentGenerationJobs.create({ data: { courseId: 'template' } })).rejects.toThrow('生成已停止');
+    await expect(contentGenerationJobs.replace({ where: { id: 'job' }, checkpointPolicy: 'all',
+      data: { status: 'queued' } })).rejects.toThrow('生成已停止');
+    expect(mocks.deleteCheckpoints).not.toHaveBeenCalled();
+    await expect(contentGenerationJobs.updateMany({ where: { id: 'job', status: 'queued' }, data: { status: 'running' } }))
+      .resolves.toEqual({ count: 0 });
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ data: expect.objectContaining({
+      status: 'CANCELLED', trace: expect.objectContaining({ state: expect.objectContaining({ executionId: null, leaseExpiresAt: null }) }),
+    }) }));
+  });
+
   it.each(['QUEUED', 'RUNNING', 'COMPLETED'])('replays the same design handoff without resetting a %s content job', async (status) => {
     const current = { ...row(), status, request: { designHandoffId: 'same-delivery' }, progress: 73,
       result: { id: 'saved-classroom' }, trace: { state: { version: 8, executionId: 'active', tokenUsage: 1234 } } };

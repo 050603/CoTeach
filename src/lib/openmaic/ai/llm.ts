@@ -339,7 +339,7 @@ export async function callLLM<T extends GenerateTextParams>(
   execution: { bypassCourseGenerationLimit?: boolean } = {},
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ): Promise<GenerateTextResult<any, any, any>> {
-  const run = () => callLLMWithoutCourseLimit({ ...params, model: scheduledLanguageModel(params.model) }, source, retryOptions, thinking);
+  const run = () => callLLMWithoutCourseLimit({ ...params, model: scheduledLanguageModel(params.model, source) }, source, retryOptions, thinking);
   return withClassroomAiCapacity(() => execution.bypassCourseGenerationLimit || modelProviderIdentity(params.model)
     ? run()
     : withCourseGenerationLlmSlot(run, { signal: params.abortSignal }), params.abortSignal);
@@ -471,7 +471,7 @@ export function streamLLM<T extends StreamTextParams>(
   const observe = startClassroomAiCall(source, getModelProviderId(params) ?? 'unknown', getModelId(params));
   const result = thinkingContext.run(effectiveThinking, () => streamText({
     ...injectedParams,
-    model: scheduledLanguageModel(params.model),
+    model: scheduledLanguageModel(params.model, source),
     onFinish: async (event) => {
       const usage = event.totalUsage;
       observe(['length', 'content-filter', 'error'].includes(event.finishReason) ? 'failed' : 'response', {

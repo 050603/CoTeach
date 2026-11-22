@@ -1,10 +1,15 @@
 import { Prisma, type GenerationJob } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
-import { lockGenerationExecution } from './execution-context';
+import { CourseGenerationInactiveError, isGenerationCourseInactive, lockGenerationExecution } from './execution-context';
 import { CLASSROOM_MEDIA_ORIGIN_PREFIX, preserveClassroomMediaOrigins } from './classroom-media-origin';
+import { PROVIDER_QUOTA_RETIREMENT_STEP_PREFIX } from './provider-quota-admission';
 
-type JobKind = "COURSE_DESIGN" | "COURSE_CONTENT" | "COURSE_RESOURCE_PACKAGE" | "COURSE_QUALITY_REVIEW" | "COURSE_RESOURCE_REPAIR" | "COURSE_SPEECH_SYNC";
+const JOB_KINDS = ["COURSE_DESIGN", "COURSE_CONTENT", "COURSE_RESOURCE_PACKAGE", "COURSE_QUALITY_REVIEW", "COURSE_RESOURCE_REPAIR", "COURSE_SPEECH_SYNC"] as const;
+type JobKind = typeof JOB_KINDS[number];
+const STOPPABLE_STATUSES = ['PENDING', 'QUEUED', 'RUNNING', 'REVIEW_AVAILABLE', 'PAUSED', 'CANCELLING'];
+const stoppedMessage = '课程已归档或删除，生成已停止，已保存内容保留。';
+const writerKey = (kind: JobKind) => `generation-jobs:${kind}`;
 type Json = Prisma.JsonValue;
 export type CourseGenerationJob = {
   id: string; courseId: string; requestedBy: string | null; status: string; step: string; progress: number;
@@ -184,6 +189,86 @@ function updateData(row: CourseGenerationJob, patch: Patch): Prisma.GenerationJo
   }
   return data;
 }
+
+/** Job writers serialize on their kind lock. Course and file writers lock the
+ * execution row before the course, so removal must acquire locks in that order. */
+export async function lockTemplateGenerationForRemoval(tx: Prisma.TransactionClient, courseIds: string[]) {
+  await tx.$executeRaw`
+    SELECT pg_advisory_xact_lock(hashtextextended(writer.key, 0))
+    FROM unnest(${JOB_KINDS.map(writerKey)}::text[]) WITH ORDINALITY AS writer(key, ordinal)
+    ORDER BY writer.ordinal`;
+  await tx.$executeRaw`
+    SELECT id FROM "GenerationJob"
+    WHERE "targetType" = 'CLASSROOM_TEMPLATE' AND "targetId" = ANY(${courseIds}::text[])
+      AND "jobType" = ANY(${[...JOB_KINDS]}::text[]) AND status = ANY(${STOPPABLE_STATUSES}::text[])
+    ORDER BY id FOR UPDATE`;
+}
+
+/** Keep the last durable draft, request, responses and billing ledger intact. */
+export async function stopTemplateGenerationJobs(tx: Prisma.TransactionClient, courseIds: string[]) {
+  await tx.$executeRaw`
+    WITH course_jobs AS MATERIALIZED (
+      SELECT id, status, trace#>>'{state,executionId}' AS execution
+      FROM "GenerationJob"
+      WHERE "targetType" = 'CLASSROOM_TEMPLATE' AND "targetId" = ANY(${courseIds}::text[])
+        AND "jobType" = ANY(${[...JOB_KINDS]}::text[])
+    ), retired AS (
+      SELECT id, execution FROM course_jobs WHERE status = ANY(${STOPPABLE_STATUSES}::text[])
+      UNION
+      SELECT course_jobs.id, checkpoint.state->>'executionId'
+      FROM course_jobs JOIN "GenerationCheckpoint" AS checkpoint ON checkpoint."jobId" = course_jobs.id
+      WHERE checkpoint.step LIKE 'provider-quota:v1:%' AND checkpoint.state->>'outcome' IN ('reserved', 'unknown')
+    ), retire_executions AS (
+      INSERT INTO "GenerationCheckpoint" (id, "jobId", step, state)
+      SELECT gen_random_uuid()::text, retired.id, ${PROVIDER_QUOTA_RETIREMENT_STEP_PREFIX} || retired.execution,
+        jsonb_build_object('retiredAt', statement_timestamp())
+      FROM retired WHERE retired.execution <> ''
+      ON CONFLICT ("jobId", step) DO NOTHING
+    )
+    UPDATE "GenerationJob" AS job SET status = 'CANCELLED', step = 'cancelled', error = NULL,
+      "retryAt" = NULL, "completedAt" = statement_timestamp(), "updatedAt" = statement_timestamp(),
+      trace = COALESCE(job.trace, '{}'::jsonb) || jsonb_build_object('schemaVersion', 1, 'state',
+        COALESCE(job.trace->'state', '{}'::jsonb) || jsonb_build_object(
+          'version', COALESCE((job.trace#>>'{state,version}')::integer, 1) + 1,
+          'message', ${stoppedMessage}::text, 'estimatedRemainingSeconds', NULL,
+          'executionId', NULL, 'executionOwner', NULL, 'leaseExpiresAt', NULL,
+          'activePages', '[]'::jsonb, 'currentStage', NULL, 'currentCall', NULL,
+          'reviewAvailableUntil', NULL))
+    FROM course_jobs WHERE job.id = course_jobs.id AND course_jobs.status = ANY(${STOPPABLE_STATUSES}::text[])`;
+}
+
+export async function stopArchivedTemplateGenerationJobs() {
+  // Older builds could leave delayed, paused or queued work on removed templates.
+  const inactive = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT DISTINCT template.id FROM "ClassroomTemplate" AS template JOIN "GenerationJob" AS job
+      ON job."targetId" = template.id AND job."targetType" = 'CLASSROOM_TEMPLATE'
+    WHERE upper(template.status) IN ('ARCHIVED', 'DELETED')
+      AND job."jobType" = ANY(${[...JOB_KINDS]}::text[]) AND job.status = ANY(${STOPPABLE_STATUSES}::text[])`;
+  for (let offset = 0; offset < inactive.length; offset += 50) {
+    const ids = inactive.slice(offset, offset + 50).map(({ id }) => id);
+    await runMutationTransaction(async tx => {
+      await lockTemplateGenerationForRemoval(tx, ids);
+      const stillInactive = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "ClassroomTemplate" WHERE id = ANY(${ids}::text[])
+          AND upper(status) IN ('ARCHIVED', 'DELETED') ORDER BY id FOR UPDATE`;
+      if (stillInactive.length) await stopTemplateGenerationJobs(tx, stillInactive.map(({ id }) => id));
+    });
+  }
+}
+
+function readTemplateStatus(tx: Prisma.TransactionClient, courseId: string) {
+  return tx.classroomTemplate.findUnique({ where: { id: courseId }, select: { status: true } });
+}
+
+async function assertJobCanStart(tx: Prisma.TransactionClient, courseId: string) {
+  const template = await readTemplateStatus(tx, courseId);
+  if (!template) throw new Error('GENERATION_TEMPLATE_NOT_FOUND');
+  if (isGenerationCourseInactive(template.status)) throw new CourseGenerationInactiveError();
+}
+
+function startsJob(status: Patch['status']): boolean {
+  return status === 'queued' || status === 'running' || status === 'review_available' || status === 'paused';
+}
 async function deleteCheckpoints(
   tx: Prisma.TransactionClient,
   jobId: string,
@@ -228,10 +313,10 @@ function storage(kind: JobKind) {
       request: record.request ?? null, result: record.result ?? null, qualityReport: record.qualityReport ?? null,
     })).filter((row) => matches(row, input.where));
   }
-  async function lock(tx: Prisma.TransactionClient) { await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`generation-jobs:${kind}`}, 0))`; }
+  async function lock(tx: Prisma.TransactionClient) { await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${writerKey(kind)}, 0))`; }
   async function createIn(tx: Prisma.TransactionClient, data: Patch) {
     if (typeof data.courseId !== "string") throw new Error("GENERATION_TEMPLATE_REQUIRED");
-    if (!await tx.classroomTemplate.findUnique({ where: { id: data.courseId }, select: { id: true } })) throw new Error("GENERATION_TEMPLATE_NOT_FOUND");
+    await assertJobCanStart(tx, data.courseId);
     const existing = await findIn(tx, { where: { courseId: data.courseId } });
     if (existing[0]) return existing[0];
     const row = await tx.generationJob.create({ data: { targetType: "CLASSROOM_TEMPLATE", targetId: data.courseId, jobType: kind, status: "QUEUED", request: json(data.request ?? {}) } });
@@ -251,8 +336,8 @@ function storage(kind: JobKind) {
     async findUnique(input: Find): Promise<CourseGenerationJob | null> { return (await findIn(prisma, input))[0] ?? null; },
     async findFirst(input: Find): Promise<CourseGenerationJob | null> { return (await findIn(prisma, input))[0] ?? null; },
     async create(input: { data: Patch; handoff?: { courseId: string; identity: string } }) { return runMutationTransaction(async (tx) => {
-      if (typeof input.data.courseId === 'string') await lockGenerationExecution(tx, input.data.courseId);
       await lock(tx);
+      if (typeof input.data.courseId === 'string') await lockGenerationExecution(tx, input.data.courseId);
       if (input.handoff) {
         if (input.data.courseId !== input.handoff.courseId || object(input.data.request).designHandoffId !== input.handoff.identity) {
           throw new Error('GENERATION_HANDOFF_IDENTITY_MISMATCH');
@@ -269,6 +354,7 @@ function storage(kind: JobKind) {
       return runMutationTransaction(async (tx) => {
         await lock(tx); const row = (await findIn(tx, { where: input.where }))[0];
         if (!row) throw new Error("GENERATION_JOB_NOT_FOUND");
+        if (startsJob(input.data.status)) await assertJobCanStart(tx, row.courseId);
         return projectGenerationJob(await tx.generationJob.update({ where: { id: row.id }, data: updateData(row, input.data) }));
       });
     },
@@ -282,7 +368,7 @@ function storage(kind: JobKind) {
       const patch = JSON.stringify({ ...state, leaseExpiresAt });
       const rows = await prisma.$queryRaw<Array<{ progress: number; version: number; scenesGenerated: number }>>`
         WITH writer AS MATERIALIZED (
-          SELECT pg_advisory_xact_lock(hashtextextended(${`generation-jobs:${kind}`}, 0))
+          SELECT pg_advisory_xact_lock(hashtextextended(${writerKey(kind)}, 0))
         )
         UPDATE "GenerationJob" AS job SET
           step = ${step}, progress = GREATEST(job.progress, ${progress}),
@@ -312,8 +398,25 @@ function storage(kind: JobKind) {
         const omit = Object.fromEntries((["request", "result", "qualityReport"] as const)
           .map(field => [field, input.data[field] === undefined && !filtersField(input.where, field)]));
         await lock(tx); const rows = await findIn(tx, { where: input.where }, omit);
-        for (const row of rows) await tx.generationJob.update({ where: { id: row.id }, data: updateData(row, input.data), select: { id: true } });
-        return { count: rows.length };
+        let count = 0;
+        for (const row of rows) {
+          if (startsJob(input.data.status)) {
+            const template = await readTemplateStatus(tx, row.courseId);
+            if (!template || isGenerationCourseInactive(template.status)) {
+              if (STOPPABLE_STATUSES.includes(row.status.toUpperCase())) {
+                await tx.generationJob.update({ where: { id: row.id }, data: updateData(row, {
+                  status: 'cancelled', step: 'cancelled', message: stoppedMessage, completedAt: new Date(), retryAt: null,
+                  error: null, executionId: null, executionOwner: null, leaseExpiresAt: null, estimatedRemainingSeconds: null,
+                  activePages: [], currentStage: null, currentCall: null, reviewAvailableUntil: null, version: { increment: 1 },
+                }), select: { id: true } });
+              }
+              continue;
+            }
+          }
+          await tx.generationJob.update({ where: { id: row.id }, data: updateData(row, input.data), select: { id: true } });
+          count += 1;
+        }
+        return { count };
       });
     },
     async replace(input: {
@@ -324,8 +427,8 @@ function storage(kind: JobKind) {
       handoff?: { courseId: string; identity: string };
     }) {
       return runMutationTransaction(async (tx) => {
-        if (input.handoff) await lockGenerationExecution(tx, input.handoff.courseId);
         await lock(tx);
+        if (input.handoff) await lockGenerationExecution(tx, input.handoff.courseId);
         if (input.handoff) {
           if (object(input.data.request).designHandoffId !== input.handoff.identity) throw new Error('GENERATION_HANDOFF_IDENTITY_MISMATCH');
           const current = (await findIn(tx, { where: { courseId: input.handoff.courseId } }))[0];
@@ -333,6 +436,7 @@ function storage(kind: JobKind) {
         }
         const row = (await findIn(tx, { where: input.where }))[0];
         if (!row) throw new Error("GENERATION_JOB_NOT_FOUND");
+        if (startsJob(input.data.status)) await assertJobCanStart(tx, row.courseId);
         if (kind === 'COURSE_CONTENT' && input.data.result !== undefined) {
           await preserveClassroomMediaOrigins(tx, row);
         }
@@ -375,6 +479,7 @@ function storage(kind: JobKind) {
         await lock(tx); const row = (await findIn(tx, { where: input.where }))[0];
         if (row && input.rejectStatuses?.includes(row.status)) throw new Error("GENERATION_JOB_BUSY");
         if (!row) return createIn(tx, input.create);
+        if (startsJob(input.update.status)) await assertJobCanStart(tx, row.courseId);
         return projectGenerationJob(await tx.generationJob.update({ where: { id: row.id }, data: updateData(row, input.update) }));
       });
     },

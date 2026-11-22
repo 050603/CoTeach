@@ -408,9 +408,11 @@ worker 构建将模块入口交给独立依赖追踪，保留 ESM 导出元数�
 
 Redis 额度代际与 PostgreSQL 标记共同核对。额度状态遗失时，从请求许可账本恢复仍持有名额的 reserved/unknown 项，有退还凭据或已明确结束的项释放。存在未被持久账本覆盖的 Web 请求历史时暂停并要求对账。供应商明确 finish（包括 length 截断）证明执行已结束，内容能否采用仍由生成流程校验。
 
-排队等待本地资源池与共享名额合计默认最多 5 分钟，可用 `COURSE_GENERATION_PROVIDER_ADMISSION_TIMEOUT_MS` 配置。超时结束本次等待，使用已保存检查点响应下一次主动恢复。拿到派发许可后使用独立的输出空闲与总执行时限。归档或删除课程后，worker 在领取任务、续约或发送前核对课程状态，停止等待和活动执行。发送前的临时 Redis 预留在 45 秒内未获得正式派发许可即可回收，过期持有者无法继续发送。
+排队等待本地资源池与共享名额合计默认最多 5 分钟，可用 `COURSE_GENERATION_PROVIDER_ADMISSION_TIMEOUT_MS` 配置。超时结束本次等待，使用已保存检查点响应下一次主动恢复。拿到派发许可后使用独立的输出空闲与总执行时限。归档或删除课程会在数据库中撤销队列任务的执行身份，仍在运行的进程按秒批量核对并中止对应任务。独立 worker 启动时补撤销旧版本遗留的归档任务。发送前的临时 Redis 预留在 45 秒内未获得正式派发许可即可回收，过期持有者无法继续发送。
 
-独立 worker 每 30 秒核对仍占名额且无本机执行者的凭据。确认响应、拒绝或未发送后归还并发。课程请求的远端结果仍未知时，需要精确匹配账本、确认原执行已结束、被替换或失去租约，且超过默认 3 小时观察期，才为本地调度记录退还凭据。部署的模型最大执行时限超过 2 小时时，观察期至少为该时限加 1 小时。退还仅改变本地并发占用，远端结果仍保留为未知。没有课程账本的请求由操作员单独对账。
+独立 worker 每 30 秒核对仍占名额且无本机执行者的凭据。确认响应、明确拒绝或未发送后归还并发。归档或删除在同一事务记录活动执行及未结算请求所属执行的撤销时间。课程请求收到取消信号后停止续租，并最多等待 5 秒收尾。若远端结果仍未知，精确匹配账本并确认 Redis 中无执行者后，从该次撤销起满 90 秒即可回收平台共享槽位。恢复归档和延迟返回的未知结果沿用原撤销时点。旧版本在仍归档或已删除课程上留下的占用可用课程状态更新时间补算。
+
+其他课程未知请求沿用默认 3 小时观察期。部署的模型最大执行时限超过 2 小时时，观察期至少为该时限加 1 小时。回收凭据保留远端结果、计费和原请求次数的记录。供应商仍可按自身容量拒绝新请求，平台继续应用原有退让与速率限制。没有课程账本的请求由操作员单独对账。
 
 已由操作员确认停止的孤儿请求可独立归还并发，未知付费账目、原响应、创作次数与禁止自动重购的约束不变。使用服务的 `DATABASE_URL`、`REDIS_URL`，将明确授权的完整 receipt 数组写入忽略目录；不要用运行时所有 active 项作为清理范围。先运行 `pnpm exec tsx scripts/reconcile-provider-quota-admissions.ts --receipts <exact-receipts.json> --out <plan.json>`，默认只读取并生成计划；核对后执行 `pnpm exec tsx scripts/reconcile-provider-quota-admissions.ts --plan <plan.json> --execute --confirm-stopped "停止确认依据与授权范围" --out <result.json>`。工具核对完整 account/model/lease/epoch/kind、原检查点与任务执行身份、当前额度代际和调度配置，不清理仍处于 RUNNING 的所属任务；配置或检查点变化须重新干跑。
 
@@ -425,6 +427,8 @@ TPM 采用保守预留：模型已配置完整上下文容量且输出上限已�
 worker 独立使用 `COURSE_GENERATION_DATABASE_CONNECTION_LIMIT` 指定的 PostgreSQL 连接池，默认 10（包含一条 leader 连接，最小 2）；它不启用 Web 的课程只读线程和相应连接池。共享供应商配置沿用主池，独立供应商数据库最多使用 2 条连接。部署时将这些连接与 Web、只读线程及其他服务一起计入数据库总预算，不能让每个进程重复领取完整 Web 连接额度。
 
 验收先运行 `pnpm exec vitest run src/lib/course-generation/worker-scheduler.test.ts src/lib/course-generation/llm-concurrency.test.ts`。自动创建并清理独立 PostgreSQL 容器的 20 任务验收入口是 `node scripts/run-course-worker-capacity.mjs`。使用已有隔离数据库时， `OPENPBL_WORKER_ACCEPTANCE_DATABASE_URL` 指定名称含 `test` 或 `acceptance` 的专用数据库，再运行 `pnpm exec tsx scripts/verify-course-worker-capacity.ts`；它使用真实持久队列和模拟供应商，清理本次任务。该检查不代表 20 门真实模型课程的质量、供应商吞吐或浏览器验收通过。部署后检查 worker 日志中 ready、Web 健康、两个服务的相同版本及任务实际开始推进；仅 `is-active` 不证明 worker 已取得 leader lock。
+
+`node scripts/verify-generation-job-polling.mjs --shared-quota` 使用一次性 PostgreSQL、Redis 和环回 HTTP，检验归档或删除后同账号单槽接续、未知账本和 Redis 重建。附加 `--real-time` 可实测 worker 从退场到自动扫描回收的整段等待。
 
 真实 Redis 跨进程原子额度验收入口为 [verify-shared-provider-quota.ts](../scripts/verify-shared-provider-quota.ts)：显式指定 `OPENPBL_PROVIDER_QUOTA_ACCEPTANCE_REDIS_URL=redis://127.0.0.1:16379 pnpm exec tsx scripts/verify-shared-provider-quota.ts`（地址按实际部署调整）。脚本使用三个独立子进程和真实生产 Lua，验证账号／模型子额度、降额保留在途、429 共享退让及未知请求不按时间回收；所有键使用本次随机隔离命名空间，结束仅精确删除自有键，不读取或改写正式额度身份、不连接数据库或调用供应商。输出可重定向至 `.cache/` 留存；此检查不代替 PostgreSQL 恢复、真实供应商吞吐或课程质量验收。
 

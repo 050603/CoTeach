@@ -2,15 +2,36 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LanguageModel } from 'ai';
 
 const quota = vi.hoisted(() => ({ run: vi.fn(), outcomes: [] as string[] }));
+const ledger = vi.hoisted(() => ({ save: vi.fn(), activeCourse: vi.fn(), settle: vi.fn() }));
 vi.mock('@/lib/course-generation/shared-provider-quota', () => ({ withScheduledProviderCall: quota.run }));
+vi.mock('@/lib/course-generation/checkpoint-storage', () => ({ saveGenerationCheckpoint: ledger.save }));
+vi.mock('@/lib/db/client', () => ({ prisma: {
+  classroomTemplate: { findUnique: ledger.activeCourse }, generationCheckpoint: { updateMany: ledger.settle },
+} }));
+import { runWithGenerationExecution } from '@/lib/course-generation/execution-context';
 import { registerModelProviderIdentity, modelProviderIdentity } from './model-provider-identity';
 import { scheduledLanguageModel } from './scheduled-language-model';
 
+const execution = { jobId: 'course-job', courseId: 'course', executionId: 'course-execution' };
+const receipt = { schemaVersion: 1, kind: 'llm', account: 'a'.repeat(64), model: 'b'.repeat(64), epoch: 'epoch', leaseId: 'lease' };
+
 beforeEach(() => {
   quota.outcomes.length = 0;
-  quota.run.mockReset().mockImplementation(async (_request, work) => {
-    try { const result = await work(); quota.outcomes.push('response'); return result; }
-    catch (error) { quota.outcomes.push('unknown'); throw error; }
+  ledger.save.mockReset().mockResolvedValue(undefined);
+  ledger.activeCourse.mockReset().mockResolvedValue({ status: 'ACTIVE' });
+  ledger.settle.mockReset().mockResolvedValue({ count: 1 });
+  quota.run.mockReset().mockImplementation(async (request, work) => {
+    await request.onLease?.(receipt);
+    try {
+      const result = await work();
+      await request.onSettled?.(receipt, 'response');
+      quota.outcomes.push('response');
+      return result;
+    } catch (error) {
+      await request.onSettled?.(receipt, 'unknown');
+      quota.outcomes.push('unknown');
+      throw error;
+    }
   });
 });
 
@@ -61,6 +82,66 @@ describe('actual provider transport admission', () => {
     await vi.waitFor(() => expect(quota.outcomes).toEqual(['unknown', 'unknown']));
   });
 
+  it('records the actual course and source before sending a direct model request', async () => {
+    const model = modelWithStream(new ReadableStream());
+    model.doGenerate.mockImplementationOnce(async () => {
+      expect(ledger.save).toHaveBeenCalledExactlyOnceWith(execution.jobId, 'provider-quota:v1:lease',
+        expect.objectContaining({ receipt, outcome: 'reserved', source: 'course-cover-plan', executionId: execution.executionId }),
+        { executionId: execution.executionId });
+      return { content: [{ type: 'text', text: '完整正文' }] };
+    });
+    const scheduled = scheduledLanguageModel(model as unknown as LanguageModel, 'course-cover-plan') as unknown as typeof model;
+    await runWithGenerationExecution(execution, () => scheduled.doGenerate({}));
+    expect(quota.run.mock.calls[0][0].durableLedger).toBe('postgres');
+    expect(ledger.settle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      data: { state: expect.objectContaining({ outcome: 'response' }) },
+    }));
+  });
+
+  it.each(['doGenerate', 'doStream'] as const)('propagates the shared cutoff before stalled %s headers', async (method) => {
+    const abort = new AbortController();
+    const reason = new DOMException('Course archived', 'AbortError');
+    const model = modelWithStream(new ReadableStream());
+    model[method].mockImplementationOnce(() => new Promise<never>(() => {}));
+    quota.run.mockImplementationOnce(async (request, work) => {
+      await request.onLease(receipt);
+      void work();
+      return new Promise((_resolve, reject) => {
+        request.signal.addEventListener('abort', () => { reject(request.signal.reason); }, { once: true });
+      });
+    });
+    const scheduled = scheduledLanguageModel(model as unknown as LanguageModel) as unknown as typeof model;
+    const result = runWithGenerationExecution(execution, () => scheduled[method]({ abortSignal: abort.signal }));
+    const rejected = expect(result).rejects.toBe(reason);
+    await vi.waitFor(() => expect(model[method]).toHaveBeenCalledOnce());
+    abort.abort(reason);
+    await rejected;
+    expect(quota.run.mock.calls[0][0]).toMatchObject({ signal: abort.signal, durableLedger: 'postgres' });
+    expect(ledger.save).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('unblocks a cancelled course stream with a stalled reader, observed finish %s', async (finished) => {
+    const abort = new AbortController();
+    const reason = new DOMException('Course archived', 'AbortError');
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const upstream = new ReadableStream({ start(controller) {
+      if (finished) controller.enqueue({ type: 'finish', finishReason: 'stop' });
+    }, pull: () => new Promise<void>(() => {}), cancel });
+    const model = modelWithStream(upstream);
+    const scheduled = scheduledLanguageModel(model as unknown as LanguageModel) as unknown as typeof model;
+    const result = await runWithGenerationExecution(execution, () => scheduled.doStream({ abortSignal: abort.signal }));
+    const reader = result.stream.getReader();
+    if (finished) expect((await reader.read()).value).toMatchObject({ type: 'finish' });
+    expect(quota.run.mock.calls[0][0].outcomeIsKnown()).toBe(finished ? true : undefined);
+    const rejected = expect(reader.read()).rejects.toBe(reason);
+    abort.abort(reason);
+    await rejected;
+    const outcome = finished ? 'response' : 'unknown';
+    await vi.waitFor(() => expect(quota.outcomes).toEqual([outcome]));
+    expect(ledger.settle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ data: { state: expect.objectContaining({ outcome }) } }));
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(reason);
+  });
+
   it('preserves the actual model, output allowance and abort signal', async () => {
     const model = modelWithStream(new ReadableStream());
     const scheduled = scheduledLanguageModel(model as unknown as LanguageModel) as unknown as { doGenerate(options: unknown): Promise<unknown> };
@@ -69,6 +150,8 @@ describe('actual provider transport admission', () => {
     await scheduled.doGenerate(options);
     expect(model.doGenerate).toHaveBeenCalledExactlyOnceWith(options);
     expect(quota.run.mock.calls[0][0]).toMatchObject({ providerId: 'actual-provider', modelId: 'unchanged-model', signal: abort.signal });
+    expect(quota.run.mock.calls[0][0].durableLedger).toBeUndefined();
+    expect(ledger.save).not.toHaveBeenCalled();
     expect(JSON.stringify(model)).not.toContain('private-secret');
     expect(modelProviderIdentity(model)?.accountKey).toBe('["https://provider.invalid/v1","private-secret"]');
   });

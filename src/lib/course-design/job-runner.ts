@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { projectGenerationReferenceMaterials } from './reference-source-context';
 import { coursePackageReferenceMaterials } from './resource-package-reference-sources';
 import { assertGenerationCourseActive, CourseGenerationInactiveError, runWithGenerationExecution } from '@/lib/course-generation/execution-context';
+import { watchGenerationCancellation } from '@/lib/course-generation/cancellation-watch';
 import { runWithGenerationPerformance } from '@/lib/course-generation/performance';
 import { Prisma } from "@prisma/client";
 import type { CourseDesignGenerationJob, GenerationCheckpointPolicy } from "@/lib/course-generation/job-storage";
@@ -4739,6 +4740,7 @@ async function runCourseDesignJobWithGenerationContext(job: CourseDesignGenerati
   if (!executionId) throw new CourseDesignExecutionLostError();
   const controller = new AbortController();
   activeControllers.set(executionId, { courseId: request.courseId, controller });
+  const stopWatching = watchGenerationCancellation(job, controller);
   const heartbeatTimer = setInterval(() => {
     const now = new Date();
     void assertGenerationCourseActive(job.courseId).then(() => designGenerationJobs.updateMany({
@@ -4870,6 +4872,7 @@ async function runCourseDesignJobWithGenerationContext(job: CourseDesignGenerati
       },
     });
   } finally {
+    stopWatching();
     clearInterval(heartbeatTimer);
     activeControllers.delete(executionId);
   }
@@ -4960,7 +4963,7 @@ async function claimNextJob(exclusions: import("@/lib/course-generation/job-stor
       version: { increment: 1 },
     },
   });
-  return claimed.count === 1 ? designGenerationJobs.findUnique({ where: { id: candidate.id } }) : null;
+  return claimed.count === 1 ? designGenerationJobs.findUnique({ where: { id: candidate.id, status: 'running', executionId } }) : null;
 }
 
 

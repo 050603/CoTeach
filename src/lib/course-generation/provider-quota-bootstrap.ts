@@ -66,9 +66,9 @@ export function createProviderQuotaBootstrap(dependencies: { store: EpochStore; 
         let recovered = 0;
         for (;;) {
           const batch = await store.unsettled(after, BATCH_SIZE);
-          recovered += batch.length;
-          if (recovered > MAX_RECOVERY_RECEIPTS) throw new ProviderQuotaRecoveryRequired('待恢复的供应商请求超过安全批量上限，已暂停新派发，请通过账本执行离线恢复');
           const occupying = batch.filter(row => !isProviderQuotaAdmissionReleased(row.admissionRelease, row.receipt));
+          recovered += occupying.length;
+          if (recovered > MAX_RECOVERY_RECEIPTS) throw new ProviderQuotaRecoveryRequired('待恢复的供应商请求超过安全批量上限，已暂停新派发，请通过账本执行离线恢复');
           if (occupying.length) {
             const keys = occupying.flatMap(({ receipt }) => {
               const prefix = `openpbl:provider-quota:v1:{${receipt.account}}`;

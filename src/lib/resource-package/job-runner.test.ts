@@ -5,7 +5,7 @@ import { PDFDocument } from "pdf-lib";
 import { plainMarkdownSkillPackageFixture, skillPackageFixture, splitLectureSkillPackageFixture } from "./__fixtures__/skill-package";
 const mocks = vi.hoisted(() => ({ find: vi.fn(), update: vi.fn(), updateMany: vi.fn(), file: vi.fn(), upsert: vi.fn(), save: vi.fn(), privateFile: vi.fn(), convert: vi.fn(), stat: vi.fn(), read: vi.fn(), presentation: vi.fn(), llm: vi.fn() }));
 vi.mock("@/lib/llm/client", () => ({ callLLM: mocks.llm, parseLLMJson: JSON.parse }));
-vi.mock("@/lib/db/client", () => ({ prisma: { fileAsset: { findFirst: mocks.file, upsert: mocks.upsert } } }));
+vi.mock("@/lib/db/client", () => ({ prisma: { classroomTemplate: { findUnique: async () => ({ status: "ACTIVE" }) }, fileAsset: { findFirst: mocks.file, upsert: mocks.upsert } } }));
 vi.mock("@/lib/course-generation/job-storage", () => ({ resourcePackageJobs: { findUnique: mocks.find, update: mocks.update, updateMany: mocks.updateMany } }));
 vi.mock("@/lib/session/server-store", () => ({ updateCourse: mocks.save }));
 vi.mock("./server", () => ({ packageResult: (job: { result: unknown }) => job.result, resourcePackageDataDir: () => "/private/uploads", readPrivatePackageFile: mocks.privateFile }));
@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   const resourcePackage = { schemaVersion: 1, id: "source", revision: 1, source: { id: "source", fileName: "资源包.zip", url: "/api/uploads/source" },
     documents: { launchPresentation: { id: "launch", fileName: "项目启动.pptx", url: "/api/uploads/launch" } }, draft: emptyResourcePackageDraft() };
-  job = { id: "job", status: "queued", request: { courseId: "course", requestedBy: "teacher", uploadId: "source", revision: 1, selections: {} }, result: { package: resourcePackage } };
+  job = { id: "job", courseId: "course", status: "queued", request: { courseId: "course", requestedBy: "teacher", uploadId: "source", revision: 1, selections: {} }, result: { package: resourcePackage } };
   course = { id: "course", resources: [], content: { resourcePackage } } as unknown as Course;
   mocks.find.mockImplementation(async () => job);
   mocks.updateMany.mockImplementation(async ({ where, data }) => {

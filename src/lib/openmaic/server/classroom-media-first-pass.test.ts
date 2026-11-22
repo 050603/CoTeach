@@ -7,6 +7,7 @@ import { buildTtsTimingPlan } from '@openmaic/lib/audio/tts-timing';
 
 const mocks = vi.hoisted(() => ({
   generateImage: vi.fn(),
+  imageProviders: vi.fn(),
   generateVideo: vi.fn(),
   generateTTS: vi.fn(),
   download: vi.fn(),
@@ -23,7 +24,7 @@ vi.mock('@openmaic/lib/server/speech-alignment', async (original) => ({
   alignSpeechFile: mocks.alignSpeech,
 }));
 vi.mock('@openmaic/lib/server/provider-config', () => ({
-  getServerImageProviders: () => ({ 'openai-image': {} }), getServerVideoProviders: () => ({ veo: {}, seedance: {} }),
+  getServerImageProviders: mocks.imageProviders, getServerVideoProviders: () => ({ veo: {}, seedance: {} }),
   resolveVideoApiKey: () => 'test-key', resolveVideoBaseUrl: () => undefined,
   getServerTTSProviders: () => ({ 'qwen-tts': {}, 'openai-tts': {} }),
   resolveImageApiKey: () => 'test-key', resolveImageBaseUrl: () => undefined,
@@ -43,6 +44,7 @@ import { prepareVideoTimingRequests } from './video-timing-plan';
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
+  mocks.imageProviders.mockReturnValue({ 'openai-image': {} });
   vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
   vi.spyOn(fs, 'writeFile').mockResolvedValue(undefined);
   vi.spyOn(fs, 'rename').mockResolvedValue(undefined);
@@ -103,6 +105,52 @@ function chineseCourseWithEnglishNarration(): Scene[] {
 }
 
 describe('first-pass media request boundaries', () => {
+  it('leaves a queued image request immediately when its course is cancelled', async () => {
+    const earlier = new AbortController();
+    const cancelled = new AbortController();
+    const next = new AbortController();
+    const pending: Promise<unknown>[] = [];
+    const enabled = { image: true, video: false };
+    const base64 = (await sharp({ create: { width: 16, height: 9, channels: 3, background: '#444' } }).png().toBuffer()).toString('base64');
+    mocks.imageProviders.mockReturnValue({ 'qwen-image': { defaultModel: 'image-model' } });
+    mocks.generateImage.mockResolvedValue({ base64 });
+    vi.stubEnv('OPENMAIC_QWEN_IMAGE_MIN_INTERVAL_MS', '60000');
+    vi.useFakeTimers();
+    try {
+      await generateMediaForClassroom(outlines, 'primer', '', enabled);
+      const start = (id: string, signal: AbortSignal) => {
+        const request = generateMediaForClassroom(outlines, id, '', enabled, signal);
+        pending.push(request);
+        return request;
+      };
+      const earlierRequest = start('earlier', earlier.signal);
+      const cancelledRequest = start('cancelled', cancelled.signal);
+      await vi.waitFor(() => {
+        expect(vi.mocked(fs.writeFile).mock.calls.filter(([name]) => String(name).endsWith('.started'))).toHaveLength(3);
+      });
+
+      const cancelledResult = expect(cancelledRequest).rejects.toMatchObject({ name: 'AbortError' });
+      cancelled.abort();
+      await cancelledResult;
+      expect(mocks.generateImage).toHaveBeenCalledOnce();
+
+      const earlierResult = expect(earlierRequest).rejects.toMatchObject({ name: 'AbortError' });
+      earlier.abort();
+      await earlierResult;
+      const nextRequest = start('next', next.signal);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(nextRequest).resolves.toMatchObject({ failures: [] });
+      expect(mocks.generateImage).toHaveBeenCalledTimes(2);
+    } finally {
+      earlier.abort();
+      cancelled.abort();
+      next.abort();
+      await Promise.allSettled(pending);
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('synthesizes the exact duration and provider persisted before narration budgeting', async () => {
     const prepared = prepareVideoTimingRequests({
       id: 'video-page', mediaGenerations: [{ type: 'video', elementId: 'v1', prompt: '实验过程', duration: 10 }],

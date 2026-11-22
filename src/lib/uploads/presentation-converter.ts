@@ -51,10 +51,13 @@ export type PresentationConversionResult = {
 export async function convertPresentationToPdf({
   sourcePath,
   targetPath,
+  signal,
 }: {
   sourcePath: string;
   targetPath: string;
+  signal?: AbortSignal;
 }): Promise<PresentationConversionResult> {
+  signal?.throwIfAborted();
   const workDir = await mkdtemp(path.join(tmpdir(), "openpbl-presentation-"));
   const profileDir = path.join(workDir, "profile");
   const outputDir = path.join(workDir, "output");
@@ -82,6 +85,7 @@ export async function convertPresentationToPdf({
       outputDir,
       profileDir,
       timeoutMs,
+      signal,
     });
 
     const info = await stat(generatedPath).catch(() => null);
@@ -100,11 +104,14 @@ export async function convertPresentationToPdf({
       );
     }
 
+    signal?.throwIfAborted();
     await copyFile(generatedPath, targetPath, constants.COPYFILE_EXCL);
+    signal?.throwIfAborted();
     await chmod(targetPath, 0o644);
     return { size: info.size, mimeType: "application/pdf" };
   } catch (error) {
     await unlink(targetPath).catch(() => undefined);
+    signal?.throwIfAborted();
     if (error instanceof PresentationConversionError) throw error;
     throw new PresentationConversionError(
       "CONVERSION_FAILED",
@@ -122,12 +129,14 @@ async function runConverter({
   outputDir,
   profileDir,
   timeoutMs,
+  signal,
 }: {
   converter: string;
   sourcePath: string;
   outputDir: string;
   profileDir: string;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<string> {
   const args = [
     `-env:UserInstallation=${pathToFileURL(profileDir).href}`,
@@ -145,9 +154,12 @@ async function runConverter({
   ];
 
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const separateGroup = Boolean(signal) && process.platform !== "win32";
     const child = spawn(converter, args, {
       env: { ...process.env, SAL_USE_VCLPLUGIN: "svp" },
       stdio: ["ignore", "pipe", "pipe"],
+      detached: separateGroup,
     });
     let output = "";
     let timedOut = false;
@@ -159,13 +171,24 @@ async function runConverter({
     child.stdout?.on("data", appendOutput);
     child.stderr?.on("data", appendOutput);
 
+    const terminate = () => {
+      if (!separateGroup || !child.pid) { child.kill("SIGKILL"); return; }
+      try { process.kill(-child.pid, "SIGKILL"); }
+      catch { child.kill("SIGKILL"); }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      terminate();
     }, timeoutMs);
+    signal?.addEventListener("abort", terminate, { once: true });
+    if (signal?.aborted) terminate();
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", terminate);
+    };
 
     child.once("error", (error: NodeJS.ErrnoException) => {
-      clearTimeout(timer);
+      cleanup();
       reject(new PresentationConversionError(
         error.code === "ENOENT" ? "CONVERTER_UNAVAILABLE" : "CONVERSION_FAILED",
         error.code === "ENOENT"
@@ -174,8 +197,9 @@ async function runConverter({
         error.message,
       ));
     });
-    child.once("close", (code, signal) => {
-      clearTimeout(timer);
+    child.once("close", (code, exitSignal) => {
+      cleanup();
+      if (signal?.aborted) { reject(signal.reason); return; }
       if (timedOut) {
         reject(new PresentationConversionError(
           "CONVERSION_TIMEOUT",
@@ -188,7 +212,7 @@ async function runConverter({
         reject(new PresentationConversionError(
           "CONVERSION_FAILED",
           "PPT 转换器返回失败状态。",
-          `${output}\nexit=${code ?? "null"} signal=${signal ?? "none"}`.trim(),
+          `${output}\nexit=${code ?? "null"} signal=${exitSignal ?? "none"}`.trim(),
         ));
         return;
       }

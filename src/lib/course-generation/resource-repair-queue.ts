@@ -7,6 +7,7 @@ import type { Course } from '@/lib/session/types';
 import { readClassroom } from '@/lib/openmaic/server/classroom-storage';
 import { withClassroomMutationGuard, currentClassroomMutationTransaction } from '@/lib/openmaic/server/classroom-mutation-context';
 import { runWithGenerationExecution } from './execution-context';
+import { watchGenerationCancellation } from './cancellation-watch';
 import { runWithCourseGenerationLlmContext } from './llm-concurrency';
 import { createCourseGenerationUsageRecorder } from './usage-ledger';
 import { fingerprintGenerationValue } from './page-checkpoints';
@@ -139,6 +140,7 @@ export async function runCourseResourceRepairJob(job: CourseGenerationJob) {
   const jobs = storage(request.mode), executionId = job.executionId;
   if (!executionId || request.schemaVersion !== 1 || request.courseId !== job.courseId || request.actorId !== job.requestedBy) throw lost();
   const controller = new AbortController(); controllers.set(executionId, controller);
+  const stopWatching = watchGenerationCancellation(job, controller);
   if (stopping) controller.abort(new Error('Resource repair worker is stopping'));
   const owner = { id: job.id, status: 'running', executionId, version: job.version };
   let expectedRevision = request.classroomRevision;
@@ -231,7 +233,7 @@ export async function runCourseResourceRepairJob(job: CourseGenerationJob) {
       qualityReport: json({ errorCode: interrupted ? undefined : courseResourceRepairErrorCode(error) }),
       message: interrupted ? '服务恢复后从已保存资源继续' : '修复未完成，已有资源已保留',
       completedAt: interrupted ? null : new Date(), executionId: null, executionOwner: null, leaseExpiresAt: null } });
-  } finally { clearInterval(heartbeat); controllers.delete(executionId); await usage.flush(); }
+  } finally { stopWatching(); clearInterval(heartbeat); controllers.delete(executionId); await usage.flush(); }
 }
 export async function startCourseResourceRepairWorker() {
   if (started) return;

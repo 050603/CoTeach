@@ -14,9 +14,13 @@ function fixture(initial:ProviderQuotaEpochMarker|null=null,epoch?:string) {
     if(script.includes("'ZADD'")){for(let i=0;i<options.keys.length-1;i++){const key=options.keys[i]!;const set=active.get(key)??new Set();set.add(options.arguments[Math.floor(i/3)*2]!);active.set(key,set);}return 1;}
     throw new Error('unexpected fixture script');
   })};
-  const store={async withLock<T>(work:(db:{marker:()=>Promise<ProviderQuotaEpochMarker|null>;save:(next:ProviderQuotaEpochMarker)=>Promise<void>;unsettled:()=>Promise<typeof rows>})=>Promise<T>):Promise<T>{
+  const store={async withLock<T>(work:(db:{marker:()=>Promise<ProviderQuotaEpochMarker|null>;save:(next:ProviderQuotaEpochMarker)=>Promise<void>;unsettled:(after:string|undefined,limit:number)=>Promise<typeof rows>})=>Promise<T>):Promise<T>{
     const previous=locked;let release!:()=>void;locked=new Promise<void>(resolve=>{release=resolve;});await previous;
-    try{return await work({marker:async()=>marker?{...marker}:null,save:async next=>{marker={...next};writes++;},unsettled:async()=>{scans++;return rows;}});}finally{release();}
+    try{return await work({marker:async()=>marker?{...marker}:null,save:async next=>{marker={...next};writes++;},unsettled:async(after,limit)=>{
+      scans++;
+      const start = after === undefined ? 0 : rows.findIndex(row => row.id === after) + 1;
+      return rows.slice(start, start + limit);
+    }});}finally{release();}
   }};
   return {ensure:createProviderQuotaBootstrap({store,redis:async()=>redis,uuid:()=> 'new-epoch'}),values,active,rows,
     marker:()=>marker,scans:()=>scans,writes:()=>writes,redis,store};
@@ -80,4 +84,19 @@ it.each(['operator-confirmed-stopped', 'inactive-course-execution'] as const)('n
   await state.ensure(true);
   expect(state.active.get(`openpbl:provider-quota:v1:{${receipt.account}}:active`)).toEqual(new Set(['still-unknown','wrong-proof']));
   expect(state.rows[0]!.receipt).toEqual(receipt);
+});
+
+it('excludes already released history from the Redis rebuild limit', async () => {
+  const state = fixture({ schemaVersion: 1, epoch: 'durable', hasUntrackedCalls: false });
+  const history = Array.from({ length: 5_001 }, (_, index) => {
+    const id = `row-${index}`;
+    const old = { ...receipt, leaseId: `released-${index}` };
+    const admissionRelease: ProviderQuotaAdmissionRelease = { schemaVersion: 1, disposition: 'released-concurrency', receipt: old,
+      confirmation: { kind: 'inactive-course-execution', at: '2026-11-15T00:00:00Z', reason: 'Expired retired course execution' },
+      checkpoint: { id, jobId: 'job', executionId: 'execution', stateFingerprint: 'd'.repeat(64) }, authorityFingerprint: 'c'.repeat(64) };
+    return { id, receipt: old, admissionRelease };
+  });
+  state.rows.unshift(...history);
+  await expect(state.ensure(true)).resolves.toBe('durable');
+  expect(state.active.get(`openpbl:provider-quota:v1:{${receipt.account}}:active`)).toEqual(new Set(['lease']));
 });

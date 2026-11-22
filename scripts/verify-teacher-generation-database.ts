@@ -114,6 +114,22 @@ async function verify(environment: {
             assert.equal((await api('/api/auth/me')).value.user.sub, manifest.teacherId);
             login = await api('/api/platform/auth/teacher-login', 'POST', { username: 'teacher-outsider-check', password: manifest.password }, 200, '');
             outsider = login.response.headers.get('set-cookie')!.split(';')[0];
+            const removable = (await api('/api/platform/templates/pbl', 'POST', { name: '生成中归档验收', subject: '数学', grade: '七年级', hours: 0.75 }, 201)).value.templateId;
+            const savedPage = { name: '已持久化页面' };
+            const running = await db.generationJob.create({ data: { targetType: 'CLASSROOM_TEMPLATE', targetId: removable,
+                jobType: 'COURSE_CONTENT', status: 'RUNNING', trace: { state: { executionId: 'http-fixture', version: 5 } },
+                checkpoints: { create: { step: 'page:one', state: savedPage } } } });
+            await api(`/api/platform/templates/${removable}/versions`, 'DELETE', undefined, 404, outsider);
+            assert.equal((await db.generationJob.findUniqueOrThrow({ where: { id: running.id } })).status, 'RUNNING');
+            await api(`/api/platform/templates/${removable}/versions`, 'DELETE');
+            assert.equal((await db.generationJob.findUniqueOrThrow({ where: { id: running.id } })).status, 'CANCELLED');
+            await api(`/api/platform/templates/${removable}`, 'PATCH', { action: 'restore' });
+            assert.equal((await db.generationJob.findUniqueOrThrow({ where: { id: running.id } })).status, 'CANCELLED');
+            assert.deepEqual((await db.generationCheckpoint.findFirstOrThrow({ where: { jobId: running.id, step: 'page:one' } })).state, savedPage);
+            await api('/api/platform/templates/batch', 'POST', { templateIds: [removable], action: 'archive' });
+            await api(`/api/platform/templates/${removable}`, 'DELETE');
+            assert.equal((await db.classroomTemplate.findUniqueOrThrow({ where: { id: removable } })).status, 'DELETED');
+
             const created = (await api('/api/platform/templates/pbl', 'POST', { name: '隔离教师验收：一元一次方程', subject: '数学', grade: '七年级', hours: 0.75 }, 201)).value;
             const courseId = created.templateId;
             manifest.courseId = courseId;

@@ -7,6 +7,7 @@ import { readClassroom } from "@/lib/openmaic/server/classroom-storage";
 import type { SceneOutline } from "@/lib/openmaic/types/generation";
 import { runWithCourseGenerationLlmContext } from "@/lib/course-generation/llm-concurrency";
 import { assertGenerationCourseActive, CourseGenerationInactiveError, runWithGenerationExecution } from '@/lib/course-generation/execution-context';
+import { watchGenerationCancellation } from '@/lib/course-generation/cancellation-watch';
 import { isExternalCourseGenerationWorkerEnabled } from '@/lib/course-generation/capability';
 import { createCourseGenerationAiCall } from "@/lib/openmaic/server/course-generation-ai-call";
 import { resolveModel } from "@/lib/openmaic/server/resolve-model";
@@ -169,6 +170,7 @@ async function executeReview(jobId: string): Promise<void> {
   const request = job.request as unknown as ReviewRequest;
   const controller = new AbortController();
   controllers.set(jobId, controller);
+  const stopWatching = watchGenerationCancellation(job, controller);
   let heartbeatWrite: Promise<void> | undefined;
   const heartbeat = setInterval(() => {
     if (heartbeatWrite) return;
@@ -182,6 +184,7 @@ async function executeReview(jobId: string): Promise<void> {
   const storedReport = job.result as unknown as CourseQualityReport;
   if (request.reviewPolicyVersion !== COURSE_QUALITY_REVIEW_POLICY_VERSION
     || !request.runId || !storedReport || storedReport.runId !== request.runId) {
+    stopWatching();
     clearInterval(heartbeat);
     if (controllers.get(jobId) === controller) controllers.delete(jobId);
     await qualityReviewJobs.updateMany({ where: owner, data: { status: "cancelled", message: "审核规则已更新，请重新运行内容检查" } });
@@ -294,7 +297,7 @@ async function executeReview(jobId: string): Promise<void> {
     } else {
       await persist({ ...report, status: "failed", error: "后台内容核对暂不可用，请教师复核或重试检查" }, "failed");
     }
-  } finally { clearInterval(heartbeat); await heartbeatWrite; if (controllers.get(jobId) === controller) controllers.delete(jobId); }
+  } finally { stopWatching(); clearInterval(heartbeat); await heartbeatWrite; if (controllers.get(jobId) === controller) controllers.delete(jobId); }
 }
 
 async function tick(): Promise<void> {

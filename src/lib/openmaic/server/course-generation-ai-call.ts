@@ -276,6 +276,7 @@ export function createCourseGenerationAiCall(options: {
     response = await withGenerationRetry(async (attempt) => {
     providerCallStarted = false;
     outputStarted = false;
+    let cancelledAfterProviderFinished = false;
     const totalAttempt = attemptsStarted + attempt;
     const queuedAt = Date.now();
     await context.onQueued?.({ attempt, totalAttempt, queuedAt });
@@ -286,7 +287,7 @@ export function createCourseGenerationAiCall(options: {
       return identity ? withScheduledProviderCall({ ...identity, kind: 'llm', llmClass, signal: options.signal,
         estimatedTokens: modelProviderTokenReservation(identity, maxOutputTokens),
         pacingInputTokens: contextBudget.estimatedInputTokens,
-        outcomeIsKnown: () => !providerCallStarted || undefined,
+        outcomeIsKnown: () => !providerCallStarted || cancelledAfterProviderFinished || undefined,
         wasProviderInvoked: () => providerCallStarted,
         ...generationProviderQuotaLedger({ source: options.source, requestFingerprint: context.requestFingerprint }),
       }, work) : withCourseGenerationLlmSlot(work, { signal: options.signal, llmClass });
@@ -378,6 +379,9 @@ export function createCourseGenerationAiCall(options: {
         // provider wraps the abort in a transport error.
         if (options.signal?.aborted) {
           outcome = 'aborted';
+          cancelledAfterProviderFinished = (error != null && typeof error === 'object'
+            && 'providerExecutionFinished' in error && error.providerExecutionFinished === true)
+            || isFirstPassProviderRejection(error, outputStarted);
           if (error && typeof error === 'object' && 'rawResponse' in error
             && typeof error.rawResponse === 'string') cancelledRawResponse = error.rawResponse;
           throw options.signal.reason;

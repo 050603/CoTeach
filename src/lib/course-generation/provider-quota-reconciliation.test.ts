@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { createProviderQuotaReconciliation, type ProviderQuotaRecoveryPlan } from './provider-quota-reconciliation';
+import { createProviderQuotaReconciliation, RETIRED_COURSE_QUOTA_GRACE_MS, type ProviderQuotaRecoveryPlan } from './provider-quota-reconciliation';
 import { isProviderQuotaAdmissionReleased, sameProviderQuotaReceipt, type ProviderQuotaAdmissionRelease } from './provider-quota-admission';
 import type { ProviderQuotaLeaseReceipt } from './shared-provider-quota';
 
@@ -133,6 +133,23 @@ describe('worker reconciliation of unowned course admissions', () => {
     await expect(state.reconciler.reconcileUnowned([receipt], now)).resolves.toBe(0);
     expect(state.record).not.toHaveBeenCalled();
     expect(state.release).not.toHaveBeenCalled();
+  });
+  it.each(['ARCHIVED', 'DELETED', 'ACTIVE'])('starts the shorter grace at exact retirement for a %s template', async templateStatus => {
+    const state = fixture();
+    const retiredAt = now - RETIRED_COURSE_QUOTA_GRACE_MS;
+    state.change({ lifecycle: { ...orphan, templateStatus, retiredAt, observedAt: now - 1, outcome: 'unknown' } });
+    await expect(state.reconciler.reconcileUnowned([receipt], now - 1)).resolves.toBe(0);
+    expect(state.record).not.toHaveBeenCalled();
+    await expect(state.reconciler.reconcileUnowned([receipt], now)).resolves.toBe(1);
+    expect(state.certificates.get(receipt.leaseId)?.confirmation.reason).toContain('Course removal');
+  });
+  it('does not use the shorter grace for an execution that still owns the job', async () => {
+    const state = fixture();
+    state.change({ lifecycle: { ...orphan, heartbeatAt: now - 120_001, retiredAt: now - RETIRED_COURSE_QUOTA_GRACE_MS,
+      observedAt: now - RETIRED_COURSE_QUOTA_GRACE_MS, outcome: 'unknown' },
+      job: { status: 'RUNNING', executionId: 'execution-a', version: 9 } });
+    await expect(state.reconciler.reconcileUnowned([receipt], now)).resolves.toBe(0);
+    expect(state.record).not.toHaveBeenCalled();
   });
   it('retries after durable expiry commit and releases known completed requests immediately', async () => {
     const state = fixture();

@@ -12,6 +12,7 @@ import { Prisma } from "@prisma/client";
 import { randomUUID } from 'node:crypto';
 import { after, type NextRequest } from "next/server";
 import { designGenerationJobs, resourcePackageJobs } from "@/lib/course-generation/job-storage";
+import { CourseGenerationInactiveError } from "@/lib/course-generation/execution-context";
 import { isBackgroundCourseGenerationEnabled } from "@/lib/course-generation/capability";
 import {
   cancelCourseDesignJob,
@@ -174,6 +175,9 @@ async function structuredResponse(work: () => Promise<Response>): Promise<Respon
   try {
     return await work();
   } catch (error) {
+    if (error instanceof CourseGenerationInactiveError) {
+      return Response.json({ error: 'TEMPLATE_ARCHIVED', detail: error.message }, { status: 409 });
+    }
     if (error instanceof TestLessonPromotionError || error instanceof TestLessonSelectionError
       || error instanceof SavedCourseDesignFirstDraftResumeError || error instanceof GenerationRecoveryError) {
       return Response.json({ error: error.code, detail: error.message }, { status: error.status });

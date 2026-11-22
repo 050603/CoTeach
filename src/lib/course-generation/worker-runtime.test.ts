@@ -2,12 +2,14 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ query: vi.fn(), transaction: vi.fn(), disconnect: vi.fn(), provider: vi.fn(),
   initializeScheduling: vi.fn(), stopScheduling: vi.fn(), closeRedis: vi.fn(), sweep: vi.fn(),
+  stopArchived: vi.fn(),
   startResource: vi.fn(), stopResource: vi.fn(), startContent: vi.fn(), stopContent: vi.fn(), startDesign: vi.fn(), stopDesign: vi.fn(), startReview: vi.fn(), stopReview: vi.fn() }));
 vi.mock('@/lib/db/client', () => { const prisma = { $transaction: mocks.transaction, $disconnect: mocks.disconnect }; return { prisma, providerPrisma: prisma }; });
 vi.mock('@/lib/realtime/event-bus', () => ({ initializeEventBus: vi.fn(), closeEventBus: vi.fn() }));
 vi.mock('@/lib/redis/client', () => ({ closeRedisClient: mocks.closeRedis }));
 vi.mock('./scheduling-controller', () => ({ initializeGenerationScheduling: mocks.initializeScheduling, stopGenerationScheduling: mocks.stopScheduling }));
 vi.mock('./provider-quota-reconciliation', () => ({ sweepAbandonedCourseProviderQuota: mocks.sweep }));
+vi.mock('./job-storage', () => ({ stopArchivedTemplateGenerationJobs: mocks.stopArchived }));
 vi.mock('@/lib/openmaic/generation/slide-layout-audit', () => ({ closeSlideLayoutAuditBrowser: vi.fn() }));
 vi.mock('@/lib/openmaic/teaching-animation/browser-audit', () => ({ closeTeachingAnimationAuditBrowser: vi.fn() }));
 vi.mock('@/lib/network/environment-http-proxy', () => ({ installEnvironmentHttpProxy: vi.fn() }));
@@ -37,6 +39,7 @@ it('holds the DB transaction leader lock while both durable queues run and drain
   expect(mocks.disconnect).toHaveBeenCalledOnce();
   expect(mocks.initializeScheduling).toHaveBeenCalledOnce();expect(mocks.stopScheduling).toHaveBeenCalledOnce();
   expect(mocks.initializeScheduling.mock.invocationCallOrder[0]).toBeLessThan(mocks.startContent.mock.invocationCallOrder[0]!);
+  expect(mocks.stopArchived.mock.invocationCallOrder[0]).toBeLessThan(mocks.startContent.mock.invocationCallOrder[0]!);
   expect(mocks.stopScheduling.mock.invocationCallOrder[0]).toBeLessThan(mocks.closeRedis.mock.invocationCallOrder[0]!);
   expect(mocks.stopScheduling.mock.invocationCallOrder[0]).toBeLessThan(mocks.disconnect.mock.invocationCallOrder[0]!);
 });

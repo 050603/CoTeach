@@ -9,6 +9,7 @@ import path from "node:path";
 import { bindTeachingManuscript, teachingManuscripts, type TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
 import { randomUUID } from "node:crypto";
 import { assertGenerationCourseActive, CourseGenerationInactiveError, runWithGenerationExecution } from './execution-context';
+import { watchGenerationCancellation } from './cancellation-watch';
 import { withGenerationResource } from './scheduling-controller';
 import { reconcileKnownGenerationProviderQuota } from './provider-quota-ledger';
 import { runWithGenerationPerformance, markGenerationMilestone } from './performance';
@@ -1903,7 +1904,7 @@ async function claimCourseGenerationJob(
     },
   });
   return claimed.count === 1
-    ? contentGenerationJobs.findUnique({ where: { id: candidate.id } })
+    ? contentGenerationJobs.findUnique({ where: { id: candidate.id, status: 'running', executionId } })
     : null;
 }
 
@@ -2065,6 +2066,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).updateTarget;
   const controller = new AbortController();
   activeControllers.set(executionId, { courseId, controller });
+  const stopWatching = watchGenerationCancellation(job, controller);
   let scenePhaseStartedAt: number | null = null;
   let scenePhaseInitialGenerated = job.scenesGenerated;
   let workerWriteChain = Promise.resolve();
@@ -2955,6 +2957,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     });
   } finally {
     progressWriter.close();
+    stopWatching();
     clearInterval(heartbeatTimer);
     activeControllers.delete(executionId);
   }

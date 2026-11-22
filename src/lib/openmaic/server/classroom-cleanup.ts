@@ -11,15 +11,18 @@ export type ClassroomCleanupResult = {
 };
 
 type ReferenceIndex = {
+  storedIds: Set<string>;
   ids: Set<string>;
   paths: Set<string>;
 };
 
 const MEDIA_ROUTE = /\/api\/openmaic\/classroom-media\/([a-zA-Z0-9_-]+)\/([^?#\s"'<>]+)/g;
 const SAFE_ID = /^[a-zA-Z0-9_-]+$/;
+const CLASSROOM_JSON = /^([a-zA-Z0-9_-]+)\.json$/;
+const PROVIDER_RECOVERY_FILE = /^\.(?:resource-[a-f0-9]{64}(?:\.[a-z0-9-]+)*\.(?:json|started)|tts-[a-f0-9]{64}\.request(?:\.rejected-[a-f0-9]{64})?\.json|pending-image-[a-f0-9]{64}\.json)$/u;
 
 function addStringReference(value: string, index: ReferenceIndex) {
-  if (SAFE_ID.test(value)) index.ids.add(value);
+  if (index.storedIds.has(value)) index.ids.add(value);
   for (const match of value.matchAll(MEDIA_ROUTE)) {
     let relativePath: string;
     try {
@@ -28,7 +31,7 @@ function addStringReference(value: string, index: ReferenceIndex) {
       continue;
     }
     const parts = relativePath.split('/');
-    if (parts.some((part) => !part || part === '.' || part === '..')) continue;
+    if (parts.some((part) => !part || part === '.' || part === '..' || /[\\\0]/u.test(part))) continue;
     index.ids.add(match[1]);
     index.paths.add(path.posix.join(match[1], ...parts));
   }
@@ -68,7 +71,8 @@ async function listRegularFiles(rootDir: string, currentDir = rootDir): Promise<
       continue;
     }
     if (!entry.isFile()) continue;
-    const info = await lstat(absolute);
+    const info = await statOrNull(absolute);
+    if (!info?.isFile()) continue;
     files.push({ absolute, relative: path.relative(rootDir, absolute).split(path.sep).join('/'), size: info.size, mtimeMs: info.mtimeMs });
   }
   return files;
@@ -91,17 +95,13 @@ async function removeEmptyDirectories(rootDir: string, currentDir = rootDir): Pr
  */
 export async function cleanupClassroomStorage(input: {
   rootDir: string;
-  durableReferences: unknown[];
+  durableReferences: Iterable<unknown> | AsyncIterable<unknown>;
   now?: number;
   graceMs?: number;
 }): Promise<ClassroomCleanupResult> {
   const result: ClassroomCleanupResult = { deleted: [], deletedBytes: 0, failed: [], missingReferences: [] };
   const now = input.now ?? Date.now();
   const graceMs = input.graceMs ?? CLASSROOM_ORPHAN_GRACE_MS;
-  const index: ReferenceIndex = { ids: new Set(), paths: new Set() };
-  const graceProtectedDirectories = new Set<string>();
-  input.durableReferences.forEach((value) => addReferences(value, index));
-
   let entries;
   try {
     entries = await readdir(input.rootDir, { withFileTypes: true });
@@ -110,40 +110,81 @@ export async function cleanupClassroomStorage(input: {
     throw error;
   }
 
+  const rootSnapshots = new Map<string, string>();
+  const storedIds = new Set<string>();
   for (const entry of entries) {
-    const match = /^([a-zA-Z0-9_-]+)\.json$/.exec(entry.name);
-    if (!match || !entry.isFile() || entry.isSymbolicLink()) continue;
-    const classroomId = match[1];
-    const jsonPath = path.join(input.rootDir, entry.name);
-    const mediaDir = path.join(input.rootDir, classroomId);
-    const jsonInfo = await lstat(jsonPath);
-    const mediaInfo = await statOrNull(mediaDir);
-    const mediaFiles = mediaInfo?.isDirectory() && !mediaInfo.isSymbolicLink()
-      ? await listRegularFiles(mediaDir)
-      : [];
-    const newestMtime = Math.max(jsonInfo.mtimeMs, ...mediaFiles.map((file) => file.mtimeMs));
+    const match = CLASSROOM_JSON.exec(entry.name);
+    if (match && entry.isFile()) {
+      rootSnapshots.set(match[1], entry.name);
+      storedIds.add(match[1]);
+    }
+    if (entry.isDirectory() && SAFE_ID.test(entry.name)) storedIds.add(entry.name);
+  }
+  const index: ReferenceIndex = { storedIds, ids: new Set(), paths: new Set() };
+  for await (const value of input.durableReferences) addReferences(value, index);
 
-    if (!index.ids.has(classroomId) && now - newestMtime >= graceMs) {
+  const allFiles = await listRegularFiles(input.rootDir);
+  const filesByClassroom = new Map<string, typeof allFiles>();
+  for (const file of allFiles) {
+    const [id, kind, filename, ...rest] = file.relative.split('/');
+    if (kind) {
+      const siblings = filesByClassroom.get(id) ?? [];
+      siblings.push(file);
+      filesByClassroom.set(id, siblings);
+    }
+    if ((kind !== 'audio' && kind !== 'media') || !filename || rest.length || !PROVIDER_RECOVERY_FILE.test(filename)) continue;
+    // Providers can accept a request before the first page or classroom JSON
+    // is published. The request fence and any saved artifact still belong to it.
+    index.ids.add(id);
+    index.paths.add(file.relative);
+    if (!filename.endsWith('.ready.json')) continue;
+    try {
+      const receipt = JSON.parse(await readFile(file.absolute, 'utf8')) as { filename?: unknown };
+      if (typeof receipt.filename !== 'string' || !receipt.filename || receipt.filename === '.'
+        || receipt.filename === '..' || /[/\\\0]/u.test(receipt.filename)) throw new Error('Invalid media receipt filename');
+      index.paths.add(path.posix.join(id, kind, receipt.filename));
+    } catch {
+      result.failed.push(file.relative);
+    }
+  }
+
+  // Iterating the set follows references added while reading each classroom.
+  // Finish this before testing any directory for orphaned storage.
+  for (const id of index.ids) {
+    const filename = rootSnapshots.get(id);
+    if (!filename) continue;
+    try {
+      addReferences(JSON.parse(await readFile(path.join(input.rootDir, filename), 'utf8')), index);
+    } catch {
+      result.failed.push(filename);
+    }
+  }
+  if (result.failed.length) return result;
+
+  const graceProtectedDirectories = new Set<string>();
+  const removedDirectories = new Set<string>();
+  for (const [classroomId, filename] of rootSnapshots) {
+    if (index.ids.has(classroomId)) continue;
+    const jsonPath = path.join(input.rootDir, filename);
+    const mediaDir = path.join(input.rootDir, classroomId);
+    const jsonInfo = await statOrNull(jsonPath);
+    if (!jsonInfo?.isFile()) continue;
+    const mediaInfo = await statOrNull(mediaDir);
+    const mediaFiles = filesByClassroom.get(classroomId) ?? [];
+    const newestMtime = mediaFiles.reduce((latest, file) => Math.max(latest, file.mtimeMs), jsonInfo.mtimeMs);
+    if (now - newestMtime >= graceMs) {
       try {
         await rm(jsonPath);
-        result.deleted.push(entry.name);
+        result.deleted.push(filename);
         result.deletedBytes += jsonInfo.size;
-        if (mediaInfo?.isDirectory() && !mediaInfo.isSymbolicLink()) {
+        if (mediaInfo?.isDirectory()) {
           await rm(mediaDir, { recursive: true });
+          removedDirectories.add(classroomId);
           result.deleted.push(`${classroomId}/`);
           result.deletedBytes += mediaFiles.reduce((sum, file) => sum + file.size, 0);
         }
       } catch {
         result.failed.push(classroomId);
-      }
-      continue;
-    }
-
-    if (index.ids.has(classroomId)) {
-      try {
-        addReferences(JSON.parse(await readFile(jsonPath, 'utf8')), index);
-      } catch {
-        result.failed.push(entry.name);
       }
     } else {
       // A generator may create the JSON before its database transaction
@@ -152,10 +193,9 @@ export async function cleanupClassroomStorage(input: {
     }
   }
 
-  const allFiles = await listRegularFiles(input.rootDir);
   for (const file of allFiles) {
     const topDirectory = file.relative.split('/')[0];
-    if (file.relative.endsWith('.json') || graceProtectedDirectories.has(topDirectory)
+    if (file.relative.endsWith('.json') || removedDirectories.has(topDirectory) || graceProtectedDirectories.has(topDirectory)
       || index.paths.has(file.relative) || now - file.mtimeMs < graceMs) continue;
     try {
       await rm(file.absolute);

@@ -4,7 +4,9 @@ import path from "node:path";
 import { mkdir, readFile, stat, writeFile, rename, rm } from "node:fs/promises";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
-import { resourcePackageJobs } from "@/lib/course-generation/job-storage";
+import { resourcePackageJobs, type CourseGenerationJob } from "@/lib/course-generation/job-storage";
+import { assertGenerationCourseActive, runWithGenerationExecution } from "@/lib/course-generation/execution-context";
+import { watchGenerationCancellation } from "@/lib/course-generation/cancellation-watch";
 import { updateCourse } from "@/lib/session/server-store";
 import { convertPresentationToPdf, PresentationConversionError } from "@/lib/uploads/presentation-converter";
 import type { GenerationReferenceMaterial } from "@/lib/course-design/generation-references";
@@ -157,7 +159,7 @@ async function ensureLaunchPreview(resourcePackage: CourseResourcePackage, reque
     const temporaryPath = `${previewPath}.${randomUUID()}.pdf`;
     const converted = await (async () => {
       try {
-        const result = await convertPresentationToPdf({ sourcePath: filePath, targetPath: temporaryPath });
+        const result = await convertPresentationToPdf({ sourcePath: filePath, targetPath: temporaryPath, signal });
         signal.throwIfAborted();
         await rename(/* turbopackIgnore: true */ temporaryPath, /* turbopackIgnore: true */ previewPath);
         return result;
@@ -188,9 +190,15 @@ export async function runResourcePackageJob(jobId: string): Promise<void> {
   if (!claimed.count) return;
   const job = await resourcePackageJobs.findUnique({ where: { id: jobId } });
   if (!job || job.executionId !== executionId) return;
+  return runWithGenerationExecution({ jobId, courseId: job.courseId, executionId }, () => processResourcePackage(job, executionId));
+}
+
+async function processResourcePackage(job: CourseGenerationJob, executionId: string): Promise<void> {
+  const jobId = job.id;
   const request = job.request as unknown as ResourcePackageRequest;
   const controller = new AbortController();
   controllers.set(jobId, controller);
+  const stopWatching = watchGenerationCancellation(job, controller);
   const owner = { id: jobId, status: "running", executionId } as const;
   const writeOwned = async (data: Parameters<typeof resourcePackageJobs.updateMany>[0]["data"]): Promise<boolean> => {
     const updated = await resourcePackageJobs.updateMany({ where: owner, data });
@@ -208,6 +216,7 @@ export async function runResourcePackageJob(jobId: string): Promise<void> {
   heartbeat.unref?.();
   let result: ResourcePackageResult = packageResult(job);
   try {
+    await assertGenerationCourseActive(job.courseId);
     if (!result.package || result.package.id !== request.uploadId || result.package.revision !== request.revision) {
       const { bytes } = await readPrivatePackageFile(request.uploadId, request.requestedBy);
       const identified = identifyResourcePackage(readBoundedZip(bytes), request.selections);
@@ -227,6 +236,7 @@ export async function runResourcePackageJob(jobId: string): Promise<void> {
         if (role === "launchPresentation") {
           presentationEvidence = await readPdfPresentationEvidence(data, entry.name);
         } else parsed[role] = readMarkdown(data, entry.name);
+        controller.signal.throwIfAborted();
         documents[role] = await persistDocument(request, role, entry, data);
         if (role !== "launchPresentation") materials.push({ id: documents[role]!.id, fileName: entry.name, mimeType: "text/markdown", content: parsed[role]!.text });
       }
@@ -257,7 +267,7 @@ export async function runResourcePackageJob(jobId: string): Promise<void> {
       console.error("[resource-package] Processing failed", { jobId, code: error instanceof ResourcePackageError || error instanceof PresentationConversionError ? error.code : "INTERNAL_ERROR" });
       await writeOwned({ status: "failed", error: message, message, result: json(result), completedAt: new Date(), lastHeartbeatAt: new Date(), executionId: null, executionOwner: null, leaseExpiresAt: null });
     }
-  } finally { clearInterval(heartbeat); controllers.delete(jobId); }
+  } finally { stopWatching(); clearInterval(heartbeat); if (controllers.get(jobId) === controller) controllers.delete(jobId); }
 }
 
 async function tick(): Promise<void> {

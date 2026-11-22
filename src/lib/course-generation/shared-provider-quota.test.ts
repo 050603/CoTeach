@@ -553,6 +553,78 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     await expect(withScheduledProviderCall({kind:'llm',providerId:'outage'},operation)).rejects.toMatchObject({code:'PROVIDER_QUOTA_UNAVAILABLE'});
     expect(operation).not.toHaveBeenCalled();
   });
+  it('drains cancelled durable calls whose transport or post-response work never exits on its own', async () => {
+    const controller = new AbortController();
+    const stalledTransport = gate(), afterPublication = gate();
+    const enteredTransport = gate(), publishedResult = gate(), latePublisherExited = gate();
+    const settleStalled = vi.fn(), settlePublished = vi.fn();
+    const startLateTransport = vi.fn(async () => {});
+    const reason = new DOMException('Course archived', 'AbortError');
+    let lateTransportError: unknown;
+    let stalledReceipt!: ProviderQuotaLeaseReceipt, publishedReceipt!: ProviderQuotaLeaseReceipt;
+    const request = { kind: 'tts', durableLedger: 'postgres', signal: controller.signal } as const;
+    const first = withScheduledProviderCall({ ...request, providerId: 'stalled-response', onSettled: settleStalled,
+      onLease: value => { stalledReceipt = value; }, wasProviderInvoked: () => false }, async () => {
+      enteredTransport.release();
+      await stalledTransport.promise;
+      await withScheduledProviderCall({ kind: 'tts', providerId: 'stalled-response' }, startLateTransport)
+        .catch(error => { lateTransportError = error; });
+      await publishCurrentProviderResult();
+      latePublisherExited.release();
+    });
+    const second = withScheduledProviderCall({ ...request, providerId: 'stalled-download', onSettled: settlePublished,
+      onLease: value => { publishedReceipt = value; } }, async () => {
+      await publishCurrentProviderResult();
+      publishedResult.release();
+      await afterPublication.promise;
+    });
+    const stopped = Promise.allSettled([first, second]);
+    const prefix = ({ account }: ProviderQuotaLeaseReceipt) => `openpbl:provider-quota:v1:{${account}}`;
+    try {
+      await Promise.all([enteredTransport.promise, publishedResult.promise]);
+      expect(await client.hExists(`${prefix(stalledReceipt)}:local-work`, stalledReceipt.leaseId)).toBe(1);
+      expect(await client.zCard(`${prefix(publishedReceipt)}:active`)).toBe(0);
+      const started = performance.now();
+      controller.abort(reason);
+      expect(await stopped).toEqual([{ status: 'rejected', reason }, { status: 'rejected', reason }]);
+      expect(performance.now() - started).toBeGreaterThanOrEqual(4_900);
+      expect(settleStalled).toHaveBeenCalledExactlyOnceWith(stalledReceipt, 'unknown');
+      expect(settlePublished).toHaveBeenCalledExactlyOnceWith(publishedReceipt, 'response');
+      expect(await client.zCard(`${prefix(stalledReceipt)}:active`)).toBe(1);
+      await expect(readUnownedProviderQuotaAdmissions()).resolves.toEqual([{ account: stalledReceipt.account, leaseId: stalledReceipt.leaseId }]);
+    } finally {
+      controller.abort(reason);
+      stalledTransport.release();
+      afterPublication.release();
+      await stopped;
+    }
+    await latePublisherExited.promise;
+    expect(startLateTransport).not.toHaveBeenCalled();
+    expect(lateTransportError).toBe(reason);
+    expect(settleStalled).toHaveBeenCalledOnce();
+  }, 12_000);
+  it.each([408, 502, 504])('retains durable concurrent occupancy after uncertain HTTP %s', async status => {
+    const failure = Object.assign(new Error('The gateway did not confirm provider completion'), { statusCode: status });
+    const settled = vi.fn();
+    let receipt!: ProviderQuotaLeaseReceipt;
+    await expect(withScheduledProviderCall({ kind: 'llm', providerId: 'gateway-timeout', durableLedger: 'postgres',
+      onLease: value => { receipt = value; }, onSettled: settled }, async () => { throw failure; })).rejects.toBe(failure);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(receipt, 'unknown');
+    expect(await client.zCard(`openpbl:provider-quota:v1:{${receipt.account}}:active`)).toBe(1);
+  });
+  it('keeps an affirmative provider finish observed during cancellation', async () => {
+    const signal = new AbortController();
+    const failure = Object.assign(new Error('Provider finish already observed'), { statusCode: 504, providerExecutionFinished: true });
+    const settled = vi.fn();
+    let receipt!: ProviderQuotaLeaseReceipt;
+    await expect(withScheduledProviderCall({ kind: 'llm', providerId: 'confirmed-finish', durableLedger: 'postgres',
+      onLease: value => { receipt = value; }, onSettled: settled, signal: signal.signal }, async () => {
+      signal.abort();
+      throw failure;
+    })).rejects.toBe(failure);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(receipt, 'rejected');
+    expect(await client.zCard(`openpbl:provider-quota:v1:{${receipt.account}}:active`)).toBe(0);
+  });
   it('guards operator release by the exact epoch and active binding, without touching a newer request',async()=>{
     let receipt!:ProviderQuotaLeaseReceipt;
     await expect(withScheduledProviderCall({kind:'tts',providerId:'orphan-repair',modelId:'model',onLease:value=>{receipt=value;}},async()=>{
