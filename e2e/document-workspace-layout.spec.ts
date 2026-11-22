@@ -21,6 +21,9 @@ async function fixture(page: Page, { startInClassroom = false, slideLesson = fal
   baseline.recoverSave();
   const course = (baseline.response('/api/courses', 'GET', {})!.body as { courses: Course[] }).courses[0]!;
   const studentId = course.students[0]!.id;
+  if (startInClassroom) {
+    await page.addInitScript(id => localStorage.setItem(`openpbl.learning-introduction.v1:${id}`, 'seen'), studentId);
+  }
   if (structuredMindMap) course.content.courseMindMap = {
     schemaVersion: 1, sourceFingerprint: 'theme-example', bindingFingerprint: 'theme-example', rootId: 'observation',
     nodes: [
@@ -236,20 +239,22 @@ test('project document and message inputs keep their own focus surfaces', async 
   await expect(input).toBeFocused();
   await expect(input).toHaveCSS('outline-style', 'none');
   await expect(input).toHaveCSS('box-shadow', 'none');
-  await expect(input.locator('..')).toHaveCSS('box-shadow', /0px 5px 14px.*inset/);
+  await expect(input.locator('..')).toHaveCSS('outline-style', 'solid');
+  await expect(input.locator('..')).toHaveCSS('outline-width', '2px');
   await page.screenshot({ path: test.info().outputPath('document-input-focus.png') });
 
   await input.press('Tab');
   await expect(expand).toBeFocused();
   await expect(expand).toHaveCSS('border-radius', radius);
-  await expect(expand).toHaveCSS('outline-style', 'none');
-  await expect(expand).toHaveCSS('box-shadow', /0px 5px 14px.*inset/);
+  await expect(expand).toHaveCSS('outline-style', 'solid');
+  await expect(expand).toHaveCSS('outline-width', '2px');
   await expand.press('Enter');
   const dialogInput = page.getByRole('dialog', { name: '给 AI 组员发消息' }).getByRole('textbox');
   await expect(dialogInput).toBeFocused();
   await expect(dialogInput).toHaveCSS('outline-style', 'none');
   await expect(dialogInput).toHaveCSS('box-shadow', 'none');
-  await expect(dialogInput.locator('..')).toHaveCSS('box-shadow', /0px 5px 14px.*inset/);
+  await expect(dialogInput.locator('..')).toHaveCSS('outline-style', 'solid');
+  await expect(dialogInput.locator('..')).toHaveCSS('outline-width', '2px');
   expect(audit.errors).toEqual([]);
   expect(audit.unexpected).toEqual([]);
 });
@@ -277,7 +282,8 @@ for (const codeMode of [false, true]) {
         await expect(field).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
         await expect(field).toHaveCSS('box-shadow', 'none');
         await expect(frame).toHaveCSS('border-width', '1px');
-        await expect(frame).toHaveCSS('box-shadow', /0px (5px 14px|6px 18px).*inset/);
+        await expect(frame).toHaveCSS('outline-style', 'solid');
+        await expect(frame).toHaveCSS('outline-width', '2px');
         const frameBox = await frame.boundingBox();
         const fieldBox = await field.boundingBox();
         const sendBox = await frame.getByRole('button', { name: '发送给 AI 组员' }).boundingBox();
