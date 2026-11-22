@@ -29,7 +29,7 @@ it("accepts the confirmed stage command despite newer student versions and repla
   const input = structuredClone(envelope); const ack = await executeCourseAction("course", envelope, claims);
   expect(ack.courseVersion).toBe(801);
   expect(mocks.load.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.lock.mock.invocationCallOrder[0]);
-  expect(mocks.mutate).toHaveBeenCalledWith(mocks.tx, expect.objectContaining({ type: "UPDATE_COURSE" }), "teacher", { id: "teacher", role: "teacher" }, before, { skipStageReadback: true });
+  expect(mocks.mutate).toHaveBeenCalledWith(mocks.tx, expect.objectContaining({ type: "UPDATE_COURSE" }), "teacher", { id: "teacher", role: "teacher" }, before, { projectedCourseLocked: true, skipStageReadback: true });
   expect(envelope).toEqual(input);
   mocks.tx.domainEvent.findUnique.mockResolvedValue(mocks.tx.domainEvent.create.mock.calls[0]![0].data);
   before.status = "finished";
@@ -64,7 +64,7 @@ it("accepts a teacher projection activity and replays the receipt without a seco
   mocks.mutate.mockResolvedValue({ ...before, version: 801 });
   const ack = await executeCourseAction("course", envelope, claims);
   expect(ack).toMatchObject({ requestId: envelope.requestId, courseVersion: 801, eventCursor: expect.any(String) });
-  expect(mocks.mutate).toHaveBeenCalledWith(mocks.tx, envelope.action, claims.sub, { id: claims.sub, role: "teacher" }, before, { skipStageReadback: false });
+  expect(mocks.mutate).toHaveBeenCalledWith(mocks.tx, envelope.action, claims.sub, { id: claims.sub, role: "teacher" }, before, { projectedCourseLocked: true, skipStageReadback: false });
   mocks.tx.domainEvent.findUnique.mockResolvedValue(mocks.tx.domainEvent.create.mock.calls[0]![0].data);
   expect(await executeCourseAction("course", envelope, claims)).toEqual(ack);
   expect(mocks.mutate).toHaveBeenCalledOnce();
