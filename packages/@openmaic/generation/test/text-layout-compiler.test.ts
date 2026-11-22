@@ -474,7 +474,7 @@ describe('measured native text columns', () => {
     expect(output[1]).toEqual(source[1]);
     expect(output[3]).toEqual(source[3]);
     expect(output[2]).toMatchObject({ height: 107, content: (source[2] as PPTTextElement).content });
-    expect(diagnostics.some((detail) => detail.includes('native text column') && detail.includes('without a fit claim'))).toBe(true);
+    expect(diagnostics.some((detail) => detail.includes('native text column') && detail.includes('original safe allocation'))).toBe(true);
     expect(output.map((element) => element.id)).toEqual(source.map((element) => element.id));
   });
 
@@ -943,5 +943,46 @@ describe('native slide typography preservation', () => {
     expect(draft.colWidths).toEqual(table.colWidths);
     expect(draft.height).toBeGreaterThan(table.height); expect(output[1]).toEqual(note);
     expect(diagnostics.some((detail) => detail.includes('no safe measured allocation') || detail.includes('safe allocation'))).toBe(true);
+  });
+
+  const crossColumnTableNote = () => {
+    const table = { ...comparisonTable(), left: 620, top: 182, width: 320, height: 275,
+      cellMinHeight: 52, theme: undefined };
+    const image = { id: 'chart', type: 'image', left: 60, top: 196, width: 550, height: 242.65,
+      src: 'source-image', rotate: 0 } as PPTElement;
+    const note = { ...native('<p style="font-size:18px">同学段说明第三节和第六节各自的学习任务</p>', 880, 47),
+      id: 'cross-column-note', left: 60, top: 465 };
+    return { table, image, note };
+  };
+
+  const crossColumnMeasure: TextMeasure = (input) => input.tableCell ? nativeCellMeasure(input) : {
+    height: input.width < 880 ? 74 : 63, inkBottom: 61, naturalWidth: 660,
+    lines: ['同学段说明', '各自的学习任务'],
+    inkRects: [{ left: 10, top: 13, width: Math.min(660, input.width - 20), height: 48 }],
+  };
+
+  it('remeasures a shared note inside the free column when table rows grow into its text', async () => {
+    const { table, image, note } = crossColumnTableNote();
+    const original = structuredClone([table, image, note]);
+    const [measuredTable, retainedImage, moved] = await compileNativeTextLayout([table, image, note], crossColumnMeasure,
+      { preserveNativeComposition: true, onDiagnostic: () => {} });
+    expect(measuredTable?.type === 'table' && measuredTable.height > table.height).toBe(true);
+    expect(retainedImage).toEqual(image);
+    expect(moved).toEqual({ ...note, top: 451.5, width: 552, height: 61 });
+    expect([table, image, note]).toEqual(original);
+    expect(await compileNativeTextLayout([measuredTable!, retainedImage!, moved!], crossColumnMeasure,
+      { preserveNativeComposition: true, onDiagnostic: () => {} })).toEqual([measuredTable, retainedImage, moved]);
+  });
+
+  it('reports an existing table and text collision even when the table no longer grows', async () => {
+    const { table, image, note } = crossColumnTableNote();
+    const [measuredTable] = await compileNativeTextLayout([table], crossColumnMeasure,
+      { preserveNativeComposition: true, onDiagnostic: () => {} });
+    const locked = { ...note, height: 61, lock: true };
+    const diagnostics: string[] = [];
+    const output = await compileNativeTextLayout([measuredTable!, image, locked], crossColumnMeasure,
+      { preserveNativeComposition: true, onDiagnostic: (detail) => diagnostics.push(detail) });
+    expect(output[2]).toEqual(locked);
+    expect(diagnostics).toContain('Text layout: native layout collision: text cross-column-note overlaps measured table comparison');
   });
 });

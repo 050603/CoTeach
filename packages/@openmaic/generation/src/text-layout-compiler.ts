@@ -1280,7 +1280,7 @@ function arrangeMeasuredNativeColumns(elements: PPTElement[], measurements: Read
       for (const [index, member] of unit.members) if (member.type === 'table') unit.members.set(index, { ...member, height: unit.height });
     }
     if (height + gaps.length * 8 > capacity + EPSILON) {
-      options.onDiagnostic?.(`Text layout: native text column at ${column[0]!.bounds.left},${column[0]!.bounds.top} needs ${height + gaps.length * 8}px but its safe allocation is ${capacity}px; retaining the complete authored draft without a fit claim`);
+      options.onDiagnostic?.(`Text layout: native text column at ${column[0]!.bounds.left},${column[0]!.bounds.top} needs ${height + gaps.length * 8}px but its original safe allocation is ${capacity}px`);
       continue;
     }
     let excess = Math.max(0, height + gaps.reduce((sum, gap) => sum + gap, 0) - capacity);
@@ -1300,7 +1300,7 @@ function arrangeMeasuredNativeColumns(elements: PPTElement[], measurements: Read
         && !(panel(other) && contains(other, nativeForegroundBox(elements[index]!)) && contains(other, candidate))
         && overlaps(candidate, nativeForegroundBox(other))));
     if (obstruction) {
-      options.onDiagnostic?.(`Text layout: native text column at ${column[0]!.bounds.left},${column[0]!.bounds.top} has no safe measured allocation around fixed foreground content; retaining its authored geometry`);
+      options.onDiagnostic?.(`Text layout: native text column at ${column[0]!.bounds.left},${column[0]!.bounds.top} has no safe measured allocation in its original column around fixed foreground content`);
       continue;
     }
     for (const [index, candidate] of candidates) replacements.set(index, candidate);
@@ -1604,8 +1604,67 @@ export async function compileNativeTextLayout(elements: PPTElement[], measure: T
     }
     return { ...element, data };
   }));
+  if (options.preserveNativeComposition) {
+    const gap = 8;
+    const tables = compiled.filter((element): element is PPTTableElement => element.type === 'table'
+      && element.layoutVersion === 'measured-native-table-v1' && (element.rotate ?? 0) === 0);
+    for (const [index, element] of compiled.entries()) {
+      if (element.type !== 'text' || element.lock || element.groupId || element.opacity === 0
+        || (element.rotate ?? 0) !== 0 || options.nativeConnectorTextIds?.includes(element.id)) continue;
+      const ink = compiledInk.get(index);
+      const table = ink?.length && tables.find((item) => ink.some((rect) => intersects(rect, item)));
+      if (!table || element.top <= table.top) continue;
+      // A note spanning the table and the adjacent column may fit in the
+      // free side of its own row. Keep other boxes and owned text in place.
+      const obstacles = compiled.flatMap((other, otherIndex) => otherIndex === index
+        || 'opacity' in other && other.opacity === 0 ? []
+        : [nativeForegroundBox(other), ...(compiledInk.get(otherIndex) ?? [])]);
+      obstacles.push(...(options.fixedRegions ?? []));
+      if (compiled.some((other, otherIndex) => ownBackground(index, other, otherIndex, [nativeForegroundBox(elements[index]!)])
+        || ownBackground(index, other, otherIndex, sourceInk.get(index)))
+        || options.fixedRegions?.some((region) => intersects(region, element))
+        || compiled.some((other) => other.type === 'line' ? intersects(nativeForegroundBox(other),
+          { left: element.left - gap, top: element.top - gap, width: element.width + gap * 2, height: element.height + gap * 2 })
+          : (other.rotate ?? 0) !== 0)) continue;
+      const left = Math.max(SAFE_LEFT, element.left), right = Math.min(SAFE_RIGHT, element.left + element.width);
+      const strips = [
+        { left, width: table.left - gap - left },
+        { left: table.left + table.width + gap, width: right - table.left - table.width - gap },
+      ].filter((strip) => strip.width > TEXT_LAYOUT_PADDING * 2)
+        .sort((a, b) => b.width - a.width);
+      const minTop = Math.max(SAFE_TOP, table.top, element.top - element.height);
+      for (const strip of strips) {
+        const measured = await cachedMeasure({ ...specFor(element), width: strip.width,
+          html: element.content, text: nativeHtmlText(element.content), preserveRichText: true });
+        const height = Math.max(element.height, Math.ceil(measured.inkBottom ?? measured.height));
+        const maxTop = SAFE_BOTTOM - height;
+        if (!Number.isFinite(height) || maxTop < minTop || measured.lines.length > 1
+          && measured.lines.some((line) => isOrphanTextLine(line) || FORBIDDEN_LINE_START.test(line.trimStart()))) continue;
+        const blockers = obstacles.filter((box) => strip.left < box.left + box.width + gap - EPSILON
+          && strip.left + strip.width > box.left - gap + EPSILON);
+        const tops = [Math.min(element.top, maxTop), ...blockers.flatMap((box) => [
+          box.top - gap - height, box.top + box.height + gap,
+        ])].filter((top) => top >= minTop && top <= maxTop)
+          .sort((a, b) => Math.abs(a - element.top) - Math.abs(b - element.top));
+        const top = tops.find((top) => blockers.every((box) => top + height <= box.top - gap + EPSILON
+          || top >= box.top + box.height + gap - EPSILON));
+        if (top === undefined) continue;
+        const candidate = { ...element, ...strip, top, height };
+        const candidateInk = inkFor(candidate, measured);
+        if (!candidateInk?.length || !candidateInk.every((rect) => contains(candidate, rect))) continue;
+        compiled[index] = remember(index, candidate, measured);
+        break;
+      }
+    }
+  }
   for (const [index, element] of compiled.entries()) {
     const original = elements[index]!;
+    if (options.preserveNativeComposition && element.type === 'text' && element.opacity !== 0) {
+      const ink = compiledInk.get(index);
+      const obstruction = compiled.find((other) => other.type === 'table' && other.layoutVersion === 'measured-native-table-v1'
+        && (other.rotate ?? 0) === 0 && (ink ?? [element]).some((rect) => intersects(rect, other)));
+      if (obstruction) qualityIssue(`native layout collision: text ${element.id} overlaps measured table ${obstruction.id}`, options);
+    }
     if (element.type === 'table' && original.type === 'table' && element.height > original.height + EPSILON) {
       const obstruction = compiled.find((other, otherIndex) => otherIndex !== index
         && other.type !== 'line' && !(other.type === 'shape' && !other.text?.content?.trim()
