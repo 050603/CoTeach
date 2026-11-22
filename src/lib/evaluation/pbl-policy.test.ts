@@ -37,6 +37,20 @@ describe("PBL evaluation policy", () => {
     expect(() => validatePblAnswers("teacher", answers, DEFAULT_PBL_RUBRIC, false)).toThrow("理由");
     expect(() => validatePblAnswers("teacher", { ...answers, overrideReason: "现场证据" }, DEFAULT_PBL_RUBRIC, false)).not.toThrow();
   });
+  it("keeps only student excerpts and separates goal-based teacher prompts from the publication", () => {
+    const time = "2026-11-10T08:00:00.000Z";
+    const raw = { schemaVersion: 2, id: "r", snapshotAt: time, evidence: [
+      { id: "topic:t", kind: "launch-context", actor: "student", title: "项目选题", stageKey: "launch", occurredAt: time },
+      { id: "interaction:private-id", title: "项目决定", actor: "student", stageKey: "make", occurredAt: time,
+        studentExcerpt: "我决定用同一个输入", content: "PRIVATE_REQUEST" },
+    ], dimensions: [{ dimensionId: "ai-judgment", level: "observed", evidenceIds: ["interaction:private-id"],
+      guidance: { goal: "验证方案", question: "课堂追问内容" }, improvements: ["用相同输入再测一次"] }] };
+    const teacher = pblReportView(raw, true), student = pblReportView(raw);
+    expect(teacher?.dimensions[0].guidance?.goal).toBe("验证方案");
+    expect(student?.stageRecords?.map(fact => fact.stageKey)).toEqual(["launch", "make"]);
+    expect(student?.dimensions[0].evidence[0]).toMatchObject({ detail: "我决定用同一个输入", stageKey: "make" });
+    for (const restricted of ["PRIVATE_REQUEST", "private-id", "课堂追问内容"]) expect(JSON.stringify(student)).not.toContain(restricted);
+  });
   it("projects cited original evidence and preserves no-score/gap explanations", () => {
     const report = pblReportView({ id: "r", generatedAt: "now", summary: "summary", evidence: [{ id: "e", title: "保存的版本", content: "修改前后" }], dimensions: [{ dimensionId: "x", name: "X", score: null, rationale: "不足", evidenceIds: ["e", "fake"], evidenceGaps: ["缺少现场记录"], improvements: ["补充验证"] }] });
     expect(report?.dimensions[0]).toEqual({ id: "x", name: "X", score: null, judgment: "不足", evidence: [{ id: "e", label: "保存的版本", detail: "修改前后" }], gaps: ["缺少现场记录"], suggestion: "补充验证" });

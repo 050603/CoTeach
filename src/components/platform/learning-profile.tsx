@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Award, BookOpen, Check, ChevronRight, Clock3, FileText, History, RefreshCw } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
-import { EvaluationRecord } from "@/components/evaluation/evaluation-record";
+import { EvaluationRecord, ProcessReport } from "@/components/evaluation/evaluation-record";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
 import type { PblProcessReport } from "@/lib/evaluation/pbl-contract";
 import type { LearningProfileClassroom, LearningProfileKnowledge, LearningProfileStage, LearningProfileSummary, LearningProfileTimeline, LearningProfileTimelineItem } from "@/lib/platform/learning-profile-contract";
@@ -191,10 +191,15 @@ function LearningProfileContent({ offeringId, enrollmentId, role, initialView = 
 
           <section className={styles.panel} aria-label="四维过程评价"><div className={styles.sectionHeading}><h3>过程评价</h3><span>AI 参考判断</span></div>{classroom.evaluation.processReport ? <>
             <p className={styles.note}>{role === "student" ? "已发布反馈" : "教师可见 · 当前报告"} · {dateLabel(classroom.evaluation.processReport.generatedAt)}</p>
+            {classroom.evaluation.processReport.schemaVersion === 2 ? <div className={styles.report}>
+              <p>{classroom.evaluation.processReport.summary}</p>
+              {classroom.evaluation.processReport.nextStep ? <p className={styles.suggestion}><strong>下一步行动</strong>{classroom.evaluation.processReport.nextStep}</p> : null}
+              <p className={styles.note}>{classroom.evaluation.processReport.pendingJudgment ? "有新增材料待核实" : "详细判断与引用依据见本次课堂反馈"}</p>
+            </div> : <>
             <EvidenceChart rows={classroom.evaluation.processReport.dimensions.map(dimension => ({ id: dimension.id, name: dimension.name, value: dimension.score }))} label="四维过程评价参考分，不计入正式成绩" color="var(--pbl-ai, #6d28d9)" onSelect={id => setDimensionSelection({ instanceId: classroom.instanceId, id })} />
             <div className={styles.chartValues} aria-label="过程评价数值与证据">{classroom.evaluation.processReport.dimensions.map(dimension => <button type="button" key={dimension.id} aria-label={`${dimension.name}，${dimension.score == null ? "无法判断" : `${dimension.score} 分`}`} aria-expanded={selectedDimension?.id === dimension.id} onClick={() => setDimensionSelection({ instanceId: classroom.instanceId, id: dimension.id })}><span>{dimension.name}</span><strong>{dimension.score == null ? "无法判断" : `${dimension.score} 分`}</strong><ChevronRight size={15} aria-hidden /></button>)}</div>
             {selectedDimension ? <DimensionEvidence key={`${classroom.instanceId}:${selectedDimension.id}`} dimension={selectedDimension} /> : null}
-            <p className={styles.note}>参考分独立呈现，由教师综合定评；证据不足不计作低分。</p>
+            <p className={styles.note}>历史参考分按当时的判断展示，由教师综合定评。</p></>}
           </> : <Empty>{role === "student" ? "本次课堂暂无已发布的过程报告。" : "本次课堂尚无过程报告，可从课堂评价中生成或查看。"}</Empty>}
           <div className={styles.panelFooter}><Link className={styles.textAction} href={detailHref(classroom.evaluationHref)}>查看评价与反馈<ArrowRight size={15} aria-hidden /></Link></div></section>
 
@@ -234,7 +239,7 @@ function EvaluationFeedback({ classrooms, role, detailHref }: { classrooms: Lear
   if (!classrooms.length) return <Empty>暂无课堂评价记录。</Empty>;
   return <div className={styles.feedbackList}>{classrooms.map(classroom => {
     const evaluation = classroom.evaluation;
-    return <section key={classroom.instanceId} className={styles.panel} aria-label={`${classroom.title}的评价反馈`}><div className={styles.sectionHeading}><h3>{classroom.title} · 第 {classroom.runNo} 次</h3><span>{role === "student" ? evaluation.publishedAt ? "已发布快照" : "暂无已发布评价" : evaluation.teacherStatus === "submitted" ? "已定评" : evaluation.teacherStatus === "draft" ? "定评草稿" : "待定评"}</span></div>{evaluation.publishedAt ? <p className={styles.note}>{role === "teacher" ? "最近发布于" : "发布于"} {dateLabel(evaluation.publishedAt, true)}{role === "teacher" ? "；下方为当前教师记录，更新后需再次发布。" : ""}</p> : null}<EvaluationRecord record={evaluation.teacherEvaluation} title="教师定评" />{evaluation.processReport ? <div className={styles.report}><div className={styles.sectionHeading}><h4>AI 过程报告</h4><span>{role === "teacher" ? "教师可见 · 当前报告" : "已发布反馈"}</span></div><p>{evaluation.processReport.summary}</p><p className={styles.note}>更新于 {dateLabel(evaluation.processReport.generatedAt, true)} · 参考判断独立于正式成绩</p>{evaluation.processReport.evidenceGaps?.length ? <p className={styles.gaps}>证据限制：{evaluation.processReport.evidenceGaps.join("；")}</p> : null}{evaluation.processReport.dimensions.map(dimension => <details key={dimension.id} className={styles.dimensionSummary}><summary>{dimension.name}<span>{dimension.score == null ? "无法判断" : `${dimension.score} 分`}</span></summary><DimensionEvidence dimension={dimension} /></details>)}</div> : <Empty>{role === "student" ? "暂无已发布的过程报告。" : "尚无过程报告。"}</Empty>}<Link className={styles.textAction} href={detailHref(classroom.evaluationHref)}>进入本次课堂评价<ArrowRight size={15} aria-hidden /></Link></section>;
+    return <section key={classroom.instanceId} className={styles.panel} aria-label={`${classroom.title}的评价反馈`}><div className={styles.sectionHeading}><h3>{classroom.title} · 第 {classroom.runNo} 次</h3><span>{role === "student" ? evaluation.publishedAt ? "已发布快照" : "暂无已发布评价" : evaluation.teacherStatus === "submitted" ? "已定评" : evaluation.teacherStatus === "draft" ? "定评草稿" : "待定评"}</span></div>{evaluation.publishedAt ? <p className={styles.note}>{role === "teacher" ? "最近发布于" : "发布于"} {dateLabel(evaluation.publishedAt, true)}{role === "teacher" ? "；下方为当前教师记录，更新后需再次发布。" : ""}</p> : null}{evaluation.processReport ? <ProcessReport report={evaluation.processReport} /> : <Empty>{role === "student" ? "暂无已发布的过程报告。" : "尚无过程报告。"}</Empty>}{evaluation.teacherEvaluation ? <EvaluationRecord record={evaluation.teacherEvaluation} title="教师定评" /> : null}<Link className={styles.textAction} href={detailHref(classroom.evaluationHref)}>进入本次课堂评价<ArrowRight size={15} aria-hidden /></Link></section>;
   })}</div>;
 }
 

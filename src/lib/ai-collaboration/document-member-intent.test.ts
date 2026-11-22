@@ -42,3 +42,10 @@ it.each(['按刚才方案修改', '按刚才方案执行', '请就按照刚才�
 it.each(['好的', '同意', '按刚才方案执行可以吗？', '怎样按刚才方案执行？', '不要按刚才方案执行，只讨论方法', '只改这段可以吗？', '如何改这段话？'])('keeps acknowledgements and questions out of edit delegation: %s', request => {
   expect(inferDocumentMemberIntent(request)).toBe('discuss');
 });
+
+it.each(['我选择只讨论这次样本，因为另一个班还没测。', '更正一下，我把上限改为32度，低温时可能不够。', '我们试了两次，改用低速之后声音小了。'])('treats a decision or correction as discussion: %s', request => {
+  expect(inferDocumentMemberIntent(request)).toBe('discuss');
+});
+it.each(['我选择保留范围，因为另一个班还没测，把我的判断写成一段。', '按刚才的理由落稿吧。', '按我之前选定的温控阈值和中间状态规则，把控制逻辑和理由写进文档。'])('carries an explicit drafting instruction alongside the student decision: %s', request => {
+  expect(inferDocumentMemberIntent(request)).toBe('delegate');
+});

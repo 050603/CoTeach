@@ -148,9 +148,62 @@ describe("delegated work policy", () => {
     });
     expect(Object.keys(shape)[0]).toBe("message");
     expect(prompts.system).toContain("protected/clarify 时仅省略 deliverable");
-    expect(prompts.system).toContain("所有 decision 都先输出 message");
+    expect(prompts.system).toContain("message 直接完整回应学生");
     expect(prompts.system.match(/响应 JSON 还必须包含 support 字段/gu)).toHaveLength(1);
     expect(prompts.system).toContain("未要求时不额外添加问题编号、答案分类、统计或人数汇总表");
+  });
+
+  it("asks for the student-facing answer only once while retaining the evidence for a document edit", () => {
+    const prompts = buildDelegatedWorkAssessmentPrompts({
+      course, studentId: "student-1", studentName: "小林", stageKey: "make", request: "把刚才的结论写进文档。",
+      documentText: "结论待填写。", includeDelivery: true, workspaceKind: "document",
+    });
+    const shape = JSON.parse(prompts.system.split("\n").at(-1)!);
+    expect(Object.keys(shape).slice(0, 2)).toEqual(["decision", "message"]);
+    expect(prompts.system).toContain("首句直接从选区或草稿");
+    expect(prompts.system).toContain("确认前只称草稿");
+    expect(shape).not.toHaveProperty("studentMessage");
+    expect(shape).not.toHaveProperty("searchQuery");
+    expect(shape).toHaveProperty("requirementAnchor");
+    expect(shape).toHaveProperty("materialQuotes");
+    expect(shape.deliverable).toHaveProperty("documentActions");
+  });
+
+  it("uses the current destination for an accepted draft after a discussion-only turn", () => {
+    const documentText = "结论待填写。";
+    const request = "先把我们已经确定的调查结论写入结论草稿，改进方案我还要比较。";
+    const discussion = { ...acceptedFields, decision: "accepted", documentPlacement: "none", materialQuotes: [documentText] };
+    const assessment = normalizeDelegatedWorkAssessment(discussion);
+    const input = { course, studentId: "student-1", studentName: "小林", stageKey: "make",
+      documentText, includeDelivery: true, workspaceKind: "document" as const,
+      history: [{ role: "user" as const, content: "刚才先只讨论。这个结论只能代表受访者。" }] };
+    expect(buildDelegatedWorkAssessmentPrompts({ ...input, request }).user).toContain("【本轮交付位置】");
+    expect(inspectDelegatedWorkPlacement(assessment, { request, documentText })).not.toEqual([]);
+    expect(inspectDelegatedWorkPlacement({ ...assessment, documentPlacement: "document" }, { request, documentText })).toEqual([]);
+    for (const request of ["我已经写入文稿了，帮我看看理由。", "只在对话讨论怎么写入草稿。", "要不要写进文档？"]) {
+      expect(buildDelegatedWorkAssessmentPrompts({ ...input, request }).user).not.toContain("【本轮交付位置】");
+      expect(inspectDelegatedWorkPlacement(assessment, { request, documentText })).toEqual([]);
+    }
+  });
+
+  it("drafts the student's stated decision without importing the teammate's unadopted critique", () => {
+    const observation = "我决定先试行，再观察效果。请只讨论理由是否站得住。";
+    const advice = "观察时还可以记录用时和人流量。";
+    const input = { course, studentId: "student-1", studentName: "小林", stageKey: "make",
+      documentText: "结论待填写。", includeDelivery: true, workspaceKind: "document" as const,
+      history: [{ role: "user" as const, content: observation }, { role: "assistant" as const, content: advice }] };
+    for (const request of ["把结论草稿中待填写的那一段换成结论。", "把我的判断写入文档。"]) {
+      const prompt = buildDelegatedWorkAssessmentPrompts({ ...input, request }).user;
+      expect(prompt).toContain(observation);
+      expect(prompt).not.toContain(advice);
+      expect(prompt).toContain("【本轮交付位置】");
+    }
+    for (const request of ["把草稿换成结论要怎么做？", "先不要把草稿换成结论。", "只在聊天里讨论，别替换原句。"]) {
+      expect(buildDelegatedWorkAssessmentPrompts({ ...input, request }).user).not.toContain("【本轮交付位置】");
+    }
+    for (const request of ["按你的建议写入文档。", "你的建议具体指什么？", "把上述两点写入草稿。"]) {
+      expect(buildDelegatedWorkAssessmentPrompts({ ...input, request }).user).toContain(advice);
+    }
   });
 
   it.each(["protected", "clarify"] as const)("preserves the single v2 answer for a %s task without delivering work", (decision) => {
@@ -281,6 +334,15 @@ describe("delegated work policy", () => {
     }
     expect(isValidDelegatedWorkAssessment({ ...raw, adoptedIdeas: [] }, context)).toBe(false);
     expect(isValidDelegatedWorkAssessment({ ...raw, adoptedIdeas: [{ quote: idea, confirmedBy: "伪造的学生确认" }] }, context)).toBe(false);
+    const short = { ...context, history: [...context.history.slice(0, 2), { role: "user" as const, content: "好。" }] };
+    const shortRaw = { ...raw, adoptedIdeas: [{ quote: idea, confirmedBy: "好。" }] };
+    expect(isValidDelegatedWorkAssessment(shortRaw, short)).toBe(false);
+    const withReason = { ...raw, adoptedIdeas: [{ quote: idea, confirmedBy: "好。", studentContribution: context.history[0].content }] };
+    expect(isValidDelegatedWorkAssessment(withReason, short)).toBe(true);
+    expect(isValidDelegatedWorkAssessment(withReason, { ...short, history: short.history.slice(1) })).toBe(false);
+    expect(isValidDelegatedWorkAssessment(withReason, { ...short, history: [
+      ...short.history.slice(0, 2), { role: "assistant", content: "先来谈另外一个问题。" }, ...short.history.slice(2),
+    ] })).toBe(false);
   });
 
   it("allows writing discussed core ideas without treating agreement as proof of fabricated data", () => {
@@ -658,6 +720,51 @@ describe("delegated work policy", () => {
     const inventedPreview = raw("2—5 分钟｜揭示三步");
     inventedPreview.deliverable.content += "调查了5人。";
     expect(inspectDelegatedWorkDelivery(inventedPreview, context).issues).toContain("交付内容引入材料中没有的数字：5");
+  });
+
+  it("accepts the count of two documented temperature thresholds only for the same control conditions", () => {
+    const source = "我选超过30℃开启、低于28℃关闭，中间保持之前状态。我想防止临界点附近频繁启停；目前只是设计，还没实测。";
+    const target = "控制逻辑待填写。";
+    const description = "控制逻辑设置开启和关闭两个阈值：温度超过30℃时开启风扇，低于28℃时关闭风扇；中间保持上一状态。设计尚未实测。";
+    const inspect = (content: string, material = source) => inspectDelegatedWorkDelivery({ deliverable: { content,
+      documentActions: [{ operation: "replace", targetText: target, content }] } }, {
+      assessment: normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted", documentPlacement: "document",
+        materialQuotes: [material, target] }), request: "把讨论过的控制逻辑写进文档。", documentText: target,
+      history: [{ role: "user", content: material }],
+    });
+    expect(inspect(description)).toEqual({ passed: true, issues: [] });
+    expect(inspect(description.replace("开启和关闭两个阈值", "两个不同的温度阈值")).passed).toBe(true);
+    const punctuated = "当温度超过30℃时，开启风扇；当温度低于28℃时，关闭风扇；其余情况（即温度未超过30℃且未低于28℃）保持之前状态。这样把开启和关闭设置为两个不同阈值。";
+    expect(inspect(punctuated)).toEqual({ passed: true, issues: [] });
+    expect(inspect(punctuated.replace("低于28℃时，关闭", "低于28℃时，开启")).passed).toBe(false);
+    const humidity = "我决定高于75%报警、低于60%解除报警。";
+    expect(inspect("设置两个湿度阈值：高于75%时报警，低于60%时解除报警。", humidity).passed).toBe(true);
+    for (const invalid of [
+      description.replace("超过30℃时开启", "超过28℃时开启").replace("低于28℃时关闭", "低于30℃时关闭"),
+      description.replace("低于28℃时关闭", "高于28℃时关闭"),
+      description.replace("控制逻辑设置", "实测发现"),
+      description + "已实测两次。", description + "实测发现两个样本。", description + "实测为32℃。",
+    ]) expect(inspect(invalid).passed).toBe(false);
+    expect(inspect(description, "我只确定了超过30℃开启。").passed).toBe(false);
+  });
+
+  it("uses the student's last explicit revision of one threshold while retaining the other control condition", () => {
+    const target = "控制逻辑待填写。";
+    const initial = "我选超过30℃开启、低于28℃关闭，中间保持之前状态。";
+    const revision = "我刚改了设计：超过32℃才开，其他规则照旧，还没有测试。";
+    const content = "温度超过32℃时开启风扇；温度低于28℃时关闭风扇；中间保持之前状态。采用两个不同的阈值。";
+    const inspect = (text: string, role: "user" | "assistant" = "user") => inspectDelegatedWorkDelivery({ deliverable: { content: text,
+      documentActions: [{ operation: "replace", targetText: target, content: text }] } }, {
+      assessment: normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted", documentPlacement: "document",
+        materialQuotes: [target, revision, initial] }), documentText: target, request: "好，就按这个写到控制逻辑段。",
+      history: [{ role: "user", content: initial }, { role, content: revision }],
+    });
+    expect(inspect(content)).toEqual({ passed: true, issues: [] });
+    expect(inspect(content.replace("32℃", "30℃")).passed).toBe(false);
+    expect(inspect(content.replace("低于28℃", "低于30℃")).passed).toBe(false);
+    expect(inspect(content.replace("低于28℃", "超过28℃")).passed).toBe(false);
+    expect(inspect(content + "实测了两次。").passed).toBe(false);
+    expect(inspect(content, "assistant").passed).toBe(false);
   });
 
   it("rejects missing plans, mixed none operations, oversized content and forged material quotes", () => {

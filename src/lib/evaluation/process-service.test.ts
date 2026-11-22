@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({ access: vi.fn(), user: vi.fn(), instance: vi.f
 vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.access, getPlatformUser: mocks.user }));
 vi.mock("@/lib/db/client", () => ({ prisma: {
   classroomInstance: { findUnique: mocks.instance }, classroomParticipation: { findMany: mocks.participants },
-  aiSupportRecord: { findMany: mocks.reports }, aiTask: { findMany: mocks.jobs },
+  aiSupportRecord: { findMany: mocks.reports }, $queryRaw: mocks.jobs,
 } }));
 vi.mock("./process-evidence", () => ({ processObject: (value: unknown) => value && typeof value === "object" ? value : {}, processHash: vi.fn(), readProcessEvidence: vi.fn() }));
 import { getProcessEvaluation } from "./process-service";
@@ -24,7 +24,10 @@ describe("process evidence read boundaries", () => {
     const result = await getProcessEvaluation(claims, "instance", "participation", { includeReports: false });
     expect(result.reports).toEqual([]);
     expect(mocks.reports).not.toHaveBeenCalled();
-    expect(mocks.jobs.mock.calls[0][0].where.AND).toContainEqual({ input: { path: ["participationId"], equals: "participation" } });
+    const [sql, ...values] = mocks.jobs.mock.calls[0];
+    expect(values).toContainEqual(["participation"]);
+    expect(sql.join(" ")).toContain("input->>'participationId'");
+    expect(sql.join(" ")).not.toMatch(/SELECT\s+\*|\boutput\b/);
   });
   it("rejects an invalid fixed student instead of reading another student's report", async () => {
     mocks.participants.mockResolvedValue([]);

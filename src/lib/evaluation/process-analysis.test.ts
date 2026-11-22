@@ -11,13 +11,13 @@ vi.mock("@/lib/observability/classroom-ai", () => ({
 }));
 import { BackgroundAiCapacityError } from "@/lib/llm/classroom-capacity";
 import { LlmCallFailedError, LlmRateLimitError, LlmTimeoutError } from "@/lib/llm/errors";
-import { analyzeProcessEvidence, resolveProcessModel, validateProcessAnalysis, type ProcessEvidenceSnapshot } from "./process-analysis";
+import { analyzeProcessEvidence, processJudgmentFingerprint, projectProcessEvidence, rebaseProcessReport, resolveProcessModel, validateProcessAnalysis, type ProcessEvidenceSnapshot } from "./process-analysis";
 import { PROCESS_DIMENSIONS, type PblProcessEvidence } from "./process-contract";
 
 const evidence: PblProcessEvidence = { id: "save:1", kind: "saved-version", stageKey: "make", occurredAt: "2026-10-25T10:00:00Z",
   title: "已保存修改", actor: "student", content: "修改前没有测试；修改后补充了测试数据。", relatedEvidenceIds: [], limitations: [] };
 function output() { return { summary: "根据记录，作品增加了验证依据。", confidence: "medium", evidenceGaps: [], dimensions: PROCESS_DIMENSIONS.map(d => ({
-  dimensionId: d.id, score: 80, rationale: "保存记录包含修改前后的依据。", evidenceIds: [evidence.id], evidenceGaps: [], improvements: ["补充重复验证"] })) }; }
+  dimensionId: d.id, level: "observed", rationale: "保存记录包含修改前后的依据。", evidenceIds: [evidence.id], evidenceGaps: [], improvements: ["补充重复验证"] })) }; }
 function snapshot(items: PblProcessEvidence[]): ProcessEvidenceSnapshot { return { participationId: "p", instanceId: "i", studentId: "s", offeringId: "o",
   snapshotAt: "2026-10-25T10:00:00Z", context: { name: "项目", drivingQuestion: "如何验证", learningObjectives: [] }, stageKey: "make", contractVersion: 2, evidence: items, gaps: [],
   evidenceThrough: items.at(-1)?.occurredAt ?? null, fingerprint: "fingerprint" }; }
@@ -35,21 +35,94 @@ describe("PBL process analysis", () => {
     const result = output(); result.dimensions[0].evidenceIds = ["other-student:1"];
     expect(() => validateProcessAnalysis(result, [evidence])).toThrow("PROCESS_EVIDENCE_REFERENCE_INVALID");
   });
-  it("AI output and presentation attendance alone do not establish learner competence", () => {
-    const analysis = validateProcessAnalysis(output(), [{ ...evidence, actor: "ai" }]);
-    expect(analysis.dimensions.every(d => d.score === null)).toBe(true);
+  it("does not call a model for unread files, private legacy audit requests or presentations", async () => {
+    const generate = vi.fn();
+    const report = await analyzeProcessEvidence(snapshot([{ ...evidence, id: "interaction:grading", kind: "learning-dialogue" },
+      { ...evidence, use: "context", kind: "artifact" }, { ...evidence, actor: "system", kind: "presentation" }]), "r", new AbortController().signal, generate);
+    expect(generate).not.toHaveBeenCalled();
+    expect(report.dimensions.every(d => d.level === "insufficient")).toBe(true);
   });
-  it("does not infer iteration or AI competence from a final product or one saved draft", () => {
-    const analysis = validateProcessAnalysis(output(), [evidence]);
-    expect(analysis.dimensions[2].score).toBeNull();
-    expect(analysis.dimensions[3].score).toBeNull();
+  it("keeps reflection plans and revision notes as context without paying to assess them in isolation", async () => {
+    const generate = vi.fn();
+    const reflection: PblProcessEvidence = { ...evidence, kind: "reflection", use: "reflection", content: "我计划重新测量" };
+    const note: PblProcessEvidence = { ...reflection, id: "note", use: "revision-note", content: "下次加入对照组" };
+    const empty = await analyzeProcessEvidence(snapshot([reflection, note]), "r", new AbortController().signal, generate);
+    expect(generate).not.toHaveBeenCalled();
+    expect(empty.dimensions.every(d => d.level === "insufficient")).toBe(true);
+    expect(processJudgmentFingerprint(snapshot([evidence, note]))).not.toBe(processJudgmentFingerprint(snapshot([evidence])));
   });
-  it("preserves a supported zero and an explicitly unknown AI collaboration dimension", () => {
-    const result = output(); result.dimensions[0].score = 0;
-    const raw = { ...result, dimensions: result.dimensions.map((d, index) => index === 3 ? { ...d, score: null, evidenceIds: [], evidenceGaps: ["未使用AI"] } : d) };
+  it("replaces unsupported conclusions and confidence together with the level", () => {
+    const raw = output(); raw.confidence = "high"; raw.summary = "学生完全掌握迭代";
     const analysis = validateProcessAnalysis(raw, [evidence]);
-    expect(analysis.dimensions[0].score).toBe(0);
-    expect(analysis.dimensions[3].score).toBeNull();
+    expect(analysis.dimensions.map(d => d.level)).toEqual(["observed", "insufficient", "insufficient", "insufficient"]);
+    expect(analysis.dimensions[2]).toMatchObject({ evidenceIds: [], improvements: [], score: null });
+    expect(analysis.dimensions[2].rationale).not.toContain("修改前后");
+    expect(analysis.summary).not.toBe(raw.summary);
+    expect(analysis.confidence).toBe("medium");
+  });
+  it("requires a real prior version and quoted comparison results for verified iteration", () => {
+    const revision = { ...evidence, id: "save:2", use: "revision" as const, content: "原来未固定时长，改用十分钟复测。两次偏差从3降至1。", relatedEvidenceIds: [evidence.id] };
+    const raw = output();
+    const dim = { ...raw.dimensions[2], level: "verified", evidenceIds: [evidence.id, revision.id], basis: [
+      { evidenceId: revision.id, role: "trigger", quote: "未固定时长" },
+      { evidenceId: revision.id, role: "change", quote: "改用十分钟复测" },
+      { evidenceId: revision.id, role: "comparison", quote: "两次偏差从3降至1" },
+    ] };
+    raw.dimensions[2] = dim;
+    expect(validateProcessAnalysis(raw, [evidence, revision]).dimensions[2].level).toBe("verified");
+    dim.basis[2].quote = "从未记录的结果";
+    expect(validateProcessAnalysis(raw, [evidence, revision]).dimensions[2].level).toBe("insufficient");
+    dim.level = "observed"; dim.evidenceIds = [revision.id];
+    expect(validateProcessAnalysis(raw, [evidence, revision]).dimensions[2].level).toBe("insufficient");
+  });
+  it("summarizes a shared rationale once while preserving each supported dimension's citations", () => {
+    const revision: PblProcessEvidence = { ...evidence, id: "save:2", use: "revision", relatedEvidenceIds: [evidence.id] };
+    const ids = [evidence.id, revision.id];
+    const raw = output();
+    raw.dimensions.forEach(d => { d.evidenceIds = ids; });
+    const analysis = validateProcessAnalysis(raw, [evidence, revision]);
+    expect(analysis.dimensions.map(d => d.evidenceIds)).toEqual([ids, [], ids, []]);
+    expect(analysis.summary).toBe(raw.dimensions[0].rationale);
+  });
+  it("distinguishes a disabled practice stage from missing evidence and rejects AI decisions inferred from questions", () => {
+    const question = { ...evidence, kind: "learning-dialogue" as const, use: "question" as const };
+    const raw = output();
+    raw.dimensions[0].level = "verified";
+    expect(validateProcessAnalysis(raw, [question], "reflection", ["ai-learning", "reflection"]).dimensions.map(d => d.level))
+      .toEqual(["insufficient", "insufficient", "not-applicable", "not-applicable"]);
+    expect(validateProcessAnalysis(raw, [question], "make").dimensions[3].level).toBe("insufficient");
+  });
+  it("requires quoted own answers rather than authored reference answers for higher knowledge anchors", () => {
+    const quiz = { ...evidence, kind: "quiz" as const, use: "answer" as const, content: "我的答案：固定时间。标准解：改变温度。", answerText: "固定时间。" };
+    const raw = output();
+    const d = { ...raw.dimensions[0], level: "explained", basis: [{ role: "application", evidenceId: quiz.id, quote: "改变温度" }] };
+    raw.dimensions[0] = d;
+    expect(validateProcessAnalysis(raw, [quiz]).dimensions[0].level).toBe("insufficient");
+    d.basis[0].quote = "固定时间";
+    expect(validateProcessAnalysis(raw, [quiz]).dimensions[0].level).toBe("explained");
+  });
+  it("reuses identical judgments when coverage changes and keeps new facts distinct from earlier judgments", async () => {
+    const original = snapshot([evidence]);
+    const cached = await analyzeProcessEvidence(original, "first", new AbortController().signal, async () => JSON.stringify(output()));
+    const context: PblProcessEvidence = { ...evidence, id: "attendance", kind: "presentation", use: "context" };
+    const current = snapshot([evidence, context]);
+    expect(processJudgmentFingerprint(current)).toBe(processJudgmentFingerprint(original));
+    expect(rebaseProcessReport(cached, current, "second").evidence).toHaveLength(2);
+    const newWork = { ...evidence, id: "save:2", content: "新作品" };
+    const projected = projectProcessEvidence(snapshot([evidence, context, newWork]), "third", cached);
+    expect(projected.pendingJudgment).toBe(true);
+    expect(projected.dimensions[0].evidenceIds).toEqual([evidence.id]);
+    expect(projected.judgmentThrough).toBe(cached.judgmentThrough);
+    const changedSource = projectProcessEvidence(snapshot([{ ...evidence, content: "已修改的反思" }]), "fourth", cached);
+    expect(changedSource.dimensions.every(d => !d.evidenceIds.length)).toBe(true);
+  });
+  it("retains an evidence-based teacher question only for an actual goal and supported dimension", () => {
+    const data = output();
+    const make = (goal: string) => ({ ...data, dimensions: data.dimensions.map(d => ({ ...d, guidance: { goal, question: "这次测试如何处理测量误差？" } })) });
+    expect(validateProcessAnalysis(make("检验误差"), [evidence], "make", undefined, ["检验误差"]).dimensions[0])
+      .toMatchObject({ guidance: { goal: "检验误差" } });
+    expect(validateProcessAnalysis(make("无关目标"), [evidence], "make", undefined, ["检验误差"]).dimensions[0]).not.toHaveProperty("guidance");
+    expect(validateProcessAnalysis(make("检验误差"), [evidence], "make", undefined, ["检验误差"]).dimensions[2]).not.toHaveProperty("guidance");
   });
   it("passes real changes as untrusted evidence and retains the evidence snapshot", async () => {
     const generate = vi.fn().mockResolvedValue(JSON.stringify(output()));

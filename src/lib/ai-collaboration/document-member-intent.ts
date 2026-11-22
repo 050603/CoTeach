@@ -3,6 +3,22 @@ import type { DocumentCollaborationIntent } from './document-policy';
 /** Questions about material are discussion, not permission to author material. */
 export function inferDocumentMemberIntent(request: string, selectedText?: string): DocumentCollaborationIntent {
   const value = request.replace(/\s+/g, '');
+  // A student reporting their choice or correcting an earlier result is part
+  // of the dialogue. A separate instruction can still authorize drafting.
+  const clauses = value.split(/[，。；！？,:;!?]/u).filter(Boolean);
+  const draftInstruction = /(?:请|帮我|帮我们|按(?:照)?(?:这个|刚才|上面|我们)|把|将|直接).{0,32}(?:写进|写入|落稿|成稿|起草|写成|形成初稿|整理成)|^(?:落稿|成稿|起草|写进|写入|整理成)(?:吧|文稿|一段|初稿|草稿)/u;
+  const prohibitsDraft = /(?:不要|不用|无需|不必|别|先不|暂不).{0,6}(?:写|改|落稿|成稿|起草|整理)/u;
+  if (clauses.some(clause => draftInstruction.test(clause) && !prohibitsDraft.test(clause))
+    && !/(?:怎么|怎样|如何|可以吗|是否合适)/u.test(value)) return 'delegate';
+  if (clauses.some(clause => prohibitsDraft.test(clause))
+    && clauses.every(clause => prohibitsDraft.test(clause) || /^(?:请|先|只|暂时|我们|我)*(?:讨论|检查|审阅|核对|选|认为|更正)/u.test(clause))) {
+    return /检查|审阅|核对/u.test(value) ? 'check' : 'discuss';
+  }
+  if (clauses.some(clause => /^(?:我|我们|更正|纠正一下|刚才.{0,4}说错)/u.test(clause))
+    && /(?:选择|决定|选用|改用|改为|改成|原先|说错|纠正|更正|试了|测得|测到|测了)/u.test(value)
+    && !clauses.some(clause => /(?:帮我|替我|帮我们|替我们|麻烦|请|你来|交给你)|^(?:把|将|直接|先|再)?(?:写|改|整理|检查|对照|评价|解释|总结|讨论|落稿|起草)/u.test(clause)
+      && !/^改(?:用|为|成).+(?:之后|以后|时|后).+/u.test(clause))
+    && !/[？?]/u.test(request)) return 'discuss';
   if (/(?:怎么|怎样|如何|教我).{0,16}(?:检查|看看|看下).{0,16}(?:并|然后|顺便)(?:直接)?(?:修改|修正|纠正|润色)/.test(value)) return 'discuss';
   if (/(?:检查|看看|看下).{0,16}(?:并|然后|顺便)(?:直接)?(?:修改|修正|纠正|润色)/.test(value)
     && !/(?:不要|不用|不必|别)(?:直接)?(?:修改|修正|纠正|润色)/.test(value)) return selectedText ? 'edit' : 'delegate';

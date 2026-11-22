@@ -30,7 +30,7 @@ export async function beginCodeRequest(input: DocumentRequestInput) {
 
 /** The queue owns the token; this path never claims again or changes its lease. */
 export async function resumeCodeRequest(input: DocumentRequestInput,
-  claim: { token: string; history?: DocumentRequestInput['history']; preparedResponse?: Record<string, unknown> },
+  claim: { token: string; createdAt?: string; history?: DocumentRequestInput['history']; preparedResponse?: Record<string, unknown> },
   validate?: (tx: Prisma.TransactionClient) => Promise<void>, signal?: AbortSignal) {
   let preparedResponse = structuredClone(claim.preparedResponse ?? {});
   let leaseLost = false;
@@ -83,7 +83,7 @@ export async function resumeCodeRequest(input: DocumentRequestInput,
       }
     }
   }
-  return { history: claim.history ?? input.history, finish, checkpoint,
+  return { createdAt: claim.createdAt, history: claim.history ?? input.history, finish, checkpoint,
     get preparedResponse() { return structuredClone(preparedResponse); },
     async fail(error: unknown, fallback: Response) {
       const code = error && typeof error === "object" && "code" in error && typeof error.code === "string"

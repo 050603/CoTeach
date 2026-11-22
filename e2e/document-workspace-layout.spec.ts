@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from '../src/lib/auth/deployment';
 import type { Course } from '../src/lib/session/types';
 import type { DocumentChangeRecord } from '../src/lib/ai-collaboration/document-change-history';
 import type { ProjectSupportDetails } from '../src/lib/ai-collaboration/project-support-types';
@@ -33,9 +34,10 @@ async function fixture(page: Page, { startInClassroom = false, slideLesson = fal
     status: 'draft', version: 1, createdAt: course.createdAt, updatedAt: course.updatedAt }];
   const secret = readFileSync(process.env.OPENPBL_E2E_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8').trim();
   const token = await new SignJWT({ role: 'student', sv: 1, userId: studentId, studentName: '组员工作台验收' })
-    .setProtectedHeader({ alg: 'HS256' }).setSubject(studentId).setIssuer('openpbl').setAudience('openpbl-app')
+    .setProtectedHeader({ alg: 'HS256' }).setSubject(studentId).setIssuer('openpbl').setAudience(authTokenAudience())
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
-  await page.context().addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
+  await page.context().addCookies([{ name: authCookieName('student'), value: token, domain: new URL(baseURL).hostname,
+    path: '/', secure: isSecureCookieDeployment(), httpOnly: true, sameSite: 'Lax' }]);
   const errors: string[] = [], unexpected: string[] = [], requests: string[] = [];
   const finalizations: Array<{ requestId: string; expectedVersion: number; content: string }> = [];
   const submissionWrites: Array<{ expectedVersion: number; content: string }> = [];
@@ -528,7 +530,7 @@ test('selection AI progress stays at the viewport bottom while a long document s
       selection.addRange(range);
       document.dispatchEvent(new Event('selectionchange'));
     });
-    await page.getByRole('button', { name: '询问 AI 组员', exact: true }).click();
+    await page.getByRole('button', { name: '润色选区', exact: true }).click();
     await page.getByRole('option', { name: '改善表达', exact: true }).click();
     await expect.poll(() => requests.length).toBe(1);
     const bar = page.locator('[data-slot="ai-loading-bar"]');
@@ -901,6 +903,154 @@ test.describe('touch divider', () => {
     expect(audit.unexpected).toEqual([]);
     await cdp.detach();
   });
+});
+
+async function selectFirstParagraph(editor: Locator) {
+  const first = editor.locator('[data-slate-node="element"]').first();
+  await first.click();
+  await first.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 600 }, { width: 390, height: 844 }]) {
+  test(`quoted document discussion keeps its passage until a student reviews the draft at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const passage = '周一记录三次，周二记录六次。';
+    const revised = '周一记录三次，周二记录六次。两天的观察时长还需核对。';
+    const original = `<p>${passage}</p><p>这部分保持原样。</p>`;
+    const audit = await fixture(page, { documentHtml: original });
+    const requests: Array<{ selectedText: string; message: string }> = [];
+    await page.route('**/api/ai-collaboration/document', async route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      const result = requests.length === 1
+        ? { kind: 'boundary', message: '两天的记录次数不同。你想先核对哪项观察条件？' }
+        : { kind: 'edit-suggestion', message: '我把你确定的核对条件写进了这段草稿。', suggestion: {
+          operation: 'replace', targetText: passage, replacement: revised, title: '补充待核对的观察条件', reason: '保留两天的原始计数。',
+        } };
+      return route.fulfill({ json: { requestId: body.requestId, status: 'completed', result, conversationId: 'legacy', messages: [] } });
+    });
+    const editor = page.locator('[data-slate-editor="true"][contenteditable="true"]').first();
+    await selectFirstParagraph(editor);
+    await page.getByRole('button', { name: '询问 AI 组员', exact: true }).click();
+    const panel = page.getByRole('region', { name: 'AI 组员工作区', exact: true });
+    const input = panel.getByRole('textbox', { name: '发给 AI 组员的消息' });
+    await expect(panel.getByText(passage, { exact: true })).toBeVisible();
+    const starter = panel.getByRole('button', { name: '看看这段有没有把猜测写成事实' });
+    await starter.click();
+    await expect(input).toHaveValue('看看这段有没有把猜测写成事实。');
+    expect(requests).toHaveLength(0);
+    await input.fill('帮我决定这两天的数据意味着什么。');
+    await panel.getByRole('button', { name: '发送给 AI 组员' }).click();
+    await expect(panel.getByText('两天的记录次数不同。你想先核对哪项观察条件？')).toBeVisible();
+    await expect(panel.getByRole('button', { name: '接受并写入' })).toHaveCount(0);
+    await input.fill('我想先核对观察时长，因为两天记录的时长还不确定。请把这个判断写进这段。');
+    await panel.getByRole('button', { name: '发送给 AI 组员' }).click();
+    const pending = panel.getByRole('region', { name: '待确认的 AI 修改' });
+    await expect(pending.getByRole('button', { name: '接受并写入' })).toBeEnabled();
+    expect(requests.map(item => item.selectedText)).toEqual([passage, passage]);
+    expect(audit.submissionWrites).toEqual([]);
+    await pending.getByRole('button', { name: '接受并写入' }).click();
+    await expect(editor).toContainText(revised);
+    await expect(editor).toContainText('这部分保持原样。');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+    expect(audit.errors).toEqual([]);
+    expect(audit.unexpected).toEqual([]);
+  });
+}
+
+test('local editor guidance remains read-only and can carry the passage into discussion', async ({ page }) => {
+  const passage = '已有三条现场记录。';
+  const hint = '哪一条现场记录可以支持你的判断？';
+  const audit = await fixture(page, { documentHtml: `<p>${passage}</p>` });
+  await page.route('**/api/ai/command', route => route.fulfill({
+    headers: { 'content-type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' },
+    body: [JSON.stringify({ type: 'data-selectionGuidance', data: hint }), '[DONE]'].map(event => `data: ${event}\n\n`).join(''),
+  }));
+  const editor = page.locator('[data-slate-editor="true"][contenteditable="true"]').first();
+  await selectFirstParagraph(editor);
+  await page.getByRole('button', { name: '润色选区' }).click();
+  await page.getByRole('option', { name: '改善表达' }).click();
+  await expect(page.getByText(hint, { exact: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: '接受建议' })).toHaveCount(0);
+  await expect(editor).toHaveText(passage);
+  await page.getByRole('button', { name: '带着这段原文继续讨论' }).click();
+  const member = page.getByRole('region', { name: 'AI 组员工作区' });
+  await expect(member.getByText(passage, { exact: true })).toBeVisible();
+  expect(audit.submissionWrites).toEqual([]);
+});
+
+test('students can reopen a saved document comment and ask about its original passage', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const passage = '原始记录是四只，汇总表写了四十只。';
+  const doc = `<p data-openpbl-block-id="old-observation">${passage}</p>`;
+  const createdAt = new Date().toISOString();
+  const thread = { id: 'saved-observation', blockId: 'old-observation', anchorVersion: 1, blockIndex: 0,
+    targetText: passage, blockText: passage, createdAt, comments: [{
+      id: 'original-hint', role: 'assistant', content: '两处计数不同，你想从哪里核实？', createdAt,
+    }] };
+  const replies = [
+    { question: '我先去核对现场记录，应该看哪一条？', answer: '先核对原始记录中四只的日期和位置，再和汇总表的同一行比一比。' },
+    { question: '两份记录可以怎样对照？', answer: '按日期对齐后，再核对记录地点和数量。' },
+  ];
+  const requests: string[] = [];
+  const firstReply = Promise.withResolvers<void>();
+  await page.route(/\/api\/ai-collaboration\/document(?:\?.*)?$/, async route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { messages: [], requests: [], commentThreads: [thread] } });
+    const body = route.request().postDataJSON();
+    const index = requests.length;
+    const { question, answer } = replies[index];
+    expect(body).toMatchObject({ action: 'reply-document-comment', commentThreadId: thread.id, message: question });
+    requests.push(body.requestId);
+    const comments = [...thread.comments,
+      { id: `student-reply-${index}`, role: 'student', content: question, createdAt: new Date(Date.now()).toISOString() },
+      { id: `agent-reply-${index}`, role: 'assistant', content: answer, createdAt: new Date(Date.now() + 1).toISOString() },
+    ];
+    if (index === 0) await firstReply.promise;
+    return route.fulfill({ json: { status: 'completed', requestId: body.requestId, commentThread: { ...thread, comments },
+      result: { kind: 'discussion', message: answer } } });
+  });
+  const audit = await fixture(page, { documentHtml: doc });
+  const comment = page.getByRole('button', { name: /查看未读批注/ });
+  const history = page.getByText('已有批注（1）');
+  const reply = page.locator('[data-slate-editor="true"][contenteditable="true"]').last();
+  const send = page.getByRole('button', { name: '发送批注回复' });
+  const pendingIds = () => page.evaluate(threadId => {
+    const key = Object.keys(sessionStorage).find(key => key.startsWith('openpbl:document-collaboration:requests:') && key.endsWith(`:comment:${threadId}`));
+    return JSON.parse(key ? sessionStorage.getItem(key) ?? '[]' : '[]').map((item: { requestId: string }) => item.requestId);
+  }, thread.id);
+  await expect(comment).toHaveCount(0);
+  try {
+    for (const { question } of replies) {
+      await history.click();
+      await comment.click();
+      await reply.fill(question);
+      await send.click();
+      if (question === replies[0].question) {
+        await expect.poll(() => requests.length).toBe(1);
+        await history.click();
+        await expect(comment).toHaveCount(0);
+      }
+    }
+    await expect(page.getByText(replies[1].answer, { exact: true }).last()).toBeVisible();
+    expect(await pendingIds()).toEqual([requests[0]]);
+  } finally {
+    firstReply.resolve();
+  }
+  for (const { answer } of replies) {
+    await expect(page.getByText(answer, { exact: true }).last()).toBeVisible();
+  }
+  expect(await pendingIds()).toEqual([]);
+  expect(requests).toHaveLength(2);
+  expect(audit.submissionWrites).toEqual([]);
+  expect(audit.errors).toEqual([]);
+  expect(audit.unexpected).toEqual([]);
 });
 
 test('sidebar document delegation ignores an active selection and applies only the located teacher paragraph', async ({ page }) => {

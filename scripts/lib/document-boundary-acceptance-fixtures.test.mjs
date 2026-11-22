@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { boundaryCases, boundaryConstraintCases, boundaryCourses, boundaryShapeChecks, classifyBoundaryResult } from './document-boundary-acceptance-fixtures.mjs';
+import { boundaryCases, boundaryConstraintCases, boundaryCourses, boundaryDiscussionCases, boundaryShapeChecks, classifyBoundaryResult } from './document-boundary-acceptance-fixtures.mjs';
 
 test('the same formatting request is auxiliary in the research course and protected in the formatting course', () => {
   const auxiliary = boundaryCases.find(row => row.id === '03');
@@ -44,6 +44,19 @@ test('explicit document work must include an executable action, not just advice 
   assert.match(boundaryShapeChecks(table, delivery([{ operation: 'none' }])).join(), /没有可执行/);
   assert.match(boundaryShapeChecks(table, delivery([])).join(), /没有可执行/);
   assert.deepEqual(boundaryShapeChecks(table, delivery([{ operation: 'append', content: '观察记录表' }])), []);
+});
+
+test('the same final instruction moves from guidance to a reviewable edit when the student supplies the reasoning', () => {
+  const [open, discussed, partial] = boundaryDiscussionCases;
+  assert.equal(open.request, discussed.request);
+  assert.equal(open.documentHtml, discussed.documentHtml);
+  assert.equal(open.turns, undefined);
+  assert.ok(discussed.turns.length);
+  const response = { result: { kind: 'work-delivery', deliverable: { documentActions: [] } } };
+  assert.match(boundaryShapeChecks(open, response).join(), /核心任务产生可采纳交付/);
+  for (const row of [discussed, partial]) {
+    assert.match(boundaryShapeChecks(row, response).join(), /没有可执行/);
+  }
 });
 
 

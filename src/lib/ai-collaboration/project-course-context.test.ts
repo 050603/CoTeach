@@ -55,6 +55,19 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); });
 
 describe("published classroom context", () => {
+  it("reads the complete effective rubric without opening lecture files or adding textbook passages", async () => {
+    const result = await resolveProjectCourseContext({ ...input(), query: "逐项列出评分标准与权重", completeRubric: true,
+      evidenceKinds: { textbook: false, lecture: false, rubric: true } });
+    expect(mocks.stat).not.toHaveBeenCalled();
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(result.sources).toEqual([expect.objectContaining({ type: "rubric", excerpt: expect.stringContaining("100%") })]);
+  });
+
+  it("returns the requested published lecture without unrelated rubric or textbook context", async () => {
+    const result = await resolveProjectCourseContext({ ...input(), evidenceKinds: { textbook: false, lecture: true, rubric: false } });
+    expect(result.sources).toEqual([expect.objectContaining({ type: "lecture", excerpt: expect.stringContaining("合法范围的两侧") })]);
+  });
+
   it("uses actual PPT and narration alongside adopted originals, without claiming mastery", async () => {
     const result = await resolveProjectCourseContext(input());
     const lecture = result.sources.find(item => item.type === "lecture")!;

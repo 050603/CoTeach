@@ -22,6 +22,7 @@ export type TTableCellUpdate = {
 
 export type MessageDataPart = {
   toolName: ToolName;
+  selectionGuidance?: string;
   comment?: TComment;
   table?: TTableCellUpdate;
 };
@@ -41,10 +42,15 @@ export const useChat = () => {
           const requestBody = JSON.parse(init?.body as string);
           const bodyOptions = editor.getOptions(aiChatPlugin).chatOptions?.body;
 
-          return fetch(input, {
+          const response = await fetch(input, {
             ...init,
             body: JSON.stringify({ ...requestBody, ...bodyOptions }),
           });
+          if (!response.ok) {
+            const error = await response.clone().json().catch(() => null);
+            if (typeof error?.message === 'string') throw new Error(error.message);
+          }
+          return response;
         }) as typeof fetch,
       }),
     [editor, options.api]

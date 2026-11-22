@@ -111,7 +111,7 @@ const visibleText = (value: string, limit: number) => value
 /** Only allowlisted student-facing JSON strings can reach the live answer. */
 export function createCollaborationTextProjector(
   publish: (text: string) => void,
-  options: { responseVersion?: 2 } = {},
+  options: { responseVersion?: 2; documentTypeField?: "kind" | "decision" } = {},
 ): {
   push: (delta: string) => void;
   reset: () => void;
@@ -135,6 +135,15 @@ export function createCollaborationTextProjector(
       }
       if (!source.startsWith("{")) return;
       const root = readJsonPrefix(source);
+      if (options.documentTypeField) {
+        const type = field(root, options.documentTypeField);
+        if (type?.kind !== "string" || !type.complete) return;
+        const allowed = options.documentTypeField === "kind"
+          ? ["discussion", "edit-suggestion"] : ["accepted", "clarify"];
+        // A boundary reply is projected after the server checks the question
+        // and its source. Raw model prose must not appear in earlier deltas.
+        if (!allowed.includes(type.value)) { bodyComplete = true; return; }
+      }
       const support = field(root, "support");
       const version = field(support, "responseVersion");
       const message = field(root, "message");

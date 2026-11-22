@@ -715,6 +715,7 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
         commentSupport, commentSupport.knowledgePointLabels).details;
       if (result.operationError) result.support.operationError = result.operationError;
       const studentMessage = companionMessage({
+        createdAt: task.createdAt,
         role: "student",
         content: message,
         visibility: "student-and-teacher",
@@ -934,6 +935,7 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
       }
 
       const userMessage = companionMessage({
+        createdAt: task.createdAt,
         role: "student",
         content: message,
         visibility: "student-and-teacher",

@@ -1,7 +1,9 @@
 import { prisma, isDatabaseConfigured } from "@/lib/db/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { isBackgroundAiCapacityError } from "@/lib/llm/classroom-capacity";
-import { analyzeProcessEvidence, ProcessModelError, resolveProcessModel, type ProcessEvidenceSnapshot } from "./process-analysis";
+import { analyzeProcessEvidence, hasProcessJudgmentEvidence, processJudgmentFingerprint, projectProcessEvidence,
+  rebaseProcessReport, ProcessModelError, resolveProcessModel, type ProcessEvidenceSnapshot } from "./process-analysis";
+import type { Prisma } from "@prisma/client";
 import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
 import { PROCESS_EXECUTION_VERSION, PROCESS_QUEUE, PROCESS_REPORT_TYPE, enqueueProcessEvaluation, processJson } from "./process-service";
 import { PROCESS_CHECKPOINT_QUEUE, type ProcessCheckpoint } from "./process-checkpoints";
@@ -63,6 +65,21 @@ async function readReusableProcessReport(snapshot: ProcessEvidenceSnapshot, anal
     && report.participationId === snapshot.participationId && report.studentId === snapshot.studentId) return report;
 }
 
+async function automaticStageSpent(db: Pick<Prisma.TransactionClient, "$queryRaw">, snapshot: ProcessEvidenceSnapshot) {
+  // Older workers kept the dispatch marker on failure and only a report reference on success.
+  // A reused or locally generated insufficient-evidence report never spent a stage allowance.
+  const [row] = await db.$queryRaw<Array<{ spent: boolean }>>`SELECT EXISTS (
+    SELECT 1 FROM "AiTask" task WHERE task."queueKey"=${PROCESS_QUEUE}
+      AND task."createdById"=${snapshot.studentId} AND task.input->>'participationId'=${snapshot.participationId}
+      AND (task.input->>'automaticSpend'=${snapshot.stageKey}
+        OR (task.input->>'requestMode' IS NULL AND task.input->>'requestedByTeacherId' IS NULL
+          AND task.input->>'stageKey'=${snapshot.stageKey} AND (task.output->>'dispatchedAt' IS NOT NULL
+            OR task.error='PROCESS_MODEL_RESULT_UNKNOWN' OR (task.status='COMPLETED' AND task.output->>'reusedFromReportId' IS NULL
+              AND EXISTS (SELECT 1 FROM "AiSupportRecord" report WHERE report.id=task.output->>'reportId'
+                AND report."structuredPayload"->>'source'='llm')))))) AS spent`;
+  return row.spent;
+}
+
 export async function runProcessJob(job: Job, stopSignal: AbortSignal, analyze = analyzeJob) {
   const snapshot = job.input as ProcessEvidenceSnapshot;
   const teacherId = processObject(job.input).requestedByTeacherId;
@@ -82,12 +99,24 @@ export async function runProcessJob(job: Job, stopSignal: AbortSignal, analyze =
     if (!instance || processObject(instance.runtimeConfig).evaluationContractVersion !== 2 || !["TEACHING", "FINISHED"].includes(instance.status.toUpperCase())) throw new Error("PROCESS_SCOPE_CLOSED");
     if (!await prisma.aiTask.findFirst({ where: guard, select: { id: true } })) return;
     signal.throwIfAborted();
-    const model = await resolveProcessModel();
-    // The database round-trips every snapshot as JSONB. The stage label and
-    // capture time do not enter the analysis prompt.
-    const analysisKey = processHash([model.key, snapshot.context, snapshot.evidence, snapshot.gaps]);
-    const cached = await readReusableProcessReport(snapshot, analysisKey);
-    if (!cached && processObject(job.input).allowPaidRetry !== true) {
+    const taskInput = processObject(job.input);
+    const explicitRetry = taskInput.requestMode === "teacher" && taskInput.allowPaidRetry === true;
+    const coverageOnly = taskInput.requestMode === "coverage";
+    const automatic = taskInput.requestMode === "automatic" || (!taskInput.requestMode && !teacherId && ["ai-learning", "make"].includes(snapshot.stageKey));
+    const readPrevious = async () => {
+      const previous = await prisma.aiSupportRecord.findFirst({ where: { participationId: snapshot.participationId, type: PROCESS_REPORT_TYPE,
+        status: { in: ["READY", "SUPERSEDED"] }, structuredPayload: { path: ["snapshotAt"], lte: snapshot.snapshotAt } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { structuredPayload: true } });
+      return previous?.structuredPayload as RawPblProcessReport | undefined;
+    };
+    const eligible = !coverageOnly && hasProcessJudgmentEvidence(snapshot);
+    const model = eligible ? await resolveProcessModel() : undefined;
+    const analysisKey = model && processHash([model.key, processJudgmentFingerprint(snapshot)]);
+    const cached = analysisKey ? await readReusableProcessReport(snapshot, analysisKey) : undefined;
+    const shouldAnalyze = eligible && !cached && (!automatic || (
+      hasProcessJudgmentEvidence({ evidence: snapshot.evidence.filter(row => row.stageKey === snapshot.stageKey) })
+      && !await automaticStageSpent(prisma, snapshot)));
+    if (shouldAnalyze && analysisKey && !explicitRetry) {
       const prior = await prisma.aiTask.findFirst({
         where: { queueKey: PROCESS_QUEUE, createdById: snapshot.studentId, offeringId: snapshot.offeringId, status: "FAILED",
           input: { path: ["participationId"], equals: snapshot.participationId }, output: { path: ["analysisKey"], equals: analysisKey } },
@@ -95,19 +124,36 @@ export async function runProcessJob(job: Job, stopSignal: AbortSignal, analyze =
       });
       if (prior) throw new ProcessModelError("PROCESS_MODEL_RESULT_UNKNOWN");
     }
-    const report = cached ? { ...cached, id: job.id, stageKey: snapshot.stageKey, snapshotAt: snapshot.snapshotAt,
-      fingerprint: snapshot.fingerprint, evidenceThrough: snapshot.evidenceThrough } : await analyze(snapshot, job.id, signal, {
-      model,
-      beforeProviderRequest: async () => {
-        signal.throwIfAborted();
+    let budgetExhausted = false;
+    async function beforeProviderRequest() {
+      signal.throwIfAborted();
+      await prisma.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`process-evaluation:${snapshot.participationId}`}, 0))`;
+        if (automatic && await automaticStageSpent(tx, snapshot)) {
+          budgetExhausted = true;
+          throw new Error("PROCESS_STAGE_ALREADY_ANALYZED");
+        }
         const output = JSON.stringify({ dispatchedAt: new Date().toISOString(), analysisKey });
-        const saved = await prisma.$executeRaw`UPDATE "AiTask" SET output=${output}::jsonb, "updatedAt"=now()
+        const spend = JSON.stringify(automatic ? { automaticSpend: snapshot.stageKey } : {});
+        const saved = await tx.$executeRaw`UPDATE "AiTask" SET output=${output}::jsonb, input=input || ${spend}::jsonb, "updatedAt"=now()
           WHERE id=${job.id} AND status='RUNNING' AND "startedAt"=${job.startedAt}
-            AND "leaseUntil">=now() AND output->>'dispatchedAt' IS NULL`;
+            AND "leaseUntil">=clock_timestamp() AND output->>'dispatchedAt' IS NULL`;
         if (!saved) throw new Error("PROCESS_LEASE_LOST");
-        dispatched = true;
-      },
-    });
+      });
+      dispatched = true;
+    }
+    let report: RawPblProcessReport;
+    if (cached) {
+      report = rebaseProcessReport(cached, snapshot, job.id);
+    } else if (shouldAnalyze) {
+      try { report = await analyze(snapshot, job.id, signal, { model, beforeProviderRequest }); }
+      catch (error) {
+        if (!budgetExhausted) throw error;
+        report = projectProcessEvidence(snapshot, job.id, await readPrevious());
+      }
+    } else {
+      report = projectProcessEvidence(snapshot, job.id, await readPrevious());
+    }
     signal.throwIfAborted();
     await runMutationTransaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`process-evaluation:${snapshot.participationId}`}, 0))`;
@@ -115,8 +161,18 @@ export async function runProcessJob(job: Job, stopSignal: AbortSignal, analyze =
       const [current] = await tx.$queryRaw<Array<{ runtimeConfig: unknown; status: string }>>`SELECT "runtimeConfig", status FROM "ClassroomInstance" WHERE id=${snapshot.instanceId} FOR SHARE`;
       if (!current || processObject(current.runtimeConfig).evaluationContractVersion !== 2 || !["TEACHING", "FINISHED"].includes(current.status.toUpperCase())) throw new Error("PROCESS_SCOPE_CLOSED");
       const latest = await tx.aiSupportRecord.findFirst({ where: { participationId: snapshot.participationId, type: PROCESS_REPORT_TYPE, status: "READY" }, orderBy: { createdAt: "desc" } });
-      const newerExists = String(processObject(latest?.structuredPayload).snapshotAt ?? "") > snapshot.snapshotAt;
-      const saved = await tx.aiTask.updateMany({ where: guard, data: { status: "COMPLETED", output: processJson({ reportId: report.id, analysisKey, ...(cached ? { reusedFromReportId: cached.id } : {}) }),
+      const latestReport = latest?.structuredPayload as RawPblProcessReport | undefined;
+      const recoveredJudgment = explicitRetry && report.source === "llm"
+        && latestReport?.pendingJudgment === true && (!latestReport.judgmentThrough || (report.judgmentThrough ?? "") >= latestReport.judgmentThrough);
+      // A later coverage-only projection must not conceal a teacher's successful recovery.
+      const newerExists = (latestReport?.snapshotAt ?? "") > snapshot.snapshotAt && !recoveredJudgment;
+      if (coverageOnly && latest) {
+        await tx.aiTask.updateMany({ where: guard, data: { status: "COMPLETED", output: processJson({ reportId: latest.id }),
+          error: null, completedAt: new Date(), leaseUntil: null } });
+        return;
+      }
+      const saved = await tx.aiTask.updateMany({ where: guard, data: { status: "COMPLETED", output: processJson({
+        reportId: report.id, ...(cached || shouldAnalyze && !budgetExhausted ? { analysisKey } : {}), ...(cached ? { reusedFromReportId: cached.id } : {}) }),
         error: null, completedAt: new Date(), leaseUntil: null } });
       if (!saved.count) return;
       await tx.aiSupportRecord.upsert({ where: { id: report.id }, create: { id: report.id, offeringId: snapshot.offeringId,

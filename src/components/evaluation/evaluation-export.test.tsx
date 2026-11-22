@@ -6,7 +6,10 @@ import { EvaluationExport } from "./evaluation-export";
 describe("authorized evaluation export", () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   it.each(["teacher", "student"] as const)("exports only the current %s snapshot without requesting extra data", async role => {
-    const authorized = { contractVersion: 2, role, instanceId: "classroom-42", participants: [{ participationId: "allowed", name: "已授权学生" }], assignments: [] } as unknown as PblEvaluationSnapshot;
+    const authorized = { contractVersion: 2, role, instanceId: "classroom-42", participants: [{ participationId: "allowed", name: "已授权学生", published: { at: "2026-11-05T12:00:00Z", processReport: {
+      schemaVersion: 2, nextStep: "注明复测条件", dimensions: [{ level: "observed", score: null }],
+      laterFacts: [{ id: "snapshot-v2", label: "第二版", detail: "增加测量值" }],
+    } } }], assignments: [] } as unknown as PblEvaluationSnapshot;
     let blob: Blob | undefined;
     vi.stubGlobal("URL", { createObjectURL: vi.fn((value: Blob) => { blob = value; return "blob:export"; }), revokeObjectURL: vi.fn() });
     const fetch = vi.fn(); vi.stubGlobal("fetch", fetch);

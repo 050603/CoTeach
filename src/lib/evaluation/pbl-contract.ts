@@ -1,3 +1,5 @@
+import type { ProcessLevel } from "./process-contract";
+
 /** Public, role-projected PBL evaluation contract. No private process records belong here. */
 export type PblRubricDimension = { id: string; name: string; description: string; weight: number };
 export type PblEvaluationConfig = {
@@ -46,7 +48,18 @@ export type PblPeerAssignment = {
   artifact: PblArtifact;
   evaluation: PblEvaluationRecord | null;
 };
+export type ProcessBehaviorLevel = ProcessLevel;
+export type PblProcessFact = {
+  id: string; stageKey: string; occurredAt: string; label: string; detail: string; canInformJudgment: boolean;
+};
 export type PblProcessReport = {
+  schemaVersion?: 1 | 2;
+  snapshotAt?: string;
+  judgmentThrough?: string | null;
+  pendingJudgment?: boolean;
+  nextStep?: string;
+  laterFacts?: PblProcessFact[];
+  stageRecords?: PblProcessFact[];
   evidenceThrough?: string | null;
   evidenceGaps?: string[];
   confidence?: "low" | "medium" | "high";
@@ -54,8 +67,19 @@ export type PblProcessReport = {
   id: string;
   generatedAt: string;
   summary: string;
-  dimensions: Array<{ id: string; name: string; judgment: string; score: number | null; evidence: Array<{ id: string; label: string; detail: string }>; gaps: string[]; suggestion: string }>;
+  dimensions: Array<{ id: string; name: string; judgment: string; level?: ProcessBehaviorLevel; guidance?: { goal: string; question: string }; score: number | null; evidence: Array<{ id: string; label: string; detail: string; stageKey?: string; occurredAt?: string }>; gaps: string[]; suggestion: string }>;
 };
+export function hasNewProcessFeedback(current: PblProcessReport | null, published: PblProcessReport | null | undefined): boolean {
+  if (!current) return false;
+  if (current.id !== published?.id) return true;
+  const publishedFacts = new Map(published.laterFacts?.map(fact => [fact.id, fact]));
+  if ((current.laterFacts?.length ?? 0) !== publishedFacts.size) return true;
+  return Boolean(current.laterFacts?.some(fact => {
+    const prior = publishedFacts.get(fact.id);
+    return !prior || fact.occurredAt !== prior.occurredAt || fact.detail !== prior.detail;
+  }));
+}
+
 export type PblParticipantDossier = {
   participationId: string;
   studentId: string;
@@ -85,7 +109,7 @@ export type PblEvaluationCommand = (
   | { action: "assign"; pairs?: Array<{ reviewerParticipationId: string; targetParticipationId: string }> }
   | { action: "save" | "submit"; source: PblEvaluationSource; participationId: string; assignmentId?: string; version: number; answers: PblEvaluationAnswers }
   | { action: "return"; evaluationId: string; version: number; reason: string }
-  | { action: "publish"; participationIds: string[]; includeTeacher: boolean; includeProcess: boolean }
+  | { action: "publish"; participationIds: string[]; includeTeacher: boolean; includeProcess: boolean; nextStep?: string; reportId?: string }
 ) & { idempotencyKey: string };
 export const DEFAULT_PBL_RUBRIC: PblRubricDimension[] = [
   { id: "knowledge", name: "知识应用", description: "准确理解并运用所学知识。", weight: 25 },

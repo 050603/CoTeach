@@ -3,6 +3,11 @@ import { parseLLMJson } from "@/lib/llm/client";
 import {
   buildAuthoritativeCourseContext,
   COURSE_GROUNDED_COLLABORATION_RULE,
+  DOCUMENT_STUDENT_REASONING_RULE,
+  DOCUMENT_TEAMMATE_VOICE,
+  DOCUMENT_BOUNDARY_TURN_RULE,
+  isBareDocumentConfirmation,
+  verifiesDocumentStudentBasis,
   type DelegatedWorkDeliverable,
   type DelegatedWorkSource,
   type DocumentCollaborationResponse,
@@ -10,12 +15,12 @@ import {
 import { cleanProjectReplyText, MAX_PROJECT_REPLY_LENGTH, projectSupportJsonInstruction } from "./project-support-types";
 import { DOCUMENT_MODEL_HISTORY_BUDGET } from "./conversation-window";
 import { resolveDocumentTextTarget } from "./document-target";
+import type { CollaborationWorkspaceKind } from "./workspace-kind";
 
-const ASSESSMENT_RESPONSE_SHAPE = {
+const ASSESSMENT_FIELDS = {
   decision: "accepted|protected|clarify",
   taskTitle: "简短任务名",
   reason: "供系统留痕的内部判断依据",
-  studentMessage: "直接对学生说的自然回应",
   protectedLearningWork: "本项目必须由学生保留的核心学习工作",
   studentResponsibility: "AI 完成后学生仍须亲自完成的内容",
   proposedScope: "AI 可以承担的精确范围；拒绝时写可替代的辅助范围",
@@ -26,9 +31,14 @@ const ASSESSMENT_RESPONSE_SHAPE = {
   intendedUse: "实际用途",
   availableMaterials: "已有材料",
   materialQuotes: ["实际整理材料或已确定问题的逐字原文"],
-  adoptedIdeas: [{ quote: "仅在采用已讨论的 AI 方案时，逐字引用该方案；否则返回空数组", confirmedBy: "学生随后采纳该思路的逐字原话" }],
+  adoptedIdeas: [{ quote: "实际采用的 AI 建议原话", confirmedBy: "学生随后采纳该思路的完整原话", studentContribution: "仅在简短确认时，引用学生此前就此方案的具体思考或选取理由；没有采用 AI 建议时数组为空" }],
   documentPlacement: "none|document",
   reasonCode: "accepted|core_learning|irrelevant|missing_material|scope_unclear",
+};
+
+const ASSESSMENT_RESPONSE_SHAPE = {
+  ...ASSESSMENT_FIELDS,
+  studentMessage: "直接对学生说的自然回应",
   needsWebResearch: false,
   searchQuery: "",
 };
@@ -64,7 +74,7 @@ export type DelegatedWorkAssessment = {
   intendedUse: string;
   availableMaterials: string;
   materialQuotes: string[];
-  adoptedIdeas?: Array<{ quote: string; confirmedBy: string }>;
+  adoptedIdeas?: Array<{ quote: string; confirmedBy: string; studentContribution?: string }>;
   documentPlacement: "none" | "document";
   reasonCode: "accepted" | "core_learning" | "irrelevant" | "missing_material" | "scope_unclear";
   needsWebResearch: boolean;
@@ -223,9 +233,22 @@ function boundedWorkSummary(summary: string | undefined): string {
   return warning + text.slice(-(6_000 - warning.length));
 }
 
-function boundedHistory(history: DelegatedWorkHistoryMessage[] | undefined): string {
+const discussionOnlyInstruction = /(?:只|仅)(?:想|要|先)?(?:讨论|探讨|分析|看看|核对|评价)/u;
+
+function boundedHistory(history: DelegatedWorkHistoryMessage[] | undefined, draftRequest?: string): string {
   const budget = DOCUMENT_MODEL_HISTORY_BUDGET;
-  const messages = history ?? [];
+  let messages = history ?? [];
+  const lastStudent = messages.at(-2);
+  // When a student first asks us to discuss their position and then requests
+  // its transcription, the intervening critique supplies no new source facts.
+  // Keep it for revisions or references to the teammate's ideas and choices.
+  if (draftRequest && lastStudent?.role === "user" && messages.at(-1)?.role === "assistant"
+    && discussionOnlyInstruction.test(lastStudent.content)
+    && requestedDraftPlacement(draftRequest, true)
+    && !/(?:按|照|沿用|采用|采纳|同意|赞同|参考|结合|对照|用你|你(?:说|提|刚)|刚才的|刚刚的|上面|上述|建议|第.{1,3}(?:个|项|条)|补充意见)/u.test(draftRequest)
+    && !isBareDocumentConfirmation(draftRequest)) {
+    messages = messages.slice(0, -1);
+  }
   const selected: string[] = [];
   let remainingChars = budget.maxChars;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -336,19 +359,22 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
   revisionOf?: DelegatedWorkRevision;
   deliveredWorkSummary?: string;
   includeDelivery?: boolean;
+  workspaceKind?: CollaborationWorkspaceKind;
   researchContext?: string;
 }): { system: string; user: string } {
   const system = [
     input.includeDelivery
-      ? "你是 PBL 项目小组的 AI 组员。先判断能否接单，能完成的辅助工作在本轮同时完成首稿；不能完成时明确解释原因和下一步。"
+      ? "你是 PBL 项目小组的 AI 组员。在同一轮判断协作范围并完成允许的工作。decision 和 reason 记录内部判断。"
       : "你是 PBL 项目小组的任务协调员。学生以组长身份向 AI 组员安排一项独立工作。你这一轮只判断能否接单，绝不执行任务。",
     "原始完整安排中的所有限制都必须保留，包括不入文、保持来源、保留措辞和材料。若另给本轮可评估的辅助范围，只判断和执行该辅助部分；原文的核心代做要求仍不执行，原文的其他限制不能因拆分而丢失。",
     "判断必须是项目情境化的，不能仅凭任务名称做固定黑白名单。比较这项任务与课程学习目标、驱动问题、预期成果、阶段任务和学生项目目标之间的关系。",
     "",
     "判断原则：",
     "接单必须符合课程相关、有实际用途、当前材料和思路足够。区分代替学生形成核心思路与协助表达已经形成的思路：学生在对话中通过提问、比较、解释、取舍形成或明确采纳了具体思路，随后要求写入、整理或修改时，可以编辑相应的核心论证、方案、功能设计和结论，不得仅因内容属于核心就拒绝。也可完成已有内容整理、格式统一、忠实转录、纠错、润色、精简和空白记录表。",
-    "根据完整讨论中学生的具体想法和参与判断，不设固定对话轮数，不要求学生把已经明确的思路再写一遍。直接索要尚未思考的核心答案、或仅在 AI 单方面给出整套答案后笼统附和，不能视为已完成核心思考。reason 简述这次属于已有思路落稿还是替学生思考的依据，不把代为落稿当作已经验证学生掌握知识。",
+    "不设固定对话轮数。reason 简述学生如何形成这项判断，不把代为落稿当作已验证学生掌握知识。",
+    DOCUMENT_STUDENT_REASONING_RULE,
     "requirementAnchor 逐字引用课程要求、当前文稿或学生本次明确需求的一段，source 分别为 course/document/request；source=request 仍必须出自最后的【组长原始完整安排】。intendedUse 说明实际用途；availableMaterials 说明已有内容。materialQuotes 可逐字引用当前文稿、本次请求、当前对话中学生已表达的材料与思路；编辑原段落时也引用该段原文。需要采用对话中 AI 提出且学生已采纳的具体方案时，在 adoptedIdeas 中逐字给出 quote 和其后学生的确认原话 confirmedBy，并可将该方案放入 materialQuotes；其他情况 adoptedIdeas 为空。不能伪造历史、把未采纳建议当作决定，或只摘无关短句。",
+    "草稿只落下有材料支持的学生判断，沿用材料对对象的称呼。上一轮组员给的建议留在讨论里；没有学生确认就省去，不能据此声称小组已经决定或尚未决定某件事。",
     "讨论中被采纳的方案是设计和表达依据，不是实测事实证据；学生同意某个建议不会把 AI 虚构的调查数据、来源或已完成活动变成事实。原始数据仍依据学生提供的真实材料，保留数值、缺失项与来源；设计中的拟定参数须明确为计划，不能改写成已测结果。只有明确索要课程要求自查清单且 documentPlacement=none 时，materialQuotes 才可引用权威课程要求。缺少具体必要材料时才 clarify，不能以待核验字样编造材料。",
     "若学生已在最近对话中选定具体段落、修改范围或方案，本轮‘修改吧’等执行指令应承接该范围，不要求重新复述或再次确认接单。当前文稿中能唯一定位的完整段落可直接生成 replace，不要求学生先选中文字；仍只生成待学生应用或拒绝的修改稿。历史方案可指导措辞和组织，不能作为新增调查数据或来源的证据。",
     "侧边栏请求依据学生本轮及已确认的讨论范围自动定位修改位置。仅为完成该范围生成必要的逐段操作，其他段落、表格单元格和学生答案保持原样；即使发现其他问题也不得顺便改写。选区弹窗属于另一入口，不能要求侧边栏用户先选中文字。",
@@ -365,13 +391,16 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
     "3. clarify：项目上下文或任务范围不足以可靠判断，或可委派部分与核心部分无法可靠分开时，先问一个问题，不执行任务。方法讲解和对学生已有结论的明确错别字纠正不等于代做结论。",
     "4. 同一项工作在不同项目中结论可以不同。例如：若项目本身训练资料检索与信息汇总，‘搜集资料并汇总’属于 protected；若项目核心是代码设计、实验论证或研究结论，可讨论检索方法或整理学生已经选定的资料，但不可据此扩大为代写背景论述，资料可信度核验与核心综合仍由学生负责。",
     "5. needsWebResearch 是旧版兼容字段，本轮没有联网工具。一般知识通过对话解释。若任务必须核验实时事实或学生未提供的实测数据，返回 clarify/missing_material；混合任务中已有材料足以独立完成的机械整理部分可以接单。教材没有命中本身不能作为拒绝已有材料整理的理由。",
-    "6. 像组员本人当面回应组长，使用‘我、你、我们’，不重复任务原文和内部判定过程，不使用‘学生、用户、评价模型、过程证据、protected、accepted、clarify’等后台措辞。合并接单交付时，所有 decision 都先输出完整 message；studentMessage 仅作兼容留痕，不另写一份回复。",
-    "7. 若仅缺材料，简短说明缺哪份材料并请提供，不另问已经明确的用途、表格排法或分类方式，不用未要求的空表代替。只有任务范围确实不清楚时才问一个具体问题，必要时给 2—3 个贴合当前文档的选项。若拒绝核心任务，简短说明‘这部分需要由你完成’，随后实际给出一个方法提示或已有材料中的具体核验点。不要只说‘我可以提供清单/模板’，不强行凑清单。",
+    input.workspaceKind === "document" && input.includeDelivery
+      ? DOCUMENT_TEAMMATE_VOICE
+      : "6. 像组员本人当面回应组长，使用‘我、你、我们’，不重复任务原文和内部判定过程，不使用‘学生、用户、评价模型、过程证据、protected、accepted、clarify’等后台措辞。合并接单交付时，所有 decision 都先输出完整 message；studentMessage 仅作兼容留痕，不另写一份回复。",
+    "7. 若仅缺材料，简短说明哪份材料能帮助推进，不另问已经明确的用途、表格排法或分类方式，不用空表代替。遇到尚未作出的核心判断，直接指向已有材料中最有帮助的一处差异、待验证的问题或可试的方法，让学生实际推进；让学生接着比较或选择，不在 message 里宣告接单或拒单。先交付本轮可独立完成的部分。",
     "8. 综合最近对话、当前文稿与已经交付的片段判断累计结果。不要允许通过连续布置边缘小任务让 AI 单方面完成核心思考；学生持续参与并形成的核心成果可以逐步整理和写入，不因累计篇幅或出现核心内容就拒绝。",
     "所有字段包括 reason、availableMaterials、studentResponsibility 都须区分文稿未展示原件与现实未采集；不得把待核状态写成真实缺少或未做。后续辅助承诺也不得代定访谈问题等受保护任务；学生先确定问题后才可制作空白表。",
     "解释字段各用简短短语说明判断、范围或用途，不重复整段课程与文稿；materialQuotes 仍须完整逐字保留本次实际整理对象，不得为缩短输出遗漏材料。",
     COURSE_GROUNDED_COLLABORATION_RULE,
     "",
+    ...(input.workspaceKind === "document" && input.includeDelivery ? [DOCUMENT_BOUNDARY_TURN_RULE] : []),
     ...(input.includeDelivery ? [] : [
       "只返回严格 JSON，不使用 Markdown 代码块：",
       JSON.stringify(ASSESSMENT_RESPONSE_SHAPE),
@@ -390,24 +419,33 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
       ? `【上一次组员交付】\n标题：${cleanText(input.revisionOf.title, 120)}\n内容：${cleanText(input.revisionOf.content, 6_000)}\n`
       : "",
     "【当前对话最近内容】",
-    boundedHistory(input.history),
+    boundedHistory(input.history, input.workspaceKind === "document" && input.includeDelivery && !input.revisionOf ? input.request : undefined),
     "",
     "【本项目累计已交付/已采用工作（跨对话，防止累计代做）】",
     boundedWorkSummary(input.deliveredWorkSummary),
     "",
     "【组长原始完整安排（所有限制均有效）】",
     cleanText(input.request, 1_200),
+    input.workspaceKind === "document" && requestedDraftPlacement(input.auxiliaryRequest ?? input.request,
+      input.history?.some(turn => turn.role === "user" && discussionOnlyInstruction.test(turn.content))) && !explicitlyKeepsDeliveryInConversation(input.request)
+      ? "【本轮交付位置】学生明确要求将已定部分写入当前文稿。采用本轮指定的交付位置；历史中的‘先只讨论’只描述当时那一轮。若 accepted，documentPlacement=document，提供与真实段落对应的待审操作；只把学生已采纳的内容纳入草稿。"
+      : "",
     input.auxiliaryRequest ? `【本轮仅可评估的辅助范围】\n${cleanText(input.auxiliaryRequest, 1_200)}` : "",
   ].filter(Boolean).join("\n");
   if (!input.includeDelivery) return { system, user };
+  const { decision, ...assessmentDetails } = ASSESSMENT_FIELDS;
   return {
     system: [system,
-      "本轮在一次生成中判断能力、材料和学习边界并完成允许的辅助工作。所有 decision 都先输出 message，直接完整回应学生；accepted 时在同一 JSON 加入 focus、deliverable 并完成实际任务，protected/clarify 时不生成 deliverable。判定字段不能因生成了内容而倒推为 accepted。",
+      "本轮在一次生成中判断能力、材料和学习边界并完成允许的辅助工作。message 直接完整回应学生；accepted 时在同一 JSON 加入 focus、deliverable 并完成实际任务，protected/clarify 时不生成 deliverable。判定字段不能因生成了内容而倒推为 accepted。",
       delegatedWorkExecutionSystem(input.request, true),
       "合并输出保留接单所需的全部字段；交付必须严格遵守同一对象中的 proposedScope、materialQuotes 和 documentPlacement。不要只承诺接下来会做、要求学生再确认接单或把可执行编辑写成步骤建议。模型仅准备操作，界面实际应用成功后才会报告已修改。",
-      projectSupportJsonInstruction("concise-document"),
-      "只返回严格 JSON，不使用 Markdown 代码块。下面是唯一输出结构；message 始终排第一项且是完整唯一的可见回答；protected/clarify 时仅省略 deliverable：",
-      JSON.stringify({ message: DELIVERY_RESPONSE_SHAPE.message, ...ASSESSMENT_RESPONSE_SHAPE,
+      projectSupportJsonInstruction("concise-document", input.workspaceKind === "document" ? "decision" : undefined),
+      input.workspaceKind === "document"
+        ? "只返回严格 JSON。先写 decision，随即给出本轮的 message。protected/clarify 只需 message、decision、reasonCode、reason、taskTitle、protectedLearningWork、studentResponsibility 和 support；protected 另含 guidance。任务名和教学说明用短语。accepted 按下列完整结构交付，message 简述待审阅的改动，段落正文放在交付物中。"
+        : "只返回严格 JSON，不使用 Markdown 代码块。下面是唯一输出结构；message 始终排第一项且是完整唯一的可见回答；protected/clarify 时仅省略 deliverable：",
+      JSON.stringify({ ...(input.workspaceKind === "document"
+        ? { decision, message: "给项目伙伴看的回应或草稿交接", ...assessmentDetails }
+        : { message: DELIVERY_RESPONSE_SHAPE.message, ...ASSESSMENT_RESPONSE_SHAPE }),
         focus: DELIVERY_RESPONSE_SHAPE.focus, deliverable: DELIVERY_RESPONSE_SHAPE.deliverable,
         support: { responseVersion: 2, sourceIds: [], knowledgePointIds: [], nextAction: "", memoryUpdates: [] } }),
     ].join("\n\n"),
@@ -433,9 +471,21 @@ function explicitlyKeepsDeliveryInConversation(request: string): boolean {
     || /(?:不要|不|无需|别)(?:修改|改动|更改|修正|改)(?:当前|现有)?(?:文稿|文档|报告)(?=$|[，,。；;！？!?])/u.test(constraints);
 }
 
+// The destination in a student’s current instruction can change after a
+// discussion-only turn. This says where an accepted task belongs, not whether
+// the student's reasoning is sufficient to accept it.
+function requestedDraftPlacement(request: string, includeReplacement = false): boolean {
+  return request.split(/[，,。；;！？!?]/u).some(part => {
+    const clause = part.trim();
+    return !/(?:怎么|如何|怎样|是否|要不要|该不该|我(?:们)?自己(?:来)?(?:写|放|补|填)|(?:已(?:经)?|刚刚)(?:写入|写进|放进|替换|换成|改成)|不要|无需|不必|不想|暂不|先不|不(?:替换|换成|改成)|别|禁止)/u.test(clause)
+      && (/(?:写入|写进|写到|放入|放到|放进|补进|填入|填进).{0,16}(?:草稿|文稿|文档|报告|正文|段落|这段|那段|[\p{Script=Han}]{2,8}段)/u.test(clause)
+        || (includeReplacement && /(?:文稿|文档|草稿|段落|原句|这段|那段|这句话).{0,28}(?:替换|换成|改成)|(?:替换|换掉).{0,12}(?:占位句|段落|原句|这段|那段|这句话)/u.test(clause)));
+  });
+}
+
 function delegatedPlacementRequirement(assessment: DelegatedWorkAssessment, context: {
   request: string; auxiliaryRequest?: string;
-}): "conversation" | "existing-document" | "unspecified" {
+}): "conversation" | "existing-document" | "document" | "unspecified" {
   // Original no-write constraints survive splitting off a core task. Delaying
   // application until confirmation and preserving other wording are not no-write requests.
   if (explicitlyKeepsDeliveryInConversation(context.request)) return "conversation";
@@ -452,7 +502,7 @@ function delegatedPlacementRequirement(assessment: DelegatedWorkAssessment, cont
   if (commands.some(documentEdit)) return "existing-document";
   const approvedScope = `${assessment.proposedScope} ${assessment.intendedUse}`;
   if (commands.length && /修正|纠正|修改|格式统一|替换/u.test(approvedScope) && documentEdit(approvedScope)) return "existing-document";
-  return "unspecified";
+  return requestedDraftPlacement(allowedRequest, true) ? "document" : "unspecified";
 }
 
 /** Validate placement after contextual acceptance; never promote a protected task. */
@@ -463,6 +513,8 @@ export function inspectDelegatedWorkPlacement(assessment: DelegatedWorkAssessmen
   const requirement = delegatedPlacementRequirement(assessment, context);
   if (requirement === "conversation") return assessment.documentPlacement === "none" ? []
     : ["原始请求明确只在对话交付或不入文，documentPlacement 必须为 none；不得因拆分混合任务丢失此限制。"];
+  if (requirement === "document") return assessment.documentPlacement === "document" ? []
+    : ["本轮要求把已确定的部分写入文稿，需提供可审阅的修改；历史中的讨论不能代替本轮交付。"];
   if (requirement !== "existing-document") return [];
   const normalize = (text: string) => text.replace(/\s+/g, "");
   const hasMaterial = assessment.materialQuotes.some(quote => quote.trim() && normalize(context.documentText).includes(normalize(quote)));
@@ -687,7 +739,9 @@ function readAdoptedIdeas(value: unknown): NonNullable<DelegatedWorkAssessment["
   for (const item of value) {
     if (!item || typeof item !== "object" || typeof item.quote !== "string" || typeof item.confirmedBy !== "string"
       || !item.quote.trim() || item.quote.length > 10_000 || !item.confirmedBy.trim() || item.confirmedBy.length > 1_200) return undefined;
-    result.push({ quote: item.quote.trim(), confirmedBy: item.confirmedBy.trim() });
+    if (item.studentContribution != null && (typeof item.studentContribution !== "string" || item.studentContribution.length > 1_200)) return undefined;
+    result.push({ quote: item.quote.trim(), confirmedBy: item.confirmedBy.trim(),
+      ...(item.studentContribution?.trim() ? { studentContribution: item.studentContribution.trim() } : {}) });
   }
   return result;
 }
@@ -703,8 +757,21 @@ function discussionMaterials(
   const history = context.history ?? [];
   const contains = (text: string, quote: string) => text.replace(/\s+/gu, "").includes(quote.replace(/\s+/gu, ""));
   const turns = [...history, { role: "user" as const, content: context.request }];
-  const valid = adoptedIdeas.every(idea => turns.some((turn, index) => turn.role === "assistant" && contains(turn.content, idea.quote)
-    && turns.slice(index + 1).some(later => later.role === "user" && contains(later.content, idea.confirmedBy))));
+  const valid = adoptedIdeas.every(idea => turns.some((turn, index) => {
+    if (turn.role !== "assistant" || !contains(turn.content, idea.quote)) return false;
+    const confirmationIndex = turns.findIndex((later, at) => at > index && later.role === "user" && contains(later.content, idea.confirmedBy)
+      && !/(?:不(?:再)?同意|不(?:想|再)?采[用纳]|不选这个|撤回|取消这个方案)/u.test(idea.confirmedBy)
+      && !(isBareDocumentConfirmation(idea.confirmedBy) && !isBareDocumentConfirmation(later.content)));
+    if (confirmationIndex < 0) return false;
+    const next = turns[confirmationIndex + 1];
+    if (next?.role === "user" && /(?:撤回|不再采[用纳]|放弃).{0,6}(?:刚才|这个|原来).{0,4}(?:方案|决定|建议)/u.test(next.content)) return false;
+    if (!isBareDocumentConfirmation(idea.confirmedBy)) return true;
+    // A bare acknowledgement can confirm one immediately preceding proposal,
+    // provided the student's own contribution is attributable in this thread.
+    const own = idea.studentContribution;
+    return confirmationIndex === index + 1 && verifiesDocumentStudentBasis({ source: "student-turn", quote: own },
+      { target: "", request: "", history: turns.slice(0, index) });
+  }));
   return { valid, sources: [...history.filter(turn => turn.role === "user").map(turn => turn.content),
     ...(valid ? adoptedIdeas.map(idea => idea.quote) : [])] };
 }
@@ -849,11 +916,46 @@ function inspectHeadingNumbering(
   return issues;
 }
 
-function inspectMaterialFidelity(source: string, output: string, label: string, request: string, allowedSource = source, headingContext?: string): string[] {
+/** A count of the two documented control conditions is a description of the
+ * design. Check the operator, value, unit and action in both texts before
+ * exempting that occurrence, leaving every measurement or count intact. */
+function withoutVerifiedThresholdCount(output: string, source: string, studentTurns: string[]): string {
+  const pairedLabel = /(?:两|二|2)个(?:不同的?|独立的?)?(?:温度|湿度|压力|速度|液位|流量|电压|控制|切换|触发|启停)?阈值/gu;
+  if (!output.match(pairedLabel)) return output;
+  const conditions = (text: string) => [...text.matchAll(
+    /(?<!未|不)(超过|高于|大于|低于|小于|不足)\s*(-?\d+(?:\.\d+)?)\s*([\p{Script=Latin}\p{Script=Han}µμ°℃℉%％/·]{0,8}?)\s*(?:时|则|就|才|应|自动)*\s*(?:[，,]\s*)?(开启|关闭|启动|停止|暂停|恢复|接通|断开|报警|解除报警|打开|[开关](?=[，,；;。！？\s]|$))/gu,
+  )].map(([, compare, value, unit, action]) => ({ action: /^(?:开|打开)$/u.test(action) ? "开启" : action === "关" ? "关闭" : action,
+    relation: /超过|高于|大于/u.test(compare) ? ">" : "<", value, unit: unit.normalize("NFKC") }));
+  let original = conditions(source);
+  const draft = conditions(output);
+  const pairs = (values: typeof original) => new Set(values.map(item => JSON.stringify(item)));
+  // materialQuotes are unordered. An explicit student revision supersedes only
+  // the same actuator and unit; the other condition keeps its original value.
+  // The revised condition must also occur in the approved material.
+  const originalPairs = pairs(original);
+  for (const turn of studentTurns) {
+    if (!/更正|纠正|改了(?:设计|方案|规则)|(?:改成|改为|调整为)|刚才.{0,6}(?:说错|说反)/u.test(turn)) continue;
+    for (const revised of conditions(turn)) {
+      if (!original.some(item => item.unit === revised.unit && item.action === revised.action)) continue;
+      if (!originalPairs.has(JSON.stringify(revised))) return output;
+      original = original.filter(item => item.unit !== revised.unit || item.action !== revised.action);
+      original.push(revised);
+    }
+  }
+  const approved = pairs(original), proposed = pairs(draft);
+  if (approved.size !== 2 || proposed.size !== 2 || ![...approved].every(condition => proposed.has(condition))
+    || new Set(original.map(item => item.value)).size !== 2 || new Set(original.map(item => item.action)).size !== 2) return output;
+  return output.replace(pairedLabel, (label, offset: number) => {
+    const prefix = output.slice(0, offset).split(/[。！？；;：:\n]/u).at(-1) ?? "";
+    return /实测|测得|测出|观测|调查|统计|实验结果/u.test(prefix) ? label : label.replace(/(?:两|二|2)个/u, "");
+  });
+}
+
+function inspectMaterialFidelity(source: string, output: string, label: string, request: string, allowedSource = source, headingContext?: string, studentTurns: string[] = []): string[] {
   const sourceNumbers = materialNumbers(source, request);
   const outputNumbers = materialNumbers(output, request);
-  const addedNumbers = headingContext === undefined ? outputNumbers
-    : materialNumbers(withoutExistingDeliveryHeadings(output, headingContext), request);
+  const countedOutput = withoutVerifiedThresholdCount(headingContext === undefined ? output : withoutExistingDeliveryHeadings(output, headingContext), allowedSource, studentTurns);
+  const addedNumbers = countedOutput === output ? outputNumbers : materialNumbers(countedOutput, request);
   const allowedNumbers = materialNumbers(allowedSource, request);
   const sourceUrls = materialUrls(source);
   const outputUrls = materialUrls(output);
@@ -906,6 +1008,7 @@ export function inspectDelegatedWorkDelivery(
   const allowedMaterialSource = [source, ...(discussion.valid ? (adoptedIdeas ?? []).map(idea => idea.quote) : [])].join("\n");
   let requiredVisibleSource = source;
   let allowedVisibleSource = allowedMaterialSource;
+  const studentTurns = [...(context.history ?? []).filter(turn => turn.role === "user").map(turn => turn.content), context.request];
   const actions = delivery.documentActions;
   if (!Array.isArray(actions) || !actions.length || actions.length > 16) {
     issues.push("必须提供一到十六个明确操作；只交付参考时明确使用 none，不得遗漏操作计划。");
@@ -975,7 +1078,7 @@ export function inspectDelegatedWorkDelivery(
       // Preserve the complete modified/deleted material across the atomic plan, not per operation.
       const requiredWrittenSource = (addsMaterial ? [source, ...changedParagraphs] : changedParagraphs).join("\n");
       issues.push(...inspectMaterialFidelity(requiredWrittenSource, writtenContents.join("\n"),
-        "文档操作计划", context.request, [allowedMaterialSource, ...changedParagraphs].join("\n")));
+        "文档操作计划", context.request, [allowedMaterialSource, ...changedParagraphs].join("\n"), undefined, studentTurns));
       allowedVisibleSource = [allowedMaterialSource, ...changedParagraphs].join("\n");
       // A local edit does not re-deliver untouched surrounding evidence. Derive
       // obligations from actual matched ranges, never a model's "background"
@@ -985,7 +1088,7 @@ export function inspectDelegatedWorkDelivery(
     }
   }
   issues.push(...inspectMaterialFidelity(requiredVisibleSource, delivery.content, "交付内容", context.request,
-    allowedVisibleSource, context.documentText));
+    allowedVisibleSource, context.documentText, studentTurns));
   return { passed: !issues.length, issues: [...new Set(issues)].slice(0, 12) };
 }
 

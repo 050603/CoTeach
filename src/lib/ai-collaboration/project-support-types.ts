@@ -164,9 +164,9 @@ export function normalizeProjectSupportOutput(
   };
 }
 
-export function projectSupportJsonInstruction(responseStyle: "default" | "concise-document" = "default"): string {
+export function projectSupportJsonInstruction(responseStyle: "default" | "concise-document" = "default", classificationFirst?: "kind" | "decision"): string {
   return [
-    "先输出顶层 message，作为完整且唯一的学生可见正文；响应 JSON 还必须包含 support 字段：",
+    (classificationFirst ? `先输出 ${classificationFirst}，紧接着输出顶层 message` : "先输出顶层 message") + "，作为完整且唯一的学生可见正文；响应 JSON 还必须包含 support 字段：",
     '{"responseVersion":2,"sourceIds":["本轮实际使用的服务端来源 ID"],"knowledgePointIds":["本轮实际关联的知识点 ID"],"nextAction":"仅在确有必要时给一个简短、具体的行动建议；否则为空","memoryUpdates":[{"kind":"project-goal|student-decision|attempt-result|open-question","content":"从学生本轮原话连续摘取、下次仍有用的事实","rationale":"保留原因"}]}',
     responseStyle === "concise-document"
       ? "普通问题默认用一小段自然回答；学生要求详细解释、完整示范或检查全文时充分展开。复杂内容按实际需要使用 Markdown 列表、对比或代码。"

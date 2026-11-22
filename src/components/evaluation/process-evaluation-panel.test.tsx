@@ -51,8 +51,17 @@ describe("teacher process evaluation status and evidence", () => {
     expect(screen.getByRole("button", { name: "生成或更新此人报告" })).toBeDisabled();
     const post = mocks.fetch.mock.calls.find(([, init]) => init.method === "POST")!;
     expect(post[1].headers["x-auth-role"]).toBe("teacher");
-    expect(JSON.parse(post[1].body)).toEqual({ participationId: "p1" });
+    expect(JSON.parse(post[1].body)).toEqual({ participationId: "p1", retryFailed: true, failedJobId: "job" });
     expect(screen.getByText("旧报告保留")).toBeTruthy();
+  });
+  it("can update one student's current evidence without retrying an earlier failed request", async () => {
+    mocks.fetch.mockImplementation(async (_url: string, init: RequestInit) => init.method === "POST" ? Response.json({ queued: 0 }) :
+      Response.json({ reports: [], jobs: [{ id: "old", participationId: "p1", status: "FAILED", updatedAt: now }], participants: [] }));
+    render(<ProcessEvaluationPanel course={{ id: "class" } as Course} />);
+    fireEvent.click(await screen.findByRole("button", { name: "按此人最新证据更新" }));
+    await waitFor(() => expect(mocks.fetch.mock.calls.find(([, init]) => init.method === "POST")).toBeTruthy());
+    const post = mocks.fetch.mock.calls.find(([, init]) => init.method === "POST")!;
+    expect(JSON.parse(post[1].body)).toEqual({ participationId: "p1" });
   });
   it("expands the timeline and verified source association with their limitations", async () => {
     mocks.fetch.mockImplementation(async () => Response.json({ reports: [report], jobs: [], participants: [] }));
@@ -70,19 +79,32 @@ describe("teacher process evaluation status and evidence", () => {
     expect(mocks.fetch.mock.calls.some(([url]) => url.endsWith("?participationId=p1"))).toBe(true);
     expect(mocks.hook.mock.results[0].value.refresh).not.toHaveBeenCalled();
   });
-  it("summarizes class evidence gaps and concrete suggestions in roster order and opens the selected dossier", async () => {
+  it("groups students with a documented gap by dimension and opens the selected dossier", async () => {
     const snapshot = authorizedSnapshot();
-    snapshot.participants.push({ ...snapshot.participants[0], participationId: "p2", studentId: "s2", name: "小陈", processReport: { id: "r2", generatedAt: now, summary: "小陈的过程反馈", confidence: "high", dimensions: [{ id: "iteration", name: "迭代", score: 90, judgment: "有迭代证据", evidence: [], gaps: [], suggestion: "补充控制条件的解释" }] } }, { ...snapshot.participants[0], participationId: "p3", studentId: "s3", name: "小张", processReport: null });
+    snapshot.participants.push({ ...snapshot.participants[0], participationId: "p2", studentId: "s2", name: "小陈", processReport: { id: "r2", generatedAt: now, summary: "小陈的过程反馈", confidence: "high", dimensions: [{ id: "iteration-improvement", name: "迭代与改进", score: 90, judgment: "有迭代证据", evidence: [], gaps: ["待核对效果"], suggestion: "补充控制条件的解释" }] } }, { ...snapshot.participants[0], participationId: "p3", studentId: "s3", name: "小张", processReport: null });
     mocks.hook.mockReturnValue({ snapshot, refresh: vi.fn().mockResolvedValue(undefined) });
     mocks.fetch.mockImplementation(async () => Response.json({ reports: [], jobs: [], participants: [] }));
     render(<ProcessEvaluationPanel course={{ id: "class" } as Course} />);
     const focus = screen.getByRole("region", { name: "班级关注点" });
-    expect(within(focus).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["查看 小林 的过程报告", "查看 小陈 的过程报告"]);
-    expect(within(focus).getByText("尚无报告或未使用 AI 均不代表能力不足，也不作为低分依据。")).toBeTruthy();
-    expect(within(focus).getByText("迭代：补充控制条件的解释")).toBeTruthy();
+    fireEvent.click(within(focus).getByText("迭代与改进 · 待核对 1 人"));
+    expect(within(focus).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["查看 小陈 的过程报告"]);
     fireEvent.click(within(focus).getByRole("button", { name: "查看 小陈 的过程报告" }));
     expect(screen.getByLabelText("查看学生")).toHaveValue("p2");
     expect(screen.getByText("小陈的过程反馈")).toBeTruthy();
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalled());
+  });
+
+  it("groups evidence-supported teaching questions under the actual course goal", async () => {
+    const snapshot = authorizedSnapshot();
+    snapshot.participants[0].processReport!.dimensions.push({ id: "inquiry-validation", name: "求证",
+      judgment: "已提出问题", score: null, level: "observed", evidence: [], gaps: [], suggestion: "对照测量条件",
+      guidance: { goal: "解释控制变量", question: "两次测量的时长相同吗？" } });
+    mocks.hook.mockReturnValue({ snapshot, refresh: vi.fn().mockResolvedValue(undefined) });
+    mocks.fetch.mockResolvedValue(Response.json({ reports: [], jobs: [], participants: [] }));
+    render(<ProcessEvaluationPanel course={{ id: "class" } as Course} />);
+    const focus = screen.getByRole("region", { name: "班级关注点" });
+    fireEvent.click(within(focus).getByText("解释控制变量 · 建议指导 1 人"));
+    expect(within(focus).getByText("两次测量的时长相同吗？")).toBeVisible();
     await waitFor(() => expect(mocks.fetch).toHaveBeenCalled());
   });
 

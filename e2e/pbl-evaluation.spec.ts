@@ -19,7 +19,7 @@ const studentId = "e2e-pbl-student";
 const now = "2026-10-25T03:00:00.000Z";
 const rubric = DEFAULT_PBL_RUBRIC;
 function report(summary = "已发布：根据作品修订记录，学生能够比较证据并解释修改。 "): PblProcessReport {
-  return { id: "report", generatedAt: now, evidenceThrough: now, evidenceGaps: ["缺少现场汇报观察"], confidence: "low", source: "llm", summary, dimensions: [{ id: "iteration-improvement", name: "迭代与改进", judgment: "能结合实验结果解释方案修改。", score: 82, evidence: [{ id: "version-1", label: "已保存的第二版方案", detail: "根据两次测量的差异调整了观察条件。" }], gaps: [], suggestion: "继续记录不同条件下的结果。" }, { id: "ai-judgment", name: "AI 协作与自主判断", judgment: "未观察到 AI 使用，保留独立完成任务的可能。", score: null, evidence: [], gaps: ["没有 AI 协作记录"], suggestion: "可通过作品与解释说明独立思考。" }] };
+  return { schemaVersion: 2, id: "report", generatedAt: now, snapshotAt: now, nextStep: "再检验两组相同时段的测量数据。", laterFacts: [{ id: "v3", stageKey: "make", label: "正式作品第三版", detail: "新增对照时段记录。", occurredAt: "2026-10-25T03:05:00.000Z", canInformJudgment: true }], evidenceThrough: now, evidenceGaps: ["缺少现场汇报观察"], confidence: "low", source: "llm", summary, dimensions: [{ id: "iteration-improvement", name: "迭代与改进", judgment: "能结合实验结果解释方案修改。", score: null, level: "explained", evidence: [{ id: "version-1", label: "已保存的第二版方案", stageKey: "make", occurredAt: now, detail: "根据两次测量的差异调整了观察条件。" }], gaps: [], suggestion: "继续记录不同条件下的结果。" }, { id: "ai-judgment", name: "AI 协作与自主判断", judgment: "未观察到 AI 使用，保留独立完成任务的可能。", score: null, level: "not-applicable", evidence: [], gaps: ["没有 AI 协作记录"], suggestion: "" }] };
 }
 function evaluation(source: "self" | "peer" | "teacher", version = 1): PblEvaluationRecord {
   return { id: `${source}-evaluation`, participationId: "p1", source, assignmentId: source === "peer" ? "assignment" : null, version, status: "submitted", rubric, answers: { ...emptyPblAnswers(rubric), comment: "能够结合证据说明改进方向。" }, suggestedScore: null, score: null, submittedAt: now, returnedReason: null, updatedAt: now, history: [] };
@@ -77,7 +77,7 @@ async function fixture(page: Page, role: "teacher" | "student", legacy = false) 
         else if (participant && input.source === "self") participant.selfEvaluation = next;
         else if (participant) participant.teacherEvaluation = next;
       } else if (input.action === "config") state.config = { ...input.config, version: state.config.version + 1 };
-      else if (input.action === "publish") for (const participant of state.participants.filter(item => input.participationIds.includes(item.participationId))) participant.published = { at: new Date().toISOString(), teacherEvaluation: participant.teacherEvaluation, processReport: participant.processReport };
+      else if (input.action === "publish") for (const participant of state.participants.filter(item => input.participationIds.includes(item.participationId))) participant.published = { at: new Date().toISOString(), teacherEvaluation: participant.teacherEvaluation, processReport: participant.processReport && { ...participant.processReport, nextStep: input.nextStep ?? participant.processReport.nextStep } };
       state.completion.selfSubmitted = state.participants.filter(item => item.selfEvaluation?.status === "submitted").length;
       state.completion.peerSubmitted = state.assignments.filter(item => item.evaluation?.status === "submitted").length;
       state.completion.teacherSubmitted = state.participants.filter(item => item.teacherEvaluation?.status === "submitted").length;
@@ -103,7 +103,7 @@ async function exportCurrentSnapshot(page: Page, expected: PblEvaluationSnapshot
   expect(JSON.parse(await readFile((await download.path())!, "utf8"))).toEqual(expected);
 }
 
-for (const viewport of [{ width: 1440, height: 900 }, { width: 820, height: 1180 }, { width: 390, height: 844 }, { width: 844, height: 390 }]) {
+for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 560 }, { width: 820, height: 1180 }, { width: 390, height: 844 }, { width: 844, height: 390 }]) {
   test(`mock teacher evaluation settings, dossier and publication ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     test.setTimeout(60_000);
     await page.setViewportSize(viewport);
@@ -114,9 +114,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 820, height: 1180
     const overview = page.getByText("班级评价概况", { exact: true });
     await overview.click();
     await expect(page.getByRole("region", { name: "评价任务完成状态" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "同场四维参考分分布" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "迭代与改进分布" })).toContainText("N=1");
-    await page.getByRole("button", { name: "迭代与改进 80–100 分：1 人", exact: true }).click();
+    await expect(page.getByRole("region", { name: "四维可观察表现" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "迭代与改进表现" })).toContainText("能说明或运用");
+    await page.getByRole("button", { name: "迭代与改进 · 能说明或运用 1 人", exact: true }).click();
     const focused = page.getByRole("region", { name: "过程评价筛选结果" });
     await expect(focused).toContainText("林同学");
     await expect(focused).not.toContainText("陈同学");
@@ -145,7 +145,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 820, height: 1180
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await page.getByText("AI 过程报告 · 已生成", { exact: true }).click();
-    await expect(page.getByText("本项暂不计分", { exact: true })).toBeVisible();
+    await expect(page.getByText("本阶段不适用", { exact: true })).toBeVisible();
     const scoreTab = page.getByRole("button", { name: "填写评价", exact: true });
     if (await scoreTab.isVisible()) await scoreTab.click();
     await page.getByLabel("教师综合评语").fill("能用两次测试说明调整方案的依据，后续请记录控制条件。");
@@ -154,13 +154,14 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 820, height: 1180
     await expect(page.getByText("已提交教师评价，内容已锁定。需要修改时请教师退回修订。", { exact: true })).toBeVisible();
     await page.getByText("发布评价结果", { exact: true }).click();
     await page.getByRole("button", { name: "选择已准备好结果的学生" }).click();
+    await page.getByLabel("林同学的下一步行动", { exact: false }).fill("把两次测量的光照时间列在同一行。");
     await page.getByRole("button", { name: "发布给已选 1 人" }).click();
     await expect(page.getByText("已向 1 位学生发布评价结果。", { exact: true })).toBeVisible();
     await exportCurrentSnapshot(page, data.state);
     await noHorizontalOverflow(page);
     await page.screenshot({ path: info.outputPath("mock-teacher-evaluation.png"), fullPage: true });
     expect(data.writes.some(input => input.action === "assign")).toBe(true);
-    expect(data.writes.some(input => input.action === "publish")).toBe(true);
+    expect(data.writes.some(input => input.action === "publish" && input.reportId === "report" && input.nextStep === "把两次测量的光照时间列在同一行。")).toBe(true);
     expect(data.errors).toEqual([]);
   });
 
@@ -184,9 +185,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 820, height: 1180
     await page.getByRole("tab", { name: "已发布反馈", exact: true }).click();
     await expect(page.getByText(/已发布：根据作品修订记录/)).toBeVisible();
     await expect(page.getByText("教师最新报告，尚未重新发布", { exact: true })).toHaveCount(0);
-    await expect(page.getByText("本项暂不计分", { exact: true })).toBeVisible();
+    await expect(page.getByText("本阶段不适用", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "查看依据（1）", exact: true }).click();
     await expect(page.getByText("根据两次测量的差异调整了观察条件。", { exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "报告截止后的学习记录" })).toContainText("正式作品第三版");
+    await expect(page.getByText("再检验两组相同时段的测量数据。", { exact: true })).toBeVisible();
     await exportCurrentSnapshot(page, data.state);
     await noHorizontalOverflow(page);
     await page.screenshot({ path: info.outputPath("mock-student-evaluation.png"), fullPage: true });
@@ -227,4 +230,37 @@ test("teacher evaluation keeps drafts and student identity across failed saves a
   expect(data.state.participants[1].teacherEvaluation?.answers.comment).toBe("另一位学生的独立评价");
   expect(data.errors).toEqual([]);
   await noHorizontalOverflow(page);
+});
+
+test("a teacher can update only the selected student's latest evidence or explicitly retry their failed job", async ({ page }) => {
+  const data = await fixture(page, "teacher");
+  const writes: unknown[] = [];
+  const failedJob = { id: "failed-p2", participationId: "p2", status: "FAILED", error: "MODEL_TIMEOUT", updatedAt: now };
+  await page.route(url => url.pathname === `/api/platform/classroom-instances/${instanceId}/process-evaluation`, async route => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      writes.push(request.postDataJSON());
+      return route.fulfill({ json: { queued: 0 } });
+    }
+    const isSelected = new URL(request.url()).searchParams.get("participationId") === "p2";
+    return route.fulfill({ json: { reports: [], jobs: isSelected ? [failedJob] : [], participants: [] } });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/teacher/teach/${instanceId}/classroom`);
+  await page.getByRole("button", { name: "下一位", exact: true }).click();
+  await page.getByRole("button", { name: "AI 过程评价", exact: true }).click();
+  const panel = page.getByRole("dialog");
+  await expect(panel.getByRole("heading", { name: "陈同学 · 本次课堂过程评价" })).toBeVisible();
+  const update = panel.getByRole("button", { name: "按此人最新证据更新", exact: true });
+  await expect(update).toBeVisible();
+  await panel.getByRole("button", { name: "刷新状态", exact: true }).click();
+  expect(writes).toEqual([]);
+  await update.click();
+  await expect.poll(() => [...writes]).toEqual([{ participationId: "p2" }]);
+  await panel.getByRole("button", { name: "重试此人报告", exact: true }).click();
+  await expect.poll(() => [...writes]).toEqual([
+    { participationId: "p2" },
+    { participationId: "p2", retryFailed: true, failedJobId: "failed-p2" },
+  ]);
+  expect(data.errors).toEqual([]);
 });

@@ -123,6 +123,34 @@ export function projectEvidenceRelevance(query: string, title: string, body: str
   return terms.reduce((score, term) => score + (heading.includes(term) ? 4 : 0) + (text.includes(term) ? 1 : 0), 0);
 }
 
+/** A search rank is relative to a book. A nearest result can still be about a
+ * different subject. Match the topic against the original passage and its
+ * immediate section, never the book title repeated on every result. */
+export function projectEvidenceTopic(query: string): string[] {
+  const quoted = Array.from(query.matchAll(/[“「]([^”」]{2,160})[”」]/gu), match => match[1]);
+  const text = (quoted.length ? quoted.join(" ") : query).toLocaleLowerCase("zh-CN")
+    .replace(/老师|教师|有没有|是不是|是否|必须|一定要|至少|要求|为什么|是什么意思|是什么|什么是|请问|请帮我|请用|请|教材|课本|讲义|课件|根据|结合|本课|解释|说明|原理|区别|含义|这里|这个词|这个|怎么|怎样|如何|有什么|能否|一下|里的|中的|上的|书上|课上|举例/gu, " ");
+  return queryTerms(text);
+}
+
+export function projectPassageScore(terms: string[], source: ProjectSupportSource): number {
+  if (!terms.length) return 0;
+  const body = source.excerpt.toLocaleLowerCase("zh-CN");
+  const heading = (source.type === "lecture" ? source.title : source.locator?.split("/").at(-1) ?? "").toLocaleLowerCase("zh-CN");
+  const bodyHits = terms.filter(term => body.includes(term)).length;
+  const matched = terms.filter(term => body.includes(term) || heading.includes(term)).length;
+  if (matched < Math.min(2, terms.length) || matched / terms.length < 0.22) return 0;
+  return (bodyHits + 0.35 * (matched - bodyHits)) / terms.length;
+}
+
+export function adoptedTextbookCoversQuery(terms: string[], sources: ProjectSupportSource[], pointNames: string[], query: string): boolean {
+  const passages = sources.filter(source => source.type === "textbook");
+  // A named two-character subject is specific; a lone generic match such as
+  // “方法” is insufficient. Long course point labels may paraphrase the book.
+  if (terms.length === 1 && !pointNames.some(name => query.includes(name) && name.includes(terms[0]))) return false;
+  return passages.some(source => projectPassageScore(terms, source) >= 0.6);
+}
+
 function excerpt(text: string, query: string, max = 700): string {
   const paragraphs = text.split(/\n+/).filter(Boolean);
   const ranked = paragraphs.map((content, index) => ({ content, index, score: projectEvidenceRelevance(query, "", content) }))
@@ -202,10 +230,12 @@ export type ProjectCourseContext = {
   progress?: StudentAiProgress;
 };
 
+export type ProjectEvidenceKinds = { textbook: boolean; lecture: boolean; rubric: boolean };
+
 /** Called after route authentication; resolve the instance's frozen publication,
  * not the teacher's editable course or an arbitrary classroom supplied by a client. */
 export async function resolveProjectCourseContext(input: {
-  course: Course; studentId: string; query: string; includeEvidence: boolean; completeRubric?: boolean; signal?: AbortSignal;
+  course: Course; studentId: string; query: string; includeEvidence: boolean; completeRubric?: boolean; evidenceKinds?: ProjectEvidenceKinds; signal?: AbortSignal;
 }): Promise<ProjectCourseContext> {
   input.signal?.throwIfAborted();
   const instance = await prisma.classroomInstance.findFirst({
@@ -224,14 +254,15 @@ export async function resolveProjectCourseContext(input: {
   const savedProgress = input.course.aiLearningProgress?.[input.studentId];
   const progress = mainId && savedProgress?.classroomId === mainId && savedProgress.studentId === input.studentId ? savedProgress : undefined;
   if (!input.includeEvidence) return { content, sources: [], lectureNotes: "", progress };
+  const kinds = input.evidenceKinds ?? { textbook: true, lecture: true, rubric: true };
   const completeRubric = input.completeRubric ?? wantsCompleteProjectRubric(input.query);
   const pointIds = (content.knowledgePoints ?? []).filter(point => input.query.includes(point.name)
     || projectEvidenceRelevance(input.query, point.name, point.description ?? "") >= 4).map(point => point.id);
   const resources: Array<{ id: string; completed: boolean; expectedRevision?: number }> = [];
-  if (mainId && isValidClassroomId(mainId)) resources.push({ id: mainId, completed: false,
+  if (kinds.lecture && mainId && isValidClassroomId(mainId)) resources.push({ id: mainId, completed: false,
     expectedRevision: content.teachingRevisionState?.classroomRevision ?? content.teacherReviewVersion?.classroomRevision });
   const plan = content.adaptiveLearningPlan;
-  if (plan?.enabled && plan.status === "teacher-confirmed" && progress?.adaptiveLearning?.enabled !== false) {
+  if (kinds.lecture && plan?.enabled && plan.status === "teacher-confirmed" && progress?.adaptiveLearning?.enabled !== false) {
     const branches: Array<{ id: string; completed: boolean; score: number }> = [];
     for (const branch of plan.branches) {
       const id = branch.preparedResource?.classroomId;
@@ -262,19 +293,33 @@ export async function resolveProjectCourseContext(input: {
   })), input.signal)) ?? []).flat().filter(page => page.score > 0).sort((a, b) => b.score - a.score).slice(0, 2);
   const relatedPointIds = [...new Set([...pointIds, ...candidates.flatMap(page => page.knowledgePointIds)])];
   const unitIds = [...new Set(candidates.flatMap(page => page.teachingUnitIds))];
-  const adopted = adoptedProjectSources(content, input.query, relatedPointIds, unitIds);
+  const adopted = kinds.textbook ? adoptedProjectSources(content, input.query, relatedPointIds, unitIds) : [];
   const lectures: ProjectSupportSource[] = candidates.map(page => ({
     id: `lecture:${page.classroomId}:${page.sceneId}:${page.fingerprint.slice(0, 12)}`, type: "lecture",
     title: page.title, locator: "本课知识讲授", excerpt: excerpt(page.text, input.query, 350),
     classroomId: page.classroomId, sceneId: page.sceneId, fingerprint: page.fingerprint, templateVersionId: instance.templateVersion.id,
   }));
+  const rubrics = kinds.rubric ? effectiveRubricSources(design, instance.runtimeConfig, instance.templateVersion.id, input.query, completeRubric) : [];
+  const candidatesByType = [adopted, lectures, rubrics];
+  const balanced = [0, 1, 2].flatMap(index => candidatesByType.flatMap(values => values[index] ? [values[index]] : []));
+  const sources = boundedProjectSources(balanced, { completeRubric });
+  return { content, progress, sources,
+    lectureNotes: candidates.flatMap((page, index) => sources.some(source => source.id === lectures[index].id)
+      ? [`${lectures[index].id}：${page.completed ? "有本人的页面完成记录，但不能据此声称已经掌握" : "仅能确认本课提供该页，不能声称学生已经学过"}`] : []).join("\n") };
+}
+
+function effectiveRubricSources(
+  design: NonNullable<Awaited<ReturnType<typeof readClassroomDesign>>>, runtimeConfig: unknown,
+  templateVersionId: string, query: string, completeRubric: boolean,
+): ProjectSupportSource[] {
+  const content = design.content;
   // The v2 workspace uses pblConfig, including its published/default fallback.
   // Legacy classrooms expose authored requirements only; applying the v2
   // default there would invent a grading contract students were never shown.
   let rubricVersion: string | number;
   let rubricDimensions: Array<{ id: string; name: string; description: string; weight?: number }>;
-  if (evaluationContractVersion(instance.runtimeConfig) === 2) {
-    const rubric = pblConfig(instance.runtimeConfig, { schemaVersion: 2, kind: "pbl-course", design });
+  if (evaluationContractVersion(runtimeConfig) === 2) {
+    const rubric = pblConfig(runtimeConfig, { schemaVersion: 2, kind: "pbl-course", design });
     rubricVersion = rubric.version;
     rubricDimensions = rubric.rubric;
   } else {
@@ -290,28 +335,22 @@ export async function resolveProjectCourseContext(input: {
       ...((!criteria || completeRubric) && overall && overall !== criteria ? [{ id: "overall", name: "课程评价要求", description: overall }] : []),
     ];
   }
-  const rubricRequest = /评价|量规|评分|标准|达标|提交|检查|不足|符合|要求/u.test(input.query);
+  const rubricRequest = /评价|量规|评分|标准|达标|提交|检查|不足|符合|要求/u.test(query);
   const dimensions = rubricDimensions.map((dimension, index) => ({ dimension, index,
-    score: projectEvidenceRelevance(input.query, dimension.name, dimension.description) }))
+    score: projectEvidenceRelevance(query, dimension.name, dimension.description) }))
     .filter(item => rubricRequest || item.score > 0).sort((a, b) => b.score - a.score || a.index - b.index).slice(0, 2);
   const weightText = (weight?: number) => typeof weight === "number" && Number.isFinite(weight) ? ` · 权重 ${weight}%` : "";
-  const rubrics: ProjectSupportSource[] = completeRubric && rubricDimensions.length ? [{
-    id: `rubric:${instance.templateVersion.id}:${rubricVersion}:complete`, type: "rubric",
+  return completeRubric && rubricDimensions.length ? [{
+    id: `rubric:${templateVersionId}:${rubricVersion}:complete`, type: "rubric",
     title: "本场课程完整评价标准", locator: "本场生效的全部评价维度与要求",
     excerpt: rubricDimensions.map(dimension => `${dimension.name}${weightText(dimension.weight)}\n${dimension.description || dimension.name}`).join("\n\n"),
-    templateVersionId: instance.templateVersion.id,
+    templateVersionId,
     fingerprint: createHash("sha256").update(JSON.stringify({ version: rubricVersion, dimensions: rubricDimensions })).digest("hex"),
   }] : dimensions.map(({ dimension }) => ({
-    id: `rubric:${instance.templateVersion.id}:${rubricVersion}:${dimension.id}`, type: "rubric",
+    id: `rubric:${templateVersionId}:${rubricVersion}:${dimension.id}`, type: "rubric",
     title: dimension.name, locator: `本场课程评价标准${weightText(dimension.weight)}`,
-    excerpt: excerpt(dimension.description || dimension.name, input.query, 700),
-    templateVersionId: instance.templateVersion.id,
+    excerpt: excerpt(dimension.description || dimension.name, query, 700),
+    templateVersionId,
     fingerprint: createHash("sha256").update(JSON.stringify({ version: rubricVersion, dimension })).digest("hex"),
   }));
-  const candidatesByType = [adopted, lectures, rubrics];
-  const balanced = [0, 1, 2].flatMap(index => candidatesByType.flatMap(values => values[index] ? [values[index]] : []));
-  const sources = boundedProjectSources(balanced, { completeRubric });
-  return { content, progress, sources,
-    lectureNotes: candidates.flatMap((page, index) => sources.some(source => source.id === lectures[index].id)
-      ? [`${lectures[index].id}：${page.completed ? "有本人的页面完成记录，但不能据此声称已经掌握" : "仅能确认本课提供该页，不能声称学生已经学过"}`] : []).join("\n") };
 }

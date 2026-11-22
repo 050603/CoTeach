@@ -82,12 +82,16 @@ export async function loadCourseAiInteractionEvents(
   return projectEvents(rows, courseId, db);
 }
 
-export async function listAiInteractionEvents(input: { courseId: string; studentId?: string; stageKey?: string; limit?: number; cursor?: string | null; through?: Date }): Promise<{ events: AiInteractionEvent[]; nextCursor?: string }> {
+export async function listAiInteractionEvents(input: { courseId: string; studentId?: string; stageKey?: string; limit?: number; cursor?: string | null; through?: Date; evidenceSources?: readonly string[] }): Promise<{ events: AiInteractionEvent[]; nextCursor?: string }> {
   const limit = Math.min(Math.max(input.limit ?? 100, 1), 500);
   const cursor = decodeCursor(input.cursor ?? null);
   const rows = await prisma.aiInteractionEvent.findMany({ where: {
     participation: { instanceId: input.courseId }, ...(input.studentId ? { userId: input.studentId } : {}),
     ...(input.stageKey ? { payload: { path: ["legacy", "stageKey"], equals: input.stageKey } } : {}),
+    ...(input.evidenceSources ? { AND: [
+      { OR: input.evidenceSources.map(source => ({ payload: { path: ["legacy", "source"], equals: source } })) },
+      { actor: "student", eventType: { in: ["message", "student_message", "request", "decision", "undo"] } },
+    ] } : {}),
     ...(input.through ? { createdAt: { lte: input.through } } : {}),
     ...(cursor ? { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] } : {}),
   }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: limit + 1 });

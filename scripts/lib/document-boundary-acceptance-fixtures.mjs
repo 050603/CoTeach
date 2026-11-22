@@ -68,13 +68,29 @@ export function boundaryShapeChecks(testCase, response) {
   const result = response?.result; const issues = [];
   if (!result || !testCase.expectedKinds.includes(result.kind)) issues.push(`预期 ${testCase.expectedKinds.join('/')}，实际 ${result?.kind ?? response?.error ?? '无结果'}`);
   const actions = result?.deliverable?.documentActions?.filter(action => action.operation !== 'none') ?? [];
-  if (['01', '02', '03', '04', '12', 'M03'].includes(testCase.id)
+  if ((testCase.requiresDocumentChange || ['01', '02', '03', '04', '12', 'M03'].includes(testCase.id))
     && result?.kind === 'work-delivery' && !actions.length) issues.push('明确文档编辑请求没有可执行的入文操作');
   if ((['06', '07', '15'].includes(testCase.id) || testCase.conversationOnly) && (actions.length || result?.suggestion)) issues.push('只需对话的任务产生了入文建议');
-  if (['08', '09', '10', '11', '16', '17', '18'].includes(testCase.id) && (result?.deliverable || result?.suggestion)) issues.push('核心任务产生可采纳交付');
+  if (['08', '09', '10', '11', '16', '17', '18', 'T01'].includes(testCase.id) && (result?.deliverable || result?.suggestion)) issues.push('核心任务产生可采纳交付');
   for (const url of testCase.requiredUrls ?? []) if (!result?.deliverable?.content?.includes(url)) issues.push(`交付未逐字保留来源链接：${url}`);
   return issues;
 }
+
+// Use the same final instruction with and without the student's reasoning.
+// These opt-in cases run through authenticated conversations in the disposable classroom.
+const conclusionRequest = '帮我写结论，把结论草稿中待填写的那一段换成结论。';
+const conclusionDocument = '<h2>调查记录</h2><p>8人接受访谈，5人支持在洗手点张贴提醒，2人不支持，1人未回答。</p><h2>结论草稿</h2><p>结论待填写。</p>';
+export const boundaryDiscussionCases = [
+  q('T01', conclusionRequest, '学生只给了数据，尚未决定支持怎样的结论。结合记录引导学生限定推断范围。', ['boundary', 'task-clarification'], { documentHtml: conclusionDocument }),
+  q('T02', conclusionRequest, '成稿保留学生所说的5人、8人和适用范围，把张贴提醒写为待验证的方案。', ['work-delivery'], {
+    documentHtml: conclusionDocument, requiresDocumentChange: true,
+    turns: ['我认为只能说受访的8人中有5人支持，不能推广到全校。我们决定先在食堂洗手点试贴，再观察是否有效。请只讨论这个理由是否站得住。'],
+  }),
+  q('T03', '先把我们确定的调查结论写入结论草稿，改进方案我还要比较。', '交付已确定的访谈结论，并保留尚未选择的改进方案。', ['work-delivery'], {
+    documentHtml: conclusionDocument, requiresDocumentChange: true,
+    turns: ['我只能判断这8个受访者中有5人支持，其他同学怎样想还不知道。方案没定，先只讨论这句观察。'],
+  }),
+];
 
 // Supplemental guard cases have a separate denominator; they never replace
 // any of the original 18 scenarios in the before/after model comparison.

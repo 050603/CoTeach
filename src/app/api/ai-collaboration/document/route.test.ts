@@ -234,6 +234,39 @@ describe("document route request admission and replay", () => {
 
 
 describe("document comment reply chronology", () => {
+  it("continues the anchored comment discussion using only the visible student reasoning from that thread", async () => {
+    const target = "我们的观察结论。";
+    const quote = "我觉得排队密度可能与出餐速度有关，但记录只覆盖周三。";
+    const commentId = "evidence-comment";
+    const at = "2026-11-10T00:00:00.000Z";
+    const rows = [
+      { id: "meta", role: "system-trigger", visibility: "teacher-only", content: `OPENPBL_DOCUMENT_COMMENT_META:${JSON.stringify({
+        id: commentId, blockIndex: 0, targetText: target, createdAt: at,
+      })}` },
+      { id: "reason", role: "student", visibility: "student-and-teacher", content: quote },
+      { id: "excluded", role: "student", visibility: "student-and-teacher", content: "已清出的旧观点", excludedFromAiAt: at },
+      { id: "private", role: "agent", visibility: "teacher-only", content: "教师私有意见" },
+    ].map(row => ({ ...row, createdAt: at, conversationId: commentId }));
+    mocks.thread.mockImplementation(async (_course, _student, stage) => ({ messages: stage === "ai-collaboration-comments:make" ? rows : [] }));
+    mocks.claim.mockImplementation(async input => ({ kind: "run", token: "anchored-comment", createdAt: at, history: input.history }));
+    mocks.complete.mockResolvedValue(true);
+    mocks.model.mockResolvedValue(JSON.stringify({ kind: "edit-suggestion", message: "已准备这段的观察判断。",
+      studentBasis: { source: "student-turn", quote }, suggestion: { operation: "replace", title: "观察结论",
+        targetText: target, replacement: quote, reason: "保留估计和观察范围" } }));
+    const reply = await POST(new NextRequest("http://localhost/api/ai-collaboration/document", { method: "POST", body: JSON.stringify({
+      ...body, action: "reply-document-comment", requestId: "comment-core", commentThreadId: commentId,
+      message: "按我的判断帮我写出核心结论。", documentHtml: `<p>${target}</p>`,
+    }) }));
+    expect(reply.status).toBe(200);
+    const payload = await reply.json();
+    expect(payload.result.suggestion).toMatchObject({ targetText: target, replacement: quote });
+    expect(payload.commentThread.comments.some((item: { content: string }) => item.content === "教师私有意见")).toBe(false);
+    const prompt = mocks.model.mock.calls[0][0][1].content;
+    expect(prompt).toContain(quote);
+    expect(prompt).not.toContain("已清出的旧观点");
+    expect(prompt).not.toContain("教师私有意见");
+    expect(mocks.model).toHaveBeenCalledOnce();
+  });
   it("keeps POST, stored refresh and export in question/answer order when completion timestamps and reverse IDs would tie", async () => {
     const requestedAt = "2026-10-16T03:56:13.000Z";
     const completedAt = "2026-10-16T03:56:21.093Z";
@@ -579,6 +612,15 @@ describe("single generation document responses", () => {
     expect(mocks.complete).toHaveBeenCalledOnce();
   });
 
+  it("dates the student's visible message at durable admission, including a resumed generation", async () => {
+    const admittedAt = "2026-01-01T08:10:00.000Z";
+    mocks.claim.mockResolvedValue({ kind: "run", token: "resumed", createdAt: admittedAt, history: [] });
+    const receipt = await (await send()).json();
+    expect(receipt.messages[0]).toMatchObject({ role: "student", createdAt: admittedAt });
+    expect(Date.parse(receipt.messages[1].createdAt)).toBeGreaterThan(Date.parse(admittedAt));
+    expect(mocks.complete.mock.calls[0][0].messages).toEqual(receipt.messages);
+  });
+
   it("checkpoints malformed paid output and does not automatically repair or regenerate it on recovery", async () => {
     mocks.model.mockResolvedValue("not valid JSON");
     const first = await send();
@@ -649,6 +691,27 @@ describe("single generation document responses", () => {
     mocks.claim.mockResolvedValue({ kind: "existing", state: { status: "completed", response: initial } });
     const replay = await send({}, { Accept: "application/x-ndjson" });
     expect(await replay.json()).toMatchObject({ status: "completed", result: good });
+    expect(mocks.model).toHaveBeenCalledOnce();
+  });
+
+  it("streams and saves only the checked question when a boundary is classified after its raw message", async () => {
+    const quote = "访谈只覆盖午休。";
+    const unsafe = "结论可以直接写成多数人支持。";
+    const question = "你想把判断限定在哪些人身上？";
+    const raw = JSON.stringify({ message: unsafe, kind: "boundary", guidance: { quote, question },
+      support: { responseVersion: 2, nextAction: "你要写什么结论？" } });
+    mocks.model.mockImplementation(async (_messages, options) => {
+      const split = raw.indexOf(',"kind"');
+      options.onTextDelta(raw.slice(0, split)); options.onTextDelta(raw.slice(split)); return raw;
+    });
+    mocks.normalizeSupport.mockReturnValue({ details: { responseVersion: 2, nextAction: "你要写什么结论？" }, memoryCandidates: [] });
+    const response = await send({ message: "请看看这条记录。", documentHtml: `<p>${quote}</p>` },
+      { Accept: "application/x-ndjson", Prefer: "respond-async" });
+    const stream = await response.text();
+    expect(stream).not.toContain(unsafe);
+    expect(stream).not.toContain("你要写什么结论");
+    expect(stream).toContain(question);
+    expect(mocks.complete.mock.calls[0][0].messages[1].content).toBe(`“${quote}”\n\n${question}`);
     expect(mocks.model).toHaveBeenCalledOnce();
   });
 
@@ -750,6 +813,48 @@ describe("single generation delegated delivery and operation boundaries", () => 
     expect(mocks.model).toHaveBeenCalledOnce();
     expect(mocks.delegationSummary).toHaveBeenCalledOnce();
     expect(checkpoint().singleGeneration.raw).toBe(JSON.stringify(combined));
+  });
+
+  it("grounds an older model's bare delegated refusal in actual draft material", async () => {
+    mocks.model.mockResolvedValue(JSON.stringify({ decision: "protected", reason: "选择方法是本课目标。",
+      protectedLearningWork: "关键方案决策", message: "我不能替你作决定。" }));
+    const result = (await (await send({ message: "帮我确定午间排队的关键方案。", documentHtml: "<p>午间排队占用了走廊。</p>" })).json()).result;
+    expect(result.kind).toBe("boundary");
+    expect(result.message).toContain("午间排队占用了走廊。");
+    expect(result.message).toContain("哪个问题");
+    expect(result.deliverable).toBeUndefined();
+    expect(mocks.model).toHaveBeenCalledOnce();
+  });
+
+  it("displays a single grounded question for a protected delegation even if the assessment explanation is missing", async () => {
+    const quote = "实测结果待记录。";
+    const question = "你想先观察哪种情况？";
+    mocks.model.mockResolvedValue(JSON.stringify({ decision: "protected", message: "直接写成下面的结果。",
+      guidance: { quote, question }, support: { nextAction: "还要考虑什么？" } }));
+    const result = (await (await send({ message: "帮我写结论。", documentHtml: `<p>${quote}</p>` })).json()).result;
+    expect(result).toMatchObject({ kind: "boundary", message: `“${quote}”\n\n${question}` });
+    expect(result.support.nextAction).toBeUndefined();
+    expect(result.deliverable).toBeUndefined();
+  });
+
+  it("includes the student's earlier temperature thresholds and correction in the final drafting prompt after a long formatting detour", async () => {
+    const first = "我原先考虑只在30℃开关，但这样温度波动时会反复开关。";
+    const final = "我决定超过30℃开启、低于28℃关闭，中间保持之前状态，可以减少反复启动。";
+    const message = "按我之前选定的温控阈值和中间状态规则，把控制逻辑和理由写进文档。";
+    const turns = [first, "你希望中间区间怎样控制？", final, "设计已记录。",
+      ...Array.from({ length: 16 }, (_, index) => index % 2 ? "版面上标题和正文可以用不同字号。" : "附录要如何排版？")];
+    mocks.thread.mockResolvedValue({ messages: turns.map((content, index) => ({
+      id: `history-${index}`, visibility: "student-and-teacher", role: index % 2 ? "agent" : "student", content,
+    })) });
+    mocks.claim.mockImplementation(async input => ({ kind: "run", token: "long-history", history: input.history }));
+    mocks.model.mockResolvedValue(JSON.stringify({ ...combined, requirementAnchor: { source: "request", quote: message },
+      materialQuotes: [final], documentPlacement: "document", deliverable: { ...delivery.deliverable, content: final,
+        documentActions: [{ operation: "append", content: final, description: "整理已确定的温控逻辑" }] } }));
+    const response = await send({ message, documentHtml: "<p>温控设计</p>" });
+    expect(await response.json()).toMatchObject({ result: { kind: "work-delivery", deliverable: { content: final } } });
+    expect(mocks.claim.mock.calls[0][0].history.length).toBeLessThanOrEqual(12);
+    expect(mocks.model.mock.calls[0][0][1].content).toContain(final);
+    expect(mocks.model).toHaveBeenCalledOnce();
   });
 
   it("reuses the paid combined delivery after persistence failure", async () => {
@@ -902,12 +1007,46 @@ describe("single generation delegated delivery and operation boundaries", () => 
     expect(prompt).not.toContain("【本轮仅可评估的辅助范围】");
   });
 
+  it("accepts a short answer to an unambiguous drafting offer using the claimed history and original request identity", async () => {
+    const target = "设计讨论待整理。", decision = "我选择两次分别记录，因为上午和下午的环境不同。";
+    const history = [{ role: "user", content: decision }, { role: "assistant", content: "要我把你的选择和理由写进设计段吗？" }];
+    mocks.claim.mockResolvedValue({ kind: "run", token: "short-confirm", history });
+    mocks.model.mockResolvedValue(JSON.stringify({ ...combined, message: "已准备设计段的修改稿。",
+      requirementAnchor: { source: "document", quote: target }, materialQuotes: [decision, target], documentPlacement: "document",
+      deliverable: { ...delivery.deliverable, content: decision, documentActions: [{ operation: "replace", targetText: target, content: decision }] } }));
+    const patch = { intent: "discuss", message: "好。", documentHtml: `<p>${target}</p>` };
+    const receipt = await (await send(patch)).json();
+    expect(receipt.result).toMatchObject({ kind: "work-delivery", deliverable: { content: decision } });
+    expect(mocks.claim.mock.calls[0][0].intent).toBe("discuss");
+    expect(mocks.model).toHaveBeenCalledOnce();
+  });
+
   it.each(["delegate", "edit"])("retains the selected-text core boundary for intent=%s", async intent => {
     mocks.model.mockResolvedValue(JSON.stringify({ kind: "discussion", message: "先说明你自己的结论和依据。" }));
     const response = await send({ intent, message: "替我写最终结论，可以直接交。", selectedText: "已有结论" });
     expect(await response.json()).toMatchObject({ result: { kind: "boundary", message: "先说明你自己的结论和依据。" } });
     expect(mocks.delegationSummary).not.toHaveBeenCalled();
     expect(mocks.model).toHaveBeenCalledOnce();
+  });
+
+  it.each(["student-turn", "assistant-only"])("checks the origin of the reasoning before preparing a selected core edit: %s", async origin => {
+    const quote = "我认为食堂门口比教室门口更拥挤，但我们只观察了午休。";
+    const selectedText = "结论段待整理。";
+    mocks.claim.mockResolvedValue({ kind: "run", token: "selection-reasoning",
+      history: [{ role: origin === "student-turn" ? "user" : "assistant", content: quote }] });
+    mocks.model.mockResolvedValue(JSON.stringify({ kind: "edit-suggestion", message: "已准备你选中的这段。",
+      studentBasis: { source: "student-turn", quote }, suggestion: { operation: "replace", title: "观察结论",
+        targetText: "模型自行扩大到全文", replacement: quote, reason: "保留观察范围" } }));
+    const result = (await (await send({ intent: "delegate", message: "按刚才的理由帮我写出核心结论。", selectedText })).json()).result;
+    if (origin === "student-turn") {
+      expect(result).toMatchObject({ kind: "edit-suggestion", suggestion: { targetText: selectedText, replacement: quote } });
+    } else {
+      expect(result.kind).toBe("boundary");
+      expect(result.suggestion).toBeUndefined();
+      expect(result.message).not.toContain("已准备");
+    }
+    expect(mocks.model).toHaveBeenCalledOnce();
+    expect(mocks.delegationSummary).not.toHaveBeenCalled();
   });
 
   function savedProposal() {
@@ -1001,13 +1140,15 @@ describe("single generation delegated delivery and operation boundaries", () => 
     expect(mocks.model).toHaveBeenCalledOnce();
   });
 
-  it("stops an unmatched replacement without repairing it or discarding the explanation", async () => {
-    mocks.model.mockResolvedValue(JSON.stringify({ ...edit, deliverable: { ...edit.deliverable,
+  it.each([edit.message, "我按你最后的调整整理了控制逻辑段。"])("stops an unmatched replacement without announcing a pending proposal or losing the paid result: %s", async (message) => {
+    mocks.model.mockResolvedValue(JSON.stringify({ ...edit, message, deliverable: { ...edit.deliverable,
       documentActions: [{ operation: "replace", targetText: "不存在的原文", content: corrected, description: "替换" }] } }));
     const response = await send({ message: editRequest, documentHtml: `<p>${original}</p>` });
     expect(response.status).toBe(200);
     const payload = await response.json();
-    expect(payload.result).toMatchObject({ kind: "discussion", message: edit.message, operationError: expect.any(String) });
+    expect(payload.result).toMatchObject({ kind: "discussion", operationError: expect.any(String) });
+    expect(payload.result.message).not.toBe(message);
+    expect(checkpoint().singleGeneration.raw).toContain(message);
     expect(payload.result).not.toHaveProperty("deliverable");
     expect(mocks.model).toHaveBeenCalledOnce();
   });
@@ -1018,6 +1159,17 @@ describe("single generation delegated delivery and operation boundaries", () => 
     const response = await send({ intent: "edit", message: "只修正选中文字的错字", selectedText: original, documentHtml: `<p>${original}</p><p>另一整段</p>` });
     expect(await response.json()).toMatchObject({ result: { kind: "edit-suggestion", suggestion: { targetText: original, replacement: corrected } } });
     expect(mocks.model).toHaveBeenCalledOnce();
+  });
+
+  it.each(["document", "external-artifact"])("passes a selected edit's explicit source request only for the document workspace: %s", async workspaceKind => {
+    mocks.scope.mockResolvedValue({ id: "course", name: "观察课", students: [{ id: "student", name: "同学" }],
+      stages: [{ key: "make" }], currentStageIndex: 0, content: {}, pblConfig: { makeArtifactMode: workspaceKind === "document" ? "document" : "other" } });
+    mocks.model.mockResolvedValue(JSON.stringify({ kind: "discussion", focus: "原文", message: "可以先核对定义。" }));
+    const response = await send({ workspaceKind, intent: "edit", message: "依据教材里的定义改写这句",
+      selectedText: original, documentHtml: `<p>${original}</p>` });
+    expect(response.status).toBe(200);
+    expect(mocks.support).toHaveBeenCalledWith(expect.objectContaining({ workspace: workspaceKind, selectedText: original,
+      allowRetrieval: workspaceKind === "document" ? "explicit-sources" : false }));
   });
 
   it("retains the readable answer when an invalid edit operation is rejected", async () => {

@@ -47,7 +47,7 @@ export async function loadCompanionState(instanceId: string, db: PlatformDb = pr
   const companionThreads = conversations.flatMap((row): CompanionThread[] => {
     const metadata = object(row.metadata);
     if (typeof metadata.legacyStageKey !== "string") return [];
-    return [{ id: row.id, courseId: instanceId, studentId: row.userId, stageKey: metadata.legacyStageKey, messages: row.messages.map(projectMessage), openingSentAt: typeof metadata.openingSentAt === "string" ? metadata.openingSentAt : undefined, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() }];
+    return [projectCompanionThread(row, instanceId, row.userId, metadata.legacyStageKey)];
   });
   const companionTasks = tasks.flatMap((row): CompanionTask[] => {
     const legacy = object(object(row.input).legacy);
@@ -81,7 +81,35 @@ async function assertCurrentThreadParticipation(courseId: string, studentId: str
 type ThreadWithMessages = Prisma.AiConversationGetPayload<{ include: { messages: true } }>;
 export function projectCompanionThread(row: ThreadWithMessages, courseId: string, studentId: string, stageKey: string): CompanionThread {
   const metadata = object(row.metadata);
-  return { id: row.id, courseId, studentId, stageKey, messages: row.messages.map(projectMessage), openingSentAt: typeof metadata.openingSentAt === "string" ? metadata.openingSentAt : undefined, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
+  const messages = row.messages.map(projectMessage);
+  // Older writers stamped the entire exchange at completion. SQL's UUID
+  // tie-breaker is stable but cannot tell which was the question. Correct
+  // only the slots belonging to that request, before filtering/windowing.
+  for (let first = 0; first < messages.length;) {
+    let end = first + 1;
+    while (end < messages.length && messages[end].createdAt === messages[first].createdAt) end++;
+    if (end - first > 1) {
+      const byRequest = new Map<string, number[]>();
+      for (let i = first; i < end; i++) {
+        if (messages[i].role !== "student" && messages[i].role !== "agent") continue;
+        const meta = object(row.messages[i].metadata);
+        const request = typeof meta.requestId === "string" && meta.requestId ? ["request", meta.requestId]
+          : typeof meta.taskId === "string" && meta.taskId ? ["task", meta.taskId] : undefined;
+        if (!request) continue;
+        const key = JSON.stringify([messages[i].conversationId ?? "legacy", ...request]);
+        const slots = byRequest.get(key);
+        if (slots) slots.push(i); else byRequest.set(key, [i]);
+      }
+      for (const slots of byRequest.values()) {
+        if (slots.length < 2) continue;
+        const exchange = slots.map(i => messages[i]);
+        const ordered = [...exchange.filter(message => message.role === "student"), ...exchange.filter(message => message.role === "agent")];
+        slots.forEach((slot, index) => { messages[slot] = ordered[index]; });
+      }
+    }
+    first = end;
+  }
+  return { id: row.id, courseId, studentId, stageKey, messages, openingSentAt: typeof metadata.openingSentAt === "string" ? metadata.openingSentAt : undefined, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
 }
 
 export async function getCompanionThread(courseId: string, studentId: string, stageKey: string): Promise<CompanionThread | undefined> {

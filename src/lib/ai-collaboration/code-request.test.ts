@@ -29,8 +29,11 @@ describe("code AI receipts", () => {
     expect(mocks.cache.mock.calls).toEqual([["code-collaboration", "hit"], ["code-collaboration", "joined"]]);
   });
   it("commits student-visible output, history and research audit together", async () => {
+    const createdAt = "2026-08-01T00:00:00.000Z";
+    mocks.claim.mockResolvedValue({ kind: "run", token: "lease", history: [], createdAt });
     const task = await beginCodeRequest(input);
     if (!('finish' in task) || typeof task.finish !== 'function') throw new Error('Expected execution claim');
+    expect(task.createdAt).toBe(createdAt);
     const response = await task.finish({ result: { message: "answer" } }, [], [{ courseId: "course", studentId: "student", stageKey: "make",
       source: "sidebar", eventType: "request", actorRole: "student", content: "help" }]);
     expect(await response.json()).toMatchObject({ status: "completed", artifactVersion: "artifact-hash" });

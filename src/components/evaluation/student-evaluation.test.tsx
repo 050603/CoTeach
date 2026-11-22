@@ -26,11 +26,41 @@ describe("student evaluation results", () => {
     expect(screen.getByText("本项暂不计分")).toBeTruthy();
     expect(screen.queryByText("参考分：0")).toBeNull();
   });
+  it("renders the frozen next action, stage references, and later facts with the judgment cutoff", () => {
+    const snapshot = data();
+    const published = snapshot.participants[0].published!.processReport!;
+    Object.assign(published, {
+      schemaVersion: 2, summary: "根据第一版说明选择对照组", nextStep: "在第二版补充重复测试",
+      judgmentThrough: "2026-10-25T03:00:00Z", evidenceThrough: "2026-10-25T04:00:00Z", pendingJudgment: true,
+      laterFacts: [{ id: "reflection-2", stageKey: "reflection", occurredAt: "2026-10-25T05:00:00Z", label: "提交反思", detail: "补充复测计划", canInformJudgment: true }],
+      dimensions: [{ id: "inquiry-validation", name: "问题分析与求证", level: "observed", score: null, judgment: "提出了可测量的问题", gaps: [], suggestion: "", evidence: [{ id: "e1", label: "第一版", stageKey: "make", detail: "比较两个观察时段" }] }],
+    });
+    mocks.hook.mockReturnValue({ snapshot, refresh: vi.fn(), command: vi.fn() });
+    render(<StudentPblEvaluation course={{ id: "class" } as Course} initialTab="results" />);
+    expect(screen.getByText("在第二版补充重复测试")).toBeVisible();
+    expect(screen.getByText("指出可检验的问题")).toBeVisible();
+    expect(screen.getByText("已引用的学习阶段：项目实践")).toBeVisible();
+    expect(screen.getByText(/本次判断依据截至/)).toHaveTextContent(new Date("2026-10-25T03:00:00Z").toLocaleString("zh-CN"));
+    expect(screen.getByRole("region", { name: "报告截止后的学习记录" })).toHaveTextContent("补充复测计划");
+    expect(screen.queryByText(/历史参考分|仅教师可见/)).toBeNull();
+  });
+
   it("distinguishes disabled peer review from outstanding work", async () => {
     mocks.hook.mockReturnValue({ snapshot: data(), refresh: vi.fn(), command: vi.fn() });
     render(<StudentPblEvaluation course={{ id: "class" } as Course} />);
     fireEvent.click(screen.getByRole("tab", { name: /同伴互评/ }));
     expect(await screen.findByText("本次未安排同伴互评。")).toBeTruthy();
+  });
+  it("shows each distinct limitation once and preserves the published dimension", () => {
+    const snapshot = data();
+    const dimension = snapshot.participants[0].published!.processReport!.dimensions[0];
+    dimension.gaps = [" 未使用 AI ", "缺少独立核验记录", "缺少独立核验记录"];
+    const savedGaps = [...dimension.gaps];
+    mocks.hook.mockReturnValue({ snapshot, refresh: vi.fn(), command: vi.fn() });
+    render(<StudentPblEvaluation course={{ id: "class" } as Course} initialTab="results" />);
+    expect(screen.getByText(dimension.judgment)).toBeVisible();
+    expect(screen.getByText("证据限制：缺少独立核验记录")).toBeVisible();
+    expect(dimension.gaps).toEqual(savedGaps);
   });
 
   it("retains the current task when navigation cannot save and waits for a successful retry", async () => {

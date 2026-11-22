@@ -41,6 +41,118 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); });
 
 describe("course-scoped project support", () => {
+  it.each([
+    ["把当前访谈资料排成表格。", false, false, false],
+    ["帮我检查一下这段的标点。", false, false, false],
+    ["检查报告里的错别字。", false, false, false],
+    ["只修教材摘要里的错别字。", false, false, false],
+    ["参考讲义核对这里的格式。", false, true, false],
+    ["什么是数据交换格式？", true, true, false],
+    ["帮我按前面选好的实验方法写进文档。", false, false, false],
+    ["老师是否要求必须访谈20人", false, true, true],
+    ["必须访谈20人吗？", false, true, true],
+    ["这个怎么排成表格？", false, false, false],
+    ["按本课评分标准逐项看看草稿。", false, false, true],
+    ["课件里怎么解释边界值分析？", false, true, false],
+    ["查查教材原文中的边界值分析。", true, false, false],
+    ["什么是边界值分析？", true, true, false],
+    ["对照评分标准检查这份报告，并参考教材核对术语。", true, false, true],
+  ])("selects only the document evidence needed for %s", async (message, textbook, lecture, rubric) => {
+    const result = await resolveProjectSupportContext({ ...input(), workspace: "document", message,
+      selectedText: "边界值分析，先核对有效边界。", history: [{ role: "user", content: "教材里有另一个课程概念。" }] });
+    expect(mocks.courseContext).toHaveBeenCalledWith(expect.objectContaining({
+      evidenceKinds: { textbook, lecture, rubric }, includeEvidence: textbook || lecture || rubric,
+    }));
+    if (!textbook) {
+      expect(mocks.createSearch).not.toHaveBeenCalled();
+      expect(result.retrievalStatus).toBe("not-needed");
+    }
+  });
+
+  it("uses the recent discussion only in the outer document prompt, preserving the existing external workspace behavior", async () => {
+    const request = { ...input(), message: "帮我按前面选好的实验方法写进文档", history: [
+      { role: "user" as const, content: "我决定进行三组实验并对照记录。" },
+    ] };
+    const documentResult = await resolveProjectSupportContext({ ...request, workspace: "document" });
+    expect(documentResult.promptContext).not.toContain(request.message);
+    expect(documentResult.promptContext).not.toContain(request.history[0].content);
+    expect(mocks.createSearch).not.toHaveBeenCalled();
+    const external = await resolveProjectSupportContext({ ...request, workspace: "external-artifact" });
+    expect(external.promptContext).toContain(request.message);
+    expect(external.promptContext).toContain(request.history[0].content);
+    expect(mocks.createSearch).toHaveBeenCalledOnce();
+  });
+
+  it("uses prior context only for a document follow-up and puts the current question first", async () => {
+    const history = [{ role: "user" as const, content: "我们上一个话题是用户访谈。" },
+      { role: "user" as const, content: "课本中边界值分析的原理是什么？" }];
+    await resolveProjectSupportContext({ ...input(), workspace: "document", message: "再举个例子呢？", history, artifactText: "这是另一项任务的开头。" });
+    let plan = mocks.courseContext.mock.lastCall![0];
+    expect(plan.query).toBe("再举个例子呢？；课本中边界值分析的原理是什么？");
+    expect(plan.evidenceKinds.textbook).toBe(true);
+    await resolveProjectSupportContext({ ...input(), workspace: "document", message: "评分标准的权重是多少？", history });
+    plan = mocks.courseContext.mock.lastCall![0];
+    expect(plan.query).toBe("评分标准的权重是多少？");
+    expect(plan.evidenceKinds).toEqual({ textbook: false, lecture: false, rubric: true });
+    expect(plan.completeRubric).toBe(true);
+  });
+
+  it("looks past weak adopted passages and gives the hydrated requested topic room in the prompt", async () => {
+    const weak = [0, 1, 2].map(index => ({ ...adopted, id: `generic-${index}`, title: "边界值分析教材",
+      excerpt: "其他方法。".repeat(120) }));
+    mocks.courseContext.mockResolvedValue({ content: course().content, sources: weak, lectureNotes: "" });
+    const result = await resolveProjectSupportContext({ ...input(), workspace: "document" });
+    expect(mocks.createSearch).toHaveBeenCalledOnce();
+    expect(result.sources[0].id).toBe("textbook:revision-1:item-1-block");
+  });
+
+  it("does not attribute the nearest unrelated passage in an authorized book to a student's question", async () => {
+    mocks.courseContext.mockResolvedValue({ content: course().content, sources: [adopted], lectureNotes: "" });
+    const result = await resolveProjectSupportContext({ ...input(), workspace: "document", message: "教材中怎么解释海马神经元的电生理？" });
+    expect(mocks.search).toHaveBeenCalledOnce();
+    expect(result.sources).toEqual([]);
+    expect(result.retrievalStatus).toBe("unavailable");
+  });
+
+  it.each([
+    ["依据教材里的定义改写这句", true, false, false],
+    ["参照讲义润色这句", false, true, false],
+    ["按量规的要求调整这句", false, false, true],
+    ["只校对这一段", false, false, false],
+    ["帮我改写边界值分析这句", false, false, false],
+    ["只修正评分标准里的一处错字", false, false, false],
+  ])("uses only explicitly requested sources for selected edits: %s", async (message, textbook, lecture, rubric) => {
+    await resolveProjectSupportContext({ ...input(), workspace: "document", allowRetrieval: "explicit-sources",
+      message, selectedText: "边界值分析", history: [{ role: "user", content: "老师讲义里的教材例子是什么？" }] });
+    expect(mocks.courseContext).toHaveBeenCalledWith(expect.objectContaining({ includeEvidence: textbook || lecture || rubric,
+      evidenceKinds: { textbook, lecture, rubric }, query: expect.stringContaining("边界值分析") }));
+    expect(mocks.search).toHaveBeenCalledTimes(textbook ? 1 : 0);
+  });
+
+  it("retains explicitly mapped originals when the book paraphrases a published point label", async () => {
+    const value = course();
+    const source = { textbookId: "book", textbookTitle: "本课教材", revisionId: "revision-1", revisionVersion: 1,
+      sectionId: "section-1", sectionPath: ["人工智能课程"], sourceBlockId: "mapped",
+      quote: "流畅的文字可能拼合了错误的地点，校内消息应查验原始通知。" };
+    value.content.knowledgePoints![0].evidenceItemIds = ["source"];
+    value.content.knowledgePoints![0].name = "AI生成回答的能力边界与核验必要性";
+    value.content.courseEvidence = { schemaVersion: 2, version: 1, fingerprint: "snapshot", createdAt: "2026-10-31",
+      retrievalMode: "hybrid", selections: [], mappings: [], warnings: [], items: [
+        { id: "source", kind: "source-block", title: "消息原文", content: source.quote, source },
+      ] };
+    const result = await resolveProjectSupportContext({ ...input(), course: value, workspace: "document",
+      message: "请用教材解释AI生成回答的能力边界与核验必要性" });
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(result.sources).toEqual([expect.objectContaining({ excerpt: source.quote, sourceBlockId: "mapped" })]);
+  });
+
+  it("uses a sufficient original for a document concept without paying for a search", async () => {
+    mocks.courseContext.mockResolvedValue({ content: course().content, sources: [adopted], lectureNotes: "" });
+    const result = await resolveProjectSupportContext({ ...input(), workspace: "document" });
+    expect(mocks.createSearch).not.toHaveBeenCalled();
+    expect(result.sources).toEqual([adopted]);
+  });
+
   it("hydrates immutable source blocks and never presents the retrieval summary as a quote", async () => {
     const result = await resolveProjectSupportContext(input());
     expect(result.retrievalStatus).toBe("textbook-supported");

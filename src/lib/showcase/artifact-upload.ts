@@ -192,7 +192,7 @@ export async function persistArtifactUpload(input: ArtifactUploadInput & { uploa
     const submittedAt = new Date();
     const courseVersion = Number(scope.runtimeVersion ?? 1) + 1;
     const payload = { versionId: input.versionId, requestId: input.requestId, fingerprint: fingerprint(input), studentId: input.studentId,
-      scope: 'student', kind: input.kind, title: input.title, courseVersion };
+      scope: 'student', kind: input.kind, title: input.title, stageKey: earlyProject ? 'make' : activeStage, courseVersion };
     // All durable facts commit together. Explicit CTE dependencies preserve the
     // file/artifact/version foreign keys and never acknowledge a partial write.
     const [event] = await tx.$queryRaw<Array<{ id: string; createdAt: Date }>>`WITH asset AS (

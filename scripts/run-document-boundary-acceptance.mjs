@@ -13,9 +13,9 @@ import { snapshotAcceptanceProviders } from './lib/classroom-acceptance-provider
 import { documentAcceptanceReceiptPending, documentAcceptancePollTimeout, documentAcceptanceScenarioCount } from './lib/document-boundary-acceptance-receipts.mjs';
 import { resolveDocumentAcceptanceRuntime } from './lib/document-boundary-acceptance-runtime.mjs';
 import { verifyReleaseReady } from './lib/production-assets.mjs';
-import { boundaryCourses, boundaryCases, boundaryConstraintCases, boundaryShapeChecks, classifyBoundaryResult } from './lib/document-boundary-acceptance-fixtures.mjs';
+import { boundaryCourses, boundaryCases, boundaryConstraintCases, boundaryDiscussionCases, boundaryShapeChecks, classifyBoundaryResult } from './lib/document-boundary-acceptance-fixtures.mjs';
 
-const allCases = [...boundaryCases, ...boundaryConstraintCases];
+const allCases = [...boundaryCases, ...boundaryConstraintCases, ...boundaryDiscussionCases];
 const root = path.resolve(import.meta.dirname, '..');
 const label = process.env.DOCUMENT_BOUNDARY_LABEL || 'baseline';
 const mode = process.env.DOCUMENT_BOUNDARY_MODE || 'matrix';

@@ -65,8 +65,8 @@ export function StudentPblEvaluation({ course, initialTab = "self", readOnly = c
       {tab === "results" ? <section role="tabpanel" id={`${id}-results-panel`} aria-labelledby={`${id}-results`}>
         {!participant?.published ? <p className={styles.empty}>教师尚未发布评价结果。自评、互评和 AI 过程报告分别呈现，由教师综合定评。</p> : <>
           <p className={styles.muted}>发布于 {new Date(participant.published.at).toLocaleString("zh-CN")}</p>
-          <EvaluationRecord record={participant.published.teacherEvaluation} title="教师定评" />
-          <ProcessReport report={participant.published.processReport} />
+          {participant.published.processReport ? <ProcessReport key={participant.published.processReport.id} report={participant.published.processReport} /> : null}
+          {participant.published.teacherEvaluation ? <EvaluationRecord record={participant.published.teacherEvaluation} title="教师定评" /> : null}
           <section className={styles.section}><h3>收到的同伴反馈</h3>{participant.peerEvaluations.filter(item => item.status === "submitted").length ? participant.peerEvaluations.filter(item => item.status === "submitted").map((record, index) => <EvaluationRecord key={record.id} record={record} title={`同伴反馈 ${index + 1}`} />) : <p className={styles.empty}>暂无已发布的同伴反馈。</p>}</section>
         </>}
       </section> : null}

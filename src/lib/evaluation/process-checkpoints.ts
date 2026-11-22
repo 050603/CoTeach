@@ -5,7 +5,7 @@ import type { Course } from "@/lib/session/types";
 export const PROCESS_CHECKPOINT_QUEUE = "pbl-process-checkpoint";
 const SUBMISSION_SETTLE_MS = 30_000;
 
-type StageCheckpoint = "learning-complete" | "practice-complete";
+type StageCheckpoint = "learning-complete" | "practice-complete" | "showcase-complete" | "reflection-complete" | "launch-complete";
 export type ProcessCheckpoint = {
   kind: StageCheckpoint | "practice-submission";
   instanceId: string;
@@ -15,11 +15,19 @@ export type ProcessCheckpoint = {
 };
 type CourseTransition = Pick<Course, "currentStageIndex" | "stages" | "status">;
 
+export const checkpointStage = {
+  "learning-complete": "ai-learning", "practice-submission": "make", "practice-complete": "make",
+  "showcase-complete": "showcase", "reflection-complete": "reflection", "launch-complete": "launch",
+} as const;
+
 export function completedProcessStage(before: CourseTransition, after: CourseTransition): StageCheckpoint | undefined {
   if (before.status !== "teaching" || (after.status !== "finished" && after.currentStageIndex <= before.currentStageIndex)) return;
   const stage = before.stages[before.currentStageIndex]?.key;
   if (stage === "ai-learning") return "learning-complete";
   if (stage === "make") return "practice-complete";
+  if (stage === "showcase") return "showcase-complete";
+  if (stage === "reflection") return "reflection-complete";
+  if (stage === "launch" && after.status === "finished") return "launch-complete";
 }
 
 /** Written by the stage transition or official submission in its own transaction. */

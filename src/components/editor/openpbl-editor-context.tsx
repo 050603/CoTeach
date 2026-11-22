@@ -26,6 +26,7 @@ type OpenPblEditorContextValue = {
     onUndo: () => void;
   };
   openAiMember?: () => void;
+  discussSelection?: () => void;
   aiMember?: EditorAiMemberControls;
   uploadImage?: (file: File) => Promise<string>;
 };

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { DEFAULT_PBL_RUBRIC, pblWeightedScore, type PblEvaluationAnswers, type PblEvaluationConfig, type PblEvaluationRecord, type PblProcessReport, type PblRubricDimension } from "./pbl-contract";
+import { PROCESS_LEVEL_LABELS } from "./process-contract";
+import { DEFAULT_PBL_RUBRIC, pblWeightedScore, type ProcessBehaviorLevel, type PblEvaluationAnswers, type PblEvaluationConfig, type PblEvaluationRecord, type PblProcessFact, type PblProcessReport, type PblRubricDimension } from "./pbl-contract";
 import { PlatformError } from "@/lib/platform/repository";
 import { decodePblTemplate } from "@/lib/platform/pbl-template";
 export const pblObject = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -15,8 +16,12 @@ export const pblCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("assign"), pairs: z.array(z.object({ reviewerParticipationId: id, targetParticipationId: id }).strict()).max(10000).optional() }),
   ...(["save", "submit"] as const).map(action => z.object({ action: z.literal(action), source: z.enum(["self", "peer", "teacher"]), participationId: id, assignmentId: id.optional(), version, answers: answersSchema })),
   z.object({ action: z.literal("return"), evaluationId: id, version, reason: z.string().trim().min(1).max(2000) }),
-  z.object({ action: z.literal("publish"), participationIds: z.array(id).min(1).max(1000), includeTeacher: z.boolean(), includeProcess: z.boolean() }),
-]).and(z.object({ idempotencyKey: z.string().uuid() }));
+  z.object({ action: z.literal("publish"), participationIds: z.array(id).min(1).max(1000), includeTeacher: z.boolean(), includeProcess: z.boolean(),
+    reportId: id.optional(), nextStep: z.string().trim().max(2000).optional() }),
+]).and(z.object({ idempotencyKey: z.string().uuid() })).refine(command =>
+  command.action !== "publish" || (command.nextStep === undefined && command.reportId === undefined) ||
+    (command.participationIds.length === 1 && command.includeProcess && Boolean(command.reportId)),
+  "修改建议须指定一名学生和当前过程报告");
 export function pblConfig(runtime: unknown, snapshot: unknown): PblEvaluationConfig {
   const saved = pblObject(pblObject(runtime).pblEvaluationConfig);
   const parsed = configSchema.safeParse(saved);
@@ -49,19 +54,81 @@ export function pblAssignmentPairs(reviewers: string[], targets: string[], count
     return ring.slice(0, count).map(targetParticipationId => ({ reviewerParticipationId, targetParticipationId }));
   });
 }
-export function pblReportView(raw: unknown): PblProcessReport | null {
+function observedStages(evidence: Iterable<Record<string, unknown>>): PblProcessFact[] {
+  const latest = new Map<string, PblProcessFact>();
+  for (const row of evidence) {
+    if (typeof row.stageKey !== "string" || !row.stageKey || typeof row.occurredAt !== "string") continue;
+    let detail = row.actor === "student" && typeof row.studentExcerpt === "string" ? row.studentExcerpt : "";
+    if (row.kind === "launch-context" && !detail) detail = "已记录本次项目选题。";
+    if (row.kind === "presentation" && row.actor === "system") detail = "已登记汇报安排，现场表达另由教师观察。";
+    if (row.kind === "artifact" && !detail) detail = "已提交作品文件，未读取正文。";
+    if (!detail || (latest.get(row.stageKey)?.occurredAt ?? "") > row.occurredAt) continue;
+    latest.set(row.stageKey, { id: `stage-${row.stageKey}`, stageKey: row.stageKey, occurredAt: row.occurredAt,
+      label: String(row.title ?? "课堂记录"), detail: detail.slice(0, 320), canInformJudgment: false });
+  }
+  return [...latest.values()].sort((left, right) => left.occurredAt.localeCompare(right.occurredAt));
+}
+export function pblReportView(raw: unknown, teacherPreview = false): PblProcessReport | null {
   const container = pblObject(raw), report = pblObject(container.report ?? raw);
   if (typeof report.id !== "string" || !Array.isArray(report.dimensions)) return null;
-  const evidence = Array.isArray(report.evidence) ? report.evidence.map(pblObject) : [];
-  return { id: report.id,
+  const modern = report.schemaVersion === 2;
+  const frozen = modern && report.projection === "published-process-v2";
+  const evidence = new Map((Array.isArray(report.evidence) ? report.evidence : []).map(value => {
+    const item = pblObject(value);
+    return [item.id, item] as const;
+  }));
+  const dimensions = report.dimensions.map(value => {
+    const d = pblObject(value);
+    const refs = Array.isArray(d.evidenceIds) ? d.evidenceIds : [];
+    const items = frozen && Array.isArray(d.evidence)
+      ? d.evidence.map(pblObject)
+      : refs.flatMap(id => { const item = evidence.get(id); return item ? [item] : []; });
+    const cited = items.flatMap(item => {
+      // Old raw snapshots contain grading keys, request logs and internal identifiers.
+      // Reconstruct only fields that are suitable for a student on all public read paths.
+      if (!frozen && (String(item.id).startsWith("interaction:knowledge-grade:") || item.actor === "ai" || item.actor === "system")) return [];
+      let detail: string;
+      if (frozen) detail = String(item.detail ?? "");
+      else if (modern) {
+        if (typeof item.studentExcerpt !== "string" || !item.studentExcerpt.trim()) return [];
+        detail = item.studentExcerpt;
+      } else if (item.kind === "quiz") {
+        detail = "本次课堂小测的个人作答";
+      } else if (item.kind === "learning-dialogue" || item.kind === "practice-dialogue") {
+        detail = "本人在课堂中的交流记录";
+      } else {
+        detail = String(item.content ?? item.text ?? item.detail ?? item.summary ?? "");
+      }
+      const internal = !frozen && (modern || String(item.id).startsWith("interaction:"));
+      return [{ id: internal ? `evidence-${Array.from(evidence.keys()).indexOf(item.id) + 1}` : String(item.id),
+        label: String(item.label ?? item.title ?? item.kind ?? "课堂记录"), detail: detail.slice(0, 720),
+        ...(typeof item.stageKey === "string" ? { stageKey: item.stageKey } : {}),
+        ...(typeof item.occurredAt === "string" ? { occurredAt: item.occurredAt } : {}) }];
+    });
+    const level = Object.hasOwn(PROCESS_LEVEL_LABELS, String(d.level))
+      ? d.level as ProcessBehaviorLevel : "insufficient";
+    const guidance = pblObject(d.guidance);
+    const gaps = d.evidenceGaps ?? d.gaps;
+    return { id: String(d.dimensionId ?? d.id ?? ""), name: String(d.name ?? ""),
+      judgment: String(d.rationale ?? d.judgment ?? ""), ...(modern ? { level } : {}),
+      ...(modern && teacherPreview && cited.length && typeof guidance.goal === "string" && typeof guidance.question === "string" ?
+        { guidance: { goal: guidance.goal, question: guidance.question } } : {}),
+      score: !modern && typeof d.score === "number" ? d.score : null, evidence: cited,
+      gaps: Array.isArray(gaps) ? gaps.map(String) : [],
+      suggestion: Array.isArray(d.improvements) ? d.improvements.join("\n") : String(d.suggestion ?? "") };
+  });
+  const stageRecords = modern ? frozen ? report.stageRecords : observedStages(evidence.values()) : undefined;
+  const suggested = dimensions.find(d => d.suggestion && d.evidence.length) ?? dimensions.find(d => d.suggestion);
+  const nextStep = typeof report.nextStep === "string" ? report.nextStep : suggested?.suggestion.split("\n")[0];
+  return { id: report.id, ...(modern ? { schemaVersion: 2, ...(nextStep ? { nextStep } : {}) } : {}),
+    ...(typeof report.snapshotAt === "string" ? { snapshotAt: report.snapshotAt } : {}),
+    ...(modern && (report.judgmentThrough === null || typeof report.judgmentThrough === "string") ? { judgmentThrough: report.judgmentThrough } : {}),
+    ...(modern && report.pendingJudgment === true ? { pendingJudgment: true } : {}),
+    ...(Array.isArray(stageRecords) && stageRecords.length ? { stageRecords: stageRecords as PblProcessFact[] } : {}),
+    ...(frozen && Array.isArray(report.laterFacts) ? { laterFacts: report.laterFacts as PblProcessReport["laterFacts"] } : {}),
     evidenceThrough: typeof report.evidenceThrough === "string" ? report.evidenceThrough : null,
     evidenceGaps: Array.isArray(report.evidenceGaps) ? report.evidenceGaps.map(String) : [],
     ...(report.confidence === "low" || report.confidence === "medium" || report.confidence === "high" ? { confidence: report.confidence } : {}),
     ...(report.source === "llm" || report.source === "insufficient-evidence" ? { source: report.source } : {}),
-    generatedAt: String(report.generatedAt ?? ""), summary: String(report.summary ?? ""), dimensions: report.dimensions.map(value => {
-    const d = pblObject(value), refs = Array.isArray(d.evidenceIds) ? d.evidenceIds : [];
-    return { id: String(d.dimensionId ?? d.id ?? ""), name: String(d.name ?? ""), judgment: String(d.rationale ?? d.judgment ?? ""), score: typeof d.score === "number" ? d.score : null,
-      evidence: refs.flatMap(id => { const e = evidence.find(item => item.id === id); return e ? [{ id: String(id), label: String(e.title ?? e.label ?? e.kind ?? e.type ?? id), detail: String(e.content ?? e.text ?? e.detail ?? e.summary ?? "") }] : []; }),
-      gaps: Array.isArray(d.evidenceGaps) ? d.evidenceGaps.map(String) : [], suggestion: Array.isArray(d.improvements) ? d.improvements.join("\n") : String(d.suggestion ?? "") };
-  }) };
+    generatedAt: String(report.generatedAt ?? ""), summary: String(report.summary ?? ""), dimensions };
 }

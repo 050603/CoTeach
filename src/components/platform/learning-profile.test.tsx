@@ -113,6 +113,24 @@ describe("learning profile", () => {
     expect(screen.getByText("已核验得分率 · 每名学生计一次")).toBeVisible();
   });
 
+  it("shows the published action and later facts without deriving a score from the observation level", async () => {
+    window.history.replaceState({}, "", "/student/offerings/offering");
+    const lesson = classroom();
+    const report = lesson.evaluation.processReport!;
+    report.schemaVersion = 2;
+    report.nextStep = "在第二次测量中保持光照时间相同";
+    report.dimensions = [{ id: "inquiry-validation", name: "问题分析与求证", level: "explained", score: null, judgment: "引用了第一组测量值", evidence: [], gaps: [], suggestion: "" }];
+    report.laterFacts = [{ id: "v2", stageKey: "make", occurredAt: at, label: "保存了第二组测量", detail: "补充了光照时长", canInformJudgment: true }];
+    lesson.evaluation.publishedAt = at;
+    const fetcher = mockSummary(summary({ role: "student", classrooms: [lesson] }));
+    render(<LearningProfile offeringId="offering" role="student" initialView="evaluation" />);
+    expect(await screen.findByText(report.nextStep)).toBeVisible();
+    expect(screen.getByText("使用数据或测试检验自己的解释")).toBeVisible();
+    expect(screen.getByRole("region", { name: "报告截止后的学习记录" })).toHaveTextContent("保存了第二组测量");
+    expect(screen.queryByText(/历史参考分|0 分/)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps roster filters in teacher links and selects the exact classroom stage without changing the outer view", async () => {
     mockSummary();
     render(<LearningProfile offeringId="offering" enrollmentId="member" role="teacher" />);

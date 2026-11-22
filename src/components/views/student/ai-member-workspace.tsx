@@ -71,6 +71,9 @@ type AiMemberWorkspaceProps = {
   busy: boolean;
   streamingText?: string;
   draft: string;
+  quotedText?: string;
+  onRemoveQuote?: () => void;
+  activeReviewContributionId?: string;
   error: string | null;
   historyLoaded: boolean;
   messages: AiMemberWorkspaceMessage[];
@@ -156,6 +159,9 @@ export function AiMemberWorkspace({
   busy,
   streamingText = '',
   draft,
+  quotedText,
+  onRemoveQuote,
+  activeReviewContributionId,
   error,
   historyLoaded,
   messages,
@@ -271,12 +277,14 @@ export function AiMemberWorkspace({
         {historyLoaded && !messages.length ? (
           <div className="grid min-h-28 place-items-center px-6 text-center">
             <div>
-            <h3 className="mt-2 text-sm font-semibold">
-              从正在形成的想法开始协作
-            </h3>
-            <p className="mt-1 text-xs leading-5 text-[var(--pbl-text-muted)]">
-              “围绕项目和当前文稿提问，也可以直接说明一项非核心辅助工作。”
+            <p className="mt-1 max-w-72 text-sm leading-6 text-[var(--pbl-text-muted)]">
+              {workspaceLabel === '文档'
+                ? '可以一起比较想法，也可以把你已经想清楚的理由写成一段。'
+                : '可以一起比较想法，也可以让我帮你整理已有记录。'}
             </p>
+            {workspaceLabel === '文档' && !draft && !busy ? <button type="button"
+              className="mt-2 min-h-11 rounded-md px-2 text-xs font-medium text-emerald-800 underline decoration-emerald-200 underline-offset-4 hover:bg-emerald-50"
+              onClick={() => onChangeDraft('看看这段有没有把猜测写成事实。')}>看看这段有没有把猜测写成事实</button> : null}
             </div>
           </div>
         ) : null}
@@ -315,7 +323,16 @@ export function AiMemberWorkspace({
                 </span>
               </div>
               {message.role === "assistant" ? (
-                <><ProjectReplyContent active={message.animate} citationScope={`document-${message.id}`} content={message.content} formatDocumentReply support={message.support} /><ProjectSupportCard citationScope={`document-${message.id}`} replyContent={message.content} support={message.support} />{message.change ? <DocumentChangeSummary change={message.change} /> : null}</>
+                <>
+                  <ProjectReplyContent active={message.animate} citationScope={`document-${message.id}`} content={message.content} formatDocumentReply support={message.support} />
+                  <ProjectSupportCard citationScope={`document-${message.id}`} replyContent={message.content} support={message.support} />
+                  {message.change && (message.change.contributionId === activeReviewContributionId
+                    ? <details className="mt-2 text-xs text-[var(--pbl-text-muted)]">
+                        <summary className="cursor-pointer">查看这次交付的修改明细</summary>
+                        <DocumentChangeSummary change={message.change} />
+                      </details>
+                    : <DocumentChangeSummary change={message.change} />)}
+                </>
               ) : (
                 <>
                   <p className="whitespace-pre-wrap">{message.content}</p>
@@ -471,6 +488,13 @@ export function AiMemberWorkspace({
           </div>
         ) : null}
 
+        {quotedText ? <div className="mb-2 flex items-center gap-2 rounded-md border-l-2 border-emerald-600 bg-[var(--pbl-surface-soft)] pl-2.5 text-xs">
+          <div className="min-w-0 flex-1 py-1.5">
+            <p className="font-medium text-[var(--pbl-text-muted)]">引用的原文</p>
+            <p className="line-clamp-2 break-words text-[var(--pbl-text-strong)]">{quotedText}</p>
+          </div>
+          <button aria-label="取消引用原文" className="grid size-11 shrink-0 place-items-center" onClick={onRemoveQuote} type="button"><X size={14} /></button>
+        </div> : null}
         <AiMemberComposer
           light
           busy={busy}

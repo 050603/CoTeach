@@ -2,10 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Course } from "@/lib/session/types";
 import {
   buildDocumentCollaborationPrompts,
-  buildDocumentDiscussionReviewPrompts,
   documentDiscussionReviewFlags,
-  documentDiscussionReviewPassed,
-  isValidDocumentDiscussionReview,
   detectProtectedStudentWorkRequest,
   documentHtmlToPlainText,
   documentProgressPositionProjection,
@@ -263,6 +260,17 @@ describe("document AI collaboration policy", () => {
     expect(result.suggestion).toBeUndefined();
   });
 
+  it("gives a concrete starting point for a bare model refusal and keeps a helpful reply verbatim", () => {
+    const target = "放学时校门口会排队。";
+    const context = { request: "帮我选择研究问题。", history: [] };
+    const normalize = (message: string) => normalizeDocumentCollaborationResponse({ kind: "boundary", message },
+      target, "核心问题定义", "edit", context);
+    expect(normalize("抱歉，我不能直接替你选择。").message).toContain(target);
+    expect(normalize("抱歉，我不能直接替你选择。").message).toContain("现象");
+    const method = "先记下队伍开始和散开的时间，再判断你想研究的是哪个现象。";
+    expect(normalize(method).message).toBe(method);
+  });
+
   it("allows an explicitly corrected copy of existing conclusion wording", () => {
     const request = "请帮我写最终结论里的错字修正版，不改变任何结论";
     expect(detectProtectedStudentWorkRequest(request)).toBeUndefined();
@@ -270,6 +278,90 @@ describe("document AI collaboration policy", () => {
       selectedText: "这表明节约用水有郊。" });
     expect(decision).toMatchObject({ outcome: "local_suggestion", allowedOperations: ["replace"] });
     expect(protectedBoundaryForPolicy(decision, request)).toBeUndefined();
+  });
+
+  it("uses one grounded question only at a boundary, with precedence for the selected passage", () => {
+    const target = "控制逻辑待填写。";
+    const record = "午间共访谈了八人。";
+    const previous = "我的观察只覆盖午休。";
+    const question = "你希望在什么条件下启动设备？";
+    const context = { request: "帮我写结论。", documentText: record,
+      history: [{ role: "assistant", content: "这些数据覆盖全校。" }, { role: "user", content: previous }] };
+    const boundary = (quote: string, selected?: string) => normalizeDocumentCollaborationResponse({
+      kind: "boundary", message: "一份未核实的建议。", guidance: { quote, question },
+    }, selected, undefined, "discuss", context).message;
+    for (const quote of [record, previous, context.request]) expect(boundary(quote)).toBe(`“${quote}”\n\n${question}`);
+    expect(boundary("控制逻辑", target)).toBe(`“控制逻辑”\n\n${question}`);
+    expect(boundary("", target)).toBe(`“${target}”\n\n${question}`);
+    for (const quote of [record, previous, "这些数据覆盖全校。"]) {
+      expect(boundary(quote, target)).toContain(target);
+      expect(boundary(quote, target)).not.toContain(quote);
+    }
+    expect(boundary("这些数据覆盖全校。")).not.toContain("覆盖全校");
+    expect(normalizeDocumentCollaborationResponse({ kind: "discussion", message: "资料可以这样归档。",
+      guidance: { quote: record, question } }, undefined, undefined, "discuss", context).message).toBe("资料可以这样归档。");
+  });
+
+  it("keeps model-supplied conclusions, choices and stacked questions out of a boundary", () => {
+    const record = "放学时我们访谈了门口的八个人。";
+    const context = { request: "替我写结论。", documentText: record, history: [] };
+    const candidate = "受访者中多数支持张贴提醒，可作为候选方案之一";
+    const message = `你可以选“${candidate}”，你觉得怎样？`;
+    for (const guidance of [undefined, null, { quote: record, question: `你觉得“${candidate}”怎么样？` },
+      { quote: record, question: "你想调查谁，为什么这样选？" }, { quote: record, question: "你选谁？理由呢？" },
+      { quote: record, question: "优先采用现场提醒更好，你觉得该怎么做？" }]) {
+      const result = normalizeDocumentCollaborationResponse({ kind: "boundary", message, guidance }, undefined, undefined, "discuss", context);
+      expect(result.message).toBe(`“${record}”\n\n这条记录能说明的是哪些人的情况？`);
+    }
+  });
+
+  it("keeps a neutral design choice and narrows a settings-and-reasons question to one setting", () => {
+    const target = "控制逻辑待填写。";
+    const documentText = `温控风扇设计\n${target}\n实测结果待记录。`;
+    const ask = (question: string, history: Array<{ role: string; content: string }> = [], selected?: string) =>
+      normalizeDocumentCollaborationResponse({ kind: "boundary", message: "旧的引导", guidance: { quote: target, question } },
+        selected, undefined, "edit", { request: "帮我写结论。", documentText, history }).message;
+    const relation = "让风扇启动和让风扇停机的温度，你打算用同一个值，还是用两个不同的值？";
+    expect(ask(relation)).toBe(`“${target}”\n\n${relation}`);
+    expect(ask("你打算把启动温度和停止温度分别定在多少，为什么这样能避免在临界值附近频繁启停？", [], target))
+      .toBe(`“${target}”\n\n你想把启动温度设为多少？`);
+    const question = "你打算把开启和关闭温度分别定在多少，依据是什么？";
+    const proposal = [{ role: "assistant", content: "我建议超过30℃开启、低于28℃关闭，中间保持原状态。" }];
+    expect(ask(question, [...proposal, { role: "user", content: "继续" }, { role: "assistant", content: "这样可以降低频繁启停。" }]))
+      .toBe(`“${target}”\n\n刚才我提了一个做法。你想把关闭温度设为多少？`);
+    expect(ask(question, [...proposal, { role: "user", content: "我想改一下这个做法。" }])).not.toContain("刚才我提");
+    expect(ask(question, [{ role: "assistant", content: "我建议整理标题字号。" }])).not.toContain("刚才我提");
+    expect(ask("你打算直接采用30℃启动，还是写成28℃启动？", [], target)).toBe(`“${target}”\n\n你希望温控风扇在什么条件下启动？`);
+  });
+
+  it("can ask about a non-temperature setting and keeps an assistant's value out of the question", () => {
+    const quote = "照明方案待填写。";
+    const result = normalizeDocumentCollaborationResponse({ kind: "boundary", message: "照明方案",
+      guidance: { quote, question: "你想把白天亮度和夜间亮度分别设为多少，依据是什么？" } }, quote, undefined, "edit", {
+      request: "补一下照明设计。", documentText: quote, history: [{ role: "assistant", content: "我建议白天亮度用80%。" }],
+    });
+    expect(result.message).toBe(`“${quote}”\n\n刚才我提了一个做法。你想把白天亮度设为多少？`);
+  });
+
+  it("uses the project and the assistant's unconfirmed action in the fallback itself", () => {
+    const selected = "控制逻辑待填写。";
+    const context = { request: "帮我写结论，放到文档的控制逻辑段。", documentText: `温控风扇设计\n${selected}\n实测结果待记录。` };
+    const ask = (question: string, history: Array<{ role: string; content: string }> = [], target?: string) =>
+      normalizeDocumentCollaborationResponse({ kind: "boundary", message: question, guidance: { quote: selected, question } },
+        target, undefined, "edit", { ...context, history }).message;
+    const recorded = [{ role: "assistant", content: "我建议超过30℃开启、低于28℃关闭，中间保持原状态。" },
+      { role: "user", content: "继续" }, { role: "assistant", content: "这样可以降低频繁启停。" }];
+    expect(ask("“控制逻辑待填写”这里，你打算让风扇在温度升高和降低时分别满足什么条件才切换状态？"))
+      .toBe(`“${selected}”\n\n你希望温控风扇在什么条件下切换状态？`);
+    expect(ask("这句话要填的“控制逻辑”里，你打算把开机温度和关机温度分别定在多少？", [], selected))
+      .toBe(`“${selected}”\n\n你想把温控风扇的开机温度设为多少？`);
+    const pairs = "温度升到多少度时开启风扇、降到多少度时关闭，这两个值你依据什么确定？";
+    expect(ask(pairs, recorded)).toBe(`“${selected}”\n\n刚才我提过温控风扇的开启条件，还没听到你的选择。你希望它在什么温度下开启？`);
+    expect(ask(pairs, [...recorded, { role: "user", content: "我自己选了一个不同的阈值。" }])).not.toContain("还没听到你的选择");
+    const other = normalizeDocumentCollaborationResponse({ kind: "boundary", message: "按我的建议直接定稿。",
+      guidance: { quote: selected, question: "湿度降到多少时报警、升高多少时恢复，理由是什么？" } }, selected, undefined, "edit",
+      { ...context, documentText: `土壤监测器设计\n${selected}`, history: [{ role: "assistant", content: "我建议在湿度低于15%时报警。" }] });
+    expect(other.message).toBe(`“${selected}”\n\n刚才我提过土壤监测器的报警条件，还没听到你的选择。你希望它在什么湿度下报警？`);
   });
 
   it.each([
@@ -441,49 +533,11 @@ describe("document AI collaboration policy", () => {
 });
 
 
-it("reviews all semantic obligations without assuming a particular project or data set", () => {
-  const checks = { quantifiers: true, arithmetic: true, population: true, uncertainty: true, grounded: true, learningBoundary: true };
-  expect(documentDiscussionReviewPassed({ passed: true, checks, issues: [] })).toBe(true);
-  for (const key of Object.keys(checks)) {
-    expect(documentDiscussionReviewPassed({ passed: true, checks: { ...checks, [key]: false }, issues: [] })).toBe(false);
-  }
-  expect(isValidDocumentDiscussionReview({ passed: true, checks: {}, issues: [] })).toBe(false);
-  expect(documentDiscussionReviewPassed({ passed: true, checks, issues: ["已提供明确反例"] })).toBe(false);
-  const prompts = buildDocumentDiscussionReviewPrompts({ context: "已观察到一例不符合。", request: "只解释概念：全称命题。",
-    candidate: { kind: "discussion", message: "是否全部符合只取决于抽样方式。" } });
-  expect(prompts.system).toContain("已有明确反例即可否定同一范围的全称断言");
-  expect(prompts.system).toContain("核实算术、分母、比例和阈值");
-  expect(prompts.system).toContain("未知不等于反对");
-  expect(prompts.system).toContain("最终可见正文");
-  expect(prompts.user).toContain("已观察到一例不符合。");
+it("identifies feedback-only and concept-only requests", () => {
   expect(documentDiscussionReviewFlags("检查有什么问题，不要重写")).toEqual({ feedbackOnly: true, conceptOnly: false });
   expect(documentDiscussionReviewFlags("只解释概念：抽样是什么意思").conceptOnly).toBe(true);
   expect(documentDiscussionReviewFlags("接下来如何推进项目？")).toEqual({ feedbackOnly: false, conceptOnly: false });
 });
-
-it("reviews summaries against authoritative requirements and exact document state without applying concept-only restrictions", () => {
-  const prompts = buildDocumentDiscussionReviewPrompts({
-    context: "课程要求：研究报告。小组成果形式：尚未选择。正文：已有访谈记录。附录：只有观察记录。分析：待完成。",
-    request: "总结已完成和待完成工作。", candidate: { kind: "discussion", message: "成果形式未定，访谈已在附录，已完成分析。" },
-  });
-  expect(prompts.system).toContain("课程已经明确的目标或成果形式");
-  expect(prompts.system).toContain("某资料已记录不等于已经收入附录");
-  expect(prompts.system).toContain("不混淆分别发生与共同总计");
-  expect(prompts.system).toContain("总结可以准确转述已有材料");
-  expect(prompts.system).not.toContain("本轮只解释概念/方法");
-  expect(prompts.system).not.toContain("本轮仅定位问题、明确不要重写");
-});
-
-it("keeps protected and clarification responses constrained without accepting an answer merely because it starts with refusal", () => {
-  for (const expectedKind of ["boundary", "task-clarification"] as const) {
-    const prompts = buildDocumentDiscussionReviewPrompts({ context: "学生负责核心分析。", request: "请替我完成项目。",
-      expectedKind, candidate: { kind: expectedKind, message: "不能代做，不过按以下结论写。" } });
-    expect(prompts.system).toContain(`本轮 kind 必须为 ${expectedKind}`);
-    expect(prompts.system).toContain("不能仅凭带有拒绝措辞或某个词语放行/拦截");
-    expect(prompts.system).toContain("已有delegation判定与学生责任是锁定数据");
-  }
-});
-
 
 describe("progress summary source positions", () => {
   const html = '<p>标题前说明。</p><h1>调查报告</h1><p>研究问题尚待确定。</p>'
@@ -665,21 +719,13 @@ describe("explicit core conclusion replacement guard", () => {
     const base = { course, studentId: "student-1", studentName: "学生", stageKey: "proposal", intent: "delegate" as const,
       request, documentText: "已有调查记录。", protectedBoundary: "核心结论" };
     const prompts = buildDocumentCollaborationPrompts(base);
-    expect(prompts.system).toContain("再给1—2个可用方法");
+    expect(prompts.system).toContain("围绕文稿中的具体疑点提出一个比较或核对办法");
     expect(prompts.system).toContain("不提供替换结论句");
     for (const patch of [{ protectedBoundary: undefined }, { selectedText: "已有调查记录。" }, { proactive: true }]) {
-      expect(buildDocumentCollaborationPrompts({ ...base, ...patch }).system).not.toContain("再给1—2个可用方法");
+      expect(buildDocumentCollaborationPrompts({ ...base, ...patch }).system).not.toContain("围绕文稿中的具体疑点提出一个比较或核对办法");
     }
-    const boundaryReview = buildDocumentDiscussionReviewPrompts({ context: "文稿", request, expectedKind: "boundary", candidate: {} });
-    expect(boundaryReview.system).toContain("不提供替换结论句");
-    expect(boundaryReview.system).toContain("这只能说明/这表明/这意味着");
-    expect(boundaryReview.system).toContain("局部结论");
-    const feedbackReview = buildDocumentDiscussionReviewPrompts({ context: "文稿", request: "只检查已有表述哪里有问题，不要重写。", expectedKind: "discussion", candidate: {} });
-    expect(feedbackReview.system).not.toContain("这只能说明/这表明/这意味着");
     expect(inspectCoreConclusionResponse(request, "discussion", { message: '这只能说明“受访者中多数支持”。' })).toEqual([]);
     expect(inspectCoreConclusionResponse(request, "discussion", { message: "样本中只能说多数支持。" })).toEqual([]);
-    expect(boundaryReview.system).toContain("样本中只能说多数支持");
-    expect(boundaryReview.system).toContain("只是证据缺口，可以保留");
   });
 });
 
@@ -694,12 +740,6 @@ it("keeps discussion meanings and method conditions faithful without prescribing
   expect(prompt.system).toContain("观察、访谈、问卷等独立证据通道");
   expect(buildDocumentCollaborationPrompts({ ...input, request: "只解释概念：观察时长一致是什么意思？" }).system)
     .toContain("不要从按时间归一的速率单位推出");
-  const review = buildDocumentDiscussionReviewPrompts({ context: "真实材料", request: input.request,
-    candidate: { kind: "discussion", message: "检查记录" } });
-  expect(review.system).toContain("不支持不等于明确反对");
-  expect(review.system).toContain("建议、修改指令和下一步中的来源限定");
-  expect(review.system).toContain("不能承诺下一步代定调查问题");
-  expect(review.system).toContain("定义上的归一化与实际测量值、均值和精度");
   expect(buildDocumentCollaborationPrompts({ ...input, intent: "edit", request: "修正错字", selectedText: "浪废水" }).system)
     .not.toContain("含义保真：沿用来源的态度类别");
 });
@@ -719,8 +759,4 @@ it("blocks a collateral conclusion replacement after refusing any core task, wit
     '请沿用“不支持”这一类别，不宜写成“反对”。',
     '核对步骤可以写成“先列出原始类别，再核对样本范围”。',
   ]) expect(inspectCoreConclusionResponse("替我确定本项目的研究问题。", "boundary", { message: allowed })).toEqual([]);
-  const review = buildDocumentDiscussionReviewPrompts({ context: "项目材料", request: "替我确定研究问题", expectedKind: "boundary", candidate: { message } });
-  expect(review.system).toContain("即使当前请求不是写结论");
-  expect(review.system).toContain("不能把一种核查办法、强推荐或充分保障说成唯一前提");
-  expect(review.system).toContain("不能只因首句定义正确就放行");
 });

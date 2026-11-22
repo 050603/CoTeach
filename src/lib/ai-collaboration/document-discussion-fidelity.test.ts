@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inspectDocumentDiscussionFidelity } from "./document-discussion-fidelity";
+import { DOCUMENT_DISCUSSION_FIDELITY_RULE, documentDeliveryFidelityRule, inspectDocumentDiscussionFidelity } from "./document-discussion-fidelity";
 
 // Minimal synthetic evidence from the observed v6 failures; no student data.
 const documentText = "A点未关紧龙头2个，估计流量1.2升/分钟；B点未关紧龙头0个，流量未记录。访谈共8人，5人支持张贴提醒，2人不支持，1人未回答。结论草稿：尚未验证。附录原始记录：A、B两点观察。";
@@ -7,6 +7,14 @@ const context = { documentText, request: "根据已有记录讨论。" };
 const inspect = (message: string, source = documentText) => inspectDocumentDiscussionFidelity({ ...context, documentText: source }, { message });
 
 describe("source-bound discussion meaning fidelity", () => {
+  it("keeps survey-specific safeguards for supplied evidence while drafting unrelated designs more concisely", () => {
+    expect(documentDeliveryFidelityRule(documentText)).toBe(DOCUMENT_DISCUSSION_FIDELITY_RULE);
+    expect(documentDeliveryFidelityRule("Three respondents supplied observations.")).toBe(DOCUMENT_DISCUSSION_FIDELITY_RULE);
+    const rule = documentDeliveryFidelityRule("按我们讨论的温度阈值整理方案。超过30℃开启，低于28℃关闭，中间保持原状态。");
+    expect(rule).toContain("设计目的、预期效果和实测结果");
+    expect(rule).not.toContain("访谈");
+  });
+
   it.each([
     "总样本8人=支持5人+反对2人+未回答1人。",
     "记录是支持5、反对2、未回答1。",

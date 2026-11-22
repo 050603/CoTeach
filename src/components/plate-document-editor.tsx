@@ -11,6 +11,7 @@ import {
   rejectAISuggestions,
 } from '@platejs/ai/react';
 import { getCommentKey } from '@platejs/comment';
+import { BlockSelectionPlugin } from '@platejs/selection/react';
 import { getSuggestionProps, getTransientSuggestionKey } from '@platejs/suggestion';
 import { deserializeMd } from '@platejs/markdown';
 
@@ -129,6 +130,7 @@ type PlateDocumentEditorProps = {
   onSelectionChange?: (selection: PlateDocumentSelection | null) => void;
   onDocumentPaste?: (paste: PlateDocumentPaste) => void;
   onOpenAiMember?: () => void;
+  onDiscussSelection?: (selection: PlateDocumentSelection | null) => void;
   aiMemberControls?: EditorAiMemberControls;
   containedWorkspace?: boolean;
   onAiCommentRead?: (input: { threadId: string }) => Promise<void>;
@@ -562,6 +564,7 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
     onChange,
     onImageUpload,
     onOpenAiMember,
+    onDiscussSelection,
     aiMemberControls,
     containedWorkspace = false,
     onAiCommentRead,
@@ -1101,6 +1104,14 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
         ai: aiContext,
         appliedAiEdit,
         openAiMember: onOpenAiMember,
+        discussSelection: onDiscussSelection ? () => {
+          const blocks = editor.getApi(BlockSelectionPlugin).blockSelection.getNodes({ sort: true });
+          const range = blocks.length ? editor.api.nodesRange(blocks) : editor.selection;
+          const text = range && editor.api.fragment(range).map(node => NodeApi.string(node)).join('\n\n');
+          const selected = range && text?.trim() ? cloneSelection(range, text) : null;
+          if (editor.getOption(AIChatPlugin, 'open')) editor.getApi(AIChatPlugin).aiChat.hide({ focus: false });
+          onDiscussSelection(selected);
+        } : undefined,
         aiMember: aiMemberControls,
         uploadImage: onImageUpload,
       }}>

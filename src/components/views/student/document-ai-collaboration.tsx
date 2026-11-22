@@ -35,6 +35,7 @@ import type {
   DocumentCollaborationSuggestion,
 } from "@/lib/ai-collaboration/document-policy";
 import type { AiContribution } from "@/lib/learning-evidence/types";
+import type { DocumentAiCommentThread, DocumentAiCommentReplyResult } from "@/lib/ai-collaboration/document-comment-types";
 import { useCourse, useHydrated, useSession } from "@/lib/session/store";
 import { cn } from "@/lib/utils";
 import { collaborationBackHref, inferStageCollectionMode } from "@/lib/system-mode";
@@ -111,6 +112,7 @@ type DocumentRequestPayload = {
 };
 
 type PendingSuggestion = {
+  comment?: { threadId: string; assistantCommentId?: string };
   id: string;
   confirmationId: string;
   contribution: AiContribution;
@@ -287,6 +289,9 @@ export function DocumentAiCollaboration({
   const [saveStatus, setSaveStatus] = useState<"saved" | "unsaved" | "saving" | "error">("saved");
   const [intent, setIntent] = useState<DocumentCollaborationIntent>("discuss");
   const [draft, setDraft] = useState("");
+  const [quotedSelection, setQuotedSelection] = useState<PlateDocumentSelection | null>(null);
+  const [commentThreads, setCommentThreads] = useState<DocumentAiCommentThread[]>([]);
+  const [showCommentHistory, setShowCommentHistory] = useState(false);
   const [messages, setMessages] = useState<CollaborationMessage[]>([]);
   useEffect(() => {
     if (!messages.some(message => message.animate)) return;
@@ -391,6 +396,9 @@ export function DocumentAiCollaboration({
     const scopeKey = `${course.id}:${studentId}:${stageKey}:${workspaceKind}`;
     if (loadedScopeRef.current === scopeKey) return;
     loadedScopeRef.current = scopeKey;
+    setQuotedSelection(null);
+    setCommentThreads([]);
+    setShowCommentHistory(false);
     aiRevisionSources.current.clear();
     setSubmittedVersion(null);
     setSubmissionError(null);
@@ -465,6 +473,7 @@ export function DocumentAiCollaboration({
     }).then(async (response) => {
       if (!response.ok) throw new Error("无法加载文档协作记录。");
       const payload = await response.json() as {
+        commentThreads?: DocumentAiCommentThread[];
         memories?: ProjectMemoryEntry[];
         memoriesAvailable?: boolean;
         conversationId?: string;
@@ -489,6 +498,7 @@ export function DocumentAiCollaboration({
         }>;
       };
       if (controller.signal.aborted) return;
+      setCommentThreads(workspaceKind === 'document' ? payload.commentThreads ?? [] : []);
       const loadedConversationId = payload.conversationId || "legacy";
       currentConversationRef.current = loadedConversationId;
       setConversationId(loadedConversationId);
@@ -727,6 +737,56 @@ export function DocumentAiCollaboration({
     }
   }
 
+  function previewSuggestion(
+    suggestion: DocumentCollaborationSuggestion, selectionSnapshot: PlateDocumentSelection | null,
+    contribution: AiContribution, comment?: { threadId: string; assistantCommentId?: string },
+  ) {
+    const preview = editorRef.current?.previewAiSuggestion(selectionSnapshot ? {
+      operation: "replace",
+      ...selectionSnapshot,
+      replacement: suggestion.replacement,
+    } : {
+      operation: "insert",
+      replacement: suggestion.replacement,
+    });
+    const confirmation = session.upsertCompanionConfirmation({
+      courseId,
+      studentId,
+      stageKey,
+      action: "edit-workspace",
+      title: suggestion.title,
+      summary: suggestion.reason,
+      payload: {
+        kind: comment ? "document-comment-edit" : selectionSnapshot ? "document-collaboration-edit" : "document-collaboration-insert",
+        documentTitle,
+        ...(comment ? { commentThreadId: comment.threadId } : {}),
+        ...(selectionSnapshot ? {
+          targetText: suggestion.targetText,
+          selectionAnchor: selectionSnapshot.anchor,
+          selectionFocus: selectionSnapshot.focus,
+        } : {}),
+        replacement: suggestion.replacement,
+        contributionId: contribution.id,
+      },
+      status: "pending",
+    });
+    const previewText = selectionSnapshot?.text ?? suggestion.replacement;
+    const candidate: PendingSuggestion = {
+      id: nowId("suggestion"),
+      confirmationId: confirmation.id,
+      contribution,
+      suggestion,
+      selection: selectionSnapshot,
+      presentation: preview?.presentation
+        ?? (previewText.length >= 220 || previewText.includes("\n\n") ? "blocks" : "inline"),
+      previewReady: preview?.ok === true,
+      conversationId: comment?.threadId ?? currentConversationRef.current,
+      comment,
+    };
+    setPendingSuggestion(candidate);
+    setSuggestionError(preview?.ok ? null : `尚未修改${workspaceNoun}。${preview?.reason ?? "未能在正文中生成修改标记，请重新选择目标内容后再试。"}`);
+  }
+
   async function sendRequest(
     requestedIntent = intent,
     preset?: string,
@@ -741,7 +801,7 @@ export function DocumentAiCollaboration({
       return null;
     }
     // Sidebar requests use the document and conversation to locate their targets.
-    // Only an explicit saved request carries a selection into recovery.
+    // Only an explicitly quoted passage or a recovered request carries a selection.
     const currentSelection = retrySnapshot ? retrySnapshot.selection : selectionOverride;
     const selectionSnapshot = currentSelection
       ? {
@@ -911,48 +971,7 @@ export function DocumentAiCollaboration({
       });
       const suggestion = payload.result.suggestion;
       if (canReview && suggestion && (selectionSnapshot || suggestion.operation === "insert")) {
-        const preview = editorRef.current?.previewAiSuggestion(selectionSnapshot ? {
-          operation: "replace",
-          ...selectionSnapshot,
-          replacement: suggestion.replacement,
-        } : {
-          operation: "insert",
-          replacement: suggestion.replacement,
-        });
-        const confirmation = session.upsertCompanionConfirmation({
-          courseId: course.id,
-          studentId,
-          stageKey,
-          action: "edit-workspace",
-          title: suggestion.title,
-          summary: suggestion.reason,
-          payload: {
-            kind: selectionSnapshot ? "document-collaboration-edit" : "document-collaboration-insert",
-            documentTitle,
-            ...(selectionSnapshot ? {
-              targetText: suggestion.targetText,
-              selectionAnchor: selectionSnapshot.anchor,
-              selectionFocus: selectionSnapshot.focus,
-            } : {}),
-            replacement: suggestion.replacement,
-            contributionId: contribution.id,
-          },
-          status: "pending",
-        });
-        const previewText = selectionSnapshot?.text ?? suggestion.replacement;
-        const candidate: PendingSuggestion = {
-          id: nowId("suggestion"),
-          confirmationId: confirmation.id,
-          contribution,
-          suggestion,
-          selection: selectionSnapshot,
-          presentation: preview?.presentation
-            ?? (previewText.length >= 220 || previewText.includes("\n\n") ? "blocks" : "inline"),
-          previewReady: preview?.ok === true,
-          conversationId: currentConversationRef.current,
-        };
-        setPendingSuggestion(candidate);
-        setSuggestionError(preview?.ok ? null : `尚未修改${workspaceNoun}。${preview?.reason ?? "未能在正文中生成修改标记，请重新选择目标内容后再试。"}`);
+        previewSuggestion(suggestion, selectionSnapshot, contribution);
       } else if (canReview && payload.result.deliverable) {
         const deliverable = payload.result.deliverable;
         const confirmation = session.upsertCompanionConfirmation({
@@ -1146,8 +1165,76 @@ export function DocumentAiCollaboration({
   }
 
   function submitMemberRequest() {
-    const nextIntent = inferDocumentMemberIntent(draft);
-    void sendRequest(nextIntent, undefined, null);
+    const nextIntent = inferDocumentMemberIntent(draft, quotedSelection?.text);
+    void sendRequest(nextIntent, undefined, quotedSelection);
+  }
+
+  async function replyToComment({ threadId, message }: { threadId: string; message: string }) {
+    const thread = commentThreads.find(item => item.id === threadId);
+    if (!thread || !course || !supportedStage) throw new Error("这条批注已失效，请重新打开文档。");
+    const selection = editorRef.current?.resolveCommentSelection({
+      blockId: thread.blockId, anchorVersion: thread.anchorVersion, blockIndex: thread.blockIndex,
+      expectedBlockText: thread.blockText ?? thread.targetText, targetText: thread.targetText,
+    });
+    if (!selection) throw new Error("这条批注引用的原文已变化。你可以选中现在的文字继续讨论。");
+    const action = inferDocumentMemberIntent(message, selection.text);
+    if (pendingReviewRef.current && WRITING_INTENTS.has(action)) {
+      throw new Error("已有一项修改待审阅。你可以继续讨论，确认后再安排下一项修改。");
+    }
+    const receiptScope = `${requestScope}:comment:${threadId}`;
+    const pending = readPendingRequestSnapshots(receiptScope);
+    const previous = pending.find(item => item.message === message);
+    const snapshot: DocumentRequestSnapshot = previous ?? {
+      requestId: nowId('comment-request'), contributionId: nowId('comment-contribution'),
+      createdAt: new Date().toISOString(), messageId: nowId('comment-message'),
+      conversationId: threadId, intent: action, documentHtml: currentDocumentRef.current, message, selection,
+    };
+    if (!previous) writePendingRequestSnapshots(receiptScope, [...pending, snapshot]);
+    const { requestId, contributionId } = snapshot;
+    const query = new URLSearchParams({ courseId, studentId, stageKey, workspaceKind, requestId });
+    const { response, payload } = await sendOrRecoverDocumentRequest<Omit<DocumentRequestPayload, 'result'> & {
+      commentThread?: DocumentAiCommentThread;
+      result?: DocumentAiCommentReplyResult;
+    }>({
+      statusUrl: `/api/ai-collaboration/document?${query}`, retry: Boolean(previous),
+      submit: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenPBL-Role': 'student', 'X-Request-Id': requestId },
+        body: JSON.stringify({ courseId, studentId, stageKey, workspaceKind, action: 'reply-document-comment',
+          commentThreadId: threadId, requestId, contributionId, message, documentHtml: snapshot.documentHtml }) },
+    });
+    if (!response.ok || !payload.commentThread) throw new Error(payload.message ?? '批注回复暂未完成，请重新查询。');
+    writePendingRequestSnapshots(receiptScope, readPendingRequestSnapshots(receiptScope).filter(item => item.requestId !== requestId));
+    if (loadedScopeRef.current !== requestScope) return;
+    const updated = payload.commentThread;
+    setCommentThreads(current => current.map(item => {
+      if (item.id !== threadId) return item;
+      const known = new Set(item.comments.map(comment => comment.id));
+      const comments = [...item.comments, ...updated.comments.filter(comment => !known.has(comment.id))];
+      comments.sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
+      return { ...item, comments };
+    }));
+    const suggestion = payload.result?.suggestion;
+    if (!suggestion) return;
+    const target = editorRef.current?.resolveCommentSelection({
+      blockId: thread.blockId, anchorVersion: thread.anchorVersion, blockIndex: thread.blockIndex,
+      expectedBlockText: thread.blockText ?? thread.targetText, targetText: suggestion.targetText,
+    });
+    if (!target || pendingReviewRef.current || activeRequestRef.current || snapshot.documentHtml !== currentDocumentRef.current) {
+      const lastId = updated.comments.findLast(comment => comment.role === 'assistant')?.id;
+      setCommentThreads(current => current.map(item => item.id !== threadId ? item : { ...item, comments: item.comments.map(
+        comment => comment.id === lastId ? { ...comment, content: `${comment.content}\n\n${suggestion.replacement}\n\n原文或待审阅内容已变化，本次建议仅供参考。` } : comment,
+      ) }));
+      return;
+    }
+    const contribution: AiContribution = {
+      id: contributionId, courseId, studentId, stageKey, companionId: 'critic', impact: 'high',
+      request: message, suggestion: suggestion.replacement, proposedChange: suggestion.title, status: 'pending-decision',
+      sourceEvidenceIds: [], createdAt: new Date().toISOString(),
+    };
+    session.upsertAiContribution(contribution);
+    previewSuggestion(suggestion, target, contribution, {
+      threadId, assistantCommentId: updated.comments.findLast(comment => comment.role === 'assistant')?.id,
+    });
+    pendingReviewRef.current = true;
   }
 
   async function startNewConversation() {
@@ -1180,6 +1267,7 @@ export function DocumentAiCollaboration({
       recoveredRequestIdsRef.current.clear();
       setMessages([]);
       setDraft("");
+      setQuotedSelection(null);
       setDeliveryRevision(null);
     } catch (resetError) {
       setError(resetError instanceof Error ? resetError.message : "暂时无法开始新对话，请稍后重试。");
@@ -1268,7 +1356,7 @@ export function DocumentAiCollaboration({
       });
       recordAiInteraction({
         conversationId: candidate.conversationId,
-        source: candidate.selection ? "selection" : "sidebar",
+        source: candidate.comment ? "proactive-comment" : candidate.selection ? "selection" : "sidebar",
         eventType: "decision",
         content: "学生拒绝 AI 修改建议，保留原文。",
         payload: { decision: "rejected", contributionId: candidate.contribution.id },
@@ -1316,13 +1404,14 @@ export function DocumentAiCollaboration({
     });
     recordAiInteraction({
       conversationId: candidate.conversationId,
-      source: candidate.selection ? "selection" : "sidebar",
+      source: candidate.comment ? "proactive-comment" : candidate.selection ? "selection" : "sidebar",
       eventType: "decision",
       content: `学生确认应用 AI 修改：${candidate.suggestion.title}`,
       payload: { decision: "adopted", contributionId: candidate.contribution.id, confirmationId: candidate.confirmationId, authorization: "reviewed" },
     });
     aiRevisionSources.current.set(result.afterHtml, { before: result.beforeHtml, contributionId: candidate.contribution.id, action: "adopted" });
     handleDocumentChange(result.afterHtml);
+    if (candidate.selection && !candidate.comment) setQuotedSelection(null);
     setUndoableEdit({
       title: candidate.suggestion.title,
       beforeHtml: result.beforeHtml,
@@ -1331,7 +1420,7 @@ export function DocumentAiCollaboration({
       contribution: candidate.contribution,
       decisionId,
       conversationId: candidate.conversationId,
-      source: candidate.selection ? "selection" : "sidebar",
+      source: candidate.comment ? "proactive-comment" : candidate.selection ? "selection" : "sidebar",
     });
     setEditNotice({ kind: "applied", title: candidate.suggestion.title });
     updateChangeStatus(candidate.contribution.id, 'adopted');
@@ -1748,6 +1837,19 @@ export function DocumentAiCollaboration({
 
       <DocumentWorkspaceLayout controller={workspace} editor={
         <section className="min-w-0 overflow-visible bg-white">
+          {commentThreads.length > 0 && <details className="border-b border-stone-100 px-4 py-2 text-xs text-stone-700"
+            onToggle={event => setShowCommentHistory(event.currentTarget.open)}>
+            <summary className="w-fit cursor-pointer font-medium">已有批注（{commentThreads.length}）</summary>
+            {showCommentHistory && <div className="mt-2 space-y-2">
+              <p>仍能定位的批注可从正文段落旁打开并追问。</p>
+              {commentThreads.map(thread => <details key={thread.id} className="rounded-md bg-stone-50 px-2.5 py-2">
+                <summary className="cursor-pointer break-words">{thread.targetText}</summary>
+                {thread.comments.map(comment => <p key={comment.id} className="mt-1.5 whitespace-pre-wrap break-words">
+                  <strong>{comment.role === 'student' ? '我' : 'AI 组员'}</strong>　{comment.content}
+                </p>)}
+              </details>)}
+            </div>}
+          </details>}
           <div className="px-1 sm:px-2">
             {documentReady ? (
               <PlateDocumentEditor
@@ -1764,6 +1866,11 @@ export function DocumentAiCollaboration({
                 containedWorkspace
                 stickyToolbarTop={0}
                 aiMemberControls={workspace.aiMemberControls}
+                aiCommentThreads={showCommentHistory ? commentThreads : undefined}
+                onAiCommentReply={showCommentHistory ? replyToComment : undefined}
+                pendingAiCommentSuggestion={pendingSuggestion?.comment ? {
+                  ...pendingSuggestion.comment, ...pendingSuggestion.suggestion, error: suggestionError,
+                } : undefined}
                 workspaceLabel={isExternalArtifact ? "成果协作稿" : "文档"}
                 onChange={handleDocumentChange}
                 onDocumentPaste={pasteMonitoringEnabled ? contentMonitor.onPaste : undefined}
@@ -1773,6 +1880,11 @@ export function DocumentAiCollaboration({
                 }}
                 onImageUpload={uploadDocumentImage}
                 onOpenAiMember={() => { workspace.openMember(); setError(null); }}
+                onDiscussSelection={isExternalArtifact ? undefined : (selection) => {
+                  setQuotedSelection(selection);
+                  setError(selection ? null : "请先选中想讨论的文字，再点「询问 AI 组员」。");
+                  workspace.openMember();
+                }}
                 ref={editorRef}
                 value={documentHtml}
               />
@@ -1788,6 +1900,9 @@ export function DocumentAiCollaboration({
             busy={busy}
             streamingText={streamingText}
             draft={draft}
+            quotedText={quotedSelection?.text}
+            onRemoveQuote={() => setQuotedSelection(null)}
+            activeReviewContributionId={pendingDelivery?.contribution.id}
             error={error}
             historyLoaded={historyLoaded}
             messages={messages}

@@ -8,11 +8,14 @@ import type { ChatMessage, ToolName } from '@/components/editor/use-chat';
 import { BaseEditorKit } from '@/components/editor/editor-base-kit';
 import { appendDurableAiInteractionEvents } from '@/lib/ai-collaboration/audit-outbox';
 import {
+  DOCUMENT_TEAMMATE_VOICE,
+  documentBoundaryGuidance,
   evaluateAiWorkPolicy,
   type DocumentCollaborationIntent,
 } from '@/lib/ai-collaboration/document-policy';
 import { authenticateLegacyAiStudent } from '@/lib/ai-collaboration/legacy-scope';
 import { callLLMStream } from '@/lib/llm/client';
+import { normalizePblCourseConfig } from '@/lib/pbl-course-config';
 import { getCourse } from '@/lib/session/server-store';
 
 import { getEditPrompt, getGeneratePrompt } from './prompt';
@@ -75,6 +78,8 @@ export async function POST(request: NextRequest) {
   });
   const messages = Array.isArray(body.messages) ? body.messages.slice(-8) : [];
   const isSelecting = editor.api.isExpanded();
+  const selectedText = isSelecting ? editor.api.fragment(editor.selection!)
+    .map(node => NodeApi.string(node)).join('\n\n').trim() : '';
   const toolName: ToolName = ctx.toolName ?? (isSelecting ? 'edit' : 'generate');
   const requestId = request.headers.get('x-request-id') ?? nanoid();
   const userInstruction = bounded(getLastUserInstruction(messages), 1_200);
@@ -88,7 +93,7 @@ export async function POST(request: NextRequest) {
     request: userInstruction || `${toolName === 'edit' ? '局部修改' : '局部辅助'}请求`,
     scope: isSelecting ? 'selection' : 'document',
     hasStudentArtifact: Boolean(artifactText),
-    selectedText: isSelecting ? editor.api.string(editor.selection!) : '',
+    selectedText,
   });
 
   async function recordAudit(
@@ -117,16 +122,44 @@ export async function POST(request: NextRequest) {
   });
   await recordAudit('policy', 'system', policy.reason, policy as unknown as Record<string, unknown>);
 
-  if (!isSelecting || policy.outcome !== 'local_suggestion') {
-    const message = !isSelecting
-      ? '划字后的 AI 调用只处理局部段落，请先选中文档中的文字；需要整理整篇辅助内容时请在侧边 AI 组员对话框中布置。'
-      : policy.reason;
+  if (!selectedText) {
+    const message = '请先选中想讨论或修改的文字，再打开这个菜单。';
     await recordAudit('error', 'system', message, { code: 'AI_SELECTION_REQUIRED' });
     return Response.json({
       error: 'AI_SELECTION_REQUIRED',
       message,
       policy,
     }, { status: 422 });
+  }
+
+  if (policy.outcome !== 'local_suggestion') {
+    const isPracticeDocument = stageKey === 'make' && normalizePblCourseConfig(course.pblConfig).makeArtifactMode === 'document';
+    if (!isPracticeDocument) {
+      await recordAudit('error', 'system', policy.reason, { code: 'AI_WORK_BOUNDARY' });
+      return Response.json({ error: 'AI_WORK_BOUNDARY', message: policy.reason, policy }, { status: 422 });
+    }
+    // A text delta is an editor operation in Plate. Send guidance as data so
+    // it can never become an insert or replacement, including on older clients.
+    const stream = createUIMessageStream<ChatMessage>({
+      execute: async ({ writer }) => withClassroomAiUsage({ feature: 'document-command', courseId, studentId, requestId }, async () => {
+        try {
+          let question = '';
+          for await (const delta of callLLMStream([
+            { role: 'system', content: DOCUMENT_TEAMMATE_VOICE + '\n界面会展示选中的原话。只返回一句能帮助对方接着想的问句，聚焦一个未决定的条件，不给候选答案或替换段落。' },
+            { role: 'user', content: JSON.stringify({ project: course.name, request: userInstruction, selectedText: selectedText.slice(0, 12000) }) },
+          ], { abortSignal: request.signal, thinkingScenario: 'ai-copilot' })) question += delta;
+          if (!question.trim()) throw new Error('没有收到这次讨论的回复。');
+          const guidance = documentBoundaryGuidance('', { target: selectedText, request: userInstruction, workspaceKind: 'document' },
+            policy.protectedCapability, false, { quote: '', question });
+          await recordAudit('response', 'ai', guidance, { mode: 'selection-guidance' });
+          writer.write({ type: 'data-selectionGuidance', data: guidance });
+        } catch (error) {
+          await recordAudit('error', 'system', error instanceof Error ? error.message : 'AI 生成失败', { code: 'AI_GENERATION_FAILED' });
+          throw error;
+        }
+      }),
+    });
+    return createUIMessageStreamResponse({ stream });
   }
 
   if (toolName === 'comment') {

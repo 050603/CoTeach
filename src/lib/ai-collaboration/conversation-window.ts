@@ -57,6 +57,7 @@ export function modelConversationHistory(
   messages: CompanionMessage[],
   conversationId: string,
   budget: Readonly<ConversationHistoryBudget> = DEFAULT_MODEL_HISTORY_BUDGET,
+  excerpt?: (text: string, limit: number) => string,
 ): Array<{ role: "user" | "assistant"; content: string }> {
   const candidates = messages.filter((message) =>
     belongsToConversation(message, conversationId)
@@ -68,10 +69,11 @@ export function modelConversationHistory(
   for (let index = candidates.length - 1; index >= 0; index -= 1) {
     if (selected.length >= budget.maxMessages || remainingChars <= 0) break;
     const message = candidates[index];
-    const content = message.content.trim().slice(0, Math.min(
-      budget.maxMessageChars,
-      remainingChars,
-    ));
+    const olderSlots = Math.min(index, budget.maxMessages - selected.length - 1);
+    const reserve = excerpt ? Math.min(200, Math.floor(budget.maxChars / budget.maxMessages)) * olderSlots : 0;
+    const allowance = Math.min(budget.maxMessageChars, remainingChars - reserve);
+    const trimmed = message.content.trim();
+    const content = excerpt ? excerpt(trimmed, allowance) : trimmed.slice(0, allowance);
     if (!content) continue;
     selected.push({
       role: message.role === "student" ? "user" : "assistant",

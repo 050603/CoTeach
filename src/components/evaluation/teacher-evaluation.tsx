@@ -10,7 +10,7 @@ import { EvaluationArtifact, EvaluationRecord, ProcessReport } from "./evaluatio
 import { EvaluationExport } from "./evaluation-export";
 import { ProcessEvaluationEntry } from "./process-evaluation-panel";
 import { ProcessEvaluationOverview } from "./process-evaluation-overview";
-import { processEvaluationCounts } from "./process-evaluation-insights";
+import { hasUnpublishedProcess } from "./process-evaluation-insights";
 import { useEvaluation, type EvaluationInput } from "./use-evaluation";
 import styles from "./evaluation.module.css";
 
@@ -110,6 +110,7 @@ function TeacherEvaluationWorkspaceContent({ course, participationId, active = t
   const [selectedPublish, setSelectedPublish] = useState<string[]>([]);
   const [includeTeacher, setIncludeTeacher] = useState(true);
   const [includeProcess, setIncludeProcess] = useState(true);
+  const [actionDraft, setActionDraft] = useState<{ participant: string; report: string; value: string }>();
   const [publishError, setPublishError] = useState("");
   const [publishStatus, setPublishStatus] = useState("");
   const [publishing, setPublishing] = useState(false);
@@ -118,7 +119,7 @@ function TeacherEvaluationWorkspaceContent({ course, participationId, active = t
   const participants = snapshot?.participants ?? [];
   const publishable = (item: typeof participants[number]) => Boolean(
     item.teacherEvaluation?.status === "submitted" && (!item.published?.teacherEvaluation || item.teacherEvaluation.version !== item.published.teacherEvaluation.version)
-    || item.processReport && item.processReport.id !== item.published?.processReport?.id,
+    || hasUnpublishedProcess(item),
   );
   const visible = participants.filter(item => item.name.includes(query.trim()) && (filter === "pending" ? item.teacherEvaluation?.status !== "submitted" : filter === "publishable" ? publishable(item) : true));
   const selectedIndex = visible.findIndex(item => item.participationId === selected?.participationId);
@@ -136,10 +137,19 @@ function TeacherEvaluationWorkspaceContent({ course, participationId, active = t
     } finally { switchingRef.current = false; setSwitching(false); }
   }
   const publishIds = participationId ? selected ? [selected.participationId] : [] : selectedPublish;
+  const recipient = includeProcess && publishIds.length === 1 ? participants.find(item => item.participationId === publishIds[0]) : undefined;
+  const targetReport = recipient?.processReport;
+  const lastPublished = recipient?.published?.processReport;
+  const suggestedStep = targetReport && targetReport.id === lastPublished?.id ? lastPublished.nextStep ?? targetReport.nextStep : targetReport?.nextStep;
+  const draftForTarget = actionDraft && actionDraft.participant === recipient?.participationId && actionDraft.report === targetReport?.id ? actionDraft.value : undefined;
+  const changedReport = Boolean(actionDraft && targetReport && actionDraft.participant === recipient?.participationId && actionDraft.report !== targetReport.id);
   const publish = async () => {
     setPublishing(true); setPublishError(""); setPublishStatus("");
     try {
-      const result = await command({ action: "publish", participationIds: publishIds, includeTeacher, includeProcess });
+      const result = await command({ action: "publish", participationIds: publishIds, includeTeacher, includeProcess,
+        ...(targetReport ? { reportId: targetReport.id } : {}),
+        ...(draftForTarget?.trim() ? { nextStep: draftForTarget.trim() } : {}),
+      });
       const published = result.participants.filter(item => publishIds.includes(item.participationId) && item.published && item.published.at !== snapshot?.participants.find(previous => previous.participationId === item.participationId)?.published?.at).length;
       setPublishStatus(`已向 ${published} 位学生发布评价结果。${published < publishIds.length ? "其余学生尚无可发布的新结果，请先核对教师定评与过程报告。" : ""}`);
     }
@@ -151,7 +161,7 @@ function TeacherEvaluationWorkspaceContent({ course, participationId, active = t
     {error ? <p className={styles.error} role="alert">{error}</p> : null}
     {!snapshot ? !error ? <p className={styles.empty} role="status">正在加载评价记录…</p> : null : <>
       {!participationId ? <details className={styles.classOverview} onToggle={event => setOverviewOpen(event.currentTarget.open)}>
-        <summary><strong>班级评价概况</strong><span>过程报告 {processEvaluationCounts(snapshot).reported}/{participants.length} · 待定评 {participants.filter(item => item.teacherEvaluation?.status !== "submitted").length} 人 · 待发布 {participants.filter(publishable).length} 人</span></summary>
+        <summary><strong>班级评价概况</strong><span>过程报告 {participants.filter(item => item.processReport).length}/{participants.length} · 待定评 {participants.filter(item => item.teacherEvaluation?.status !== "submitted").length} 人 · 待发布 {participants.filter(publishable).length} 人</span></summary>
         {overviewOpen ? <ProcessEvaluationOverview course={course} evaluation={evaluation} active={active} distribution evaluationStates /> : null}
       </details> : null}
       <section className={styles.evaluationWorkspace} aria-label="个人评价档案">
@@ -186,8 +196,14 @@ function TeacherEvaluationWorkspaceContent({ course, participationId, active = t
       <details className={styles.section}><summary className="min-h-11 cursor-pointer text-lg font-semibold">发布评价结果</summary><p className={styles.muted}>{participationId ? "选择需要发布给当前学生的内容。" : "选择学生与需要发布的内容。"}发布后学生可以查看本次结果；后续生成或修订不会自动覆盖已发布内容。</p>
         <div className={styles.toolbar}><label className={styles.check}><input type="checkbox" checked={includeTeacher} onChange={event => setIncludeTeacher(event.target.checked)} />教师定评</label><label className={styles.check}><input type="checkbox" checked={includeProcess} onChange={event => setIncludeProcess(event.target.checked)} />AI 过程报告</label>{!participationId ? <><button className={styles.button} type="button" onClick={() => setSelectedPublish(snapshot.participants.filter(item => (!includeTeacher || item.teacherEvaluation?.status === "submitted") && (!includeProcess || item.processReport)).map(item => item.participationId))}>选择已准备好结果的学生</button><button className={styles.button} type="button" onClick={() => setSelectedPublish([])}>清空选择</button></> : null}</div>
         {!participationId ? <div className={styles.grid}>{snapshot.participants.map(item => <label className={styles.check} key={item.participationId}><input type="checkbox" checked={selectedPublish.includes(item.participationId)} onChange={event => setSelectedPublish(old => event.target.checked ? [...old, item.participationId] : old.filter(id => id !== item.participationId))} />{item.name}{item.published ? " · 已发布" : ""}</label>)}</div> : <p className={styles.muted}>仅向当前学生发布所选内容。</p>}
+        {recipient && targetReport?.schemaVersion === 2 ? <label className={styles.field}><span>{recipient.name}的下一步行动</span>
+          <textarea maxLength={2000} disabled={publishing || changedReport} value={(changedReport ? actionDraft?.value : draftForTarget) ?? suggestedStep ?? ""}
+            onChange={event => setActionDraft({ participant: recipient.participationId, report: targetReport.id, value: event.target.value })} />
+          <small className={styles.muted}>发布时保存到这位学生的反馈中。</small>
+        </label> : null}
+        {changedReport ? <p className={styles.notice} role="alert">报告已更新。请核对新报告后再确认行动建议。<button type="button" className={styles.button} onClick={() => setActionDraft(undefined)}>载入当前报告建议</button></p> : null}
         {publishError ? <p className={styles.error} role="alert">{publishError}</p> : null}{publishStatus ? <p className={styles.notice} role="status">{publishStatus}</p> : null}
-        <button className={`${styles.primary} mt-4`} type="button" disabled={!snapshot.canPublish || publishing || !publishIds.length || !includeTeacher && !includeProcess} onClick={() => void publish()}>{participationId ? "发布给当前学生" : `发布给已选 ${publishIds.length} 人`}</button>
+        <button className={`${styles.primary} mt-4`} type="button" disabled={!snapshot.canPublish || publishing || changedReport || !publishIds.length || !includeTeacher && !includeProcess || draftForTarget !== undefined && !draftForTarget.trim()} onClick={() => void publish()}>{participationId ? "发布给当前学生" : `发布给已选 ${publishIds.length} 人`}</button>
       </details>
       {!participationId && course.platformContext ? <a className={styles.button} href={`/teacher/classes/${encodeURIComponent(course.platformContext.offeringId)}/activities/${encodeURIComponent(course.platformContext.activityId)}/experiment`}>实验拓展 · 前后测配置与结果</a> : null}
       {!participationId ? <TeacherOperationDrawer open={settingsOpen} onOpenChange={setSettingsOpen} title="评价设置与互评分配" description="评价量规在开课前确认；互评可以按本场实际情况安排。">{settingsOpen ? <EvaluationSettings key={course.id} snapshot={snapshot} command={command} /> : null}</TeacherOperationDrawer> : null}

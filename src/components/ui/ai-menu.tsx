@@ -59,6 +59,8 @@ import {
 } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import { commentPlugin } from '@/components/editor/plugins/comment-kit';
+import { useOpenPblEditorContext } from '@/components/editor/openpbl-editor-context';
+import type { ChatMessage } from '@/components/editor/use-chat';
 
 import { AIChatEditor } from './ai-chat-editor';
 import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
@@ -83,7 +85,10 @@ export function AIMenu() {
     null
   );
 
-  const content = useLastAssistantMessage()?.parts.find(
+  const { discussSelection } = useOpenPblEditorContext();
+  const lastAnswer = useLastAssistantMessage() as ChatMessage | undefined;
+  const guidance = lastAnswer?.parts.find(part => part.type === 'data-selectionGuidance')?.data;
+  const content = lastAnswer?.parts.find(
     (part) => part.type === 'text'
   )?.text;
 
@@ -196,6 +201,11 @@ export function AIMenu() {
           value={value}
           onValueChange={setValue}
         >
+          {guidance && !isLoading ? <div className="space-y-2 px-3 py-2 text-sm leading-6">
+            <p>{guidance}</p>
+            {discussSelection ? <button type="button" className="min-h-11 font-medium text-emerald-800 underline underline-offset-4" onClick={discussSelection}>带着这段原文继续讨论</button> : null}
+          </div> : null}
+          {chat.error ? <p className="px-3 py-2 text-sm text-amber-800" role="alert">{chat.error.message}</p> : null}
           {mode === 'chat' &&
             isSelecting &&
             content &&
@@ -232,7 +242,7 @@ export function AIMenu() {
             />
           )}
 
-          {!isLoading && (
+          {!isLoading && !guidance && !chat.error && (
             <CommandList>
               <AIMenuItems
                 input={input}

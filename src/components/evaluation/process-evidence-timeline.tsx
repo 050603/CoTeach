@@ -4,7 +4,7 @@ import type { PblProcessEvidence, RawPblProcessReport } from "@/lib/evaluation/p
 import styles from "./evaluation.module.css";
 
 const actors = { student: "学生", ai: "AI", system: "系统" };
-const kinds: Record<PblProcessEvidence["kind"], string> = { quiz: "知识测验", "learning-dialogue": "学习问答", "practice-dialogue": "实践协作", "saved-version": "作品修改", artifact: "提交作品", presentation: "汇报", reflection: "反思" };
+const kinds: Record<PblProcessEvidence["kind"], string> = { "launch-context": "启动背景", quiz: "知识测验", "learning-dialogue": "学习问答", "practice-dialogue": "实践协作", "saved-version": "作品修改", artifact: "提交作品", presentation: "汇报", reflection: "反思" };
 const stages: Record<string, string> = { launch: "导入", "ai-learning": "学习", make: "实践", showcase: "汇报", reflection: "评价", overview: "导入", learning: "学习", practice: "实践" };
 
 /** Teacher-only raw evidence, including associations verified by the server. */

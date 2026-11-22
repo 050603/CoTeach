@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthClaims } from "@/lib/auth/session";
 import { DEFAULT_PBL_RUBRIC, emptyPblAnswers, type PblEvaluationRecord } from "./pbl-contract";
 const mocks = vi.hoisted(() => ({ user: vi.fn(), instance: vi.fn(), teacher: vi.fn(), rows: vi.fn(), find: vi.fn(), create: vi.fn(), update: vi.fn(), upsert: vi.fn(), assignments: vi.fn(), assignment: vi.fn(), assign: vi.fn(), cancel: vi.fn(), versions: vi.fn(), reports: vi.fn(), report: vi.fn(), receipt: vi.fn(), event: vi.fn(), instanceUpdate: vi.fn(), participantUpdate: vi.fn(), presenters: vi.fn() }));
-const db = vi.hoisted(() => ({ $executeRaw: vi.fn(), classroomInstance: { findUnique: mocks.instance, update: mocks.instanceUpdate }, courseTeacher: { findFirst: mocks.teacher },
+const db = vi.hoisted(() => ({ $executeRaw: vi.fn(), $queryRaw: vi.fn(), classroomInstance: { findUnique: mocks.instance, update: mocks.instanceUpdate }, courseTeacher: { findFirst: mocks.teacher },
   evaluation: { findMany: mocks.rows, findUnique: mocks.find, findFirst: mocks.find, create: mocks.create, update: mocks.update, upsert: mocks.upsert },
   peerReviewAssignment: { findMany: mocks.assignments, findFirst: mocks.assignment, upsert: mocks.assign, updateMany: mocks.cancel },
   artifactVersion: { findMany: mocks.versions }, aiSupportRecord: { findMany: mocks.reports, findFirst: mocks.report },
@@ -93,6 +93,39 @@ describe("PBL authorization, persistence and publication", () => {
     expect(mocks.assign).toHaveBeenCalledTimes(1);
     await expect(mutatePblEvaluation(teacher, "i", { action: "assign", pairs: [{ reviewerParticipationId: "p1", targetParticipationId: "p1" }], idempotencyKey: key })).rejects.toMatchObject({ code: "INVALID_ASSIGNMENT" });
     await expect(mutatePblEvaluation(teacher, "i", { action: "assign", pairs: [{ reviewerParticipationId: "p1", targetParticipationId: "p3" }], idempotencyKey: key })).rejects.toMatchObject({ code: "INVALID_ARTIFACT_VERSION" });
+  });
+  it("opens evaluation by the enabled stage key in a shortened classroom", async () => {
+    const data = instance();
+    const shortened = { schemaVersion: 2, kind: "pbl-course", design: { name: "课程", stages: [], content: {
+      stagePlan: { stages: [{ key: "ai-learning" }, { key: "reflection" }] },
+    } } };
+    mocks.instance.mockResolvedValue({ ...data, templateVersion: { snapshot: shortened }, runtimeConfig: { ...data.runtimeConfig, currentStageIndex: 1 } });
+    expect(await getPblEvaluation(student, "i")).toMatchObject({ stage: "reflection", canWrite: true });
+    expect(await getPblEvaluation(teacher, "i")).toMatchObject({ canPublish: true });
+    mocks.instance.mockResolvedValue({ ...data, templateVersion: { snapshot: shortened }, runtimeConfig: { ...data.runtimeConfig, currentStageIndex: 2 } });
+    expect((await getPblEvaluation(student, "i")).canWrite).toBe(false);
+  });
+  it("freezes reviewed advice, safe evidence and post-analysis facts without sending or regenerating a report", async () => {
+    const cutoff = "2026-11-01T00:00:00.000Z";
+    const report = { id: "r2", schemaVersion: 2, snapshotAt: cutoff, evidenceThrough: cutoff, generatedAt: cutoff,
+      summary: "已说明概念", dimensions: [{ dimensionId: "knowledge-application", name: "知识", level: "observed",
+        rationale: "有个人作答", evidenceIds: ["quiz:q"], improvements: ["说明理由"] }],
+      evidence: [{ id: "quiz:q", kind: "quiz", actor: "student", studentExcerpt: "学生回答：蒸发", content: "PRIVATE_REFERENCE" }] };
+    mocks.reports.mockResolvedValue([{ participationId: "p1", structuredPayload: report }]);
+    db.$queryRaw.mockResolvedValue([{ participationId: "p1", id: "self:s1", stageKey: "reflection", label: "学生自评",
+      detail: "我计划复测", canInformJudgment: false, occurredAt: new Date("2026-11-01T01:00:00Z") }]);
+    const command = { action: "publish" as const, participationIds: ["p1"], includeTeacher: false, includeProcess: true, reportId: "r2", nextStep: "用相同条件复测", idempotencyKey: key };
+    await expect(mutatePblEvaluation(teacher, "i", { ...command, reportId: "obsolete" })).rejects.toMatchObject({ code: "PROCESS_REPORT_CHANGED" });
+    await mutatePblEvaluation(teacher, "i", command);
+    const publication = mocks.upsert.mock.calls.at(-1)![0].create.result;
+    expect(JSON.stringify(publication)).not.toContain("PRIVATE_REFERENCE");
+    expect(publication.processReport.nextStep).toBe("用相同条件复测");
+    mocks.rows.mockResolvedValue([{ participationId: "p1", type: "PBL_PUBLICATION", result: publication }]);
+    db.$queryRaw.mockClear();
+    const visible = (await getPblEvaluation(student, "i")).participants[0].published?.processReport;
+    expect(visible).toMatchObject({ id: "r2", nextStep: "用相同条件复测", laterFacts: [{ detail: "我计划复测" }],
+      dimensions: [{ level: "observed", score: null, evidence: [{ detail: "学生回答：蒸发" }] }] });
+    expect(db.$queryRaw).not.toHaveBeenCalled();
   });
   it("rejects stale sessions and closes student writes when the activity is withdrawn", async () => {
     mocks.user.mockResolvedValueOnce({ id: "s1", role: "student", sessionVersion: 2 });

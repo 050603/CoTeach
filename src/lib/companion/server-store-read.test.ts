@@ -130,6 +130,27 @@ describe('current narrow companion thread ownership', () => {
     await expect(getCompanionThread('course', 'student', 'make')).rejects.toBe(failure);
     expect(reads.thread).not.toHaveBeenCalled();
   });
+
+  it('restores an older same-millisecond exchange before taking a history window and retains all unrelated slots', async () => {
+    const row = (id: string, role: string, requestId?: string, createdAt = timestamp, conversationId = 'legacy') => ({
+      id, role, content: id, createdAt, metadata: { requestId, conversationId },
+    });
+    const oldAnswer = row('a', 'assistant', 'first');
+    const currentQuestion = row('d', 'user', 'first');
+    const unsortedExchange = [oldAnswer, row('b', 'assistant', 'other'), row('c', 'assistant'), currentQuestion,
+      row('e', 'user', 'other', timestamp, 'different-chat'), row('f', 'user', 'first', new Date(timestamp.getTime() + 1))];
+    const thread = { id: companionThreadId('course', 'student', 'make'), userId: 'student', metadata: { legacyStageKey: 'make' },
+      createdAt: timestamp, updatedAt: timestamp, messages: unsortedExchange };
+    reads.thread.mockResolvedValue(thread); reads.pair.mockResolvedValue([thread]);
+    const full = database(true); full.findMany.mockResolvedValue([thread]);
+    const expected = ['d', 'b', 'c', 'a', 'e', 'f'];
+    const single = await getCompanionThread('course', 'student', 'make');
+    expect(single?.messages.map(message => message.id)).toEqual(expected);
+    expect(single?.messages.slice(-3).map(message => message.id)).toEqual(['a', 'e', 'f']);
+    const [paired] = await getCompanionThreadPair('course', 'student', ['make', 'comments']);
+    expect(paired?.messages).toEqual(single?.messages);
+    expect((await loadCompanionState('course', full.db)).companionThreads?.[0].messages).toEqual(single?.messages);
+  });
 });
 
 describe('request-local companion history pair', () => {

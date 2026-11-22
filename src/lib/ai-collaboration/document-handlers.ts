@@ -1,5 +1,5 @@
 import { canStudentAccessStage } from "@/lib/classroom/early-project-access";
-import { DOCUMENT_DISCUSSION_FIDELITY_RULE } from "./document-discussion-fidelity";
+import { DOCUMENT_DISCUSSION_FIDELITY_RULE, documentDeliveryFidelityRule } from "./document-discussion-fidelity";
 import { timeProgress, timeProgressSync } from "@/lib/observability/progress-request-timing";
 import { documentRequestFailureDetails } from "./document-request-failure";
 import { cancelRetiredDocumentReviews, isDocumentReviewScopeChanged, type QueuedDocumentReview } from "./document-review-queue";
@@ -17,10 +17,18 @@ import {
   buildDocumentCollaborationPrompts,
   buildAuthoritativeCourseContext,
   documentHtmlToPlainText,
+  announcesDocumentProposal,
+  documentBoundaryGuidance,
+  documentFailedEditMessage,
   evaluateAiWorkPolicy,
   isDocumentCollaborationIntent,
   normalizeDocumentCollaborationResponse,
   protectedBoundaryForPolicy,
+  confirmsDocumentDraftOffer,
+  isBareDocumentConfirmation,
+  detectProtectedStudentWorkRequest,
+  selectDocumentDiscussionTurns,
+  relevantTextWindow,
   type DocumentCollaborationIntent,
   type DocumentCollaborationResponse,
   type AiWorkPolicyDecision,
@@ -418,6 +426,7 @@ function documentCommentThreads(messages: CompanionMessage[]): DocumentAiComment
       .filter((message) =>
         message.conversationId === meta.id
         && (message.role === "student" || message.role === "agent")
+        && (message.visibility ?? "student-and-teacher") === "student-and-teacher"
         && !message.hiddenFromStudentAt
       )
       .map((message): DocumentAiComment => ({
@@ -492,18 +501,29 @@ async function executeDelegatedWork(input: {
     stageKey: input.stageKey, request: input.request, auxiliaryRequest: input.auxiliaryRequest,
     documentText: input.documentText, documentHeadings: input.documentHeadings,
     history: input.history, revisionOf: input.revisionOf, deliveredWorkSummary: input.deliveredWorkSummary,
-    includeDelivery: true, researchContext: input.projectSupportContext.promptContext,
+    includeDelivery: true, workspaceKind: input.workspaceKind, researchContext: input.projectSupportContext.promptContext,
   });
-  prompts.system += `\n${DOCUMENT_DISCUSSION_FIDELITY_RULE}`;
+  prompts.system += `\n${input.workspaceKind === "document" ? documentDeliveryFidelityRule(prompts.user) : DOCUMENT_DISCUSSION_FIDELITY_RULE}`;
   const messages: DocumentModelMessage[] = [
     { role: "system", content: withWorkspaceInstruction(prompts.system, input.workspaceKind) },
     { role: "user", content: prompts.user },
   ];
-  const text = createCollaborationTextProjector(publishCollaborationText, { responseVersion: 2 });
+  const text = createCollaborationTextProjector(value => {
+    // A proposal does not exist until its operations pass validation. Stream
+    // complete explanatory sentences, leaving claims of readiness to the receipt.
+    const clauses = value.match(/[^。！？!?\n]+[。！？!?\n]+/gu) ?? [];
+    const safe: string[] = [];
+    for (const clause of clauses) {
+      if (announcesDocumentProposal(clause)) break;
+      safe.push(clause);
+    }
+    if (safe.length) publishCollaborationText(safe.join(""));
+  }, { responseVersion: 2, documentTypeField: input.workspaceKind === "document" ? "decision" : undefined });
+  const verifyBeforeDisplaying = Boolean(detectProtectedStudentWorkRequest(input.request)) || isBareDocumentConfirmation(input.request);
   const raw = await singleGeneration({
     fingerprint: digest({ version: SINGLE_GENERATION_VERSION, messages }), prepared: input.prepared,
     generate: () => timeProgress("document-model-initial", () => callCollaborationModel(messages, input.signal,
-      { onTextDelta: delta => text.push(delta), onTextReset: text.reset })),
+      verifyBeforeDisplaying ? {} : { onTextDelta: delta => text.push(delta), onTextReset: text.reset })),
     checkpoint: input.checkpoint, signal: input.signal,
     record: attempt => input.recordModel("single-generation", attempt),
   });
@@ -515,12 +535,21 @@ async function executeDelegatedWork(input: {
   if (!message) throw new DocumentModelStructureError(1, "EMPTY_MESSAGE");
   const support = normalizeProjectSupportOutput({ ...(jsonRecord(raw.support) ?? {}), responseVersion: 2 }, input.projectSupportContext.sources,
     input.projectSupportContext, input.projectSupportContext.knowledgePointLabels).details;
+  if (raw.decision === "protected" && input.workspaceKind === "document") {
+    const assessment = normalizeDelegatedWorkAssessment(raw);
+    return { ...assessmentToBoundaryResponse(assessment),
+      message: documentBoundaryGuidance(message, input, assessment.protectedLearningWork, false, raw.guidance), support };
+  }
   if (!isValidDelegatedWorkAssessment(raw, context)) {
+    if (verifyBeforeDisplaying) return { kind: "discussion", focus: "当前判断", support,
+      operationError: "这次修改缺少可以核对的材料或位置，尚未准备写入。",
+      message: "我还没能把这次修改和你已经确定的依据对应起来。你想先整理哪一处判断？" };
     return { kind: "discussion", message, focus: "本轮辅助工作", support,
       operationError: "本次交付的材料或操作信息不完整，未准备文档修改。" };
   }
   const assessment = normalizeDelegatedWorkAssessment(raw);
-  if (assessment.decision !== "accepted") return { ...assessmentToBoundaryResponse(assessment), message, support };
+  if (assessment.decision !== "accepted") return { ...assessmentToBoundaryResponse(assessment),
+    message: assessment.decision === "protected" ? documentBoundaryGuidance(message, input, assessment.protectedLearningWork) : message, support };
   const inspected = inspectDelegatedWorkDelivery(raw, { ...context, assessment });
   if (!inspected.passed || inspectDelegatedWorkPlacement(assessment, context).length) {
     return { kind: "discussion", message, focus: assessment.taskTitle, support,
@@ -1134,6 +1163,10 @@ export async function POST(request: NextRequest) {
       return Response.json({ error: "COMMENT_THREAD_NOT_FOUND" }, { status: 404 });
     }
     const documentVersion = digest(documentHtml);
+    const eligibleCommentIds = new Set(visibleConversationMessages(commentStore?.messages ?? [], commentThreadId)
+      .filter(item => !item.excludedFromAiAt).map(item => item.id));
+    const discussion = selectDocumentDiscussionTurns(existing.comments.filter(item => eligibleCommentIds.has(item.id)),
+      message, existing.targetText, DOCUMENT_MODEL_HISTORY_BUDGET.maxMessages);
     const replyTask: DocumentRequestInput = {
       requestId,
       participationId: scope.authentication.participationId,
@@ -1146,7 +1179,7 @@ export async function POST(request: NextRequest) {
       documentVersion,
       message,
       intent: "comment-reply",
-      history: existing.comments.map((comment) => ({
+      history: discussion.map((comment) => ({
         role: comment.role === "student" ? "user" as const : "assistant" as const,
         content: comment.content,
       })),
@@ -1167,6 +1200,7 @@ export async function POST(request: NextRequest) {
     const activeKey = documentRequestKey(scope.authentication.participationId, requestId);
     activeDocumentRequests.set(activeKey, replyController);
     try {
+      const documentText = documentHtmlToPlainText(documentHtml);
       const commentPolicy = evaluateAiWorkPolicy({
         intent: "check",
         request: message,
@@ -1180,14 +1214,14 @@ export async function POST(request: NextRequest) {
       const commentSupport = storedCommentSupport && typeof storedCommentSupport.promptContext === "string"
         ? storedCommentSupport as unknown as Awaited<ReturnType<typeof resolveProjectSupportContext>> : await resolveProjectSupportContext({
         course: scope.course, studentId: scope.student.id, participationId: scope.authentication.participationId,
-        message, selectedText: existing.targetText, artifactText: documentHtmlToPlainText(documentHtml),
-        history: replyClaim.history, allowRetrieval: true, signal: replySignal,
+        message, selectedText: existing.targetText, artifactText: documentText,
+        history: replyClaim.history, workspace: workspaceKind, allowRetrieval: true, signal: replySignal,
       });
       const prompts = buildDocumentCommentReplyPrompts({
         course: scope.course,
         studentId: scope.student.id,
         stageKey,
-        documentText: documentHtmlToPlainText(documentHtml),
+        documentText,
         targetText: existing.targetText,
         history: replyClaim.history.map((turn, index) => ({
           id: `request-history-${index}`,
@@ -1195,7 +1229,7 @@ export async function POST(request: NextRequest) {
           content: turn.content,
           createdAt: existing.createdAt,
         })),
-        studentReply: message,
+        studentReply: message, workspaceKind,
         protectedBoundary: commentBoundary,
         projectSupportContext: commentSupport.promptContext,
       });
@@ -1223,10 +1257,12 @@ export async function POST(request: NextRequest) {
         parsed,
         existing.targetText,
         commentBoundary,
+        { request: message, documentText, workspaceKind, history: replyClaim.history },
       );
       if (!reply) throw new Error("EMPTY_DOCUMENT_COMMENT_REPLY");
       reply.support = normalizeProjectSupportOutput(parsed.support, commentSupport.sources,
         commentSupport, commentSupport.knowledgePointLabels).details;
+      if (workspaceKind === "document" && reply.kind === "boundary") reply.support.nextAction = undefined;
       if (reply.operationError) reply.support.operationError = reply.operationError;
       const studentMessage = companionMessage({
         // The persisted request predates model execution; do not timestamp
@@ -1380,7 +1416,7 @@ export async function POST(request: NextRequest) {
   // label an organise/collect request as `delegate`; reinterpret that label
   // here so a stale browser can never escalate a selected paragraph into a
   // document-wide delegated operation.
-  const effectiveIntent: DocumentCollaborationIntent = selectedText && intent === "delegate"
+  const entryIntent: DocumentCollaborationIntent = selectedText && intent === "delegate"
     ? "organize"
     : intent;
   const requestedConversationId = boundedString(body.conversationId, 160);
@@ -1397,9 +1433,8 @@ export async function POST(request: NextRequest) {
 
   // The server, not the browser, owns the model context. This prevents old,
   // cleared, or client-injected turns from leaking back into a new task.
-  const recentMessages = visibleConversationMessages(thread?.messages ?? [], currentConversationId)
-    .filter(item => !item.excludedFromAiAt)
-    .slice(-DOCUMENT_MODEL_HISTORY_BUDGET.maxMessages);
+  const recentMessages = selectDocumentDiscussionTurns(visibleConversationMessages(thread?.messages ?? [], currentConversationId)
+    .filter(item => !item.excludedFromAiAt), message, selectedText, DOCUMENT_MODEL_HISTORY_BUDGET.maxMessages);
   const restoredMessages = await timeProgress("document-history-changes", () => restoreDocumentChangeHistory({
     courseId, studentId: scope.student.id, participationId: scope.authentication.participationId,
     stageKey, workspaceKind, threadStageKey: collaborationThreadKey(stageKey, workspaceKind), conversationId: currentConversationId,
@@ -1417,22 +1452,10 @@ export async function POST(request: NextRequest) {
       `【服务端保存的交付：${item.change.title}；状态：${item.change.status}。提案本身不代表学生已采纳或事实已验证】`,
       ...contents,
     ].join("\n\n") };
-  }), currentConversationId, DOCUMENT_MODEL_HISTORY_BUDGET);
+  }), currentConversationId, DOCUMENT_MODEL_HISTORY_BUDGET,
+  (content, limit) => relevantTextWindow(message, content, limit));
   const documentText = documentHtmlToPlainText(documentHtml);
   const revisionOf = parseDelegatedWorkRevision(body.revisionOf);
-  const policyDecision: AiWorkPolicyDecision = evaluateAiWorkPolicy({
-    intent: effectiveIntent,
-    request: message,
-    scope: selectedText ? "selection" : "document",
-    hasStudentArtifact: Boolean(documentText),
-    selectedText,
-    proactive,
-  });
-  const protectedBoundary = protectedBoundaryForPolicy(policyDecision, message);
-  // The same generation assesses the full sidebar request against the trusted
-  // discussion; keywords alone cannot distinguish agreed work from outsourcing.
-  const contextualDelegation = policyDecision.contextualBoundaryAssessment === true;
-
   const documentVersion = digest(documentHtml);
   const respondAsync = request.headers.get("prefer")?.split(",")
     .some(value => value.trim().toLowerCase() === "respond-async") === true;
@@ -1448,11 +1471,11 @@ export async function POST(request: NextRequest) {
     conversationId: currentConversationId,
     documentVersion,
     message,
-    intent: effectiveIntent,
+    intent: entryIntent,
     history,
     fingerprint: digest({
       courseId, stageKey, workspaceKind, currentConversationId, message,
-      documentHtml, selectedText, proactive, intent, effectiveIntent, revisionOf,
+      documentHtml, selectedText, proactive, intent, effectiveIntent: entryIntent, revisionOf,
       contributionId,
     }),
   };
@@ -1478,6 +1501,16 @@ export async function POST(request: NextRequest) {
     return Response.json({ requestId, status: "processing", documentVersion, retryAfterMs: 1_000 }, { status: 202 });
   }
   const requestHistory = claim.history;
+  // Use the history frozen with this request. A later exchange on reconnect
+  // cannot turn the same acknowledgement into a different paid operation.
+  const acceptedOffer = entryIntent === "discuss" && !proactive && confirmsDocumentDraftOffer(message, requestHistory);
+  const effectiveIntent: DocumentCollaborationIntent = acceptedOffer ? (selectedText ? "edit" : "delegate") : entryIntent;
+  const policyDecision: AiWorkPolicyDecision = evaluateAiWorkPolicy({
+    intent: effectiveIntent, request: message, scope: selectedText ? "selection" : "document",
+    hasStudentArtifact: Boolean(documentText), selectedText, proactive,
+  });
+  const protectedBoundary = protectedBoundaryForPolicy(policyDecision, message);
+  const contextualDelegation = policyDecision.contextualBoundaryAssessment === true;
 
   const executionMs = respondAsync ? DOCUMENT_COLLABORATION_EXECUTION_TIMEOUT_MS
     : effectiveIntent === "delegate" ? 105_000 : 85_000;
@@ -1511,7 +1544,9 @@ export async function POST(request: NextRequest) {
       message,
       selectedText, artifactText: documentText,
       history: requestHistory,
-      allowRetrieval: !proactive && ["discuss", "check", "delegate"].includes(effectiveIntent),
+      workspace: workspaceKind,
+      allowRetrieval: !proactive && (workspaceKind === "document" && effectiveIntent === "edit"
+        ? "explicit-sources" : ["discuss", "check", "delegate"].includes(effectiveIntent)),
       signal: taskSignal,
       })),
       contextualDelegation
@@ -1559,7 +1594,7 @@ export async function POST(request: NextRequest) {
         documentText,
         documentHtml,
         selectedText,
-        history: requestHistory,
+        history: requestHistory, workspaceKind,
         protectedBoundary,
         proactive,
         projectSupportContext: projectSupportContext.promptContext,
@@ -1568,12 +1603,14 @@ export async function POST(request: NextRequest) {
         { role: "system", content: withWorkspaceInstruction(prompts.system, workspaceKind) },
         { role: "user", content: prompts.user },
       ];
-      const text = createCollaborationTextProjector(publishCollaborationText, { responseVersion: 2 });
+      const text = createCollaborationTextProjector(publishCollaborationText, {
+        responseVersion: 2, documentTypeField: workspaceKind === "document" ? "kind" : undefined,
+      });
       const parsed = await singleGeneration({
         fingerprint: digest({ version: SINGLE_GENERATION_VERSION, messages: llmMessages }),
         prepared: claim.preparedResponse, checkpoint: patch => checkpoint({ ...patch, courseSupportSnapshot: projectSupportContext }), signal: taskSignal,
         generate: () => timeProgress("document-model-initial", () => callCollaborationModel(llmMessages, taskSignal,
-          { onTextDelta: delta => text.push(delta), onTextReset: text.reset })),
+          protectedBoundary ? {} : { onTextDelta: delta => text.push(delta), onTextReset: text.reset })),
         record: attempt => recordInteractionEvents([{
           id: `document-model:${claim.token}:${attempt.attempt}`, courseId, studentId: scope.student.id,
           participationId: scope.authentication.participationId, stageKey, conversationId: currentConversationId,
@@ -1591,6 +1628,7 @@ export async function POST(request: NextRequest) {
         selectedText,
         protectedBoundary,
         effectiveIntent,
+        proactive ? undefined : { request: message, documentText, workspaceKind, history: requestHistory },
       );
       const normalizedSupport = normalizeProjectSupportOutput(
         { ...(jsonRecord(parsed.support) ?? {}), responseVersion: 2 },
@@ -1601,12 +1639,18 @@ export async function POST(request: NextRequest) {
       result.support = normalizedSupport.details;
       memoryCandidates = normalizedSupport.memoryCandidates;
     }
-    if (result.deliverable || result.suggestion) result.support!.nextAction = undefined;
-    if (result.operationError) result.support = { ...result.support!, operationError: result.operationError };
+    if (result.deliverable || result.suggestion || (workspaceKind === "document" && result.kind === "boundary")) result.support!.nextAction = undefined;
+    if (result.operationError) {
+      result.message = workspaceKind === "external-artifact" && announcesDocumentProposal(result.message)
+        ? "我还没有可供审阅的修改稿，这次操作需要重新核对。"
+        : documentFailedEditMessage(result.message, { target: selectedText, request: message, documentText, workspaceKind });
+      result.support = { ...result.support!, nextAction: undefined, operationError: result.operationError };
+    }
     const companionId = companionForIntent(effectiveIntent);
     const assistantRecord = assistantRecordForResult(result);
     const persistedMessages = [
       ...(!proactive ? [companionMessage({
+        createdAt: claim.createdAt,
         role: "student" as const,
         content: message,
         visibility: "student-and-teacher" as const,
@@ -1640,6 +1684,10 @@ export async function POST(request: NextRequest) {
     };
     controller.signal.throwIfAborted();
     const source = selectedText || intent === "edit" ? "selection" : "sidebar";
+    const actualPolicy: AiWorkPolicyDecision = protectedBoundary && result.suggestion ? {
+      ...policyDecision, outcome: "local_suggestion", allowedOperations: ["replace"], requiresConfirmation: true,
+      reason: "按学生已经表达并可定位的判断准备选区替换，由学生审阅。",
+    } : policyDecision;
     const committed = await completeDocumentRequest({
       ...taskInput,
       token: claim.token,
@@ -1654,9 +1702,9 @@ export async function POST(request: NextRequest) {
       }])),
       auditEvents: [{
         idempotencyKey: `document-policy:${taskInput.participationId}:${requestId}`,
-        eventType: "policy", actor: "system", content: policyDecision.reason,
+        eventType: "policy", actor: "system", content: actualPolicy.reason,
         payload: { schemaVersion: 1, legacy: { stageKey, source, conversationId: currentConversationId },
-          detail: { ...policyDecision, workspaceKind } },
+          detail: { ...actualPolicy, workspaceKind } },
       }],
     });
     if (!committed) {

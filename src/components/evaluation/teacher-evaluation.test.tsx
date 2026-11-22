@@ -35,7 +35,7 @@ describe("teacher evaluation student scope", () => {
     const before = screen.getByRole("button", { name: "保存目标评价" });
     fireEvent.click(screen.getByText("班级评价概况"));
     expect(await screen.findByRole("region", { name: "评价任务完成状态" })).toBeVisible();
-    expect(screen.getByRole("region", { name: "同场四维参考分分布" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "尚无过程报告 2 人" })).toBeVisible();
     expect(screen.getByRole("button", { name: "保存目标评价" })).toBe(before);
     fireEvent.click(screen.getByText("班级评价概况"));
     expect(screen.getByRole("button", { name: "保存目标评价" })).toBe(before);
@@ -62,6 +62,22 @@ describe("teacher evaluation student scope", () => {
     fireEvent.click(screen.getByRole("button", { name: "发布给当前学生" }));
     await waitFor(() => expect(mocks.command).toHaveBeenLastCalledWith({ action: "publish", participationIds: ["target"], includeTeacher: true, includeProcess: true }));
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+  });
+  it("pins an edited next step to the one published report and keeps it out of batch publication", async () => {
+    const target = mocks.snapshot!.participants[1];
+    target.processReport = { schemaVersion: 2, id: "r2", generatedAt: "2026-11-05T00:00:00Z", summary: "第二版修改了控制条件", nextStep: "再做一次对照", dimensions: [] };
+    render(<TeacherEvaluationWorkspace course={course} />);
+    fireEvent.click(screen.getByText("发布评价结果"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "目标学生" }));
+    const field = screen.getByLabelText(/目标学生的下一步行动/);
+    expect(field).toHaveValue("再做一次对照");
+    fireEvent.change(field, { target: { value: "先注明两次测试的水温" } });
+    fireEvent.click(screen.getByRole("button", { name: "发布给已选 1 人" }));
+    await waitFor(() => expect(mocks.command).toHaveBeenLastCalledWith(expect.objectContaining({ participationIds: ["target"], nextStep: "先注明两次测试的水温", reportId: "r2" })));
+    fireEvent.click(screen.getByRole("checkbox", { name: "首位学生" }));
+    expect(screen.queryByLabelText(/目标学生的下一步行动/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "发布给已选 2 人" }));
+    await waitFor(() => expect(mocks.command).toHaveBeenLastCalledWith({ action: "publish", participationIds: ["target", "first"], includeTeacher: true, includeProcess: true }));
   });
   it("never falls back to a different student when the requested record is missing", () => {
     render(<TeacherEvaluationWorkspace course={course} participationId="missing" />);

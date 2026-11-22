@@ -38,16 +38,16 @@ describe("classroom process evaluation charts", () => {
     const chart = screen.getByRole("region", { name: "知识理解与应用分布" });
     expect(within(chart).getByText("N=2")).toBeTruthy();
     expect(within(chart).getByRole("button", { name: "知识理解与应用 0–<40 分：1 人" })).toBeTruthy();
-    expect(within(chart).getByRole("button", { name: "知识理解与应用未判断 2 人" })).toBeTruthy();
+    expect(within(chart).getByRole("button", { name: "知识理解与应用未判断 1 人" })).toBeTruthy();
     expect(screen.queryByText("小林")).toBeNull();
     fireEvent.click(within(chart).getByRole("button", { name: "知识理解与应用 0–<40 分：1 人" }));
     const results = screen.getByRole("region", { name: "过程评价筛选结果" });
     expect(within(results).getByText("小林")).toBeTruthy();
     expect(within(results).queryByText("小周")).toBeNull();
     expect(mocks.entry.mock.lastCall?.[0]).toMatchObject({ participationId: "p1", evaluation });
-    fireEvent.click(within(chart).getByRole("button", { name: "知识理解与应用未判断 2 人" }));
+    fireEvent.click(within(chart).getByRole("button", { name: "知识理解与应用未判断 1 人" }));
     expect(within(results).getByText("小周")).toBeTruthy();
-    expect(within(results).getByText("小吴")).toBeTruthy();
+    expect(within(results).queryByText("小吴")).toBeNull();
     expect(within(results).queryByText("小林")).toBeNull();
   });
 
@@ -67,7 +67,7 @@ describe("classroom process evaluation charts", () => {
   it("shows no-data distributions without inventing a score or an average", () => {
     const empty = snapshot(); empty.participants = []; empty.assignments = [];
     render(<ProcessEvaluationOverview course={course} evaluation={{ snapshot: empty, error: "", refresh: vi.fn() }} distribution />);
-    expect(screen.getAllByText("N=0")).toHaveLength(4);
+    expect(screen.queryByRole("region", { name: "同场四维参考分分布" })).toBeNull();
     expect(screen.getByRole("button", { name: "过程报告覆盖 0/0" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "尚无过程报告 0 人" }));
     expect(screen.getByText("当前没有符合条件的学生。")).toBeTruthy();
@@ -80,6 +80,20 @@ describe("classroom process evaluation charts", () => {
     expect(screen.getByRole("region", { name: "课堂过程评价" })).toBeTruthy();
     view.rerender(<ProcessEvaluationSummary course={{ ...course, evaluationContractVersion: undefined }} />);
     expect(screen.queryByRole("region", { name: "课堂过程评价" })).toBeNull();
+  });
+
+  it("drills down to observed behavior and keeps historical scores out of the level counts", () => {
+    const data = snapshot();
+    const current = data.participants[0].processReport!;
+    current.schemaVersion = 2;
+    current.dimensions = current.dimensions.map(item => ({ ...item, score: null, level: item.id === "ai-judgment" ? "not-applicable" : "explained" }));
+    render(<ProcessEvaluationOverview course={course} evaluation={{ snapshot: data, error: "", refresh: vi.fn() }} distribution />);
+    expect(screen.getByRole("button", { name: "AI 协作与自主判断 · 本阶段不适用 1 人" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "问题分析与求证 · 能说明或运用 1 人" }));
+    const rows = screen.getByRole("region", { name: "过程评价筛选结果" });
+    expect(within(rows).getByText("小林")).toBeVisible();
+    expect(within(rows).queryByText("小陈")).toBeNull();
+    expect(within(screen.getByRole("region", { name: "知识理解与应用分布" })).getByText("N=1")).toBeVisible();
   });
 
   it("labels unknown dimensions and preserves a supported zero in personal charts", () => {

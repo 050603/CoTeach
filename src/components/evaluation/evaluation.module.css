@@ -50,6 +50,13 @@
 .check input { width: 18px; height: 18px; }
 .reportDimension { padding: 14px 0; border-bottom: 1px solid #e7e5e4; }
 .reportDimension strong { display: block; }
+.dimensionHeading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.dimensionHeading h4 { margin-bottom: 4px; }
+.reportDimension > p { margin: 4px 0; }
+.reportDimension > button { margin-top: 6px; }
+.nextStep { margin: 14px 0; padding: 4px 14px; border-inline-start: 3px solid var(--pbl-teacher); }
+.nextStep h4, .followUp h4 { margin-bottom: 4px; }
+.followUp { margin: 18px 0; }
 .processSummary { margin: 20px 0; padding: 16px; border: 1px solid var(--pbl-border, #e7e5e4); border-radius: 12px; background: var(--pbl-surface, white); }
 .processSummary > .header { margin-bottom: 10px; }
 .processSummary h3 { font-size: 16px; font-weight: 700; }
@@ -61,12 +68,15 @@
 .classOverview > summary strong::after { content: "展开"; font-size: 12px; font-weight: 400; margin-left: 10px; }
 .classOverview[open] > summary strong::after { content: "收起"; }
 .classOverview > summary:focus-visible { outline: 2px solid var(--pbl-teacher, #1d4ed8); outline-offset: 3px; border-radius: 6px; }
-.processMetrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.processMetrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 115px), 1fr)); gap: 8px; margin: 12px 0; }
 .processMetric { min-height: 76px; padding: 10px 8px; text-align: left; border-radius: 8px; border-bottom: 2px solid var(--pbl-teacher-border, #bfdbfe); background: var(--pbl-teacher-soft, #eff6ff); cursor: pointer; }
 .processMetric > span { display: block; font-size: 12px; color: var(--pbl-text-muted, #57534e); }
 .processMetric > strong { display: block; margin-top: 4px; font-size: 21px; font-variant-numeric: tabular-nums; }
 .processMetric[aria-pressed="true"] { outline: 1px solid var(--pbl-teacher, #1d4ed8); }
-.processMetric:focus-visible, .statusRow:focus-visible, .histogram button:focus-visible, .unknownButton:focus-visible { outline: 2px solid var(--pbl-teacher, #1d4ed8); outline-offset: 3px; }
+.processMetric:focus-visible, .statusRow:focus-visible, .levelCount:focus-visible, .histogram button:focus-visible, .unknownButton:focus-visible { outline: 2px solid var(--pbl-teacher, #1d4ed8); outline-offset: 3px; }
+.levelCount { display: flex; min-height: 44px; width: 100%; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--pbl-border); text-align: start; cursor: pointer; }
+.levelCount strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.levelCount[aria-pressed="true"] { color: var(--pbl-teacher); font-weight: 650; }
 .statusChart, .supportChart, .distributionSection { margin-top: 24px; }
 .statusChart h4, .supportChart h4, .distributionSection h4, .focusStudents h4 { font-weight: 700; font-size: 15px; }
 .statusRow { display: grid; grid-template-columns: 84px minmax(0, 1fr) 72px; gap: 10px; width: 100%; min-height: 44px; align-items: center; text-align: left; cursor: pointer; }

@@ -3,7 +3,8 @@ import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
 import { pblObject, pblReportView } from "@/lib/evaluation/pbl-policy";
-import type { PblEvaluationRecord } from "@/lib/evaluation/pbl-contract";
+import { attachLaterProcessFacts } from "@/lib/evaluation/process-later-facts";
+import { hasNewProcessFeedback, type PblEvaluationRecord } from "@/lib/evaluation/pbl-contract";
 import { firstKnowledgeLectureAttempts, firstKnowledgeLectureQuestions, isValidKnowledgeLectureQuestionGrade, verifiedKnowledgeLectureOverallScoreRate } from "@/lib/knowledge-lecture";
 import type { KnowledgeLectureAttempt, KnowledgeLectureQuestionReview, StudentAiProgress } from "@/lib/session/types";
 import { getPlatformUser, type PlatformDb } from "./access";
@@ -215,7 +216,7 @@ export async function getLearningProfile(claims: AuthClaims, offeringId: string,
   }
   const classrooms: LearningProfileClassroom[] = allParticipations.map(participation => {
     const rows = evaluations.filter(row => row.participationId === participation.id), pub = publication(rows, participation.id);
-    const ownReport = teacher ? pblReportView(reports.find(row => row.participationId === participation.id)?.structuredPayload) : pblReportView(pub?.processReport);
+    const ownReport = teacher ? pblReportView(reports.find(row => row.participationId === participation.id)?.structuredPayload, true) : pblReportView(pub?.processReport);
     const teacherEvaluation = teacher ? record(rows.find(row => row.type === "PBL_TEACHER")?.result) : teacherProjection(pub?.teacherEvaluation);
     const summary = teacherEvaluationSummary(rows, hasFinalClassroomOutput(participation));
     return { instanceId: participation.instance.id, participationId: participation.id, activityId: participation.instance.activityId, title: participation.instance.activity.title,
@@ -224,6 +225,7 @@ export async function getLearningProfile(claims: AuthClaims, offeringId: string,
       stages: stageView(participation), knowledge: knowledge(participation), evaluation: { teacherStatus: teacher ? summary.teacherStatus : teacherEvaluation?.status === "submitted" ? "submitted" : "none", publishedAt: typeof pub?.at === "string" ? pub.at : null, teacherEvaluation, processReport: ownReport }, href: classroomHref(participation, teacher), evaluationHref: evaluationHref(participation, teacher) };
   }).sort((a, b) => (b.lastLearningAt ?? b.firstEnteredAt ?? "").localeCompare(a.lastLearningAt ?? a.firstEnteredAt ?? "") || a.instanceId.localeCompare(b.instanceId));
   if (teacher && classrooms.length) {
+    await attachLaterProcessFacts(db, classrooms.map(c => ({ participationId: c.participationId, report: c.evaluation.processReport })));
     const classmates = await db.classroomParticipation.findMany({ where: { instanceId: { in: classrooms.map(classroom => classroom.instanceId) }, enrollment: { offeringId, status: { in: readable } } }, select: { instanceId: true, workspace: { select: { projectState: true } } } });
     for (const classroom of classrooms) {
       const participation = allParticipations.find(value => value.instance.id === classroom.instanceId)!;
@@ -247,10 +249,10 @@ export async function getLearningProfile(claims: AuthClaims, offeringId: string,
       const pub = publication(rows, participation.id);
       const unpublishedTeacher = classroom.evaluation.teacherEvaluation?.status === "submitted" && pblObject(pub?.teacherEvaluation).version !== classroom.evaluation.teacherEvaluation.version;
       const publishedReport = pblReportView(pub?.processReport);
-      if (unpublishedTeacher || classroom.evaluation.processReport && publishedReport?.id !== classroom.evaluation.processReport.id) todos.push({ id: `publication:${participation.id}`, kind: "pending_publication", title: classroom.title, detail: "有新的教师定评或过程报告待发布", instanceId: classroom.instanceId, href: classroom.evaluationHref });
+      if (unpublishedTeacher || hasNewProcessFeedback(classroom.evaluation.processReport, publishedReport)) todos.push({ id: `publication:${participation.id}`, kind: "pending_publication", title: classroom.title, detail: "有新的教师定评或过程报告待发布", instanceId: classroom.instanceId, href: classroom.evaluationHref });
     } else {
-      const advice = [classroom.evaluation.teacherEvaluation?.answers?.improvements, classroom.evaluation.teacherEvaluation?.answers?.plan, ...(classroom.evaluation.processReport?.dimensions ?? []).map(dimension => dimension.suggestion)].filter((value): value is string => typeof value === "string" && Boolean(value.trim()));
-      if (advice.length) todos.push({ id: `improvement:${participation.id}`, kind: "improvement", title: classroom.title, detail: advice.join("；"), instanceId: classroom.instanceId, href: classroom.evaluationHref });
+      const advice = [classroom.evaluation.processReport?.nextStep, classroom.evaluation.teacherEvaluation?.answers?.improvements, classroom.evaluation.teacherEvaluation?.answers?.plan, ...(classroom.evaluation.processReport?.dimensions ?? []).map(dimension => dimension.suggestion)].filter((value): value is string => typeof value === "string" && Boolean(value.trim()));
+      if (advice.length) todos.push({ id: `improvement:${participation.id}`, kind: "improvement", title: classroom.title, detail: classroom.evaluation.processReport?.schemaVersion === 2 ? advice[0] : advice.join("；"), instanceId: classroom.instanceId, href: classroom.evaluationHref });
     }
   }
   return { view: "summary", role: teacher ? "teacher" : "student", offering: { id: enrollment.offering.id, name: enrollment.offering.name, term: enrollment.offering.term }, student: { id: enrollment.user.id, enrollmentId: enrollment.id, displayName: enrollment.user.displayName, username: enrollment.user.username, status: enrollment.status.toLowerCase() },
