@@ -219,16 +219,17 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 576
       await preview.scrollIntoViewIfNeeded();
       await expect(preview).toBeInViewport();
       if (disconnected) {
-        await expect(page.getByText(/进度连接暂时中断/)).toBeVisible({ timeout: 15_000 });
+        const syncNotice = page.getByRole('status').filter({ hasText: '暂时无法同步生成进度' });
+        await expect(syncNotice).toBeVisible({ timeout: 15_000 });
         expect(await page.getByRole('button', { name: '恢复生成', exact: true }).count()).toBe(0);
         unavailable = false;
-        await page.getByRole('button', { name: '重新同步', exact: true }).click();
-        await expect(page.getByText(/进度连接暂时中断/)).toHaveCount(0);
+        await syncNotice.getByRole('button', { name: '重新同步', exact: true }).click();
+        await expect(syncNotice).toHaveCount(0);
       } else {
         await expect(page.getByRole('heading', { name: '课程生成未完成', exact: true })).toBeVisible();
         await expect(page.getByRole('button', { name: '恢复生成', exact: true })).toBeEnabled();
       }
-      const navigation = page.getByRole('navigation', { name: '已保存生成内容', exact: true });
+      const navigation = page.getByRole('navigation', { name: '生成卡片目录', exact: true });
       await navigation.getByRole('button', { name: /已确认教学要求/ }).click();
       await expect(page.getByRole('heading', { name: '已确认教学要求', exact: true })).toBeVisible();
       const content = page.getByTestId('quick-generation-card-scroll');
@@ -325,7 +326,7 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
 }
 
 for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
-  test(`the entry opens a ZIP chooser and keeps both choices until a file is selected at ${viewport.width}px`, async ({ page }, info) => {
+  test(`the entry opens a ZIP chooser and keeps both choices until a file is selected at ${viewport.width}px`, async ({ page }) => {
     test.setTimeout(60_000);
     await page.setViewportSize(viewport);
     const fixture = await mockGeneration(page, false, true);
@@ -342,7 +343,6 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
     await expect(idea).toHaveValue('保留尚未提交的课程想法。');
     expect(fixture.writes).toHaveLength(0);
     await assertNoHorizontalOverflow(page);
-    await screenshot(page, info, 'direct-package-entry');
 
     const zip = new JSZip();
     zip.file('lesson-plan-skill/references/知识点.md', 'browser entry fixture; parsing is mocked');

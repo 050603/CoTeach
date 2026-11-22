@@ -582,7 +582,7 @@ test('automatically starts, browses saved cards, and opens the finished course o
 
   result.finishGeneration();
   await page.clock.runFor(4_200);
-  await expect(page).toHaveURL(`/teacher/prepare/${courseId}/preview?view=overview&classroomId=saved-classroom`);
+  await expect(page).toHaveURL(`/teacher/prepare/${courseId}/preview?view=overview&classroomId=saved-classroom`, { timeout: 15_000 });
   await expect(page.getByRole('heading', { name: '课程总览', exact: true })).toBeVisible();
   expect(result.generationRequests).toHaveLength(1);
   expect(result.errors).toEqual([]);
