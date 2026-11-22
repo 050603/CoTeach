@@ -1636,7 +1636,7 @@ export async function compileNativeTextLayout(elements: PPTElement[], measure: T
       for (const strip of strips) {
         const measured = await cachedMeasure({ ...specFor(element), width: strip.width,
           html: element.content, text: nativeHtmlText(element.content), preserveRichText: true });
-        const height = Math.max(element.height, Math.ceil(measured.inkBottom ?? measured.height));
+        const height = Math.max(element.height, Math.ceil(Math.max(measured.height, measured.inkBottom ?? 0)));
         const maxTop = SAFE_BOTTOM - height;
         if (!Number.isFinite(height) || maxTop < minTop || measured.lines.length > 1
           && measured.lines.some((line) => isOrphanTextLine(line) || FORBIDDEN_LINE_START.test(line.trimStart()))) continue;

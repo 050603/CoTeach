@@ -948,7 +948,7 @@ describe('native slide typography preservation', () => {
   const crossColumnTableNote = () => {
     const table = { ...comparisonTable(), left: 620, top: 182, width: 320, height: 275,
       cellMinHeight: 52, theme: undefined };
-    const image = { id: 'chart', type: 'image', left: 60, top: 196, width: 550, height: 242.65,
+    const image = { id: 'chart', type: 'image', left: 60, top: 196, width: 550, height: 230,
       src: 'source-image', rotate: 0 } as PPTElement;
     const note = { ...native('<p style="font-size:18px">同学段说明第三节和第六节各自的学习任务</p>', 880, 47),
       id: 'cross-column-note', left: 60, top: 465 };
@@ -968,7 +968,7 @@ describe('native slide typography preservation', () => {
       { preserveNativeComposition: true, onDiagnostic: () => {} });
     expect(measuredTable?.type === 'table' && measuredTable.height > table.height).toBe(true);
     expect(retainedImage).toEqual(image);
-    expect(moved).toEqual({ ...note, top: 451.5, width: 552, height: 61 });
+    expect(moved).toEqual({ ...note, top: 438.5, width: 552, height: 74 });
     expect([table, image, note]).toEqual(original);
     expect(await compileNativeTextLayout([measuredTable!, retainedImage!, moved!], crossColumnMeasure,
       { preserveNativeComposition: true, onDiagnostic: () => {} })).toEqual([measuredTable, retainedImage, moved]);
