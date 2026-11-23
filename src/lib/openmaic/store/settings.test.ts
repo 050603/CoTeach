@@ -24,6 +24,20 @@ describe('playback settings', () => {
     expect(useSettingsStore.getInitialState().autoPlayLecture).toBe(true);
   });
 
+  it.each([[2, 1.5], [1.5, 1.5], [1.25, 1.25]])(
+    'restores a saved AI lecture playback speed of %s as %s', async (saved, expected) => {
+      localStorage.setItem(
+        'settings-storage',
+        JSON.stringify({ version: 5, state: { playbackSpeed: saved } }),
+      );
+      const { useSettingsStore } = await import('./settings');
+
+      await useSettingsStore.persist.rehydrate();
+
+      expect(useSettingsStore.getState().playbackSpeed).toBe(expected);
+    },
+  );
+
   it.each([
     ['', 'gpt-image-2.6-flare'],
     ['https://gateway.example/v1', 'gpt-image-1'],

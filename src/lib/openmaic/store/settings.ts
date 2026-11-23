@@ -65,7 +65,8 @@ function pruneThinkingConfigs(
 }
 
 /** Available playback speed tiers */
-export const PLAYBACK_SPEEDS = [1, 1.25, 1.5, 2] as const;
+const MAX_PLAYBACK_SPEED = 1.5;
+export const PLAYBACK_SPEEDS = [1, 1.25, MAX_PLAYBACK_SPEED] as const;
 export type PlaybackSpeed = (typeof PLAYBACK_SPEEDS)[number];
 
 export interface SettingsState {
@@ -2050,6 +2051,8 @@ export const useSettingsStore = create<SettingsState>()(
           organizationManaged: currentState.organizationManaged,
           personalProviderSettings: currentState.personalProviderSettings,
         };
+        merged.playbackSpeed = PLAYBACK_SPEEDS.find((speed) => speed === merged.playbackSpeed)
+          ?? (merged.playbackSpeed > MAX_PLAYBACK_SPEED ? MAX_PLAYBACK_SPEED : currentState.playbackSpeed);
         ensureBuiltInProviders(merged as Partial<SettingsState>);
         promoteLegacyCustomProviderBaseUrls(merged as Partial<SettingsState>);
         ensureBuiltInAudioProviders(merged as Partial<SettingsState>);

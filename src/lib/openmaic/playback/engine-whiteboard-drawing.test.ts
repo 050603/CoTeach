@@ -197,9 +197,9 @@ describe('real whiteboard drawing lifecycle', () => {
     expect(useCanvasStore.getState().whiteboardOpen).toBe(false);
   });
 
-  it('applies the selected 1x/2x speed to unbound drawing without counting paused wall time', async () => {
+  it('applies the selected 1x/1.5x speed to unbound drawing without counting paused wall time', async () => {
     const samples: Array<{ before: number; after: number }> = [];
-    for (const playbackSpeed of [1, 2] as const) {
+    for (const playbackSpeed of [1, 1.5] as const) {
       const h = harness();
       useSettingsStore.setState({ playbackSpeed });
       useWhiteboardDrawingStore.getState().reset();
@@ -221,8 +221,8 @@ describe('real whiteboard drawing lifecycle', () => {
       h.actionEngine.dispose();
     }
     expect(samples[0].before).toBeGreaterThan(0);
-    expect(samples[1].before).toBeCloseTo(samples[0].before * 2, 8);
-    expect(samples[1].after).toBeCloseTo(samples[0].after * 2, 8);
+    expect(samples[1].before).toBeCloseTo(samples[0].before * 1.5, 8);
+    expect(samples[1].after).toBeCloseTo(samples[0].after * 1.5, 8);
   });
 
   it.each(['pause', 'seek'] as const)('invalidates pending browser voices after %s and ignores old utterance boundary/end events', async (interruption) => {

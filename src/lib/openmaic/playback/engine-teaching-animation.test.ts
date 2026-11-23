@@ -115,11 +115,11 @@ describe('independent instructional resource playback', () => {
     expect(useTeachingAnimationStore.getState().ownsSurface).toBe(false);
     expect(useCanvasStore.getState().whiteboardOpen).toBe(false);
   });
-  it('does not multiply media time a second time at 2x and ignores a stopped page audio callback', async () => {
+  it('does not multiply media time a second time at 1.5x and ignores a stopped page audio callback', async () => {
     const old = harness({ sceneId: 'old' }); old.engine.start(); await vi.advanceTimersByTimeAsync(0);
     old.setMedia(500); await vi.advanceTimersByTimeAsync(40);
     old.engine.stop();
-    useSettingsStore.setState({ playbackSpeed: 2 });
+    useSettingsStore.setState({ playbackSpeed: 1.5 });
     const current = harness({ sceneId: 'new' }); current.engine.start(); await vi.advanceTimersByTimeAsync(0);
     current.setMedia(800); await vi.advanceTimersByTimeAsync(40);
     expect(useTeachingAnimationStore.getState().live?.progress).toBe(0.8);

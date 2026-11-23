@@ -232,6 +232,9 @@ try {
           status: index === course.currentStageIndex ? 'active' : index < course.currentStageIndex ? 'completed' : 'pending' })),
       };
       const state = { courses: [course], hydrated: true, user: { role, name: '布局测试' }, studentId: 'layout-student', studentName: '布局测试学生', joinedCourseId: course.id };
+      if (id === 'student-player' || id === 'student-standalone-player') {
+        await context.addInitScript(studentId => localStorage.setItem(`openpbl.learning-introduction.v1:${studentId}`, 'seen'), state.studentId);
+      }
       await context.route('**/api/**', async intercepted => {
         const request = intercepted.request(), url = new URL(request.url()), pathname = url.pathname;
         if (request.method() === 'GET' && pathname.startsWith('/api/openmaic/interactive-runtime/')) return intercepted.continue();
@@ -266,6 +269,7 @@ try {
         else if (pathname.endsWith('/resource-repair')) body = { issues: [] };
         else if (pathname === '/api/ai-collaboration/code') body = { messages: [], commentThreads: [], starters: [] };
         else if (pathname === '/api/ai-collaboration/memory') body = { memories: [], continuation: null };
+        else if (pathname === '/api/openmaic/classroom-preparation') return intercepted.fulfill({ status: 404, json: { success: false } });
         else if (pathname === '/api/openmaic/classroom') body = { success: true, classroom: { stage: { id: 'layout-player', name: title, createdAt: 1, updatedAt: 1 }, scenes: [scene] } };
         else if (pathname === '/api/openmaic/progress') body = { data: { progress: {} } };
         else if (pathname.endsWith('/lecture-chat') && request.method() === 'GET') body = { thread: { id: 'layout-lecture-chat', page: { classroomId: 'layout-player', sceneId: scene.id }, pageTitle: scene.title, messages: [] }, requests: [], writable: true };
@@ -388,12 +392,16 @@ try {
           if (report.renderedSlide.formulaWidth <= 0 || !report.renderedSlide.imageLoaded) throw new Error('Slide formula or image did not render');
           const dock = page.locator('[aria-label="AI 授课字幕与播放控制"]');
           const speed = dock.getByRole('button', { name: '切换播放倍速', exact: true });
-          const initialSpeed = await speed.innerText();
-          await speed.click();
-          if (await speed.innerText() === initialSpeed) throw new Error('Playback speed control did not respond');
+          const speedCycle = [await speed.innerText()];
+          for (const expectedSpeed of ['1.25x', '1.5x', '1x']) {
+            await speed.click();
+            const actualSpeed = await speed.innerText();
+            if (actualSpeed !== expectedSpeed) throw new Error(`Expected playback speed ${expectedSpeed}, got ${actualSpeed}`);
+            speedCycle.push(actualSpeed);
+          }
           await dock.getByRole('button', { name: '静音', exact: true }).click();
           await dock.getByRole('button', { name: '打开声音', exact: true }).click();
-          report.playbackControls = { speedChanged: true, muteToggled: true };
+          report.playbackControls = { speedChanged: true, speedCycle, muteToggled: true };
         }
         await page.waitForTimeout(250);
         Object.assign(report, await page.evaluate(() => {

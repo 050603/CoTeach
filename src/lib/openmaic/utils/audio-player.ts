@@ -537,7 +537,7 @@ export class AudioPlayer {
    * Set playback speed (takes effect immediately on currently playing audio)
    */
   public setPlaybackRate(rate: number): void {
-    this.playbackRate = Math.max(0.5, Math.min(2, rate));
+    this.playbackRate = Math.max(0.5, Math.min(1.5, rate));
     if (this.audio) {
       this.audio.playbackRate = this.playbackRate;
     }

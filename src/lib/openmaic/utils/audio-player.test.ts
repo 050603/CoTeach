@@ -85,6 +85,27 @@ describe('AudioPlayer playback', () => {
     vi.useRealTimers();
   });
 
+  it('caps the playback rate at 1.5 before and during audio playback', async () => {
+    const instances: FakeAudio[] = [];
+    class LectureAudio extends FakeAudio {
+      constructor() { super(); instances.push(this); }
+    }
+    vi.stubGlobal('Audio', LectureAudio);
+    const player = new AudioPlayer();
+    player.setPlaybackRate(2);
+    const playback = player.play('', '/lecture.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await playback;
+    expect(instances[0].defaultPlaybackRate).toBe(1.5);
+    expect(instances[0].playbackRate).toBe(1.5);
+
+    player.setPlaybackRate(1.25);
+    expect(instances[0].playbackRate).toBe(1.25);
+    player.setPlaybackRate(2);
+    expect(instances[0].playbackRate).toBe(1.5);
+    player.stop();
+  });
+
   it('preloads only after the current clip is fully buffered and reuses the partial next response', async () => {
     const instances: FakeAudio[] = [];
     class PreloadAudio extends FakeAudio {
