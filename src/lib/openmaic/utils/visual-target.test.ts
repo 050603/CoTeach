@@ -15,6 +15,27 @@ function rect(left: number, top: number, width: number, height: number): DOMRect
   } as DOMRect;
 }
 
+// jsdom has no text layout. Give each fixture glyph a width of ten pixels so
+// wrong cells, occurrences and character offsets produce different geometry.
+function mockTextLayout(entries: Array<[Node, number, number]>) {
+  const positions = new Map(entries.map(([node, left, top]) => [node, { left, top }]));
+  const createRange = document.createRange.bind(document);
+  vi.spyOn(document, 'createRange').mockImplementation(() => {
+    const range = createRange();
+    Object.defineProperty(range, 'getBoundingClientRect', {
+      value() {
+        const start = positions.get(range.startContainer);
+        const end = positions.get(range.endContainer);
+        if (!start || !end) throw new Error('Unexpected text node in quote layout');
+        const left = start.left + range.startOffset * 10;
+        const right = end.left + range.endOffset * 10;
+        return rect(left, start.top, right - left, 25);
+      },
+    });
+    return range;
+  });
+}
+
 describe('shared visual target resolver app contract', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
@@ -75,27 +96,19 @@ describe('shared visual target resolver app contract', () => {
       </section>`;
     const root = document.querySelector<HTMLElement>('#canvas')!;
     vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 1000, 500));
-    const originalCreateRange = document.createRange.bind(document);
-    let startParent = '';
-    vi.spyOn(document, 'createRange').mockImplementation(() => {
-      const range = originalCreateRange();
-      Object.defineProperty(range, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => {
-          startParent = range.startContainer.parentElement?.tagName.toLowerCase() ?? '';
-          return rect(400, 100, 50, 25);
-        },
-      });
-      return range;
-    });
+    const firstLetter = root.querySelector('[data-slide-cell-id="lesson"] span')!;
+    mockTextLayout([
+      [root.querySelector('[data-slide-cell-id="other"]')!.firstChild!, 50, 100],
+      [firstLetter.firstChild!, 400, 100],
+      [firstLetter.nextSibling!, 410, 100],
+    ]);
 
     expect(
       resolveVisualTargetGeometry(root, {
         elementId: 'table',
         selector: { cellId: 'lesson', quote: 'PBL', occurrence: 0 },
       }),
-    ).toEqual({ x: 40, y: 20, w: 5, h: 5, centerX: 42.5, centerY: 22.5 });
-    expect(startParent).toBe('span');
+    ).toEqual({ x: 40, y: 20, w: 3, h: 5, centerX: 41.5, centerY: 22.5 });
     expect(
       resolveVisualTargetGeometry(root, {
         elementId: 'table',
@@ -113,35 +126,24 @@ describe('shared visual target resolver app contract', () => {
       </section>`;
     const root = document.querySelector<HTMLElement>('#canvas')!;
     vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(rect(10, 20, 1000, 500));
-    const boundaries: string[] = [];
-    const originalCreateRange = document.createRange.bind(document);
-    vi.spyOn(document, 'createRange').mockImplementation(() => {
-      const range = originalCreateRange();
-      Object.defineProperty(range, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => {
-          const start = (range.startContainer.parentElement?.tagName ?? '').toLowerCase();
-          const end = (range.endContainer.parentElement?.tagName ?? '').toLowerCase();
-          boundaries.push(`${start}:${end}`);
-          return rect(310, 145, 50, 25);
-        },
-      });
-      return range;
-    });
+    mockTextLayout([
+      [root.querySelector('span')!.firstChild!, 310, 145],
+      [root.querySelector('strong')!.firstChild!, 320, 145],
+      [root.querySelector('em')!.firstChild!, 210, 245],
+    ]);
 
     expect(
       resolveVisualTargetGeometry(root, {
         elementId: 'copy',
         selector: { quote: 'PBL', occurrence: 0 },
       }),
-    ).toEqual({ x: 30, y: 25, w: 5, h: 5, centerX: 32.5, centerY: 27.5 });
+    ).toEqual({ x: 30, y: 25, w: 3, h: 5, centerX: 31.5, centerY: 27.5 });
     expect(
       resolveVisualTargetGeometry(root, {
         elementId: 'copy',
         selector: { quote: 'PBL', occurrence: 1 },
       }),
-    ).not.toBeNull();
-    expect(boundaries).toEqual(['span:strong', 'em:em']);
+    ).toEqual({ x: 20, y: 45, w: 3, h: 5, centerX: 21.5, centerY: 47.5 });
     expect(
       resolveVisualTargetGeometry(root, {
         elementId: 'copy',
