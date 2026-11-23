@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page, type TestInfo } from "@playwrigh
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
 import JSZip from "jszip";
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from "../src/lib/auth/deployment";
 import { plainMarkdownSkillPackageFixture, skillPackageFixture } from "../src/lib/resource-package/__fixtures__/skill-package";
 import { readMarkdown } from "../src/lib/resource-package/parser";
 import { parseSkillResourcePackageDraft } from "../src/lib/resource-package/skill-parser";
@@ -60,8 +61,8 @@ async function mockGeneration(page: Page, withConflicts = false, startAtEntry = 
     : process.env.JWT_SECRET;
   if (secret && secret.length >= 32) {
     const token = await new SignJWT({ role: "teacher", sv: 1, username: "e2e-package", displayName: "资源包验收教师" })
-      .setProtectedHeader({ alg: "HS256" }).setSubject("e2e-package-teacher").setIssuer("openpbl").setAudience("openpbl-app").setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(secret));
-    await page.context().addCookies([{ name: "openpbl_teacher", value: token, domain: new URL(baseURL).hostname, path: "/", httpOnly: true, sameSite: "Lax" }]);
+      .setProtectedHeader({ alg: "HS256" }).setSubject("e2e-package-teacher").setIssuer("openpbl").setAudience(authTokenAudience()).setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(secret));
+    await page.context().addCookies([{ name: authCookieName("teacher"), value: token, domain: new URL(baseURL).hostname, path: "/", secure: isSecureCookieDeployment(), httpOnly: true, sameSite: "Lax" }]);
   }
   await page.routeWebSocket((url) => !url.pathname.includes("_next"), (socket) => {
     socket.onMessage((message) => {
@@ -229,13 +230,13 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 576
         await expect(page.getByRole('heading', { name: '课程生成未完成', exact: true })).toBeVisible();
         await expect(page.getByRole('button', { name: '恢复生成', exact: true })).toBeEnabled();
       }
-      const navigation = page.getByRole('navigation', { name: '生成卡片目录', exact: true });
+      const navigation = page.getByRole('navigation', { name: '生成记录', exact: true });
       await navigation.getByRole('button', { name: /已确认教学要求/ }).click();
       await expect(page.getByRole('heading', { name: '已确认教学要求', exact: true })).toBeVisible();
-      const content = page.getByTestId('quick-generation-card-scroll');
+      const content = page.getByTestId('quick-generation-card-content');
+      await expect(content).toHaveCSS('overflow-y', 'visible');
       await content.getByText('保留第 18 项已确认的教学要求与证据。', { exact: true }).scrollIntoViewIfNeeded();
       await expect(content.getByText('保留第 18 项已确认的教学要求与证据。', { exact: true })).toBeInViewport();
-      expect(await content.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
       await expect(preview).toBeEnabled();
       await preview.click();
       const player = page.locator('[data-stage-host-mode="teacher-preview"]');
@@ -253,6 +254,120 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 576
       expect(fixture.pageErrors.filter(message => !disconnected || !message.includes('503 (Service Unavailable)'))).toEqual([]);
     });
   }
+}
+
+for (const viewport of [
+  { width: 2560, height: 1440 },
+  { width: 1920, height: 1080 },
+  { width: 1366, height: 768 },
+  { width: 1024, height: 576 },
+  { width: 768, height: 1024 },
+  { width: 390, height: 844 },
+  { width: 844, height: 390 },
+]) {
+  test(`generation keeps each stage on one card at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const fixture = await mockGeneration(page);
+    const title = '比较两种方案并说明适用条件';
+    const outlines = Array.from({ length: 16 }, (_, index) => ({
+      id: `scene-${index + 1}`,
+      type: index < 11 ? 'slide' : index < 15 ? 'interactive' : 'quiz',
+      title: index < 15 ? `第 ${index + 1} 页：依据案例识别条件与证据` : title,
+      estimatedDuration: 60,
+    } as const));
+    const startedAt = new Date(Date.now() - 65_000).toISOString();
+    await page.route(`**/api/courses/${courseId}/design-generation`, async route => {
+      expect(route.request().method()).toBe('GET');
+      return route.fulfill({ json: { backgroundEnabled: true, job: {
+        id: 'layout-design', status: 'completed', step: 'lessonOutline', startedAt, progress: 100, reviewStatus: 'approved',
+        trace: [{ artifacts: [
+          { id: 'layout-outline', kind: 'pages', accent: 'green', eyebrow: '课程大纲', title: '已规划 16 个页面',
+            summary: '讲解、互动练习与检测按知识小节组织。',
+            items: outlines.map(scene => ({ label: { slide: '知识讲解', interactive: '互动练习', quiz: '学习检测' }[scene.type],
+              value: scene.title, meta: '1 分钟' })) },
+        ] }],
+      } } });
+    });
+    await page.route(`**/api/courses/${courseId}/generation`, async route => {
+      expect(route.request().method()).toBe('GET');
+      return route.fulfill({ json: { backgroundEnabled: true, job: {
+        id: 'layout-content', status: 'running', step: 'generating_scenes', progress: 40,
+        startedAt: new Date(Date.parse(startedAt) + 64_000).toISOString(),
+        message: '正在制作课堂页面', scenesGenerated: 3, totalScenes: 16, events: [],
+        requestPreview: { sceneOutlines: outlines },
+        stageProgress: ['content', 'narration', 'actions', 'assembling'].map(stage => ({
+          stage, total: stage === 'narration' ? 15 : 16, completedPages: [1, 2, 3],
+          activePages: stage === 'content' ? [{ index: 4, title: outlines[3].title, retryCount: 1 }] : [],
+          failedPages: stage === 'actions' ? [{ index: 5, title: outlines[4].title }] : [],
+        })),
+      } } });
+    });
+    await page.reload();
+    const toolbar = page.getByTestId('quick-generation-command-bar');
+    const status = toolbar.getByRole('region', { name: '课程生成状态' });
+    const card = page.getByTestId('quick-generation-main-card-stage');
+    const front = card.getByRole('article').locator('..');
+    const content = card.getByTestId('quick-generation-card-content');
+    const records = page.getByRole('navigation', { name: '生成记录', exact: true });
+    const currentRecord = records.getByRole('button', { name: '正在制作课堂页面', exact: true });
+    const workspace = toolbar.locator('..').locator('..');
+    await expect(status.getByRole('progressbar', { name: '课程生成总进度' })).toHaveAttribute('aria-valuenow', '77');
+    await expect(status.getByText('77%', { exact: true })).toBeVisible();
+    await expect(status.getByText(/^已用时 1 分/)).toBeVisible();
+    expect(await status.evaluate(element => element.getBoundingClientRect().height)).toBeLessThanOrEqual(30);
+    await expect(toolbar.getByText('正在生成课程', { exact: true })).toHaveCount(0);
+    await expect(card.getByText(/^\d+ \/ \d+$/)).toHaveCount(0);
+    await expect(card.getByRole('heading', { name: '正在制作课堂页面' })).toBeVisible();
+    await expect(records.getByRole('button').first()).toHaveAccessibleName('已规划 16 个页面');
+    await expect(currentRecord).toHaveAttribute('aria-current', 'step');
+    await expect(currentRecord).toHaveAttribute('data-latest', 'true');
+    await expect(currentRecord.getByText('最新进展')).toBeVisible();
+    await expect(content).toHaveCSS('overflow-y', 'visible');
+    await expect(content.getByText('第 5 页', { exact: true })).toBeVisible();
+    await expect(content.getByText('制作总览', { exact: true })).toBeVisible();
+    await expect(content.getByText(/正文与视觉排布在同一阶段完成|按知识小节统一组织讲授|绑定讲稿、媒体与教学工具|校验页面并写入课堂/)).toHaveCount(0);
+    if (viewport.width >= 1024) {
+      const { x, y, width, height } = (await card.getByRole('article').boundingBox())!;
+      const directory = (await records.boundingBox())!;
+      const toolbarBounds = (await toolbar.boundingBox())!;
+      const spaceAbove = y - toolbarBounds.y - toolbarBounds.height;
+      const spaceBelow = viewport.height - y - height;
+      expect(width).toBeGreaterThanOrEqual(viewport.width >= 1366 ? 940 : 640);
+      expect(width).toBeLessThanOrEqual(1000);
+      expect(width / height).toBeGreaterThanOrEqual(1.4);
+      expect(width / height).toBeLessThanOrEqual(1.65);
+      expect(spaceBelow).toBeGreaterThanOrEqual(16);
+      expect(Math.abs(spaceBelow - spaceAbove)).toBeLessThanOrEqual(36);
+      expect(x - directory.x - directory.width).toBeGreaterThanOrEqual(74);
+    }
+    await page.screenshot({ path: info.outputPath('generation-stage-card.png'), animations: 'disabled' });
+    const lastPhase = content.getByRole('progressbar', { name: '组装保存进度' });
+    const fitsViewport = viewport.width >= 1024 || viewport.height >= 1000;
+    if (fitsViewport) {
+      await expect(lastPhase).toBeInViewport({ ratio: 1 });
+      expect(await workspace.evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
+    } else {
+      await lastPhase.scrollIntoViewIfNeeded();
+      await expect(lastPhase).toBeInViewport({ ratio: 1 });
+      expect(await workspace.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+    }
+    await card.getByRole('button', { name: '查看上一张：已规划 16 个页面' }).click();
+    await expect(card.getByRole('heading', { name: '已规划 16 个页面' })).toBeInViewport();
+    await expect(records.getByRole('button', { name: '已规划 16 个页面', exact: true })).toHaveAttribute('aria-current', 'step');
+    await expect(currentRecord).not.toHaveAttribute('aria-current', 'step');
+    await expect(currentRecord).toHaveAttribute('data-latest', 'true');
+    await expect(front).toHaveCSS('animation-name', 'none');
+    const lastPage = content.getByText(title, { exact: true });
+    if (fitsViewport) await expect(lastPage).toBeInViewport({ ratio: 1 });
+    else await lastPage.scrollIntoViewIfNeeded();
+    await expect(lastPage).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+    expect(await workspace.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    expect(fixture.writes).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.pageErrors).toEqual([]);
+  });
 }
 
 async function expectTeacherActionColors(control: Locator, hovered: boolean) {

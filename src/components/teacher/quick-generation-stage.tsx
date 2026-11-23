@@ -20,7 +20,7 @@ import {
   Square,
 } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CourseDesignGenerationArtifact } from "@/lib/session/types";
 import type { GenerationRecoveryCapability } from "@/lib/course-generation/recovery-policy";
 import { GENERATION_SUPPORT_MESSAGE, teacherGenerationFailureMessage } from "@/lib/course-generation/teacher-generation-feedback";
@@ -69,7 +69,6 @@ export function QuickGenerationStage({
   brief,
   message,
   progress,
-  remainingLabel,
   startedAt,
   tokenUsage = 0,
   paused,
@@ -112,7 +111,6 @@ export function QuickGenerationStage({
   brief: string;
   message: string;
   progress: number;
-  remainingLabel: string;
   startedAt: string | null;
   tokenUsage?: number;
   paused: boolean;
@@ -151,6 +149,7 @@ export function QuickGenerationStage({
   syncing?: boolean;
 }) {
   const reducedMotion = useReducedMotion();
+  const latestRecordStatusId = useId();
   const [{ activeIndex, direction }, setSelectedCard] = useState(() => ({ activeIndex: artifacts.length - 1, direction: 0 }));
   const setActiveIndex = useCallback((index: number) => {
     setSelectedCard((current) => index === current.activeIndex ? current
@@ -161,6 +160,8 @@ export function QuickGenerationStage({
   const browsedArtifactId = useRef<string | undefined>(undefined);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const artifactList = useRef<HTMLOListElement>(null);
+  const workspace = useRef<HTMLDivElement>(null);
+  const deck = useRef<HTMLElement>(null);
 
   useEffect(() => {
     cardShownAt.current = Date.now();
@@ -210,11 +211,21 @@ export function QuickGenerationStage({
     accent: "orange",
     items: [{ label: "教师要求", value: brief || "按已确认的课程资料开始生成" }],
   };
-  const elapsedSeconds = startedAt
-    ? Math.max(0, Math.floor((now - new Date(startedAt).getTime()) / 1_000))
-    : 0;
+  const startedAtMs = startedAt ? Date.parse(startedAt) : NaN;
+  const elapsedLabel = Number.isFinite(startedAtMs)
+    ? formatElapsed(Math.max(0, Math.floor((now - startedAtMs) / 1_000)))
+    : "—";
   const previousArtifact = safeActiveIndex > 0 ? artifacts[safeActiveIndex - 1] : null;
   const nextArtifact = safeActiveIndex >= 0 && safeActiveIndex < artifacts.length - 1 ? artifacts[safeActiveIndex + 1] : null;
+  const latestRecordId = artifacts.find((artifact) => artifact.id === activeArtifactId)?.id ?? artifacts.at(-1)?.id;
+  useEffect(() => {
+    const scrollport = workspace.current;
+    const cardDeck = deck.current;
+    if (scrollport && cardDeck && cardDeck.getBoundingClientRect().top < scrollport.getBoundingClientRect().top) {
+      scrollport.scrollTop = 0;
+    }
+  }, [displayed.id]);
+
   useEffect(() => {
     const list = artifactList.current;
     const item = list?.children[safeActiveIndex];
@@ -249,64 +260,88 @@ export function QuickGenerationStage({
   }
 
   const safeProgress = Number.isFinite(progress) ? Math.min(100, Math.max(0, progress)) : 0;
-  const statusLabel = completed ? "课程已保存" : failed ? "课程生成未完成" : recovering ? "正在自动恢复" : cancelling ? "正在中断" : paused ? "等待教师确认" : "正在生成课程";
+  const statusLabel = completed ? "课程已保存" : failed ? "课程生成未完成" : recovering ? "正在自动恢复" : cancelling ? "正在中断" : paused ? "等待教师确认" : null;
   const controlClass = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-[var(--pbl-border)] bg-white px-2.5 text-xs font-medium text-[var(--pbl-text)] transition-colors hover:bg-[var(--pbl-surface-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)] disabled:cursor-default disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-sm";
   const primaryClass = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-4 text-sm font-medium text-white transition-colors hover:bg-[var(--pbl-teacher-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)] disabled:cursor-default disabled:opacity-50";
 
   return (
-    <div className="fixed inset-0 z-[70] overflow-y-auto bg-[var(--pbl-bg)] text-[var(--pbl-text)]">
-      <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col gap-4 px-4 py-4 sm:gap-5 sm:px-6 sm:py-6">
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--pbl-border)] pb-3 sm:gap-4 sm:pb-4" data-testid="quick-generation-command-bar">
-          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+    <div ref={workspace} className="fixed inset-0 z-[70] overflow-x-hidden overflow-y-auto bg-[var(--pbl-bg)] text-[var(--pbl-text)]">
+      <div className={cn(styles.workspaceContent, "mx-auto flex min-h-full w-full flex-col gap-3 px-4 py-3 sm:px-6 sm:py-4")}>
+        <header className="flex flex-col gap-2 border-b border-[var(--pbl-border)] pb-2" data-testid="quick-generation-command-bar">
+          <div className={styles.commandRow}>
             {onLeave ? <button className={controlClass} onClick={onLeave} type="button"><ArrowLeft className="size-4" />返回课程库</button> : null}
-            <span className="text-sm text-[var(--pbl-text-muted)]"
-              aria-label={tokenUsage > 0 ? `本次课程生成约使用 ${Math.round(tokenUsage)} tokens` : completed ? "本次课程生成未产生新的 token 用量" : "正在统计本次课程生成 token 用量"}
-              data-testid="course-generation-token-usage" title="基于模型回传数据与文本长度估算，仅供参考">
-              AI 用量 <span className="ml-2 tabular-nums">{formatTokenUsage(tokenUsage, completed)}</span>
-            </span>
+            <div className={styles.commandMetrics}>
+              <span className="whitespace-nowrap text-xs text-[var(--pbl-text-muted)] sm:text-sm"
+                aria-label={tokenUsage > 0 ? `本次课程生成约使用 ${Math.round(tokenUsage)} tokens` : completed ? "本次课程生成未产生新的 token 用量" : "正在统计本次课程生成 token 用量"}
+                data-testid="course-generation-token-usage" title="基于模型回传数据与文本长度估算，仅供参考">
+                AI 用量 <span className="ml-2 tabular-nums">{formatTokenUsage(tokenUsage, completed)}</span>
+              </span>
+              <section aria-label="课程生成状态" className={cn(styles.commandProgress, "text-xs leading-5 sm:text-sm")}>
+                <h1 className={statusLabel ? "font-medium text-[var(--pbl-text-strong)]" : "sr-only"}>{statusLabel ?? "课程生成"}</h1>
+                <div className="flex w-24 items-center gap-2 sm:w-40">
+                  <div className="h-1 flex-1 overflow-hidden rounded-full bg-[var(--pbl-border)]" role="progressbar"
+                    aria-label="课程生成总进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={safeProgress}>
+                    <div className={cn("h-full origin-left rounded-full", failed || recovering ? "bg-amber-600" : "bg-[var(--pbl-teacher)]")}
+                      style={{ transform: `scaleX(${safeProgress / 100})` }} data-testid="quick-generation-progress-flow" />
+                  </div>
+                  <span className="font-medium tabular-nums">{safeProgress}%</span>
+                </div>
+                <span className="whitespace-nowrap tabular-nums text-[var(--pbl-text-muted)]">已用时 {elapsedLabel}</span>
+              </section>
+            </div>
+            <div className={cn(styles.commandActions, "flex flex-wrap items-center gap-1.5 sm:gap-2")}>
+              {onViewOutline ? <button className={controlClass} disabled={!outlineDetailsAvailable} onClick={onViewOutline} type="button"><BookOpenCheck className="size-4" />查看大纲与蓝图</button> : null}
+              {(previewScenesCount > 0 || !completed && !failed) ? <button className={controlClass} disabled={previewScenesCount <= 0 || !onPreviewGenerated} onClick={onPreviewGenerated} type="button"><Eye className="size-4" />{previewScenesCount > 0 ? `预览已生成 ${previewScenesCount} 页` : "预览生成"}</button> : null}
+              {failed ? <>
+                {onReturnToPreparation ? <button className={controlClass} onClick={onReturnToPreparation} type="button">返回备课</button> : null}
+                <GenerationRecoveryAction action={recoveryAction} configurationHref={configurationHref} onConfirmSource={onConfirmSource ?? (() => undefined)} onInspect={onInspectRecovery ?? (() => undefined)} />
+                <button className={primaryClass} disabled={retrying || !onRetry || !recoveryAvailable} onClick={onRetry} type="button"><RotateCcw className="size-4" />{retrying ? "正在恢复" : "恢复生成"}</button>
+              </> : completed ? <button className={primaryClass} onClick={onOpenCourse} type="button">查看课程总览<ArrowRight className="size-4" /></button> : <button
+                className={cn(controlClass, confirmCancel && "border-red-600 bg-red-600 text-white hover:bg-red-700")}
+                disabled={cancelling} onClick={onCancel} type="button"><Square className="size-3" fill="currentColor" />{cancelling ? "正在中断" : confirmCancel ? "确认中断" : "中断生成"}</button>}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {onViewOutline ? <button className={controlClass} disabled={!outlineDetailsAvailable} onClick={onViewOutline} type="button"><BookOpenCheck className="size-4" />查看大纲与蓝图</button> : null}
-            {(previewScenesCount > 0 || !completed && !failed) ? <button className={controlClass} disabled={previewScenesCount <= 0 || !onPreviewGenerated} onClick={onPreviewGenerated} type="button"><Eye className="size-4" />{previewScenesCount > 0 ? `预览已生成 ${previewScenesCount} 页` : "预览生成"}</button> : null}
-            {failed ? <>
-              {onReturnToPreparation ? <button className={controlClass} onClick={onReturnToPreparation} type="button">返回备课</button> : null}
-              <GenerationRecoveryAction action={recoveryAction} configurationHref={configurationHref} onConfirmSource={onConfirmSource ?? (() => undefined)} onInspect={onInspectRecovery ?? (() => undefined)} />
-              <button className={primaryClass} disabled={retrying || !onRetry || !recoveryAvailable} onClick={onRetry} type="button"><RotateCcw className="size-4" />{retrying ? "正在恢复" : "恢复生成"}</button>
-            </> : completed ? <button className={primaryClass} onClick={onOpenCourse} type="button">查看课程总览<ArrowRight className="size-4" /></button> : <button
-              className={cn(controlClass, confirmCancel && "border-red-600 bg-red-600 text-white hover:bg-red-700")}
-              disabled={cancelling} onClick={onCancel} type="button"><Square className="size-3" fill="currentColor" />{cancelling ? "正在中断" : confirmCancel ? "确认中断" : "中断生成"}</button>}
-          </div>
+          {reviewAvailable ? (
+            <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+              <button className={primaryClass} onClick={firstSectionTest && activeReviewKind === "outline" && onViewOutline ? onViewOutline : onReview} type="button">
+                {reviewButtonLabel}<ArrowRight className="size-4" />
+              </button>
+              {!paused && reviewCountdown !== null ? <span className="text-sm tabular-nums text-[var(--pbl-text-muted)]">{reviewCountdown > 0 ? `${reviewCountdown} 秒后自动继续` : "正在自动继续"}</span> : null}
+            </div>
+          ) : null}
+          {backgroundEnabled === false && !failed && !completed ? <p className="text-xs text-[var(--pbl-text-muted)]">当前环境请保持页面打开，任务与已完成内容已保存。</p> : null}
+          {syncError ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2" role="status"><div className="text-sm leading-6 text-amber-950"><p>暂时无法同步生成进度，请重新同步。如果仍无法同步，{GENERATION_SUPPORT_MESSAGE}</p>{lastSyncedAt ? <p>最后同步 {new Date(lastSyncedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</p> : null}</div>{onRefreshSync ? <button className={controlClass} disabled={syncing} onClick={onRefreshSync} type="button">{syncing ? "正在同步" : "重新同步"}</button> : null}</div> : null}
+          {recovering && !failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm leading-6 text-amber-950" role="status">任务心跳暂时中断，系统正在重新连接后台生成任务。已完成内容已经保存。</p> : null}
+          {failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm leading-6 text-amber-950" role="alert">{failureMessage || teacherGenerationFailureMessage()}</p> : null}
+          {operationError ? <p className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm leading-6 text-red-950" role="alert">{operationError}</p> : null}
         </header>
 
-        <main className="flex min-h-0 flex-1 flex-col gap-4 sm:gap-5">
-          <section aria-label="课程生成状态" className="space-y-2 rounded-2xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-4 sm:space-y-3 sm:p-5">
-            <div className="flex flex-wrap items-baseline justify-between gap-3"><h1 className="text-2xl font-medium text-[var(--pbl-text-strong)]">{statusLabel}</h1><span className="text-sm tabular-nums text-[var(--pbl-text-muted)]">已用时 {formatElapsed(elapsedSeconds)}</span></div>
-            <p className="text-sm leading-6 text-[var(--pbl-text-muted)]">{message}</p>
-            <div className="flex items-center gap-4"><div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--pbl-border)]" role="progressbar" aria-label="课程生成总进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={safeProgress}>
-              <div className={cn("h-full origin-left rounded-full bg-[var(--pbl-teacher)]", (failed || recovering) && "bg-amber-600")} style={{ transform: `scaleX(${safeProgress / 100})` }} data-testid="quick-generation-progress-flow" />
-            </div><span className="text-sm font-medium tabular-nums">{safeProgress}%</span></div>
-            <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs leading-5 text-[var(--pbl-text-muted)] sm:text-sm sm:leading-6"><span>{recovering ? "正在重新连接后台生成任务" : paused ? "预计剩余时间将在继续后更新" : remainingLabel}</span><span>{completed ? <span role="status">正在打开课程总览</span> : backgroundEnabled ? "离开页面不会中断生成，可从课程库继续查看。" : backgroundEnabled === false ? "当前环境请保持页面打开；任务和已完成内容已保存。" : "任务和已完成内容已保存，可从课程库重新进入查看进度。"}</span></div>
-            {syncError ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3" role="status"><div className="text-sm leading-6 text-amber-950"><p>暂时无法同步生成进度，请重新同步。如果仍无法同步，{GENERATION_SUPPORT_MESSAGE}</p>{lastSyncedAt ? <p>最后同步 {new Date(lastSyncedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</p> : null}</div>{onRefreshSync ? <button className={controlClass} disabled={syncing} onClick={onRefreshSync} type="button">{syncing ? "正在同步" : "重新同步"}</button> : null}</div> : null}
-            {recovering && !failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950" role="status">任务心跳暂时中断，系统正在重新连接后台生成任务。已完成内容已经保存。</p> : null}
-            {failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950" role="alert">{failureMessage || teacherGenerationFailureMessage()}</p> : null}
-            {operationError ? <p className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm leading-6 text-red-950" role="alert">{operationError}</p> : null}
-            {reviewAvailable ? <div className="flex flex-wrap items-center gap-3"><button className={primaryClass} onClick={firstSectionTest && activeReviewKind === "outline" && onViewOutline ? onViewOutline : onReview} type="button">{reviewButtonLabel}<ArrowRight className="size-4" /></button>{!paused && reviewCountdown !== null ? <span className="text-sm tabular-nums text-[var(--pbl-text-muted)]">{reviewCountdown > 0 ? `${reviewCountdown} 秒后自动继续` : "正在自动继续"}</span> : null}</div> : null}
-          </section>
-
-          <div className={styles.artifacts} data-has-directory={artifacts.length > 1 || undefined}>
-            {artifacts.length > 1 ? (
-              <nav aria-label="生成卡片目录" className={styles.directory}>
+        <main className="min-h-0 flex-1">
+          <div className={styles.artifacts} data-has-directory={artifacts.length > 0 || undefined}>
+            {artifacts.length > 0 ? (
+              <nav aria-label="生成记录" className={styles.directory}>
                 <h2>生成记录</h2>
-                <ol ref={artifactList}>{artifacts.map((artifact, index) => (
-                  <li key={artifact.id}>
-                    <button aria-current={index === safeActiveIndex ? "step" : undefined} onClick={() => selectArtifact(index)} type="button">
-                      <span>{index + 1}</span>{artifact.title}
-                    </button>
-                  </li>
-                ))}</ol>
+                <ol ref={artifactList}>{artifacts.map((artifact, index) => {
+                  const latest = artifact.id === latestRecordId;
+                  return (
+                    <li key={artifact.id}>
+                      <button aria-current={index === safeActiveIndex ? "step" : undefined}
+                        aria-label={artifact.title} aria-describedby={latest ? latestRecordStatusId : undefined}
+                        data-accent={artifact.accent} data-latest={latest || undefined}
+                        onClick={() => selectArtifact(index)} type="button">
+                        <span className={styles.recordMarker} aria-hidden="true" />
+                        <span className={styles.recordText}>
+                          {artifact.title}
+                          {latest ? <span id={latestRecordStatusId} className={styles.recordStatus}>最新进展</span> : null}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}</ol>
               </nav>
             ) : null}
             <section
+              ref={deck}
               aria-label={safeActiveIndex >= 0 ? `第 ${safeActiveIndex + 1} 张，共 ${artifacts.length} 张` : "课程生成内容"}
               aria-roledescription={artifacts.length > 1 ? "卡片轮播" : undefined}
               className={styles.deck}
@@ -342,20 +377,19 @@ export function QuickGenerationStage({
                   aria-label={previousArtifact ? `查看上一张：${previousArtifact.title}` : "查看上一张"}
                   onClick={() => selectArtifact(safeActiveIndex - 1)} type="button"><ArrowLeft aria-hidden="true" size={18} /></button>
               ) : null}
-              <div className={styles.cardViewport} data-accent={displayed.accent}>
-                <motion.article key={displayed.id} className={styles.slide}
-                  initial={reducedMotion || direction === 0 ? false : { opacity: 0.5, x: 72 * direction }}
-                  animate={{ opacity: 1, x: 0 }} transition={{ duration: .32, ease: [0.22, 1, 0.36, 1] }}>
+              <div key={displayed.id} className={styles.cardViewport} data-accent={displayed.accent}
+                data-direction={direction === 0 ? undefined : direction > 0 ? "next" : "previous"}>
+                <article className={styles.slide}>
                   <ArtifactCard artifact={displayed} active={!paused && !completed && !failed && !recovering && !cancelling}
+                    scopeLabel={testMode ? (firstSectionTest ? "首小节测试" : "测试模式") : undefined}
                     suspendedLabel={failed ? "等待重试" : recovering ? "正在恢复" : cancelling ? "正在中断" : paused ? "已暂停" : undefined} />
-                </motion.article>
+                </article>
               </div>
-              {artifacts.length > 1 ? <>
+              {artifacts.length > 1 ? (
                 <button className={styles.turn} data-side="next" aria-disabled={!nextArtifact}
                   aria-label={nextArtifact ? `查看下一张：${nextArtifact.title}` : "查看下一张"}
                   onClick={() => selectArtifact(safeActiveIndex + 1)} type="button"><ArrowRight aria-hidden="true" size={18} /></button>
-                <span className={styles.count} aria-hidden="true"><strong>{safeActiveIndex + 1}</strong> / {artifacts.length}</span>
-              </> : null}
+              ) : null}
             </section>
           </div>
         </main>
@@ -377,72 +411,34 @@ function formatTokenUsage(tokens: number, completed: boolean): string {
   return `≈ ${(safeTokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}m tokens`;
 }
 
-function ArtifactCard({ artifact, active, suspendedLabel }: { artifact: CourseDesignGenerationArtifact; active: boolean; suspendedLabel?: string }) {
+function ArtifactCard({ artifact, active, scopeLabel, suspendedLabel }: {
+  artifact: CourseDesignGenerationArtifact;
+  active: boolean;
+  scopeLabel?: string;
+  suspendedLabel?: string;
+}) {
   const Icon = artifact.visualization?.generationPlan ? BrainCircuit : ICONS[artifact.kind];
-  const isPageProduction = artifact.id === "ai-learning-page-production";
-  const scrollAreaRef = useRef<HTMLDivElement | null>(null);
-  const [hasOverflow, setHasOverflow] = useState(artifact.items.length > 3);
-  const [atBottom, setAtBottom] = useState(false);
-
-  useEffect(() => {
-    if (isPageProduction) return;
-    const area = scrollAreaRef.current;
-    if (!area) return;
-    const measure = () => {
-      const overflow = area.scrollHeight > area.clientHeight + 6;
-      setHasOverflow(overflow);
-      setAtBottom(!overflow || area.scrollTop + area.clientHeight >= area.scrollHeight - 8);
-    };
-    if (typeof ResizeObserver === "undefined") return;
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(area);
-    if (area.firstElementChild) observer.observe(area.firstElementChild);
-    return () => observer.disconnect();
-  }, [artifact.id, artifact.items.length, isPageProduction]);
-
-  const showFade = !isPageProduction && hasOverflow && !atBottom;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className={cn("flex shrink-0 items-start justify-between gap-5 border-b border-[var(--pbl-border-soft)]", isPageProduction ? "pb-3" : "pb-4")}>
-        <div className="min-w-0">
-          <p className={cn("text-xs font-semibold ", accentText(artifact.accent))}>{artifact.eyebrow}</p>
-          <h2 className={cn("line-clamp-2 font-medium leading-tight text-[var(--pbl-text-strong)]", isPageProduction ? "mt-1.5 text-[24px] sm:text-[27px]" : "mt-2 text-[26px] sm:text-[30px]")}>{artifact.title}</h2>
-          <p className={cn("max-w-[650px] text-sm leading-5 text-[var(--pbl-text-muted)]", isPageProduction ? "mt-1 line-clamp-1" : "mt-1.5 line-clamp-2")}>{artifact.summary}</p>
+    <>
+      <header className={cn(styles.cardHeader, "flex items-start justify-between gap-3 border-b border-[var(--pbl-border-soft)] pb-3")}>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
+          <p className={cn("text-xs font-semibold", accentText(artifact.accent))}>{artifact.eyebrow}{scopeLabel ? <span className="font-medium text-[var(--pbl-text-muted)]"> · {scopeLabel}</span> : null}</p>
+          <h2 className={cn(styles.cardTitle, "mt-1.5 text-[24px] font-medium leading-tight text-[var(--pbl-text-strong)] sm:text-[30px]")}>{artifact.title}</h2>
+          {artifact.summary ? <p className="mt-1.5 text-sm leading-5 text-[var(--pbl-text-muted)]">{artifact.summary}</p> : null}
         </div>
-        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[var(--pbl-surface-soft)] text-[var(--pbl-teacher)]"><Icon className="size-5" /></span>
-      </div>
+        <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-xl bg-[var(--pbl-surface-soft)] text-[var(--pbl-teacher)]"><Icon className="size-5" /></span>
+      </header>
 
-      <div className={cn("relative min-h-0 flex-1", isPageProduction ? "mt-3" : "mt-4")}>
-        <div
-          className={cn(
-            "absolute inset-0",
-            isPageProduction
-              ? "overflow-y-auto overscroll-contain"
-              : "overflow-y-auto overscroll-contain pr-2 [scrollbar-gutter:stable]",
-          )}
-          data-testid="quick-generation-card-scroll"
-          aria-label="课程生成内容详情"
-          tabIndex={0}
-          ref={scrollAreaRef}
-          onScroll={(event) => {
-            const target = event.currentTarget;
-            setAtBottom(target.scrollTop + target.clientHeight >= target.scrollHeight - 8);
-          }}
-        >
-          <ArtifactBody artifact={artifact} active={active} suspendedLabel={suspendedLabel} />
-        </div>
-        {showFade ? (
-          <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-b from-white/0 via-white/80 to-white" />
-        ) : null}
+      <div className={styles.cardContent} data-testid="quick-generation-card-content">
+        <ArtifactBody artifact={artifact} active={active} suspendedLabel={suspendedLabel} />
       </div>
-    </div>
+    </>
   );
 }
 
 function ArtifactBody({ artifact, active, suspendedLabel }: { artifact: CourseDesignGenerationArtifact; active: boolean; suspendedLabel?: string }) {
-  if (artifact.visualization?.generationPlan) return <AiLearningPageProductionPreview artifact={artifact} active={active} suspendedLabel={suspendedLabel} />;
+  if (artifact.visualization?.generationPlan) return <AiLearningPageProductionPreview artifact={artifact} suspendedLabel={suspendedLabel} />;
   if (artifact.visualization?.resourcePlan) return <AiLearningResourcePreview artifact={artifact} active={active} />;
   if (artifact.id.startsWith("classroom-pages-")) return <PageProductionPreview artifact={artifact} />;
   if (artifact.id === "classroom-media-assets") return <ProductionStatusPreview artifact={artifact} label="媒体制作进度" />;
@@ -463,13 +459,12 @@ type PageStageId = PageStageProgress["stage"];
 const PAGE_STAGE_CONFIG: Array<{
   id: PageStageId;
   label: string;
-  detail: string;
   icon: typeof BookOpenCheck;
 }> = [
-  { id: "content", label: "页面正文与版式", detail: "正文与视觉排布在同一阶段完成", icon: BookOpenCheck },
-  { id: "narration", label: "整节连贯讲稿", detail: "按知识小节统一组织讲授", icon: Mic2 },
-  { id: "actions", label: "讲授动作", detail: "绑定讲稿、媒体与教学工具", icon: Route },
-  { id: "assembling", label: "组装保存", detail: "校验页面并写入课堂", icon: CheckCircle2 },
+  { id: "content", label: "页面正文与版式", icon: BookOpenCheck },
+  { id: "narration", label: "整节连贯讲稿", icon: Mic2 },
+  { id: "actions", label: "讲授动作", icon: Route },
+  { id: "assembling", label: "组装保存", icon: CheckCircle2 },
 ];
 
 function activePageStage(stage: string): PageStageId {
@@ -542,7 +537,7 @@ function stageState(stage: PageStageProgress, planStatus: string): { label: stri
   return { label: stage.completedPages.length ? "等待后续" : "等待开始", tone: "waiting" };
 }
 
-function AiLearningPageProductionPreview({ artifact, active, suspendedLabel }: { artifact: CourseDesignGenerationArtifact; active: boolean; suspendedLabel?: string }) {
+function AiLearningPageProductionPreview({ artifact, suspendedLabel }: { artifact: CourseDesignGenerationArtifact; suspendedLabel?: string }) {
   const reducedMotion = useReducedMotion();
   const plan = artifact.visualization?.generationPlan;
   if (!plan) return <TimelinePreview artifact={artifact} />;
@@ -553,7 +548,6 @@ function AiLearningPageProductionPreview({ artifact, active, suspendedLabel }: {
   }, {});
   const statusLabels = { queued: "等待开始", running: "正在生成", recovering: "正在恢复", cancelling: "正在中断", cancelled: "已中断", completed: "已完成", failed: "等待重试" };
   const statusLabel = suspendedLabel ?? statusLabels[plan.status];
-  const isRunning = active && plan.status === "running";
   const stages = resolvedStageProgress(plan);
   const completedUnits = stages.reduce((total, stage) => total + Math.min(stage.completedPages.length, stage.total), 0);
   const totalUnits = stages.reduce((total, stage) => total + stage.total, 0);
@@ -562,59 +556,52 @@ function AiLearningPageProductionPreview({ artifact, active, suspendedLabel }: {
   const retryingPages = new Set(stages.flatMap((stage) => stage.activePages.filter((page) => (page.retryCount ?? 0) > 0).map((page) => page.index))).size;
 
   return (
-    <div className="grid min-h-full grid-cols-1 gap-4 xl:grid-cols-[220px_minmax(0,1fr)]">
+    <div className={styles.pageProduction}>
       <motion.section
         animate={{ opacity: 1, x: 0 }}
-        className="relative isolate min-h-0 overflow-hidden border-l-2 border-[var(--pbl-teacher)] bg-[var(--pbl-teacher-soft)]/55 px-4 py-3 text-[var(--pbl-text)]"
+        className={cn(styles.productionOverview, "min-w-0 border-l-2 border-[var(--pbl-teacher)] bg-[var(--pbl-teacher-soft)]/55 p-3 text-[var(--pbl-text)]")}
         initial={false}
       >
-        <div className="relative flex h-full flex-col">
-          <div className="flex flex-nowrap items-center justify-between gap-2">
-            <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--pbl-teacher-border)] bg-white px-2.5 py-1 text-xs font-semibold  text-[var(--pbl-teacher)]">
-              <BookOpenCheck className="size-3 shrink-0" />页面制作
-            </span>
-            <span className="shrink-0 whitespace-nowrap text-xs font-medium tabular-nums text-[var(--pbl-text-subtle)]">{plan.totalScenes || "—"} 个页面</span>
+        <div className={styles.productionOverviewLead}>
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="text-xs font-semibold text-[var(--pbl-teacher)]">制作总览</span>
+            <span className="text-xs font-medium tabular-nums text-[var(--pbl-text-subtle)]">{plan.totalScenes || "—"} 个页面</span>
           </div>
 
-          <div className="mt-3 flex items-end gap-2 sm:mt-4">
-            <strong className="font-editorial text-[36px] font-semibold leading-none tabular-nums sm:text-[42px]">{completedUnits}</strong>
+          <div className={cn(styles.productionTotal, "mt-3 flex flex-wrap items-baseline gap-1.5")}>
+            <strong className="font-editorial text-[34px] font-semibold leading-none tabular-nums">{completedUnits}</strong>
             <span className="pb-1 text-sm font-semibold tabular-nums text-[var(--pbl-text-muted)]">/ {totalUnits || "—"} 项已完成</span>
           </div>
-          <div aria-label="课堂页面阶段任务进度" aria-valuemax={totalUnits || 100} aria-valuemin={0} aria-valuenow={completedUnits} aria-valuetext={totalUnits > 0 ? `已完成 ${completedUnits} / ${totalUnits} 项阶段任务` : "等待页面计划"} className="mt-3 h-1.5 overflow-hidden rounded-full bg-[var(--pbl-border)]" role="progressbar">
+          <div aria-label="课堂页面阶段任务进度" aria-valuemax={totalUnits || 100} aria-valuemin={0} aria-valuenow={completedUnits} aria-valuetext={totalUnits > 0 ? `已完成 ${completedUnits} / ${totalUnits} 项阶段任务` : "等待页面计划"} className={cn(styles.productionTrack, "mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--pbl-border)]")} role="progressbar">
             <motion.div animate={{ width: `${stageProgress}%` }} className="h-full rounded-full bg-[var(--pbl-teacher)]" initial={false} transition={{ duration: reducedMotion ? 0 : .5 }} />
           </div>
-          <p className="mt-2 text-sm leading-4 text-[var(--pbl-text-muted)]">
-            每个阶段独立计数，不必等整页保存
-          </p>
-
-          <div className="mt-auto grid grid-cols-3 gap-0 pt-3">
+        </div>
+        <div>
+          <div className="grid grid-cols-3">
             {[
               { label: "执行中", value: runningPages },
               { label: "重试中", value: retryingPages },
               { label: "已保存页", value: plan.completedScenes },
             ].map((stat) => (
-              <div className="min-w-0 border-l border-[var(--pbl-border)] px-1 py-1.5 text-center first:border-l-0" key={stat.label}>
+              <div className={cn(styles.productionStat, "min-w-0 border-l border-[var(--pbl-border)] px-1 py-1.5 text-center first:border-l-0")} key={stat.label}>
                 <strong className="block text-[15px] leading-none tabular-nums">{stat.value}</strong>
                 <span className="mt-1 block whitespace-nowrap text-xs text-[var(--pbl-text-muted)]">{stat.label}</span>
               </div>
             ))}
           </div>
-          <p className="mt-2 text-center text-xs text-[var(--pbl-text-subtle)]">预计授课 {formatPlanDuration(plan.estimatedDuration)} · 讲解 {sceneCounts.slide ?? 0} 页</p>
+          <p className="mt-1 text-center text-xs text-[var(--pbl-text-subtle)]">预计授课 {formatPlanDuration(plan.estimatedDuration)} · 讲解 {sceneCounts.slide ?? 0} 页</p>
         </div>
       </motion.section>
 
-      <section className="flex min-h-0 min-w-0 flex-col border-t border-[var(--pbl-border)] px-3 py-3 md:border-l md:border-t-0 md:pl-4">
-        <div className="flex shrink-0 items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold  text-[var(--pbl-teacher)]">分阶段制作进度</p>
-            <p className="mt-0.5 text-xs text-[var(--pbl-text-subtle)]">成功、执行、排队与失败分别归入对应阶段</p>
-          </div>
+      <section className="min-w-0">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="text-xs font-semibold text-[var(--pbl-teacher)]">分阶段制作进度</h3>
           <span className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold", suspendedLabel || ["failed", "cancelled", "cancelling", "recovering"].includes(plan.status) ? "bg-amber-50 text-amber-800" : "bg-blue-50 text-blue-700")}>
-            <span className={cn("size-1.5 rounded-full bg-current", isRunning && "")} />{statusLabel}
+            <span className="size-1.5 rounded-full bg-current" />{statusLabel}
           </span>
         </div>
 
-        <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-2" aria-label="页面制作阶段进度">
+        <div className={cn(styles.pageStages, "mt-2")} aria-label="页面制作阶段进度">
           {stages.map((stage, index) => {
             const config = PAGE_STAGE_CONFIG.find((item) => item.id === stage.stage)!;
             const Icon = config.icon;
@@ -627,17 +614,16 @@ function AiLearningPageProductionPreview({ artifact, active, suspendedLabel }: {
             return (
               <motion.section
                 animate={{ opacity: 1, y: 0 }}
-                className="flex min-h-[190px] min-w-0 flex-col border border-[var(--pbl-border)] bg-white px-3 py-3"
+                className={cn(styles.pageStage, "flex min-w-0 flex-col rounded-lg border border-[var(--pbl-border)] px-3 py-2.5")}
                 initial={false}
                 key={stage.stage}
                 transition={{ delay: index * .06 }}
               >
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-1.5">
                   <div className="flex min-w-0 items-start gap-2">
                     <span className="grid size-7 shrink-0 place-items-center rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] text-[var(--pbl-teacher)]"><Icon className="size-3.5" /></span>
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-[var(--pbl-text)]"><span className="mr-1.5 text-xs tabular-nums text-[var(--pbl-text-subtle)]">0{index + 1}</span>{config.label}</p>
-                      <p className="mt-0.5 truncate text-xs text-[var(--pbl-text-subtle)]" title={config.detail}>{config.detail}</p>
+                      <p className="text-xs font-semibold text-[var(--pbl-text)]">{config.label}</p>
                     </div>
                   </div>
                   <span className={cn(
@@ -656,7 +642,7 @@ function AiLearningPageProductionPreview({ artifact, active, suspendedLabel }: {
                   aria-valuemin={0}
                   aria-valuenow={stage.completedPages.length}
                   aria-valuetext={stage.total > 0 ? `已完成 ${stage.completedPages.length} / ${stage.total} 页` : "无需生成"}
-                  className="mt-2"
+                  className="my-2"
                   role="progressbar"
                 >
                   <div className="flex items-center gap-2">
@@ -667,10 +653,10 @@ function AiLearningPageProductionPreview({ artifact, active, suspendedLabel }: {
                   </div>
                 </div>
 
-                <div className="mt-auto space-y-1 border-t border-[var(--pbl-border-soft)] pt-1.5 text-xs leading-3">
-                  <p className="flex min-w-0 items-center gap-1.5"><span className="shrink-0 font-semibold text-emerald-700">成功</span><span className="truncate text-[var(--pbl-text-muted)]" title={compactPageNumbers(stage.completedPages)}>{compactPageNumbers(stage.completedPages)}</span></p>
-                  {activeNumbers.length ? <p className="flex min-w-0 items-center gap-1.5"><span className={cn("shrink-0 font-semibold", retrying ? "text-amber-700" : "text-blue-700")}>{retrying ? "重试" : "生成"}</span><span className="truncate text-[var(--pbl-text-muted)]" title={compactPageNumbers(activeNumbers)}>{compactPageNumbers(activeNumbers)}</span></p> : null}
-                  {failedNumbers.length ? <p className="flex min-w-0 items-center gap-1.5"><span className="shrink-0 font-semibold text-red-700">失败</span><span className="truncate text-[var(--pbl-text-muted)]" title={compactPageNumbers(failedNumbers)}>{compactPageNumbers(failedNumbers)}</span></p> : null}
+                <div className="mt-auto space-y-0.5 border-t border-[var(--pbl-border-soft)] pt-1.5 text-xs leading-4">
+                  <p className="flex min-w-0 items-baseline gap-1.5"><span className="shrink-0 font-semibold text-emerald-700">成功</span><span className="text-[var(--pbl-text-muted)]">{compactPageNumbers(stage.completedPages)}</span></p>
+                  {activeNumbers.length ? <p className="flex min-w-0 items-baseline gap-1.5"><span className={cn("shrink-0 font-semibold", retrying ? "text-amber-700" : "text-blue-700")}>{retrying ? "重试" : "生成"}</span><span className="text-[var(--pbl-text-muted)]">{compactPageNumbers(activeNumbers)}</span></p> : null}
+                  {failedNumbers.length ? <p className="flex min-w-0 items-baseline gap-1.5"><span className="shrink-0 font-semibold text-red-700">失败</span><span className="text-[var(--pbl-text-muted)]">{compactPageNumbers(failedNumbers)}</span></p> : null}
                   <p className="text-[var(--pbl-text-subtle)]">队列中 {pending} 页</p>
                 </div>
               </motion.section>
@@ -734,22 +720,22 @@ function AiLearningResourcePreview({ artifact, active }: { artifact: CourseDesig
 function FactsPreview({ artifact }: { artifact: CourseDesignGenerationArtifact }) {
   const [lead, ...rest] = artifact.items;
   return (
-    <div className="grid min-h-[250px] gap-6 sm:grid-cols-[1.05fr_.95fr] sm:items-stretch">
-      <motion.section className="relative flex flex-col justify-between overflow-hidden border-l-2 border-[var(--pbl-teacher)] bg-[linear-gradient(90deg,var(--pbl-teacher-soft),transparent_82%)] px-5 py-4" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
+    <div className={styles.facts} data-has-details={rest.length > 0 || undefined}>
+      <motion.section className="min-w-0 self-start border-l-2 border-[var(--pbl-teacher)] bg-[linear-gradient(90deg,var(--pbl-teacher-soft),transparent_82%)] px-4 py-3" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
         <div className="relative">
           <p className="text-xs font-semibold  text-[var(--pbl-text-subtle)]">{lead?.label ?? "课程信息"}</p>
           <p className="mt-3 font-editorial text-[24px] font-semibold leading-tight text-[var(--pbl-text-strong)]">{lead?.value ?? artifact.title}</p>
         </div>
-        {lead?.meta ? <p className="relative mt-4 line-clamp-4 max-w-md text-sm leading-[18px] text-[var(--pbl-text-muted)]">{lead.meta}</p> : null}
+        {lead?.meta ? <p className="mt-3 max-w-md text-sm leading-5 text-[var(--pbl-text-muted)]">{lead.meta}</p> : null}
       </motion.section>
-      <dl className="flex flex-col divide-y divide-[var(--pbl-border)]">
+      {rest.length > 0 ? <dl className={styles.factsDetails}>
         {rest.map((item, index) => (
-          <motion.div className="grid flex-1 grid-cols-[74px_1fr] items-center gap-4 py-3" initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: index * .07 }} key={`${item.label}-${index}`}>
-            <dt className="text-xs font-semibold  text-[var(--pbl-text-subtle)]">{item.label}</dt>
-            <dd className="min-w-0"><p className="line-clamp-2 text-sm font-semibold leading-[18px] text-[var(--pbl-text)]">{item.value}</p>{item.meta ? <p className="mt-0.5 line-clamp-1 text-xs text-[var(--pbl-text-subtle)]">{item.meta}</p> : null}</dd>
+          <motion.div className="min-w-0 border-t border-[var(--pbl-border)] pt-1.5" initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: Math.min(index * .05, .25) }} key={`${item.label}-${index}`}>
+            <dt className="text-xs font-semibold text-[var(--pbl-text-subtle)]">{item.label}</dt>
+            <dd className="mt-0.5 min-w-0"><p className="text-sm font-semibold leading-[18px] text-[var(--pbl-text)]">{item.value}</p>{item.meta ? <p className="mt-0.5 text-xs text-[var(--pbl-text-subtle)]">{item.meta}</p> : null}</dd>
           </motion.div>
         ))}
-      </dl>
+      </dl> : null}
     </div>
   );
 }
@@ -770,13 +756,13 @@ function GraphPreview({ artifact }: { artifact: CourseDesignGenerationArtifact }
       return (
         <div>
           <p className="pb-2 text-xs text-[var(--pbl-text-muted)]">课堂按主教材相关概念的原文顺序展开；必要调整会说明原因。</p>
-          <ol aria-label="教材教学顺序" className="divide-y divide-[var(--pbl-border-soft)] border-y border-[var(--pbl-border)]">
+          <ol aria-label="教材教学顺序" className={cn(styles.teachingOrder, "border-b border-[var(--pbl-border)]")}>
             {teachingOrder.knowledgePointIds.map((id, index) => {
               const point = pointById.get(id);
               const anchor = anchors.get(id);
               const adjustments = teachingOrder.adjustments.filter((item) => item.knowledgePointId === id);
               return (
-                <li className="grid grid-cols-[26px_minmax(0,1fr)] gap-2 py-2.5" key={id}>
+                <li className="grid grid-cols-[26px_minmax(0,1fr)] gap-2 border-t border-[var(--pbl-border-soft)] py-2" key={id}>
                   <span className="text-sm font-semibold tabular-nums text-[var(--pbl-teacher)]">{index + 1}.</span>
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-[var(--pbl-text)]">{point?.name ?? id}</p>
@@ -1051,16 +1037,15 @@ function OutlinePreview({ artifact }: { artifact: CourseDesignGenerationArtifact
   return (
     <div className="divide-y divide-[var(--pbl-border)] border-y border-[var(--pbl-border)]">
       {groups.map(([stage, items], groupIndex) => (
-        <section className="grid gap-2 py-3 sm:grid-cols-[104px_1fr]" key={stage}>
+        <section className="grid gap-2 py-2 sm:grid-cols-[96px_minmax(0,1fr)]" key={stage}>
           <div className="flex items-start justify-between gap-2 sm:block"><p className="text-xs font-semibold text-[var(--pbl-teacher)]">{STAGE_LABELS[stage] ?? userFacingStageLabel(stage)}</p><span className="mt-1 text-xs text-[var(--pbl-text-subtle)]">{items.length} 项资源</span></div>
-          <div className="divide-y divide-[var(--pbl-border-soft)] border-l border-[var(--pbl-teacher-border)] pl-3">
+          <ul className={cn(styles.outlineItems, "border-l border-[var(--pbl-teacher-border)] pl-3")}>
             {items.map((item, index) => (
-              <motion.div className="relative grid grid-cols-[1fr_auto] items-center gap-3 py-2" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min((groupIndex + index) * .04, .32) }} key={`${item.value}-${index}`}>
-                <span className="absolute -left-[15.5px] top-3.5 size-1.5 rounded-full bg-[var(--pbl-teacher)] ring-[3px] ring-white" />
-                <p className="line-clamp-1 text-xs font-medium text-[var(--pbl-text)]">{item.value}</p><p className="whitespace-nowrap text-xs text-[var(--pbl-text-subtle)]">{item.meta}</p>
-              </motion.div>
+              <motion.li className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 border-b border-[var(--pbl-border-soft)] py-1.5" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min((groupIndex + index) * .04, .32) }} key={`${item.value}-${index}`}>
+                <p className="min-w-0 flex-[1_1_9rem] text-xs font-medium text-[var(--pbl-text)]">{item.value}</p>{item.meta ? <p className="text-xs text-[var(--pbl-text-subtle)]">{item.meta}</p> : null}
+              </motion.li>
             ))}
-          </div>
+          </ul>
         </section>
       ))}
     </div>

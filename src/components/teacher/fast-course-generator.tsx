@@ -90,7 +90,6 @@ type DesignJob = {
   stepIndex: number;
   progress: number;
   message: string;
-  estimatedRemainingSeconds: number | null;
   tokenUsage?: {
     totalTokens: number;
     calls: number;
@@ -158,8 +157,6 @@ type ClassroomGenerationResponse = {
     id: string;
     version?: number;
     recovery?: GenerationRecoveryCapability;
-    delivery?: { status: 'ready' | 'needs-review' | 'partial' | 'pending' };
-    estimatedRemainingSeconds: number | null;
     error?: string | null;
     startedAt?: string | null;
     lastHeartbeatAt?: string | null;
@@ -225,16 +222,6 @@ type UploadedKnowledgeReference = {
   size?: string;
 };
 
-const CLASSROOM_PAGE_STAGE_LABELS: Record<string, string> = {
-  restoring: "恢复断点",
-  content: "生成正文",
-  "reviewed-content": "恢复旧版页面断点",
-  actions: "生成讲稿与动作",
-  narration: "编写课堂讲稿",
-  assembling: "组装保存",
-};
-
-
 function sceneOutlinesForPreview(outlines: readonly OpenMaicSceneOutlineSnapshot[] = []): SceneOutline[] {
   return outlines.map((outline, index) => ({
     ...outline,
@@ -243,23 +230,6 @@ function sceneOutlinesForPreview(outlines: readonly OpenMaicSceneOutlineSnapshot
     keyPoints: outline.keyPoints ?? [],
     order: outline.order ?? index + 1,
   })) as SceneOutline[];
-}
-
-function formatDuration(seconds: number | null | undefined): string {
-  if (seconds == null) return "剩余时间估算中";
-  if (seconds <= 0) return "正在完成保存";
-  return `预计还需约 ${Math.max(1, Math.ceil(seconds / 60))} 分钟`;
-}
-
-function pageRuntimeLabel(page: NonNullable<QuickClassroomGenerationSnapshot["activePages"]>[number]): string {
-  const details: string[] = [];
-  if ((page.queueMs ?? 0) >= 1_000) details.push(`排队 ${Math.ceil(page.queueMs! / 1_000)} 秒`);
-  if ((page.executionMs ?? 0) >= 1_000) details.push(`已执行 ${Math.ceil(page.executionMs! / 1_000)} 秒`);
-  if ((page.retryCount ?? 0) > 0) details.push(`已重试 ${page.retryCount} 次`);
-  if (page.lastOutputAt) {
-    details.push(`最近输出 ${Math.max(0, Math.floor((Date.now() - page.lastOutputAt) / 1_000))} 秒前`);
-  }
-  return details.length ? `，${details.join("，")}` : "";
 }
 
 export function designCallLabel(call: DesignJob["currentCall"]): string {
@@ -295,8 +265,9 @@ function liveDesignArtifact(
   course: Course,
 ): CourseDesignGenerationArtifact | null {
   if (!job || job.status === "completed") return null;
+  const message = job.message || "正在读取本次课程的已确认信息。";
   const common = {
-    summary: job.message || "正在读取本次课程的已确认信息。",
+    summary: job.currentCall ? `${message}（${designCallLabel(job.currentCall)}）` : message,
     accent: "blue" as const,
   };
   if (["queued", "base"].includes(job.step)) {
@@ -467,7 +438,6 @@ export function FastCourseGenerator({
     || job?.status === "cancelling";
   // An unchanged failed request has one server-planned recovery action.
   const savedRequest = job?.requestPreview;
-  const firstSectionTest = generationScope === "test-lesson" && savedRequest?.testLessonPlanning === "first-section-v1";
   const savedGenerationInputsMatch = Boolean(savedRequest) && brief === (savedRequest?.teacherBrief ?? "")
     && generationMode === (savedRequest?.generationMode ?? "standard")
     && generationScope === (savedRequest?.generationScope ?? "full-course")
@@ -1007,27 +977,11 @@ export function FastCourseGenerator({
   const activeArtifactId = job?.status === "completed"
     ? resolveQuickClassroomActiveArtifactId(classroomJob, { aiLearningOnly: simplified })
     : resolveLatestCompletedArtifactId(artifacts);
-  const activeMessage = recovering
-    ? "正在自动恢复"
-    : classroomFailed ? "课程生成未完成"
-    : job?.status === "completed"
-    ? classroomJob?.activePages?.length
-      ? classroomJob.activePages
-          .map((page) => `第 ${page.index} 页：${page.title}（${CLASSROOM_PAGE_STAGE_LABELS[page.stage] ?? page.stage}${pageRuntimeLabel(page)}）`)
-          .join("；")
-      : classroomJob?.message || "课程设计已完成，正在衔接课堂内容生成"
-    : job?.currentCall
-      ? `${job.message || "正在分析课程信息"}（${designCallLabel(job.currentCall)}）`
-      : job?.message || "正在分析课程信息";
-  const scopedActiveMessage = generationScope === "test-lesson"
-    ? `${firstSectionTest ? "首小节测试" : "测试模式（正式链路 · 单个完整知识小节）"}：${activeMessage}`
-    : activeMessage;
-  const activeRemaining = job?.status === "completed"
-    ? classroomJob?.estimatedRemainingSeconds
-    : job?.estimatedRemainingSeconds;
-  const activeStartedAt = job?.status === "completed"
-    ? classroomJob?.startedAt ?? job.startedAt ?? null
-    : job?.startedAt ?? null;
+  const generationMessage = job?.status === "completed"
+    ? classroomJob?.message || "课程设计已完成，正在衔接课堂内容生成"
+    : job?.message || "正在分析课程信息";
+  const generationStartedAt = job?.startedAt
+    ?? (job?.status === "completed" ? classroomJob?.startedAt ?? null : null);
   const tokenUsage = Math.max(0, job?.tokenUsage?.totalTokens ?? 0)
     + Math.max(0, classroomJob?.tokenUsage?.totalTokens ?? 0);
   const showGenerationCanvas = !sourceReviewOpen && (running || job?.status === "completed" || classroomRunning || classroomCompleted);
@@ -1087,7 +1041,7 @@ export function FastCourseGenerator({
         failureMessage={failureMessage}
         operationError={error}
         onReturnToPreparation={classroomFailed ? () => setSourceReviewOpen(true) : undefined}
-        message={scopedActiveMessage}
+        message={generationMessage}
         onCancel={() => void cancelGeneration()}
         onLeave={() => {
           leavingGeneration.current = true;
@@ -1117,21 +1071,13 @@ export function FastCourseGenerator({
         progress={overallProgress}
         previewScenesCount={classroomJob?.preview?.scenesCount ?? 0}
         recovering={recovering}
-        remainingLabel={classroomCompleted
-          ? classroomJob?.delivery?.status === 'needs-review' ? '课程主体已保存，仍有内容需要在预览中核对'
-            : generationScope === "test-lesson"
-            ? firstSectionTest
-              ? "首小节已保存，可在课程总览中保留首节并继续生成完整课程"
-              : "测试小节已经由正式课堂链路生成并自动保存；发布前仍需生成完整课程"
-            : "全部内容已经生成并自动保存"
-          : classroomFailed ? "首稿及已完成页面均已保存" : recovering ? "正在重新连接后台生成任务" : formatDuration(activeRemaining)}
         retrying={classroomRetrying}
         reviewAvailable={job?.status === "review_available" || job?.status === "paused"}
         reviewAvailableUntil={job?.reviewAvailableUntil ?? null}
         reviewKind={job?.reviewKind ?? null}
         testMode={generationScope === "test-lesson"}
         testLessonPlanning={savedRequest?.testLessonPlanning}
-        startedAt={activeStartedAt}
+        startedAt={generationStartedAt}
         tokenUsage={tokenUsage}
         syncError={activeSync.error}
         lastSyncedAt={activeSync.lastSyncedAt}

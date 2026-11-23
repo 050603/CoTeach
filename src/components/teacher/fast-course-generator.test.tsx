@@ -113,7 +113,7 @@ describe("FastCourseGenerator knowledge references", () => {
     render(<FastCourseGenerator course={{ id: "running-course" } as Course} teacherId="teacher-1" onOpenDetailed={vi.fn()} simplified />);
     expect(await screen.findByText("完成后继续规划讲授时长")).toBeTruthy();
     expect(screen.queryByText("未提交的草稿")).toBeNull();
-    expect(screen.queryByText(/测试模式（正式链路/)).toBeNull();
+    expect(screen.queryByText(/· 测试模式/)).toBeNull();
   });
 
   it.each([false, true])("rebinds live inputs to a confirmed revision and isolates a replacement package: replacement=%s", async (replacement) => {
@@ -448,6 +448,45 @@ describe("FastCourseGenerator knowledge references", () => {
     expect(screen.queryByText(/暂时无法同步生成进度/)).not.toBeInTheDocument();
     expect(reads).toBe(3);
     expect(requests.every((init) => !init.method || init.method === "GET")).toBe(true);
+  });
+
+  it("keeps elapsed time from design through content generation and reopening", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-23T01:01:05Z"));
+    let designCompleted = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/resource-package")) return Response.json({ job: confirmedPackageJob() });
+      if (url.endsWith("/design-generation")) return Response.json({ backgroundEnabled: true, job: {
+        id: "timed-design", status: designCompleted ? "completed" : "running",
+        step: designCompleted ? "completed" : "lessonOutline", progress: designCompleted ? 100 : 75,
+        message: "生成课程大纲", trace: [], startedAt: "2026-11-23T01:00:00Z",
+      } });
+      if (url.endsWith("/generation")) return Response.json({ backgroundEnabled: true, job: {
+        id: "timed-pages", status: "running", step: "generating_scenes", progress: 20,
+        message: "生成课堂内容", scenesGenerated: 1, totalScenes: 5, events: [],
+        startedAt: "2026-11-23T01:01:06Z",
+      } });
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    const props = { course: { id: "timed-course" } as Course, onOpenDetailed: vi.fn(), simplified: true };
+    const first = render(<FastCourseGenerator {...props} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText("已用时 1 分 05 秒")).toBeVisible();
+
+    designCompleted = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole("progressbar", { name: "课程生成总进度" })).toHaveAttribute("aria-valuenow", "70");
+    expect(screen.getByText("已用时 1 分 07 秒")).toBeVisible();
+
+    first.unmount();
+    render(<FastCourseGenerator {...props} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText("已用时 1 分 07 秒")).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.getByText("已用时 1 分 08 秒")).toBeVisible();
   });
 
   it.each(["full-course", "test-lesson"])("opens the course overview once %s content is saved", async (scope) => {

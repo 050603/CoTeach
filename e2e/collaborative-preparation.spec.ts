@@ -668,6 +668,7 @@ test('continuing discussion cancels the pending generation', async ({ page }) =>
 
 test('automatically starts, browses saved cards, and opens the finished course overview', async ({ page }, info) => {
   await page.setViewportSize({ width: 1280, height: 850 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.clock.install();
   const result = await mockPreparation(page, { initialSession: longDiscussion() });
   await openDiscussion(page);
@@ -677,7 +678,7 @@ test('automatically starts, browses saved cards, and opens the finished course o
   expect(result.generationRequests).toHaveLength(0);
   await page.screenshot({ path: info.outputPath('generation-countdown.png'), animations: 'disabled' });
   await page.clock.runFor(16_000);
-  await expect(page.getByRole('heading', { name: '正在生成课程' })).toBeVisible();
+  await expect(page.getByTestId('quick-generation-command-bar').getByRole('progressbar', { name: '课程生成总进度' })).toBeVisible();
   expect(result.discussionRequests.at(-1)).toMatchObject({ action: 'confirm', revision: 16 });
   expect(result.generationRequests).toHaveLength(1);
   expect(result.generationRequests[0]).toMatchObject({ preparationSessionId: 'preparation-1', preparationRevision: 17 });
@@ -686,9 +687,22 @@ test('automatically starts, browses saved cards, and opens the finished course o
   await page.clock.runFor(2_100);
   const card = page.getByTestId('quick-generation-main-card-stage');
   await expect(card.getByRole('heading', { name: '正在编排页面大纲' })).toBeVisible();
+  await card.evaluate(element => {
+    element.addEventListener('animationstart', event => {
+      if (event.target instanceof HTMLElement && event.target.dataset.direction) {
+        element.setAttribute('data-observed-turn', event.target.dataset.direction);
+      }
+    });
+  });
   const previous = card.getByRole('button', { name: '查看上一张：知识范围' });
   await previous.click();
   await expect(card.getByRole('heading', { name: '知识范围' })).toBeVisible();
+  await expect(card).toHaveAttribute('data-observed-turn', 'previous');
+  const sideCards = card.locator('[data-side][data-accent]');
+  await expect(sideCards).toHaveCount(2);
+  await expect.poll(() => sideCards.evaluateAll(elements => elements.map(element =>
+    element.getAnimations().some(animation => animation.playState === 'running' && animation.effect?.getTiming().iterations === Infinity),
+  ))).toEqual([true, true]);
   await page.clock.runFor(2_400);
   await expect(card.getByRole('heading', { name: '知识范围' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('generation-carousel-desktop.png'), animations: 'disabled' });
@@ -701,6 +715,7 @@ test('automatically starts, browses saved cards, and opens the finished course o
     target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, changedTouches: [end] }));
   });
   await expect(card.getByRole('heading', { name: '正在编排页面大纲' })).toBeVisible();
+  await expect(card).toHaveAttribute('data-observed-turn', 'next');
   await expect(card.getByRole('button', { name: '查看上一张：知识范围' })).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.clock.runFor(400);

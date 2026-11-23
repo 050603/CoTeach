@@ -15,7 +15,7 @@ const outlineArtifact: CourseDesignGenerationArtifact = {
   kind: "pages",
   eyebrow: "主课脚本 · 页面与资源",
   title: "课程大纲",
-  summary: "按课程阶段排列，可在卡片内滚动预览。",
+  summary: "按课程阶段排列，展示各阶段的页面和资源。",
   accent: "blue",
   items: [
     { label: "launch", value: "认识项目任务", meta: "教师资源 · 5 分钟" },
@@ -40,7 +40,7 @@ describe("QuickGenerationStage", () => {
     render(<QuickGenerationStage artifacts={[outlineArtifact]} backgroundEnabled brief="课程要求" cancelling={false}
       completed={false} confirmCancel={false} message="大纲已保存" onCancel={vi.fn()} onOpenCourse={vi.fn()}
       onReview={onReview} onViewOutline={onViewOutline} outlineDetailsAvailable progress={60} paused={false}
-      remainingLabel="继续生成中" reviewAvailable reviewKind="outline" testMode testLessonPlanning={planning} startedAt={null} />);
+      reviewAvailable reviewKind="outline" testMode testLessonPlanning={planning} startedAt={null} />);
     fireEvent.click(screen.getByRole("button", { name: label }));
     expect(onViewOutline).toHaveBeenCalledTimes(inspectOnly ? 1 : 0);
     expect(onReview).toHaveBeenCalledTimes(inspectOnly ? 0 : 1);
@@ -52,7 +52,7 @@ describe("QuickGenerationStage", () => {
       confirmCancel={false} failed failureMessage="已保存原稿" message="课程生成未完成" onCancel={vi.fn()}
       onOpenCourse={vi.fn()} onReview={vi.fn()} onRetry={retry} recoveryAvailable={false} recoveryAction={action}
       configurationHref="/teacher/settings?section=ai&tab=llm" onConfirmSource={source} onInspectRecovery={inspect}
-      progress={50} paused={false} remainingLabel="等待条件改变" reviewAvailable={false} startedAt={null} />);
+      progress={50} paused={false} reviewAvailable={false} startedAt={null} />);
     expect(screen.getByRole("button", { name: "恢复生成" })).toBeDisabled();
     if (action === "configure") expect(screen.getByRole("link", { name: "检查 AI 服务配置" })).toHaveAttribute("href", "/teacher/settings?section=ai&tab=llm");
     if (action === "confirm-source") { fireEvent.click(screen.getByRole("button", { name: "核对并确认来源" })); expect(source).toHaveBeenCalledOnce(); }
@@ -65,11 +65,10 @@ describe("QuickGenerationStage", () => {
     const onCancel = vi.fn();
     render(<QuickGenerationStage artifacts={[]} backgroundEnabled brief="课程要求" cancelling={false} completed={false}
       confirmCancel={false} message="正在生成" onCancel={onCancel} onLeave={onLeave} onOpenCourse={vi.fn()}
-      onReview={vi.fn()} progress={20} paused={false} remainingLabel="继续生成中" reviewAvailable={false} startedAt={null} />);
+      onReview={vi.fn()} progress={20} paused={false} reviewAvailable={false} startedAt={null} />);
     fireEvent.click(screen.getByRole("button", { name: "返回课程库" }));
     expect(onLeave).toHaveBeenCalledTimes(1);
     expect(onCancel).not.toHaveBeenCalled();
-    expect(screen.getByText("离开页面不会中断生成，可从课程库继续查看。")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "中断生成" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
@@ -77,9 +76,8 @@ describe("QuickGenerationStage", () => {
   it("explains when the current environment still needs the page open", () => {
     render(<QuickGenerationStage artifacts={[]} backgroundEnabled={false} brief="课程要求" cancelling={false}
       completed={false} confirmCancel={false} message="正在生成" onCancel={vi.fn()} onOpenCourse={vi.fn()}
-      onReview={vi.fn()} progress={20} paused={false} remainingLabel="继续生成中" reviewAvailable={false} startedAt={null} />);
+      onReview={vi.fn()} progress={20} paused={false} reviewAvailable={false} startedAt={null} />);
     expect(screen.getByText(/当前环境请保持页面打开/)).toBeVisible();
-    expect(screen.queryByText(/离开页面不会中断生成/)).toBeNull();
   });
 
   it.each([
@@ -95,7 +93,7 @@ describe("QuickGenerationStage", () => {
       {...state} artifacts={[outlineArtifact]} backgroundEnabled brief="课程设计" cancelling={false}
       confirmCancel={false} message="课程生成" onCancel={vi.fn()} onOpenCourse={vi.fn()}
       onReview={onReview} onViewOutline={onViewOutline} outlineDetailsAvailable progress={72}
-      remainingLabel="正在生成" reviewAvailable={false} startedAt={null}
+      reviewAvailable={false} startedAt={null}
     />);
     fireEvent.click(within(screen.getByTestId("quick-generation-command-bar")).getByRole("button", { name: "查看大纲与蓝图" }));
     expect(onViewOutline).toHaveBeenCalledTimes(1);
@@ -108,7 +106,7 @@ describe("QuickGenerationStage", () => {
       artifacts={[]} backgroundEnabled brief="课程设计" cancelling={false} completed={false}
       confirmCancel={false} message="课程生成" onCancel={vi.fn()} onOpenCourse={vi.fn()}
       onReview={vi.fn()} onViewOutline={onViewOutline} progress={5}
-      paused={false} remainingLabel="正在生成" reviewAvailable={false} startedAt={null}
+      paused={false} reviewAvailable={false} startedAt={null}
     />);
     const button = screen.getByRole("button", { name: "查看大纲与蓝图" });
     expect(button).toBeDisabled();
@@ -146,7 +144,7 @@ describe("QuickGenerationStage", () => {
       }]}
       backgroundEnabled brief="课堂设计" cancelling={false} completed={false} confirmCancel={false}
       message="知识图谱已生成" onCancel={vi.fn()} onOpenCourse={vi.fn()} onReview={vi.fn()}
-      paused={false} progress={55} remainingLabel="预计还需约 5 分钟" reviewAvailable={false} startedAt={null}
+      paused={false} progress={55} reviewAvailable={false} startedAt={null}
     />);
     const sequence = screen.getByRole("list", { name: "教材教学顺序" });
     expect(within(sequence).getAllByRole("listitem").map((item) => item.querySelector("p")?.textContent))
@@ -169,7 +167,6 @@ describe("QuickGenerationStage", () => {
         onReview={vi.fn()}
         paused={false}
         progress={72}
-        remainingLabel="预计还需约 3 分钟"
         reviewAvailable={false}
         startedAt={null}
         tokenUsage={12_640}
@@ -207,7 +204,6 @@ describe("QuickGenerationStage", () => {
         paused={false}
         previewScenesCount={3}
         progress={72}
-        remainingLabel="预计还需约 3 分钟"
         reviewAvailable={false}
         startedAt={null}
       />,
@@ -275,7 +271,6 @@ describe("QuickGenerationStage", () => {
         onReview={vi.fn()}
         paused={false}
         progress={64}
-        remainingLabel="预计还需约 4 分钟"
         reviewAvailable={false}
         startedAt={null}
       />,
@@ -295,8 +290,7 @@ describe("QuickGenerationStage", () => {
     expect(screen.getByRole("progressbar", { name: "讲授动作进度" }).getAttribute("aria-valuenow")).toBe("1");
     expect(screen.getAllByText("第 2 页").length).toBeGreaterThanOrEqual(2);
     expect(screen.queryByText("每一行均来自后台正在执行的真实步骤")).toBeNull();
-    expect(screen.getByTestId("quick-generation-card-scroll").className).toContain("overflow-y-auto");
-    expect(screen.getByTestId("quick-generation-card-scroll").getAttribute("tabindex")).toBe("0");
+    expect(screen.getByTestId("quick-generation-card-content")).toContainElement(screen.getByLabelText("页面制作阶段进度"));
   });
 
   it("switches through generated cards one page at a time from the side cards", () => {
@@ -333,7 +327,6 @@ describe("QuickGenerationStage", () => {
       onReview: vi.fn(),
       paused: false,
       progress: 72,
-      remainingLabel: "预计还需约 3 分钟",
       reviewAvailable: false,
       startedAt: null,
     };
@@ -346,6 +339,8 @@ describe("QuickGenerationStage", () => {
     );
 
     expect(screen.getByRole("heading", { name: "课程大纲" })).toBeTruthy();
+    const records = within(screen.getByRole("navigation", { name: "生成记录" }));
+    expect(records.getByRole("button", { name: "课程大纲" })).toHaveAttribute("data-latest", "true");
     expect(screen.getByTestId("quick-generation-main-card-stage").getAttribute("aria-label")).toBe("第 3 张，共 3 张");
     expect(screen.getByRole("button", { name: "查看下一张" })).toHaveAttribute("aria-disabled", "true");
 
@@ -372,6 +367,10 @@ describe("QuickGenerationStage", () => {
     );
     expect(screen.getByRole("heading", { name: "构建知识图谱" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "查看下一张：课程大纲" })).toBeTruthy();
+    expect(records.getByRole("button", { name: "构建知识图谱" })).toHaveAttribute("aria-current", "step");
+    const latestRecord = records.getByRole("button", { name: "制作课堂页面" });
+    expect(latestRecord).toHaveAttribute("data-latest", "true");
+    expect(latestRecord).toHaveAccessibleDescription("最新进展");
 
     fireEvent.click(screen.getByRole("button", { name: "查看上一张：确认课程定位" }));
     expect(screen.getByRole("heading", { name: "确认课程定位" })).toBeTruthy();
@@ -453,7 +452,6 @@ describe("QuickGenerationStage", () => {
         onReview={onReview}
         paused={false}
         progress={80}
-        remainingLabel="预计还需约 3 分钟"
         reviewAvailable
         startedAt="2026-08-10T10:00:00.000Z"
       />,
@@ -463,9 +461,8 @@ describe("QuickGenerationStage", () => {
     expect(screen.getByText("项目启动")).toBeTruthy();
     expect(screen.getByText("知识讲授")).toBeTruthy();
     expect(screen.getByText("已用时 1 分 05 秒")).toBeTruthy();
-    expect(screen.getByText("预计还需约 3 分钟")).toBeTruthy();
     expect(screen.getByTestId("quick-generation-progress-flow")).toBeTruthy();
-    expect(screen.getByTestId("quick-generation-card-scroll").className).toContain("overflow-y-auto");
+    expect(within(screen.getByTestId("quick-generation-card-content")).getByText("制作项目成果")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /查看课程大纲并确认/ }));
     expect(onReview).toHaveBeenCalledTimes(1);
@@ -497,7 +494,6 @@ describe("QuickGenerationStage", () => {
         onReview={onReview}
         paused={false}
         progress={55}
-        remainingLabel="预计还需约 5 分钟"
         reviewAvailable
         reviewAvailableUntil="2026-08-10T10:00:20.000Z"
         reviewKind="knowledge"
@@ -538,7 +534,6 @@ describe("QuickGenerationStage", () => {
         onReview={vi.fn()}
         paused={false}
         progress={42}
-        remainingLabel="预计还需约 18 分钟"
         reviewAvailable={false}
         startedAt={null}
       />,
@@ -571,7 +566,6 @@ describe("QuickGenerationStage", () => {
         onReview={vi.fn()}
         paused={false}
         progress={94}
-        remainingLabel="预计还需约 2 分钟"
         reviewAvailable={false}
         startedAt={null}
       />,
@@ -601,7 +595,6 @@ describe("QuickGenerationStage", () => {
         onReview={vi.fn()}
         paused={false}
         progress={97}
-        remainingLabel="预计还需约 1 分钟"
         reviewAvailable={false}
         startedAt={null}
       />,
@@ -630,7 +623,6 @@ describe("QuickGenerationStage", () => {
         onReview={vi.fn()}
         paused={false}
         progress={86}
-        remainingLabel="已完成页面均已保存，可从断点继续"
         reviewAvailable={false}
         startedAt="2026-08-10T10:00:00.000Z"
       />,
@@ -658,7 +650,6 @@ describe("QuickGenerationStage", () => {
         paused={false}
         progress={82}
         recovering
-        remainingLabel="预计还需约 13 分钟"
         reviewAvailable={false}
         startedAt="2026-08-24T05:00:17.018Z"
       />,
@@ -666,7 +657,6 @@ describe("QuickGenerationStage", () => {
 
     expect(screen.getAllByText("正在自动恢复").length).toBeGreaterThan(0);
     expect(screen.getByText(/任务心跳暂时中断/)).toBeTruthy();
-    expect(screen.getByText("正在重新连接后台生成任务")).toBeTruthy();
     expect(screen.getByRole("progressbar", { name: "课程生成总进度" })).toHaveAttribute("aria-valuenow", "82");
   });
 
@@ -675,7 +665,7 @@ describe("QuickGenerationStage", () => {
     render(<QuickGenerationStage {...state} artifacts={[outlineArtifact]} backgroundEnabled brief="课程要求"
       cancelling={false} confirmCancel={false} message="已有页面已保存" onCancel={vi.fn()} onOpenCourse={vi.fn()}
       onReview={vi.fn()} onRetry={retry} onPreviewGenerated={preview} previewScenesCount={3}
-      paused={false} progress={80} remainingLabel="等待继续" reviewAvailable={false} startedAt={null} />);
+      paused={false} progress={80} reviewAvailable={false} startedAt={null} />);
     fireEvent.click(screen.getByRole("button", { name: "预览已生成 3 页" }));
     expect(preview).toHaveBeenCalledOnce();
     expect(retry).not.toHaveBeenCalled();
@@ -687,9 +677,11 @@ describe("QuickGenerationStage", () => {
       cancelling={false} confirmCancel={false} message="正在制作课堂页面" onCancel={vi.fn()} onOpenCourse={vi.fn()}
       onReview={vi.fn()} onRefreshSync={refresh} syncError="网络暂时不可用" lastSyncedAt={Date.now()}
       onPreviewGenerated={preview} previewScenesCount={2} paused={false} progress={70}
-      remainingLabel="等待重新同步" reviewAvailable={false} startedAt={null} />);
+      reviewAvailable={false} startedAt={null} />);
     expect(screen.getByText(/暂时无法同步生成进度/)).toBeVisible();
-    expect(screen.getByRole("heading", { name: "正在生成课程" })).toBeVisible();
+    const toolbar = within(screen.getByTestId("quick-generation-command-bar"));
+    expect(toolbar.getByRole("progressbar", { name: "课程生成总进度" })).toHaveAttribute("aria-valuenow", "70");
+    expect(screen.queryByRole("heading", { name: "正在生成课程" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "恢复生成" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "重新同步" }));
     expect(refresh).toHaveBeenCalledOnce();
