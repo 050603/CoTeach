@@ -284,6 +284,8 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
       confirmedPreparation = await resolveConfirmedPreparation(courseId, body.preparationSessionId, body.preparationRevision, requestedBy);
       teacherBrief = confirmedPreparation.plan.teacherRequirements.join("\n");
     }
+    const generationSettings = confirmedPreparation?.generationSettings ?? body;
+    const requestedReserve = generationSettings?.studentTimeReservePercent ?? undefined;
     const hasStartedPackageImport = !hasPackageIdentifier && !hasPreparationIdentifier && Boolean(await resourcePackageJobs.findUnique({ where: { courseId } }));
     if (!hasPackageIdentifier && !hasPreparationIdentifier && (!previousRequest || previousRequest.resourcePackage || previousRequest.confirmedPreparation
       || course.content?.resourcePackage || course.content?.preparationSource === 'collaborative-preparation' || hasStartedPackageImport)) {
@@ -357,8 +359,8 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
       } : { ...resolveCourseGenerationPolicyPins(), ...newCourseGenerationExecutionPins() }),
       systemMode: getOpenPblSystemMode(),
       teacherBrief,
-      ...(body?.studentTimeReservePercent !== undefined
-        ? { studentTimeReservePercent: body.studentTimeReservePercent as number }
+      ...(requestedReserve !== undefined
+        ? { studentTimeReservePercent: requestedReserve as number }
         : previousRequest
           ? previousRequest.studentTimeReservePercent !== undefined ? { studentTimeReservePercent: previousRequest.studentTimeReservePercent } : {}
           : { studentTimeReservePercent: DEFAULT_STUDENT_TIME_RESERVE_PERCENT }),
@@ -366,29 +368,29 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
       ...(resourcePackage ? { resourcePackage, supplementalAnswers: { brief: supplementalBrief || teacherBrief } } : {}),
       referenceMaterials,
       textbookSelections,
-      generationScope: body?.generationScope === "test-lesson"
+      generationScope: generationSettings?.generationScope === "test-lesson"
         ? "test-lesson"
         : "full-course",
-      generationMode: body?.generationMode === "deep-interaction"
+      generationMode: generationSettings?.generationMode === "deep-interaction"
         ? "deep-interaction"
         : "standard",
-      ...(!previousRequest ? newInteractiveGenerationPins({ generationMode: body?.generationMode === 'deep-interaction'
+      ...(!previousRequest ? newInteractiveGenerationPins({ generationMode: generationSettings?.generationMode === 'deep-interaction'
         ? 'deep-interaction' : 'standard' }) : {}),
       ...(previousRequest?.generationContractVersion
         ? { generationContractVersion: previousRequest.generationContractVersion }
         : !previousRequest || confirmedPreparation ? { generationContractVersion: 3 as const } : {}),
-      assessmentMode: body?.assessmentMode === "constructed-response"
+      assessmentMode: generationSettings?.assessmentMode === "constructed-response"
         ? "constructed-response"
-        : body?.assessmentMode === "adaptive"
+        : generationSettings?.assessmentMode === "adaptive"
           ? "adaptive"
           : previousRequest?.assessmentMode === "constructed-response"
             ? "constructed-response"
             : "adaptive",
       options: withOrganizationMediaPermissions({
-        enableImageGeneration: body?.options?.enableImageGeneration !== false,
-        enableTTS: body?.options?.enableTTS !== false,
-        enableVideoGeneration: body?.options?.enableVideoGeneration === true,
-        enableInteractiveWhiteboard: body?.options?.enableInteractiveWhiteboard !== false,
+        enableImageGeneration: generationSettings?.options?.enableImageGeneration !== false,
+        enableTTS: generationSettings?.options?.enableTTS !== false,
+        enableVideoGeneration: generationSettings?.options?.enableVideoGeneration === true,
+        enableInteractiveWhiteboard: generationSettings?.options?.enableInteractiveWhiteboard !== false,
       }),
     };
     const sameSubmittedRequest = previousRequest
@@ -410,7 +412,7 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
     // Server default changes never turn an unchanged teacher request into a
     // new purchase or discard the model identity of its saved responses.
     if (!isSameCourseDesignRequest(previousRequest, quickRequest)) {
-      if (body?.studentTimeReservePercent === undefined) quickRequest.studentTimeReservePercent = DEFAULT_STUDENT_TIME_RESERVE_PERCENT;
+      if (requestedReserve === undefined) quickRequest.studentTimeReservePercent = DEFAULT_STUDENT_TIME_RESERVE_PERCENT;
       quickRequest.generationModelString = findServerDefaultModelString();
       Object.assign(quickRequest, resolveCourseGenerationPolicyPins(), newCourseGenerationExecutionPins());
       Object.assign(quickRequest, newInteractiveGenerationPins(quickRequest));

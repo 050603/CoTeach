@@ -3,13 +3,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Prisma } from "@prisma/client";
+import type { TextbookRecommendation, TextbookRecommendations } from "@/app/teacher/textbooks/textbook-view-types";
 import { prisma } from "@/lib/db/client";
 import { TextbookError } from "./errors";
 import { embedTextbookTexts, TextbookEmbeddingUnavailableError, vectorSqlLiteral } from "./embedding";
 import { parseTextbookDocx, TEXTBOOK_DOCX_LIMITS } from "./docx-parser";
 import { validateTextbookPdf, TEXTBOOK_PDF_LIMITS } from "./pdf-parser";
 import { parseTextbookMarkdown, TEXTBOOK_MARKDOWN_LIMITS } from "./markdown-parser";
-import { chineseSearchTokens } from "./text";
+import { chineseSearchTokens, preparationTextbookQueryTerms, relevantPreparationTextbookHits } from "./text";
 import type { TextbookEvidenceSearchHit, TextbookEvidenceSearchResult, TextbookJobSnapshot } from "./types";
 
 export const TEXTBOOK_PARSE_VERSION = "textbook-docx-pdf-markdown-v7";
@@ -130,6 +131,51 @@ export async function listTextbooks(input: { query?: string; includeArchived?: b
     const progress = summary.currentRevision ? progressByRevision.get(summary.currentRevision.id) : undefined;
     return { ...summary, currentRevision: summary.currentRevision ? { ...summary.currentRevision, progress: progress ?? null } : null };
   }), total: textbooks.length };
+}
+
+export async function listTextbookRecommendations(query: string, signal?: AbortSignal): Promise<TextbookRecommendations> {
+  const queryTerms = preparationTextbookQueryTerms(query);
+  const matchedSections = new Map<string, string | null>();
+  if (queryTerms.size) {
+    const searchContext = createTextbookSearchContext({ query, signal });
+    const { hits } = await searchLibraryTextbookEvidence({ query, lexicalQuery: [...queryTerms].join(" "), limit: 30, lexicalOnly: true, searchContext })
+      .finally(() => searchContext.dispose());
+    for (const hit of relevantPreparationTextbookHits(hits, query, queryTerms)) {
+      if (!matchedSections.has(hit.revisionId)) matchedSections.set(hit.revisionId, hit.sectionId);
+    }
+  }
+
+  const usableRevision = { status: { in: ["READY", "WAITING_EMBEDDING"] } };
+  const sectionIds = [...matchedSections.values()].filter((id): id is string => id !== null);
+  const select = {
+    id: true, title: true, author: true,
+    currentRevision: { select: { id: true, revision: true, status: true, metadata: true,
+      sections: { where: { id: { in: sectionIds } }, select: { id: true, title: true } },
+    } },
+  } satisfies Prisma.TextbookSelect;
+  type BookRow = Prisma.TextbookGetPayload<{ select: typeof select }>;
+  const toCard = ({ id, title, author, currentRevision }: BookRow): TextbookRecommendation => {
+    if (!currentRevision) return { book: { id, title, author } };
+    const format = record(currentRevision.metadata).format;
+    const section = currentRevision.sections.find((item) => item.id === matchedSections.get(currentRevision.id));
+    return { book: { id, title, author, currentRevision: { id: currentRevision.id, version: currentRevision.revision,
+      status: currentRevision.status, format: typeof format === "string" ? format : "DOCX" } }, section };
+  };
+
+  if (matchedSections.size) {
+    const books = await prisma.textbook.findMany({ where: { status: { not: "ARCHIVED" }, currentRevision: { is: {
+      ...usableRevision, id: { in: [...matchedSections.keys()] },
+    } } }, select });
+    const byRevision = new Map(books.flatMap((book) => book.currentRevision ? [[book.currentRevision.id, book] as const] : []));
+    const items = [...matchedSections.keys()].flatMap((id) => {
+      const book = byRevision.get(id);
+      return book ? [toCard(book)] : [];
+    }).slice(0, 4);
+    if (items.length) return { items, related: true };
+  }
+  const recent = await prisma.textbook.findMany({ where: { status: { not: "ARCHIVED" }, currentRevision: { is: usableRevision } },
+    select, orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 4 });
+  return { items: recent.map(toCard), related: false };
 }
 
 export async function createTextbookFromUpload(input: UploadedTextbookInput) {
@@ -276,6 +322,42 @@ export async function getTextbookSections(textbookId: string, revisionId: string
   });
   if (!revision) throw new TextbookError("TEXTBOOK_REVISION_NOT_FOUND", "教材版本不存在。", 404);
   return revision;
+}
+
+export async function getTextbookSectionPreview(textbookId: string, revisionId: string, sectionId: string) {
+  const section = await prisma.textbookSection.findFirst({
+    where: {
+      id: sectionId,
+      revisionId,
+      revision: { textbookId, status: { in: ["READY", "WAITING_EMBEDDING"] }, textbook: { status: { not: "ARCHIVED" } } },
+    },
+    select: { id: true },
+  });
+  if (!section) throw new TextbookError("TEXTBOOK_SECTION_NOT_FOUND", "未找到这个教材版本的章节。", 404);
+
+  const excerptLength = 260;
+  const excerpts = await prisma.$queryRaw<{ id: string; sectionId: string; sectionTitle: string; text: string; truncated: boolean }[]>(Prisma.sql`
+    WITH RECURSIVE scope AS (
+      SELECT "id", "title" FROM "TextbookSection" WHERE "id" = ${section.id}
+      UNION
+      SELECT child."id", child."title" FROM "TextbookSection" child
+      JOIN scope parent ON child."parentId" = parent."id"
+      WHERE child."revisionId" = ${revisionId}
+    )
+    SELECT block."id", block."sectionId", scope."title" AS "sectionTitle",
+      LEFT(block."content", ${excerptLength}::int) AS "text", char_length(block."content") > ${excerptLength} AS "truncated"
+    FROM "TextbookSourceBlock" block JOIN scope ON block."sectionId" = scope."id"
+    WHERE block."revisionId" = ${revisionId}
+      AND block."blockType" NOT IN ('TITLE', 'HEADING', 'IMAGE')
+      AND btrim(block."content") <> ''
+      AND COALESCE(block."metadata"->>'reviewStatus', '') NOT IN ('needs_review', 'NEEDS_REVIEW')
+      AND block."metadata"->>'evidenceEligible' IS DISTINCT FROM 'false'
+      AND block."metadata"->>'isHeaderFooter' IS DISTINCT FROM 'true'
+      AND block."metadata"->>'isDirectory' IS DISTINCT FROM 'true'
+    ORDER BY block."position" ASC
+    LIMIT 3
+  `);
+  return { excerpts };
 }
 
 export async function updateTextbook(id: string, maintainerId: string, patch: { title?: string; author?: string | null; archived?: boolean }) {
@@ -461,6 +543,7 @@ export async function searchLibraryTextbookEvidence(input: {
   limit?: number;
   lexicalQuery?: string;
   maxSemanticDistance?: number;
+  lexicalOnly?: boolean;
 } & TextbookSearchOptions): Promise<TextbookEvidenceSearchResult> {
   return searchTextbookEvidenceWithScope({ ...input, revisionIds: [], library: true });
 }
@@ -474,6 +557,7 @@ async function searchTextbookEvidenceWithScope(input: {
   library?: boolean;
   lexicalQuery?: string;
   maxSemanticDistance?: number;
+  lexicalOnly?: boolean;
 } & TextbookSearchOptions): Promise<TextbookEvidenceSearchResult> {
   const revisionIds = [...new Set(input.revisionIds)].slice(0, 20);
   const sectionIds = [...new Set(input.sectionIds ?? [])].slice(0, 200);
@@ -536,7 +620,7 @@ async function searchTextbookEvidenceWithScope(input: {
   let semantic: RankedRow[] = [];
   let degraded = false;
   let degradationReason: string | null = null;
-  const semanticWork = (async () => {
+  const semanticWork = input.lexicalOnly ? Promise.resolve() : (async () => {
     signal?.throwIfAborted();
     const embedded = input.searchContext
       ? await input.searchContext.queryEmbedding()

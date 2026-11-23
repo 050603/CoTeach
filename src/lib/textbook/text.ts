@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ParsedTextbookBlock, ParsedTextbookSection, TextbookRetrievalChunk } from "./types";
+import type { ParsedTextbookBlock, ParsedTextbookSection, TextbookEvidenceSearchHit, TextbookRetrievalChunk } from "./types";
 import { extractOrderedSourceSequences } from "./figure-sequence";
 import { isTextbookBlockUsable } from "./quality";
 import { assembleTextbookLogicalBlocks } from "./logical-blocks";
@@ -30,6 +30,26 @@ export function chineseSearchTokens(value: string): string[] {
 
 export function textbookSearchTokenText(value: string): string {
   return chineseSearchTokens(value).join(" ");
+}
+
+const preparationSearchStopWords = new Set(chineseSearchTokens("我想 给学生 上一节 课程 教师 教学 课时 分钟 小学 初中 高中 让他们 学习 了解 掌握 希望 使用 请继续 讨论 方案"));
+
+export function preparationTextbookQueryTerms(query: string): Set<string> {
+  const topic = query.replace(/(?:小学|初中|高中)?[一二三四五六七八九十0-9]+年级|[初高][一二三]|\d+\s*(?:分钟|学时|课时)/gu, " ");
+  return new Set(chineseSearchTokens(topic).filter((term) => !preparationSearchStopWords.has(term) && !/^\d+$/.test(term)));
+}
+
+export function relevantPreparationTextbookHits(hits: TextbookEvidenceSearchHit[], query: string, queryTerms: ReadonlySet<string>) {
+  const normalizedQuery = normalizeConceptName(query);
+  return hits.filter((hit) => {
+    if (hit.semanticRank !== null) return true;
+    if (hit.lexicalRank === null) return false;
+    const sharedTerms = chineseSearchTokens(`${hit.title ?? ""}\n${hit.content}`).filter((term) => queryTerms.has(term));
+    const title = normalizeConceptName(hit.title ?? "");
+    const exactTitle = title.length >= 2 && normalizedQuery.includes(title);
+    return sharedTerms.length > 0 && (exactTitle || sharedTerms.length >= 2 || queryTerms.size === 1
+      || sharedTerms.some((term) => /^[a-z][a-z0-9]{2,}$/i.test(term)));
+  });
 }
 
 function splitLongText(value: string, maximum: number): string[] {

@@ -32,6 +32,16 @@ export type TextbookSection = {
   order?: number;
 };
 
+export type TextbookRecommendation = {
+  book: TextbookListItem;
+  section?: Pick<TextbookSection, "id" | "title">;
+};
+
+export type TextbookRecommendations = {
+  items: TextbookRecommendation[];
+  related: boolean;
+};
+
 export type TextbookSourceBlock = {
   id: string;
   sectionId?: string | null;

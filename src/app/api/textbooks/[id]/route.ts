@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { textbookApiError } from "@/lib/textbook/http";
-import { getTextbookDetails, getTextbookSections, updateTextbook } from "@/lib/textbook/service";
+import { getTextbookDetails, getTextbookSectionPreview, getTextbookSections, updateTextbook } from "@/lib/textbook/service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,12 +20,17 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   if (!params.success) return new Response(null, { status: 404 });
   const query = new URL(request.url).searchParams;
   const revisionId = query.get("revisionId") ?? undefined;
-  const sectionsOnly = query.get("view") === "sections";
-  if (sectionsOnly && !z.string().uuid().safeParse(revisionId).success) {
+  const view = query.get("view");
+  if ((view === "sections" || view === "section-preview") && !z.string().uuid().safeParse(revisionId).success) {
     return Response.json({ code: "INVALID_TEXTBOOK_REVISION", message: "教材版本标识无效。" }, { status: 400 });
   }
   try {
-    const details = sectionsOnly && revisionId
+    if (view === "section-preview" && revisionId) {
+      const sectionId = z.string().uuid().safeParse(query.get("sectionId"));
+      if (!sectionId.success) return Response.json({ code: "INVALID_TEXTBOOK_SECTION", message: "教材章节标识无效。" }, { status: 400 });
+      return Response.json(await getTextbookSectionPreview(params.data.id, revisionId, sectionId.data), { headers: { "Cache-Control": "no-store" } });
+    }
+    const details = view === "sections" && revisionId
       ? await getTextbookSections(params.data.id, revisionId)
       : await getTextbookDetails(params.data.id, auth.claims.sub, revisionId);
     return Response.json(details, { headers: { "Cache-Control": "no-store" } });

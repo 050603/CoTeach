@@ -13,6 +13,10 @@ afterEach(() => {
 });
 
 // Polyfills for jsdom environment
+if (typeof Element !== "undefined") {
+  Element.prototype.scrollIntoView ??= () => {};
+}
+
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class {
     observe() {}

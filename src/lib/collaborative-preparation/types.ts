@@ -1,4 +1,5 @@
 import type { CourseStagePlan } from "@/lib/resource-package/types";
+import type { CourseGenerationSettings } from "@/lib/teacher/course-generation-draft";
 import type { CourseTextbookSelection } from "@/lib/textbook/course-evidence-types";
 
 export type PreparationPlan = {
@@ -27,6 +28,7 @@ export type ConfirmedPreparation = {
   confirmedAt: string;
   confirmedBy: string;
   plan: PreparationPlan;
+  generationSettings?: CourseGenerationSettings;
   referenceIds: string[];
   textbookSelections: CourseTextbookSelection[];
 };
@@ -45,6 +47,7 @@ export type PreparationSessionSnapshot = {
   turns: PreparationTurn[];
   currentQuestion: PreparationQuestion | null;
   plan: Partial<PreparationPlan>;
+  generationSettings?: CourseGenerationSettings;
   fieldOrigins: Record<string, "teacher-stated" | "ai-proposed">;
   readyToConfirm: boolean;
   missingFields: string[];
@@ -65,6 +68,7 @@ export type PreparationMutationInput = {
   requestId: string;
   message?: string;
   selectedOptionId?: string;
+  generationSettings?: CourseGenerationSettings;
   referenceIds?: string[];
   textbookSelections?: CourseTextbookSelection[];
 };

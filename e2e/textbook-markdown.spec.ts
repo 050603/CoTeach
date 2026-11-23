@@ -38,6 +38,19 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 576
     expect(data.sections).toHaveLength(2);
     const section = data.sections!.find(item => item.title === "边界条件")!;
     expect(section).toBeTruthy();
+    const preview = await page.request.get(`/api/textbooks/${uploaded.textbook.id}?view=section-preview&revisionId=${uploaded.revision.id}&sectionId=${section.id}`);
+    expect(preview.ok()).toBeTruthy();
+    const { excerpts } = await preview.json();
+    expect(excerpts).toHaveLength(3);
+    expect(excerpts[0]).toMatchObject({ sectionId: section.id, text: "原文定义：结果为42，仅在条件成立时有效。" });
+    expect(excerpts.every((excerpt: { sectionId: string }) => excerpt.sectionId === section.id)).toBeTruthy();
+    const recommendations = await page.request.post("/api/textbooks/recommendations", {
+      headers: { Origin: new URL(baseURL!).origin }, data: { query: "我想讲边界条件，仅在条件成立时结果有效。" },
+    });
+    expect(recommendations.ok()).toBeTruthy();
+    expect(await recommendations.json()).toMatchObject({ related: true, items: expect.arrayContaining([
+      { book: expect.objectContaining({ id: uploaded.textbook.id }), section: { id: section.id, title: "边界条件" } },
+    ]) });
     expect(data.sourceBlocks!.find(item => item.metadata?.markdownType === "code")?.content).toBe(code);
     expect(data.sourceBlocks!.find(item => item.blockType === "TABLE")?.content).toContain("42");
     expect(data.sourceBlocks!.every(item => item.metadata?.sourceType === "MARKDOWN" && typeof item.metadata.startLine === "number")).toBeTruthy();

@@ -128,8 +128,22 @@ const scenarios = [
     }
     return geometry;
   }],
-  ['quick-preparation', '/teacher/prepare/layout-teaching/verify', 'text=课程资料导入', async () => {}],
-  ['generate-redirect', '/teacher/prepare/layout-teaching/generate', 'text=课程资料导入', async page => { await page.waitForURL('**/teacher/prepare/layout-teaching/verify'); }],
+  ['quick-preparation', '/teacher/prepare/layout-teaching/verify', '[aria-label="协同备课输入"]', async page => {
+    await page.getByRole('button', { name: '深度交互', exact: true }).click();
+    await page.getByRole('button', { name: '深度交互', pressed: true }).waitFor();
+    await page.getByRole('button', { name: '更多生成设置', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: '生成设置' });
+    await settings.getByRole('combobox', { name: '生成范围' }).click();
+    await page.getByRole('listbox', { name: '生成范围' }).getByRole('option', { name: '测试首小节' }).click();
+    await settings.getByRole('combobox', { name: '课堂检测' }).click();
+    await page.getByRole('listbox', { name: '课堂检测' }).getByRole('option', { name: '综合简答' }).click();
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: '社区调查教程 · 预览并引用', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: '引用教材', exact: true });
+    await picker.getByRole('region', { name: '章节预览' }).getByText('固定观察时段，在同一个地点比较记录。', { exact: true }).waitFor();
+  }],
+  ['generate-redirect', '/teacher/prepare/layout-teaching/generate', '[aria-label="协同备课输入"]', async page => { await page.waitForURL('**/teacher/prepare/layout-teaching/verify'); }],
   ['resources-empty', '/teacher/prepare/layout-teaching/resources', 'h1', async page => { await page.getByText('暂无教师授课资源。').waitFor(); }],
   ['preparation', '/teacher/prepare/layout-teaching/verify/edit', '[aria-label="课程设计环节"]', async page => {
     const picker = page.getByRole('combobox', { name: '当前设计环节' });
@@ -219,7 +233,7 @@ try {
       };
       const state = { courses: [course], hydrated: true, user: { role, name: '布局测试' }, studentId: 'layout-student', studentName: '布局测试学生', joinedCourseId: course.id };
       await context.route('**/api/**', async intercepted => {
-        const request = intercepted.request(), pathname = new URL(request.url()).pathname;
+        const request = intercepted.request(), url = new URL(request.url()), pathname = url.pathname;
         if (request.method() === 'GET' && pathname.startsWith('/api/openmaic/interactive-runtime/')) return intercepted.continue();
         if (pathname === '/api/layout-launch-brief.txt') return intercepted.fulfill({ status: 200, contentType: 'text/plain', body: '比较前先固定观察时长，保留地点与原始记录。' });
         let body;
@@ -247,6 +261,7 @@ try {
           body = actionReceipts.remember(envelope, { courseVersion: course.version, ...(submissionVersion ? { submissionVersion } : {}), updatedAt: course.updatedAt });
         }
         else if (pathname.endsWith('/design-generation')) body = { job: null };
+        else if (pathname.endsWith('/collaborative-preparation')) body = { session: null };
         else if (pathname.endsWith('/generation')) body = { backgroundEnabled: false, job: null };
         else if (pathname.endsWith('/resource-repair')) body = { issues: [] };
         else if (pathname === '/api/ai-collaboration/code') body = { messages: [], commentThreads: [], starters: [] };
@@ -254,7 +269,15 @@ try {
         else if (pathname === '/api/openmaic/classroom') body = { success: true, classroom: { stage: { id: 'layout-player', name: title, createdAt: 1, updatedAt: 1 }, scenes: [scene] } };
         else if (pathname === '/api/openmaic/progress') body = { data: { progress: {} } };
         else if (pathname.endsWith('/lecture-chat') && request.method() === 'GET') body = { thread: { id: 'layout-lecture-chat', page: { classroomId: 'layout-player', sceneId: scene.id }, pageTitle: scene.title, messages: [] }, requests: [], writable: true };
-        else if (pathname === '/api/textbooks') body = { items: [] };
+        else if (pathname === '/api/textbooks' || pathname === '/api/textbooks/recommendations') {
+          const book = { id: 'layout-textbook', title: '社区调查教程', currentRevision: { id: 'layout-revision', version: 1, status: 'READY', format: 'PDF' } };
+          const payload = pathname.endsWith('/recommendations')
+            ? { related: true, items: [{ book, section: { id: 'layout-section', title: '第一节 观察与记录' } }] }
+            : { textbooks: [book] };
+          return intercepted.fulfill({ json: payload });
+        }
+        else if (pathname === '/api/textbooks/layout-textbook' && url.searchParams.get('view') === 'sections') body = { sections: [{ id: 'layout-section', title: '第一节 观察与记录', level: 0 }] };
+        else if (pathname === '/api/textbooks/layout-textbook' && url.searchParams.get('view') === 'section-preview') body = { excerpts: [{ id: 'layout-excerpt', sectionId: 'layout-section', sectionTitle: '第一节 观察与记录', text: '固定观察时段，在同一个地点比较记录。', truncated: false }] };
         else if (pathname.endsWith('/resource-package')) body = { job: null };
         else if (/provider|server-providers/.test(pathname)) body = { providers: [], models: [], success: true };
         else if (pathname === '/api/learning-events' && request.method() === 'POST') {

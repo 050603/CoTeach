@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { lectureSectionTimingIssue, RESOURCE_PACKAGE_STAGE_KEYS } from "@/lib/resource-package/types";
+import { courseGenerationSettingsSchema } from "@/lib/teacher/course-generation-draft";
 import type { PreparationModelResult, PreparationPlan, PreparationQuestion, PreparationSessionSnapshot } from "./types";
 
 const text = z.string().trim().min(1);
@@ -189,6 +190,7 @@ const selectionSchema = z.object({ revisionId: z.string().uuid(), primary: z.boo
 export const preparationMutationSchema = z.object({
   action: z.enum(["revise", "continue", "confirm", "retry", "regenerate"]).optional(), revision: z.number().int().nonnegative(), requestId: z.string().min(1).max(100),
   message: z.string().trim().max(12000).optional(), selectedOptionId: z.string().min(1).max(200).optional(),
+  generationSettings: courseGenerationSettingsSchema.optional(),
   referenceIds: z.array(z.string().uuid()).max(3).optional(), textbookSelections: z.array(selectionSchema).max(5).optional(),
 }).strict().superRefine((value, ctx) => {
   if (value.textbookSelections?.length && (value.textbookSelections.filter((s) => s.primary).length !== 1 || new Set(value.textbookSelections.map((s) => s.revisionId)).size !== value.textbookSelections.length)) ctx.addIssue({ code: "custom", path: ["textbookSelections"], message: "请选择且只选择一本主教材，教材版本不能重复。" });

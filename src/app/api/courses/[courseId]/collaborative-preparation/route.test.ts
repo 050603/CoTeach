@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { preparationGenerationSettingsFixture as generationSettings } from "@/lib/collaborative-preparation/fixtures.test-support";
 const mocks = vi.hoisted(() => ({ auth: vi.fn(), load: vi.fn(), submit: vi.fn(), run: vi.fn(), after: vi.fn(), limit: vi.fn() }));
 vi.mock("next/server", () => ({ after: mocks.after }));
 vi.mock("@/lib/platform/template-access", () => ({ authorizeTemplateRequest: mocks.auth }));
@@ -28,7 +29,7 @@ describe("collaborative preparation route", () => {
     expect(mocks.load).not.toHaveBeenCalled(); expect(mocks.submit).not.toHaveBeenCalled();
   });
   it("returns a persisted pending turn before scheduling AI work", async () => {
-    const input = { revision: 0, requestId: "first", message: "蒸发课" };
+    const input = { revision: 0, requestId: "first", message: "蒸发课", generationSettings };
     const response = await POST(request("POST", input), context);
     expect(response.status).toBe(202);
     expect(mocks.submit).toHaveBeenCalledWith("course", "teacher", input);

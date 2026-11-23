@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
 import type { CoursePreparationSession, CoursePreparationTurn } from "@prisma/client";
 import type { PreparationModelResult } from "./types";
-import { preparationPlanFixture, preparationScheduleFixture } from "./fixtures.test-support";
+import { preparationGenerationSettingsFixture as generationSettings, preparationPlanFixture, preparationScheduleFixture } from "./fixtures.test-support";
 import { preparationMutationSchema } from "./schema";
 import * as sourceProjection from '@/lib/course-design/reference-source-context';
 import { indexGenerationReferenceDocument } from '@/lib/course-design/reference-source-context';
@@ -60,10 +60,17 @@ beforeEach(() => {
   mocks.model.mockImplementation(async ({ onResponse }) => { const response = result(); await onResponse?.(JSON.stringify(response), "draft-fingerprint"); return response; });
 });
 async function firstTurn() {
-  return submitPreparationMutation("course", "teacher", { revision: 0, requestId: "first", message: "四年级，45分钟，讲授蒸发" });
+  return submitPreparationMutation("course", "teacher", { revision: 0, requestId: "first", message: "四年级，45分钟，讲授蒸发", generationSettings });
 }
 
 describe("durable collaborative preparation", () => {
+  it("requires generation settings before creating a preparation session", async () => {
+    await expect(submitPreparationMutation("course", "teacher", { revision: 0, requestId: "first", message: "讲授蒸发" }))
+      .rejects.toMatchObject({ code: "PREPARATION_SETTINGS_REQUIRED", status: 400 });
+    expect(mocks.sessionCreate).not.toHaveBeenCalled();
+    expect(mocks.turnCreate).not.toHaveBeenCalled();
+  });
+
   it("uses relevant books from the first discussion, keeps the strongest once, and confirms the same references", async () => {
     const primary = { revisionId: "main-book", primary: true, sectionIds: [] };
     const supplemental = { revisionId: "other-book", primary: false, sectionIds: [] };
@@ -97,7 +104,7 @@ describe("durable collaborative preparation", () => {
   it("honors teacher-selected versions and chapters before answering without a library-wide match", async () => {
     const textbookSelections = [{ revisionId: "teacher-book", primary: true, sectionIds: ["selected-chapter"] }];
     mocks.revisions.mockResolvedValue([{ id: "teacher-book", textbook: { title: "指定教材" } }]);
-    const first = await submitPreparationMutation("course", "teacher", { revision: 0, requestId: "chosen", message: "讲授蒸发", textbookSelections });
+    const first = await submitPreparationMutation("course", "teacher", { revision: 0, requestId: "chosen", message: "讲授蒸发", generationSettings, textbookSelections });
     await runPreparationTurn(first.turnId!);
     expect(mocks.search).not.toHaveBeenCalled();
     expect(mocks.evidence).toHaveBeenCalledWith(expect.objectContaining({ selections: textbookSelections }));
@@ -142,7 +149,7 @@ describe("durable collaborative preparation", () => {
   });
 
   it("lets administrators prepare and confirm another teacher course under their own identity", async () => {
-    const submitted = await submitPreparationMutation("course", "admin", { revision: 0, requestId: "admin-answer", message: "继续教师的原课程" });
+    const submitted = await submitPreparationMutation("course", "admin", { revision: 0, requestId: "admin-answer", message: "继续教师的原课程", generationSettings });
     expect(row?.ownerId).toBe("teacher");
     expect(turns[0].request).toMatchObject({ actorId: "admin" });
     await runPreparationTurn(submitted.turnId!);
@@ -161,14 +168,14 @@ describe("durable collaborative preparation", () => {
   });
   it("persists the original answer before model work and restores it after leaving", async () => {
     const submitted = await firstTurn();
-    expect(submitted.session).toMatchObject({ revision: 1, status: "processing", turns: [{ role: "user", content: "四年级，45分钟，讲授蒸发" }] });
+    expect(submitted.session).toMatchObject({ revision: 1, status: "processing", generationSettings, turns: [{ role: "user", content: "四年级，45分钟，讲授蒸发" }] });
     expect(mocks.model).not.toHaveBeenCalled();
     expect((await loadPreparationSession("course", "teacher"))?.turns[0].content).toContain("45分钟");
     expect(course.content.preparationSource).toBe("collaborative-preparation");
     expect(course.content.resourcePackage?.id).toBe("existing-package");
     await runPreparationTurn(submitted.turnId!);
     const saved = await loadPreparationSession("course", "teacher");
-    expect(saved).toMatchObject({ status: "ready", readyToConfirm: true, plan: { totalMinutes: 45 } });
+    expect(saved).toMatchObject({ status: "ready", generationSettings, readyToConfirm: true, plan: { totalMinutes: 45 } });
     expect(saved?.turns).toHaveLength(2);
     expect(turns[0].result).toHaveProperty("rawResponse");
   });
@@ -190,11 +197,14 @@ describe("durable collaborative preparation", () => {
   });
   it("confirms a revision-bound snapshot, then invalidates it on a new answer", async () => {
     const first = await firstTurn(); await runPreparationTurn(first.turnId!);
+    await expect(submitPreparationMutation("course", "teacher", { revision: 1, requestId: "new-settings", message: "继续讨论",
+      generationSettings: { ...generationSettings, generationScope: "full-course" } })).rejects.toMatchObject({ code: "PREPARATION_SETTINGS_LOCKED" });
     const confirmed = await submitPreparationMutation("course", "teacher", { revision: 1, requestId: "confirm", action: "confirm" });
-    expect(confirmed.session.confirmed).toMatchObject({ sessionId: "session", revision: 2, confirmedBy: "teacher", plan: { totalMinutes: 45 } });
+    expect(confirmed.session.confirmed).toMatchObject({ sessionId: "session", revision: 2, confirmedBy: "teacher", generationSettings, plan: { totalMinutes: 45 } });
     expect(await resolveConfirmedPreparation("course", "session", 2, "teacher")).toEqual(confirmed.session.confirmed);
     await expect(resolveConfirmedPreparation("course", "session", 1, "teacher")).rejects.toMatchObject({ code: "PREPARATION_REVISION_CONFLICT" });
-    await submitPreparationMutation("course", "teacher", { revision: 2, requestId: "change", action: "revise", message: "保留实验，改为两课时" });
+    const revised = await submitPreparationMutation("course", "teacher", { revision: 2, requestId: "change", action: "revise", message: "保留实验，改为两课时" });
+    expect(revised.session.generationSettings).toEqual(generationSettings);
     expect(course.content.confirmedPreparation).toBeUndefined();
     expect(course.content.resourcePackage?.id).toBe("existing-package");
     await expect(resolveConfirmedPreparation("course", "session", 2, "teacher")).rejects.toMatchObject({ code: "PREPARATION_CONFIRMATION_REQUIRED" });
@@ -205,7 +215,7 @@ describe("durable collaborative preparation", () => {
     plan.teachingDifficulties = ["影响蒸发快慢的因素：用控制变量区分不同条件的影响。"];
     mocks.model.mockResolvedValueOnce({ ...result(), plan, suggestions: [] });
     const first = await submitPreparationMutation("course", "teacher", {
-      revision: 0, requestId: "teacher-schedule", message: "只安排启动和讲授，启动10分钟，讲授按60分钟和30分钟分两段。",
+      revision: 0, requestId: "teacher-schedule", message: "只安排启动和讲授，启动10分钟，讲授按60分钟和30分钟分两段。", generationSettings,
     });
     await runPreparationTurn(first.turnId!);
     expect(await loadPreparationSession("course", "teacher")).toMatchObject({ plan, status: "ready" });
@@ -282,7 +292,7 @@ describe("durable collaborative preparation", () => {
     expect(await loadPreparationSession("course", "teacher")).toMatchObject({ status: "ready", plan: result().plan });
   });
   it("requires an explicit new response after a saved attachment changes", async () => {
-    const first = await submitPreparationMutation("course", "teacher", { revision: 0, requestId: "first", message: "讲授蒸发", referenceIds: ["ref"] });
+    const first = await submitPreparationMutation("course", "teacher", { revision: 0, requestId: "first", message: "讲授蒸发", generationSettings, referenceIds: ["ref"] });
     const reference = { id: "ref", fileName: "example.md", mimeType: "text/markdown", content: "旧材料" };
     mocks.refs.mockResolvedValue([reference]);
     mocks.model.mockImplementationOnce(async ({ onResponse }) => { await onResponse(JSON.stringify(result()), "main"); throw new Error("interrupted"); });

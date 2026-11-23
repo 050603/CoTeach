@@ -4,11 +4,12 @@ import { SignJWT } from 'jose';
 import { authCookieName, authTokenAudience, isSecureCookieDeployment } from '../src/lib/auth/deployment';
 import { DEFAULT_STAGES } from '../src/lib/session/types';
 import type { PreparationMutationInput, PreparationQuestion, PreparationSessionSnapshot } from '../src/lib/collaborative-preparation/types';
-import { preparationPlanFixture, preparationScheduleFixture } from '../src/lib/collaborative-preparation/fixtures.test-support';
+import { preparationGenerationSettingsFixture, preparationPlanFixture, preparationScheduleFixture } from '../src/lib/collaborative-preparation/fixtures.test-support';
 
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://localhost:3000';
 const courseId = 'e2e-collaborative-preparation';
 const date = '2026-10-23T10:00:00.000Z';
+const generationSettings = { ...preparationGenerationSettingsFixture, studentTimeReservePercent: null };
 
 const latestPrompt = '这节课希望学生怎样比较不同条件下的蒸发现象？';
 const nextPrompt = '你希望怎样检查学生是否真正理解了蒸发？';
@@ -201,6 +202,7 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
     if (pathname.endsWith('/events')) return json({ events: [], nextCursor: '0', hasMore: false, courseVersion: 1 });
     if (pathname.endsWith('/presence')) return json({ members: [], degraded: false });
     if (pathname === '/api/textbooks') return json({ textbooks: [] });
+    if (pathname === '/api/textbooks/recommendations') return json({ items: [], related: false });
     if (pathname.endsWith('/resource-package')) return json({ job: null });
     if (pathname.endsWith('/design-workspace') || pathname.endsWith('/resource-repair')) return json({});
     if (pathname.endsWith('/generation')) return json({ backgroundEnabled: true, job: classroomJob });
@@ -212,7 +214,7 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
       expect(body.requestId).toBeTruthy();
       if (body.action === 'confirm') {
         expect(session?.readyToConfirm).toBe(true);
-        session = { ...session!, status: 'confirmed', revision: session!.revision + 1, confirmed: { sessionId: session!.id, revision: session!.revision + 1, confirmedAt: date, confirmedBy: 'e2e-teacher', plan: preparationPlanFixture(), referenceIds: [], textbookSelections: [] } };
+        session = { ...session!, status: 'confirmed', revision: session!.revision + 1, confirmed: { sessionId: session!.id, revision: session!.revision + 1, confirmedAt: date, confirmedBy: 'e2e-teacher', plan: preparationPlanFixture(), generationSettings: session!.generationSettings, referenceIds: [], textbookSelections: [] } };
       } else if ((options.continueDiscussion || body.action === 'continue') && session) {
         const question = discussionQuestion(`next-${session.revision}`, nextPrompt);
         const answering: PreparationSessionSnapshot = { ...session, revision: session.revision + 1, status: 'processing', currentQuestion: null, readyToConfirm: false,
@@ -223,6 +225,7 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
       } else {
         const first = !session;
         session = { id: 'preparation-1', revision: (session?.revision ?? 0) + 1, status: first ? 'discussing' : 'ready',
+          generationSettings: session?.generationSettings ?? body.generationSettings,
           turns: [...(session?.turns ?? []), { id: `user-${session?.revision ?? 0}`, role: 'user', content: body.message ?? '', createdAt: date }, { id: `assistant-${session?.revision ?? 0}`, role: 'assistant', content: first ? '我们先明确教学对象。' : '教学目标已明确，可以核对方案，也可以继续讨论。', createdAt: date }],
           currentQuestion: first ? { id: 'grade', prompt: '这节课面向什么年级？', options: [{ id: 'primary', label: '小学四年级', description: '用观察和对比理解蒸发现象。' }, { id: 'secondary', label: '初中七年级', description: '进一步讨论控制变量和概念边界。' }] } : null,
           plan: first ? { courseName: '水的蒸发' } : preparationPlanFixture(), fieldOrigins: { grade: 'teacher-stated', teachingApproach: 'ai-proposed' }, readyToConfirm: !first, missingFields: first ? ['学段或年级', '课程总分钟数'] : [], suggestions: [], referenceIds: [], referenceMaterials: [], textbookSelections: [], confirmed: null, error: null };
@@ -261,24 +264,10 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
 }
 
 async function openDiscussion(page: Page, expectQuestion = true) {
-  await page.addInitScript((id) => {
-    localStorage.setItem(`openpbl:preparation-mode:v1:e2e-teacher:${encodeURIComponent(id)}`, 'collaborative-preparation');
-  }, courseId);
   await page.goto(`/teacher/prepare/${courseId}/verify`, { waitUntil: expectQuestion ? 'load' : 'domcontentloaded' });
   if (!expectQuestion) return;
   await expect(page.getByRole('region', { name: '当前备课问题' }).getByRole('heading', { name: latestPrompt, exact: true })).toBeVisible();
   await page.locator('[data-preparation-conversation]').evaluate((element) => element.scrollIntoView({ block: 'start' }));
-}
-
-async function expectCompactMode(page: Page, selected: '导入交接包' | 'AI 协同备课') {
-  const modes = page.getByRole('group', { name: '备课模式', exact: true });
-  await expect(modes).toHaveCount(1);
-  await expect(modes).toHaveAttribute('data-expanded', 'false');
-  await expect(modes.getByRole('button', { name: selected, exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect.poll(() => modes.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThanOrEqual(52);
-  for (const name of ['导入交接包', 'AI 协同备课']) {
-    await expect.poll(() => modes.getByRole('button', { name, exact: true }).evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
-  }
 }
 
 async function expectCompactPreparationHeader(page: Page) {
@@ -321,8 +310,8 @@ async function expectUnifiedNavigation(page: Page) {
   }
 }
 
-for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 }, { width: 1024, height: 576 }]) {
-  test(`reference textbook scopes follow the chapter tree at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 }, { width: 320, height: 568 }, { width: 1024, height: 576 }]) {
+  test(`reference textbook scopes follow the chapter tree at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const result = await mockPreparation(page);
     const mainRevision = '7b6c70bc-05a3-4b29-8787-539b203964a1';
@@ -335,15 +324,60 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
       { id: 'c6238bf0-b43c-45de-8a30-5beb83a5da03', title: '蒸发实验', level: 2, parentId: topicId },
       { id: 'c6238bf0-b43c-45de-8a30-5beb83a5da04', title: '第二节 液化', level: 1, parentId: chapterId },
     ];
-    await page.route('**/api/textbooks?status=USABLE', (route) => route.fulfill({ json: { textbooks: [
-      { id: 'science', title: '小学科学', currentRevision: { id: mainRevision, version: 1, status: 'READY' } },
-      { id: 'experiments', title: '实验活动手册', currentRevision: { id: supplementalRevision, version: 1, status: 'READY' } },
-    ] } }));
+    const science = { id: 'science', title: '小学科学', author: '科学教研组', currentRevision: { id: mainRevision, version: 1, status: 'READY', format: 'PDF' } };
+    const experiments = { id: 'experiments', title: '实验活动手册', currentRevision: { id: supplementalRevision, version: 1, status: 'READY' } };
+    const recommendationQueries: string[] = [];
+    await page.route('**/api/textbooks?status=USABLE', (route) => route.fulfill({ json: { textbooks: [science, experiments] } }));
+    await page.route('**/api/textbooks/recommendations', (route) => {
+      if (route.request().method() === 'GET') return route.fulfill({ json: { items: [{ book: experiments }, { book: science }], related: false } });
+      recommendationQueries.push(route.request().postDataJSON().query);
+      return route.fulfill({ json: { items: [{ book: science, section: { id: topicId, title: sections[1].title } }], related: true } });
+    });
     await page.route('**/api/textbooks/science?view=sections&*', (route) => route.fulfill({ json: { sections } }));
+    const previewRequests: { chapter: string | null; revision: string | null }[] = [];
+    await page.route('**/api/textbooks/science?view=section-preview&*', (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const chapter = query.get('sectionId');
+      previewRequests.push({ chapter, revision: query.get('revisionId') });
+      return route.fulfill({ json: { excerpts: [{ id: `quote-${chapter}`, sectionId: chapter, sectionTitle: '原文章节',
+        text: chapter === topicId ? '蒸发可以在任何温度下发生，且只在液体表面进行。' : '物质会随温度变化在不同状态之间转变。', truncated: false }] } });
+    });
 
     await page.goto(`/teacher/prepare/${courseId}/verify`);
-    await page.getByText('选择参考教材', { exact: false }).click();
-    const selector = page.getByRole('region', { name: '教材引用范围' });
+    const sourceTools = page.getByRole('group', { name: '备课资料' });
+    const materials = sourceTools.getByRole('button', { name: '参考资料', exact: true });
+    const textbook = sourceTools.getByRole('button', { name: '引用教材', exact: true });
+    await expect(materials).toBeVisible();
+    expect(await materials.getAttribute('class')).toBe(await textbook.getAttribute('class'));
+    const materialBox = (await materials.boundingBox())!;
+    const textbookBox = (await textbook.boundingBox())!;
+    expect(materialBox.x).toBeLessThan(textbookBox.x);
+    expect(materialBox.y).toBe(textbookBox.y);
+    const recentBooks = page.getByRole('region', { name: '最近入库教材' });
+    await expect(recentBooks.getByRole('button', { name: '实验活动手册 · 预览并引用' })).toBeVisible();
+    expect((await recentBooks.boundingBox())!.y).toBeGreaterThanOrEqual(textbookBox.y + textbookBox.height);
+    const idea = page.getByRole('textbox', { name: '课程想法', exact: true });
+    await idea.fill('我想用湿手帕讲汽化和蒸发。');
+    const recommendation = page.getByRole('region', { name: '相关教材' }).getByRole('button', { name: '小学科学 · 预览并引用' });
+    await expect(recommendation).toContainText('第一节 汽化');
+    expect(recommendationQueries.at(-1)).toBe('我想用湿手帕讲汽化和蒸发。');
+    await page.screenshot({ path: info.outputPath('related-textbooks.png'), fullPage: true, animations: 'disabled' });
+    await recommendation.click();
+    const picker = page.getByRole('dialog', { name: '引用教材', exact: true });
+    const selector = picker.getByRole('region', { name: '教材引用范围' });
+    const preview = selector.getByRole('region', { name: '章节预览' });
+    const finish = picker.getByRole('button', { name: '完成', exact: true });
+    await expect(preview).toContainText('蒸发可以在任何温度下发生，且只在液体表面进行。');
+    expect(previewRequests.at(-1)).toEqual({ chapter: topicId, revision: mainRevision });
+    await expect(selector.getByRole('checkbox', { name: sections[1].title })).not.toBeChecked();
+    await preview.getByRole('button', { name: '引用此章节', exact: true }).click();
+    await finish.click();
+    await expect(recommendation).toBeFocused();
+    await expect(recommendation).toContainText('已引用');
+    await expect(idea).toHaveValue('我想用湿手帕讲汽化和蒸发。');
+    expect(result.discussionRequests).toHaveLength(0);
+    await sourceTools.getByRole('button', { name: /引用教材.*1 本/ }).click();
+    await selector.getByRole('button', { name: '清空全部选择' }).click();
     const book = selector.getByRole('button', { name: /^小学科学/ });
     const quoteBook = selector.getByRole('button', { name: '整本引用《小学科学》' });
     const quoteSupplement = selector.getByRole('button', { name: '整本引用《实验活动手册》' });
@@ -351,22 +385,42 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     const topic = selector.getByRole('checkbox', { name: sections[1].title });
     const experiment = selector.getByRole('checkbox', { name: sections[2].title });
     const sibling = selector.getByRole('checkbox', { name: sections[3].title });
+    const search = selector.getByRole('searchbox', { name: '搜索教材' });
+    await search.fill('科学教研组');
+    await expect(book).toBeVisible();
+    await expect(quoteSupplement).toHaveCount(0);
+    await search.clear();
+    await picker.screenshot({ path: info.outputPath('textbook-shelf.png'), animations: 'disabled' });
     await quoteBook.click();
-    await expect(book).toContainText('已引用整本');
+    await expect(quoteBook).toHaveText('已引用整本');
     await expect(chapter).toHaveCount(0);
     await book.click();
     for (const row of [chapter, topic, experiment, sibling]) await expect(row).toBeChecked();
+    await expect(preview).toContainText('物质会随温度变化在不同状态之间转变。');
+    await selector.getByRole('button', { name: sections[1].title, exact: true }).click();
+    await expect(preview).toContainText('蒸发可以在任何温度下发生，且只在液体表面进行。');
+    await expect(finish).toBeInViewport({ ratio: 1 });
+    await expect(finish).toHaveCSS('background-color', 'rgb(0, 61, 165)');
+    await expect(preview.getByRole('link', { name: '阅读原文' })).toHaveAttribute('href', `/teacher/textbooks/science?view=read&section=${topicId}`);
+    expect(previewRequests.at(-1)).toEqual({ chapter: topicId, revision: mainRevision });
+    expect(result.discussionRequests).toHaveLength(0);
+    await picker.screenshot({ path: info.outputPath('textbook-chapter-preview.png'), animations: 'disabled' });
     await experiment.click();
     await expect(chapter).toHaveJSProperty('indeterminate', true);
     await expect(topic).not.toBeChecked();
     await expect(sibling).toBeChecked();
     await chapter.click();
     for (const row of [chapter, topic, experiment, sibling]) await expect(row).toBeChecked();
+    const back = selector.getByRole('button', { name: '教材库', exact: true });
+    await back.click();
     await quoteSupplement.click();
+    await book.click();
     await selector.getByRole('button', { name: '清空《小学科学》的选择' }).click();
+    await back.click();
     await expect(selector.getByRole('radio', { name: '设为主参考：实验活动手册' })).toBeChecked();
     await selector.getByRole('button', { name: '清空全部选择' }).click();
     await expect(selector.getByRole('radio')).toHaveCount(0);
+    await book.click();
     for (const row of [chapter, topic, experiment, sibling]) await expect(row).not.toBeChecked();
 
     await chapter.click();
@@ -374,84 +428,142 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     await expect(chapter).toHaveJSProperty('indeterminate', true);
     await expect(experiment).not.toBeChecked();
     await expect(sibling).toBeChecked();
+    await back.click();
     await quoteSupplement.click();
     await expect.poll(() => selector.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await finish.click();
+    await expect(picker).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '引用教材 · 已选 2 本', exact: true })).toBeFocused();
 
-    const entry = page.getByRole('region', { name: 'AI 协同备课', exact: true });
-    await entry.getByRole('textbox', { name: '课程想法', exact: true }).fill('我想上一节关于蒸发的课程。');
-    await entry.getByRole('button', { name: '开始协同备课' }).click();
+    await page.getByRole('textbox', { name: '课程想法', exact: true }).fill('我想上一节关于蒸发的课程。');
+    await page.getByRole('button', { name: '开始协同备课' }).click();
     await expect.poll(() => result.discussionRequests[0]?.textbookSelections).toEqual([
       { revisionId: mainRevision, primary: true, sectionIds: [sections[3].id] },
       { revisionId: supplementalRevision, primary: false, sectionIds: [] },
     ]);
+    expect(result.discussionRequests[0]?.generationSettings).toMatchObject({ generationMode: 'standard', studentTimeReservePercent: null,
+      options: { enableImageGeneration: false, enableTTS: false, enableInteractiveWhiteboard: false, enableVideoGeneration: false } });
     expect(result.errors).toEqual([]);
     expect(result.unexpected).toEqual([]);
   });
 }
 
-for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 }, { width: 844, height: 390 }, { width: 1024, height: 576 }]) {
-  test(`collaborative preparation lets the teacher pause and review generation settings at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+for (const viewport of [{ width: 1280, height: 850 }, { width: 768, height: 1024 }, { width: 390, height: 844 }, { width: 320, height: 568 }, { width: 844, height: 390 }, { width: 1024, height: 576 }]) {
+  test(`the centered preparation composer keeps settings optional before discussion at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const result = await mockPreparation(page);
     await page.goto(`/teacher/prepare/${courseId}/verify`);
-    const modes = page.getByRole('group', { name: '备课模式', exact: true });
-    await expect(page.getByRole('heading', { level: 1, name: '选择备课方式', exact: true })).toBeVisible();
-    await expect(modes).toHaveCount(1);
-    await expect(modes).toHaveAttribute('data-expanded', 'true');
-    const packageEntry = modes.getByRole('region', { name: '导入交接包', exact: true });
-    const aiEntry = modes.getByRole('region', { name: 'AI 协同备课', exact: true });
-    await expect(packageEntry.getByRole('button', { name: '选择交接包', exact: true })).toBeVisible();
-    await expect(aiEntry.getByRole('textbox', { name: '课程想法', exact: true })).toBeVisible();
-    await expect(page.getByLabel('备课想法')).toBeHidden();
-    await expect(page.getByLabel('上传课堂资源包')).toBeHidden();
+    const heading = page.getByRole('heading', { level: 1, name: 'AI 协同备课', exact: true });
+    const more = page.getByRole('button', { name: '更多备课操作', exact: true });
+    const setup = page.getByRole('region', { name: '协同备课输入', exact: true });
+    const configure = setup.getByRole('button', { name: /^更多生成设置/ });
+    const settings = page.getByRole('dialog', { name: '生成设置', exact: true });
+    const switches = setup.getByRole('group', { name: '生成选项' });
+    const idea = setup.getByRole('textbox', { name: '课程想法', exact: true });
+    const start = setup.getByRole('button', { name: '开始协同备课', exact: true });
+    await expect(heading).toBeVisible();
+    await expect(idea).toBeInViewport({ ratio: 1 });
+    const textbookEntry = setup.getByRole('button', { name: '引用教材', exact: true });
+    if (viewport.height >= 568 && viewport.width <= 390) {
+      await expect(start).toBeInViewport({ ratio: 1 });
+      await expect(textbookEntry).toBeInViewport({ ratio: 1 });
+    }
+    await expect(settings).toHaveCount(0);
+    await expect(page.getByRole('menuitem', { name: '导入交接包' })).toHaveCount(0);
+    await expect(page.getByLabel('上传课堂资源包')).toHaveCount(0);
     await expectUnifiedNavigation(page);
     await expectCompactPreparationHeader(page);
-    if (viewport.width >= 1024) {
-      const left = await packageEntry.boundingBox();
-      const right = await aiEntry.boundingBox();
-      expect(left!.x + left!.width).toBeLessThan(right!.x);
-      expect(left!.width).toBeGreaterThan(350);
-      expect(right!.width).toBeGreaterThan(350);
+    const ideaPosition = (await idea.boundingBox())!;
+    const contentWidth = await page.evaluate(() => document.documentElement.clientWidth);
+    expect(Math.abs(ideaPosition.x + ideaPosition.width / 2 - contentWidth / 2)).toBeLessThanOrEqual(2);
+    expect((await switches.boundingBox())!.y).toBeGreaterThanOrEqual(ideaPosition.y + ideaPosition.height);
+    for (const label of ['图片', '语音', '白板', '视频', '深度交互']) {
+      await expect(switches.getByRole('button', { name: label, exact: true })).toHaveAttribute('aria-pressed', 'false');
     }
-    await page.screenshot({ path: info.outputPath('choose-preparation-mode.png'), animations: 'disabled' });
+    expect((await textbookEntry.boundingBox())!.y)
+      .toBeGreaterThanOrEqual((await start.boundingBox())!.y + (await start.boundingBox())!.height);
+    await page.screenshot({ path: info.outputPath('preparation-composer.png'), animations: 'disabled' });
 
-    const start = aiEntry.getByRole('button', { name: '开始协同备课', exact: true });
     await expect(start).toBeDisabled();
-    await aiEntry.getByRole('textbox', { name: '课程想法', exact: true }).fill('   ');
+    await idea.fill('   ');
     await expect(start).toBeDisabled();
     const firstIdea = '我想上一节关于蒸发的课程。';
-    await aiEntry.getByRole('textbox', { name: '课程想法', exact: true }).fill(firstIdea);
+    await idea.fill(firstIdea);
+    await switches.getByRole('button', { name: '图片', exact: true }).press('Space');
+    await switches.getByRole('button', { name: '白板', exact: true }).click();
+    const deepInteraction = switches.getByRole('button', { name: '深度交互', exact: true });
+    await deepInteraction.click();
+    await expect(deepInteraction).toHaveAttribute('aria-pressed', 'true');
+    const video = switches.getByRole('button', { name: '视频', exact: true });
+    await video.click();
+    await expect(page.getByText('该功能暂未开放', { exact: true })).toBeVisible();
+    await expect(video).toHaveAttribute('aria-pressed', 'false');
+    const ideaDocumentTop = () => idea.evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
+    const topBeforeSettings = await ideaDocumentTop();
+    await configure.click();
+    await expect(settings).toBeInViewport({ ratio: 1 });
+    await expect(configure).toHaveAttribute('aria-expanded', 'true');
+    expect(Math.abs(await ideaDocumentTop() - topBeforeSettings)).toBeLessThanOrEqual(1);
+    expect((await settings.boundingBox())!.width).toBeLessThanOrEqual(Math.min(400, viewport.width - 24));
+    await expect(page.getByRole('region', { name: '当前备课问题', exact: true })).toHaveCount(0);
+    const scope = settings.getByRole('combobox', { name: '生成范围', exact: true });
+    const assessment = settings.getByRole('combobox', { name: '课堂检测', exact: true });
+    await expect(scope).toHaveText('完整课程');
+    await expect(assessment).toHaveText('普通检测');
+    await scope.press('ArrowDown');
+    const scopeMenu = page.getByRole('listbox', { name: '生成范围', exact: true });
+    await expect(scopeMenu).toBeInViewport({ ratio: 1 });
+    const testLesson = scopeMenu.getByRole('option', { name: '测试首小节', exact: true });
+    await expect(testLesson).toContainText('先生成首小节，可继续补齐全课');
+    await page.screenshot({ path: info.outputPath('preparation-generation-menu.png'), animations: 'disabled' });
+    await page.keyboard.press('ArrowDown');
+    await expect(testLesson).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(scope).toHaveText('测试首小节');
+    await expect(scope).toBeFocused();
+    await assessment.click();
+    const assessmentMenu = page.getByRole('listbox', { name: '课堂检测', exact: true });
+    await expect(assessmentMenu).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    await expect(assessmentMenu).toHaveCount(0);
+    await expect(assessment).toBeFocused();
+    await assessment.click();
+    await assessmentMenu.getByRole('option', { name: '综合简答', exact: true }).click();
+    await expect(assessment).toHaveText('综合简答');
+    await expect(settings.getByRole('combobox', { name: '学生机动时间' })).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await page.screenshot({ path: info.outputPath('preparation-generation-settings.png'), animations: 'disabled' });
+    expect(result.discussionRequests).toHaveLength(0);
+    await page.keyboard.press('Escape');
+    await expect(settings).toHaveCount(0);
+    await expect(configure).toBeFocused();
+    await expect(idea).toHaveValue(firstIdea);
     await expect(start).toBeEnabled();
     await expect.poll(() => start.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     await start.click();
-    await expectCompactMode(page, 'AI 协同备课');
     await expect(page.getByText('这节课面向什么年级？', { exact: true })).toBeVisible();
-    expect(result.discussionRequests).toHaveLength(1);
-    expect(result.discussionRequests[0]).toMatchObject({ revision: 0, message: firstIdea });
+    expect(result.discussionRequests).toEqual([expect.objectContaining({ revision: 0, message: firstIdea, generationSettings })]);
     await expect(page.getByLabel('备课想法')).toHaveValue('');
     const followup = '45分钟，希望保留湿手帕的案例。';
     await page.getByLabel('备课想法').fill(followup);
-    await modes.getByRole('button', { name: '导入交接包', exact: true }).click();
-    await expectCompactMode(page, '导入交接包');
+    await more.click();
+    await page.getByRole('menuitem', { name: '导入交接包', exact: true }).click();
     await expect(page.getByRole('heading', { level: 1, name: '准备课程资料', exact: true })).toBeVisible();
     await expect(page.getByLabel('上传课堂资源包')).toBeEnabled();
-    await modes.getByRole('button', { name: 'AI 协同备课', exact: true }).click();
-    await expectCompactMode(page, 'AI 协同备课');
+    await page.getByRole('button', { name: '返回协同备课', exact: true }).click();
     await expect(page.getByLabel('备课想法')).toHaveValue(followup);
     await page.reload();
-    await expectCompactMode(page, 'AI 协同备课');
-    await expect(page.getByRole('heading', { level: 1, name: 'AI 协同备课', exact: true })).toBeVisible();
+    await expect(heading).toBeVisible();
     await expect(page.getByLabel('备课想法')).toHaveValue(followup);
-    await expect(page.getByRole('heading', { level: 1, name: '选择备课方式', exact: true })).toHaveCount(0);
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     await expectCompactPreparationHeader(page);
     await page.screenshot({ path: info.outputPath('compact-preparation-mode.png'), animations: 'disabled' });
     await expect(page.getByText('这节课面向什么年级？', { exact: true })).toBeVisible();
     expect(result.discussionRequests).toHaveLength(1);
     expect(result.generationRequests).toHaveLength(0);
+    await page.evaluate((id) => localStorage.removeItem(`openpbl:generation-settings:v1:e2e-teacher:${id}:collaborative-preparation`), courseId);
     await page.reload();
-    await expectCompactMode(page, 'AI 协同备课');
     await expect(page.getByText('这节课面向什么年级？', { exact: true })).toBeVisible();
     await page.getByRole('radio', { name: /小学四年级/ }).check();
     await page.getByLabel('备课想法').fill(followup);
@@ -481,43 +593,57 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     await stages.getByRole('tab', { name: '项目启动', exact: true }).press('End');
     await expect(stages.getByRole('tab', { name: '反思评价', exact: true })).toBeFocused();
     await expect(review.getByRole('tabpanel', { name: '反思评价', exact: true })).toBeVisible();
-    const settings = page.getByRole('region', { name: '生成设置', exact: true });
-    await expect(settings).toBeVisible();
-    const whiteboard = settings.getByRole('button', { name: /互动白板：/ });
-    await expect(whiteboard).toHaveAttribute('aria-pressed', 'false');
-    await whiteboard.click();
-    await expect(whiteboard).toHaveAttribute('aria-pressed', 'true');
-    expect(await settings.locator('summary').count()).toBe(0);
-    const scope = settings.getByRole('radiogroup', { name: '生成范围', exact: true });
-    const assessment = settings.getByRole('radiogroup', { name: '课堂检测', exact: true });
-    const interaction = settings.getByRole('radiogroup', { name: '交互方式', exact: true });
-    await expect(scope.getByRole('radio', { name: '完整课程', exact: true })).toBeChecked();
-    await expect(assessment.getByRole('radio', { name: '普通检测', exact: true })).toBeChecked();
-    await expect(interaction.getByRole('radio', { name: '讲授模式', exact: true })).toBeChecked();
-    await scope.getByRole('radio', { name: '测试首小节', exact: true }).check();
-    await expect(scope.getByRole('radio', { name: '完整课程', exact: true })).not.toBeChecked();
-    await expect(settings).toContainText('测试首小节');
-    await scope.getByRole('radio', { name: '完整课程', exact: true }).check();
-    await assessment.getByRole('radio', { name: '综合简答', exact: true }).check();
-    await interaction.getByRole('radio', { name: '深度交互', exact: true }).check();
-    await expect(settings).toContainText('完整课程 · 综合简答 · 深度交互');
-    const settingsPosition = await settings.boundingBox();
-    const reviewPosition = await review.boundingBox();
-    expect(settingsPosition!.y).toBeGreaterThanOrEqual(reviewPosition!.y + reviewPosition!.height);
+    const savedSettings = page.getByRole('region', { name: '已确认的生成设置', exact: true });
+    await expect(savedSettings).toContainText('测试首小节 · 综合简答 · 深度交互');
+    await expect(savedSettings).toContainText('生成图片、互动白板');
+    await expect(page.getByRole('combobox', { name: '生成范围', exact: true })).toHaveCount(0);
     await expectUnifiedNavigation(page);
-    await whiteboard.evaluate((element) => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
-    await page.screenshot({ path: info.outputPath('complete-plan-generation-settings.png'), animations: 'disabled' });
     expect(result.generationRequests).toHaveLength(0);
     const geometry = await page.evaluate(() => ({ viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth }));
     expect(geometry.content).toBeLessThanOrEqual(geometry.viewport + 1);
     await page.getByRole('button', { name: '确认方案并开始生成' }).click();
     await expect.poll(() => result.generationRequests.length).toBe(1);
-    expect(result.generationRequests[0]).toMatchObject({ preparationSessionId: 'preparation-1', preparationRevision: 3, generationMode: 'deep-interaction', assessmentMode: 'constructed-response', generationScope: 'full-course', options: expect.objectContaining({ enableInteractiveWhiteboard: true }) });
+    const { studentTimeReservePercent, ...savedOptions } = generationSettings;
+    expect(studentTimeReservePercent).toBeNull();
+    expect(result.generationRequests[0]).toMatchObject({ preparationSessionId: 'preparation-1', preparationRevision: 3, ...savedOptions });
+    expect(result.generationRequests[0]).not.toHaveProperty('studentTimeReservePercent');
     expect(result.generationRequests[0]).not.toHaveProperty('resourcePackageId');
     expect(result.errors).toEqual([]);
     expect(result.unexpected).toEqual([]);
   });
 }
+
+test('the preparation composer adapts to live changes in width and height', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const result = await mockPreparation(page);
+  await page.goto(`/teacher/prepare/${courseId}/verify`);
+  const idea = page.getByRole('textbox', { name: '课程想法', exact: true });
+  const start = page.getByRole('button', { name: '开始协同备课', exact: true });
+  const configure = page.getByRole('button', { name: /^更多生成设置/ });
+  const settings = page.getByRole('dialog', { name: '生成设置', exact: true });
+  await idea.fill(draft);
+  const wide = (await idea.boundingBox())!;
+  const wideButton = (await start.boundingBox())!;
+  await page.setViewportSize({ width: 1920, height: 576 });
+  await expect.poll(async () => (await idea.boundingBox())!.height).toBeLessThan(wide.height);
+  await expect.poll(async () => (await idea.boundingBox())!.width).toBeCloseTo(wide.width, 0);
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect.poll(async () => (await idea.boundingBox())!.width).toBeLessThan(wide.width / 2);
+  await expect.poll(async () => (await start.boundingBox())!.height).toBeLessThan(wideButton.height);
+  await expect.poll(async () => (await start.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expect(start).toBeInViewport({ ratio: 1 });
+  await configure.click();
+  await expect(settings).toBeInViewport({ ratio: 1 });
+  const references = page.getByRole('button', { name: '参考资料', exact: true });
+  await references.click();
+  await expect(settings).toHaveCount(0);
+  await expect(references).toHaveAttribute('aria-expanded', 'true');
+  await expect(idea).toHaveValue(draft);
+  expect(result.discussionRequests).toHaveLength(0);
+  expect(result.errors).toEqual([]);
+  expect(result.unexpected).toEqual([]);
+});
 
 test('continuing discussion cancels the pending generation', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -589,13 +715,12 @@ test('automatically starts, browses saved cards, and opens the finished course o
   expect(result.unexpected).toEqual([]);
 });
 
-test('an existing server discussion restores an entry idea without automatically adding another turn', async ({ page }) => {
+test('an existing server discussion restores an unsent idea without adding another turn', async ({ page }) => {
   const result = await mockPreparation(page, { initialSession: longDiscussion() });
+  await page.addInitScript(({ id, message }) => {
+    sessionStorage.setItem(`openpbl:preparation-message:v1:e2e-teacher:${id}`, message);
+  }, { id: courseId, message: draft });
   await page.goto(`/teacher/prepare/${courseId}/verify`);
-  const entry = page.getByRole('region', { name: 'AI 协同备课', exact: true });
-  await entry.getByRole('textbox', { name: '课程想法', exact: true }).fill(draft);
-  await entry.getByRole('button', { name: '开始协同备课', exact: true }).click();
-  await expectCompactMode(page, 'AI 协同备课');
   await expect(page.getByRole('region', { name: '当前备课问题' })).toContainText(latestPrompt);
   await expect(page.getByRole('textbox', { name: '备课想法', exact: true })).toHaveValue(draft);
   expect(result.discussionRequests).toHaveLength(0);

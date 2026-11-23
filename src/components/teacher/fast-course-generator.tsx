@@ -1,7 +1,6 @@
 "use client";
 
 import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
-import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT } from "@/lib/classroom/knowledge-lecture-budget";
 import { courseDetailHref } from "@/lib/courses/preparation-navigation";
 import type { GenerationRecoveryCapability } from '@/lib/course-generation/recovery-policy';
 import { GENERATION_SUPPORT_MESSAGE, teacherCourseRequestError, teacherGenerationFailureMessage } from '@/lib/course-generation/teacher-generation-feedback';
@@ -10,11 +9,14 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  ChevronDown,
+  Ellipsis,
   FileText,
   FlaskConical,
   Image as ImageIcon,
+  Layers,
+  ListChecks,
   LoaderCircle,
-  Mic2,
   Paperclip,
   PenLine,
   Presentation,
@@ -24,9 +26,11 @@ import {
   Video,
   Volume2,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, LayoutGroup } from "motion/react";
+import { Select } from "radix-ui";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { CourseGenerationGlyph } from "@/components/course-workshop-animation";
 import { QuickKnowledgeReviewDialog } from "@/components/teacher/quick-knowledge-review-dialog";
@@ -35,10 +39,12 @@ import { GenerationRecoveryAction, QuickGenerationStage } from "@/components/tea
 import { teacherSettingsHref } from "@/lib/navigation/teacher-return";
 import { StudentStageHost } from "@/components/openmaic-bridge/student-stage-host";
 import { CollaborativePreparation } from "@/components/teacher/collaborative-preparation";
-import { PREPARATION_CLASSROOM_FORMAT } from "@/lib/collaborative-preparation/classroom-format";
 import type { ConfirmedPreparation } from "@/lib/collaborative-preparation/types";
 import { ResourcePackageForm } from "@/components/teacher/resource-package-form";
 import { CourseTextbookSelector } from "@/components/teacher/course-textbook-selector";
+import { preparationThemeClassName } from "@/components/teacher/preparation-shell";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { toast } from "@/components/ui/feedback";
 import type { CourseResourcePackage, ResourcePackageJobSnapshot } from "@/lib/resource-package/types";
 import { courseGenerationDraftKey, courseGenerationSettingsKey, readCourseGenerationDraft, readCourseGenerationSettings, type CourseGenerationInputDraft, type CourseGenerationSettings, type PreparationMode } from "@/lib/teacher/course-generation-draft";
 import {
@@ -182,12 +188,31 @@ type GenerationOptions = {
   enableInteractiveWhiteboard: boolean;
 };
 
-const DEFAULT_GENERATION_OPTIONS: GenerationOptions = {
+const DEFAULT_PACKAGE_OPTIONS: GenerationOptions = {
   enableImageGeneration: true,
   enableTTS: true,
   enableVideoGeneration: false,
   enableInteractiveWhiteboard: false,
 };
+
+const DEFAULT_COLLABORATIVE_OPTIONS: GenerationOptions = {
+  enableImageGeneration: false,
+  enableTTS: false,
+  enableVideoGeneration: false,
+  enableInteractiveWhiteboard: false,
+};
+
+const RESOURCE_OPTIONS = [
+  { key: "enableImageGeneration", label: "图片", packageLabel: "图片", icon: ImageIcon, description: "为适合的课堂页面生成配图" },
+  { key: "enableTTS", label: "语音", packageLabel: "语音", icon: Volume2, description: "为授课内容生成中文语音" },
+  { key: "enableInteractiveWhiteboard", label: "白板", packageLabel: "互动白板", icon: Presentation, description: "为重难点生成随讲解展开的互动白板" },
+  { key: "enableVideoGeneration", label: "视频", packageLabel: "视频", icon: Video, description: "在适合的页面尝试生成视频资源" },
+] as const;
+const VIDEO_UNAVAILABLE_MESSAGE = "该功能暂未开放";
+
+function defaultOptions(mode: PreparationMode) {
+  return mode === "collaborative-preparation" ? DEFAULT_COLLABORATIVE_OPTIONS : DEFAULT_PACKAGE_OPTIONS;
+}
 
 type CourseGenerationMode = "standard" | "deep-interaction";
 type AssessmentMode = "adaptive" | "constructed-response";
@@ -354,23 +379,11 @@ export function FastCourseGenerator({
 }) {
   const router = useRouter();
   const [brief, setBrief] = useState("");
-  const [preparationMode, setPreparationMode] = useState<"resource-package" | "collaborative-preparation">(() => course.content?.preparationSource === "collaborative-preparation" ? "collaborative-preparation" : "resource-package");
-  const [hasChosenMode, setHasChosenMode] = useState(false);
-  const ideaInputId = useId();
-  const [initialIdea, setInitialIdea] = useState("");
-  const [initialMessage, setInitialMessage] = useState<string>();
-  const uploadInput = useRef<HTMLInputElement>(null);
-  const [packageUploadReady, setPackageUploadReady] = useState(false);
-  const ideaDraftKey = teacherId ? `openpbl:preparation-message:v1:${encodeURIComponent(teacherId)}:${encodeURIComponent(course.id)}` : "";
-  const consumeInitialMessage = useCallback(() => setInitialMessage(undefined), []);
-  useEffect(() => {
-    if (!ideaDraftKey) return;
-    try { const saved = window.sessionStorage.getItem(ideaDraftKey); if (saved) queueMicrotask(() => setInitialIdea(saved)); } catch { /* Browser draft is optional. */ }
-  }, [ideaDraftKey]);
-  function updateInitialIdea(value: string) {
-    setInitialIdea(value);
-    if (ideaDraftKey) try { window.sessionStorage.setItem(ideaDraftKey, value); } catch { /* Browser draft is optional. */ }
-  }
+  const savedPreparationSource = course.content?.preparationSource;
+  const defaultPreparationMode = course.content?.resourcePackage ? "resource-package" : "collaborative-preparation";
+  const [preparationMode, setPreparationMode] = useState<PreparationMode>(() => savedPreparationSource ?? defaultPreparationMode);
+  const modeHeading = useRef<HTMLHeadingElement>(null);
+  const focusModeHeading = useRef(false);
   const [collaborativeReferences, setCollaborativeReferences] = useState<UploadedKnowledgeReference[]>([]);
   const [collaborativeTextbooks, setCollaborativeTextbooks] = useState<CourseTextbookSelection[]>([]);
   const collaborativeSourcesRestored = useRef(false);
@@ -407,7 +420,6 @@ export function FastCourseGenerator({
   const [generationMode, setGenerationMode] = useState<CourseGenerationMode>("standard");
   const [generationScope, setGenerationScope] = useState<ClassroomGenerationScope>("full-course");
   const [assessmentMode, setAssessmentMode] = useState<AssessmentMode>("adaptive");
-  const [studentTimeReservePercent, setStudentTimeReservePercent] = useState<number | null>(DEFAULT_STUDENT_TIME_RESERVE_PERCENT);
   const [job, setJob] = useState<DesignJob | null>(null);
   const [classroomJob, setClassroomJob] = useState<ClassroomGenerationResponse["job"]>(null);
   const [backgroundEnabled, setBackgroundEnabled] = useState<boolean | null>(null);
@@ -438,7 +450,16 @@ export function FastCourseGenerator({
     loadedScenesCount: number;
     revision: number;
   } | null>(null);
-  const [options, setOptions] = useState(DEFAULT_GENERATION_OPTIONS);
+  const [options, setOptions] = useState(() => defaultOptions(preparationMode));
+  const settings = useMemo<CourseGenerationSettings>(() => ({
+    generationMode,
+    generationScope,
+    assessmentMode,
+    studentTimeReservePercent: null,
+    options: preparationMode === "collaborative-preparation" && options.enableVideoGeneration
+      ? { ...options, enableVideoGeneration: false }
+      : options,
+  }), [generationMode, generationScope, assessmentMode, options, preparationMode]);
   const running = job?.status === "queued"
     || job?.status === "running"
     || job?.status === "review_available"
@@ -451,7 +472,6 @@ export function FastCourseGenerator({
     && generationMode === (savedRequest?.generationMode ?? "standard")
     && generationScope === (savedRequest?.generationScope ?? "full-course")
     && assessmentMode === (savedRequest?.assessmentMode ?? "adaptive")
-    && studentTimeReservePercent === (savedRequest?.studentTimeReservePercent ?? null)
     && options.enableImageGeneration === (savedRequest?.options?.enableImageGeneration !== false)
     && options.enableTTS === (savedRequest?.options?.enableTTS !== false)
     && options.enableVideoGeneration === (savedRequest?.options?.enableVideoGeneration === true)
@@ -467,12 +487,11 @@ export function FastCourseGenerator({
 
   useEffect(() => {
     if (!jobLoaded || !teacherId) return;
-    const settings = { generationMode, generationScope, assessmentMode, studentTimeReservePercent, options };
     modeSettings.current[preparationMode] = settings;
     try {
       window.localStorage.setItem(courseGenerationSettingsKey(teacherId, course.id, preparationMode), JSON.stringify(settings));
     } catch { /* Settings remain usable when browser storage is unavailable. */ }
-  }, [assessmentMode, studentTimeReservePercent, course.id, generationMode, generationScope, jobLoaded, options, preparationMode, teacherId]);
+  }, [course.id, jobLoaded, preparationMode, settings, teacherId]);
 
   const restoreCollaborativeSources = useCallback((references: UploadedKnowledgeReference[], textbooks: CourseTextbookSelection[]) => {
     if (collaborativeSourcesRestored.current) return;
@@ -480,19 +499,24 @@ export function FastCourseGenerator({
     setCollaborativeReferences(references);
     setCollaborativeTextbooks(textbooks);
   }, []);
-  function changePreparationMode(mode: "resource-package" | "collaborative-preparation") {
-    setHasChosenMode(true);
+  function changePreparationMode(mode: PreparationMode) {
     if (modeStorageKey) try { window.localStorage.setItem(modeStorageKey, mode); } catch { /* Optional browser preference. */ }
     if (mode === preparationMode) return;
-    modeSettings.current[preparationMode] = { generationMode, generationScope, assessmentMode, studentTimeReservePercent, options };
-    const settings = modeSettings.current[mode];
-    setGenerationMode(settings?.generationMode ?? "standard");
-    setGenerationScope(settings?.generationScope ?? "full-course");
-    setAssessmentMode(settings?.assessmentMode ?? "adaptive");
-    setStudentTimeReservePercent(settings ? settings.studentTimeReservePercent : DEFAULT_STUDENT_TIME_RESERVE_PERCENT);
-    setOptions(settings?.options ?? DEFAULT_GENERATION_OPTIONS);
+    focusModeHeading.current = true;
+    modeSettings.current[preparationMode] = settings;
+    const next = modeSettings.current[mode];
+    setGenerationMode(next?.generationMode ?? "standard");
+    setGenerationScope(next?.generationScope ?? "full-course");
+    setAssessmentMode(next?.assessmentMode ?? "adaptive");
+    setOptions(next?.options ?? defaultOptions(mode));
     setPreparationMode(mode);
   }
+
+  useEffect(() => {
+    if (!focusModeHeading.current || !modeHeading.current) return;
+    focusModeHeading.current = false;
+    modeHeading.current.focus();
+  }, [preparationMode]);
 
   const handlePackageSnapshot = useCallback((next: ResourcePackageJobSnapshot | null) => {
     setPackageSnapshot(next);
@@ -530,8 +554,7 @@ export function FastCourseGenerator({
         setGenerationMode(saved?.generationMode ?? "standard");
         setGenerationScope(saved?.generationScope ?? "full-course");
         setAssessmentMode(saved?.assessmentMode ?? "adaptive");
-        setStudentTimeReservePercent(saved ? saved.studentTimeReservePercent : DEFAULT_STUDENT_TIME_RESERVE_PERCENT);
-        setOptions(saved?.options ?? DEFAULT_GENERATION_OPTIONS);
+        setOptions(saved?.options ?? DEFAULT_PACKAGE_OPTIONS);
         setReferenceMaterials(saved?.referenceMaterials ?? []);
         setTextbookSelections(saved?.textbookSelections ?? []);
       }
@@ -542,9 +565,9 @@ export function FastCourseGenerator({
 
   useEffect(() => {
     if (preparationMode !== "resource-package" || !inputStorageKey || restoredInputKey !== inputIdentity || running || job?.status === "completed") return;
-    const saved: CourseGenerationInputDraft = { sourceKey, jobId: job?.id ?? null, brief, generationMode, generationScope, assessmentMode, studentTimeReservePercent, options, referenceMaterials, textbookSelections };
+    const saved: CourseGenerationInputDraft = { ...settings, sourceKey, jobId: job?.id ?? null, brief, referenceMaterials, textbookSelections };
     try { window.sessionStorage.setItem(inputStorageKey, JSON.stringify(saved)); } catch { /* Input remains usable when session storage is unavailable. */ }
-  }, [assessmentMode, studentTimeReservePercent, brief, generationMode, generationScope, inputIdentity, inputStorageKey, job?.id, job?.status, options, preparationMode, referenceMaterials, restoredInputKey, running, sourceKey, textbookSelections]);
+  }, [brief, inputIdentity, inputStorageKey, job?.id, job?.status, preparationMode, referenceMaterials, restoredInputKey, running, settings, sourceKey, textbookSelections]);
 
   const applyPayload = useCallback((payload: ResponsePayload) => {
     setBackgroundEnabled(payload.backgroundEnabled);
@@ -564,9 +587,8 @@ export function FastCourseGenerator({
       } catch { /* Optional browser preferences. */ }
       // A persisted course source takes precedence over an old browser preference
       // or a retained generation task from the other preparation mode.
-      const activeMode: PreparationMode = course.content?.preparationSource
-        ?? (request ? requestMode : remembered === "collaborative-preparation" ? "collaborative-preparation" : "resource-package");
-      if (remembered === "resource-package" || remembered === "collaborative-preparation") setHasChosenMode(true);
+      const rememberedMode = remembered === "resource-package" || remembered === "collaborative-preparation" ? remembered : undefined;
+      const activeMode: PreparationMode = savedPreparationSource ?? (request ? requestMode : rememberedMode ?? defaultPreparationMode);
       if (request) {
         const requestSettings: CourseGenerationSettings = {
           generationMode: request.generationMode ?? "standard",
@@ -588,8 +610,7 @@ export function FastCourseGenerator({
       setGenerationMode(settings?.generationMode ?? "standard");
       setGenerationScope(settings?.generationScope ?? "full-course");
       setAssessmentMode(settings?.assessmentMode ?? "adaptive");
-      setStudentTimeReservePercent(settings ? settings.studentTimeReservePercent : DEFAULT_STUDENT_TIME_RESERVE_PERCENT);
-      setOptions(settings?.options ?? DEFAULT_GENERATION_OPTIONS);
+      setOptions(settings?.options ?? defaultOptions(activeMode));
       if (payload.job?.requestPreview && !payload.job.requestPreview.preparationSessionId && !payload.job.requestPreview.resourcePackageId && ["failed", "cancelled"].includes(payload.job.status)) {
         legacyInput.current = true;
         setInputStep(2);
@@ -610,7 +631,7 @@ export function FastCourseGenerator({
       setError(undefined);
     }
     if (payload.job?.status === "cancelled") setError("本次快速生成已中断，可以修改要求后重新开始。");
-  }, [course.content?.preparationSource, course.id, modeStorageKey, teacherId]);
+  }, [course.id, defaultPreparationMode, modeStorageKey, savedPreparationSource, teacherId]);
 
   const fetchJobPayload = useCallback(async (signal?: AbortSignal) => {
     const response = await fetch(`/api/courses/${course.id}/design-generation`, { cache: "no-store", signal });
@@ -687,6 +708,7 @@ export function FastCourseGenerator({
     designSync.invalidate();
     setSubmitting(true);
     setError(undefined);
+    const { studentTimeReservePercent: reserve, ...generationSettings } = preparation?.generationSettings ?? settings;
     try {
       const response = await fetch(`/api/courses/${course.id}/design-generation`, {
         method: "POST",
@@ -698,11 +720,8 @@ export function FastCourseGenerator({
             resourcePackageId: confirmedPackage.id,
             resourcePackageRevision: confirmedPackage.revision,
           } : {}),
-          generationMode,
-          generationScope,
-          assessmentMode,
-          ...(studentTimeReservePercent !== null ? { studentTimeReservePercent } : {}),
-          options,
+          ...generationSettings,
+          ...(reserve !== null ? { studentTimeReservePercent: reserve } : {}),
           referenceIds: preparation?.referenceIds ?? referenceMaterials.map((material) => material.id),
           textbookSelections: preparation?.textbookSelections ?? textbookSelections,
         }),
@@ -1025,8 +1044,7 @@ export function FastCourseGenerator({
   const configurationHref = `${teacherSettingsHref(`/teacher/prepare/${encodeURIComponent(course.id)}/verify`)}&section=ai&tab=llm`;
   function openSourceConfirmation() {
     setSourceReviewOpen(true);
-    setHasChosenMode(true);
-    setPreparationMode(course.content?.preparationSource ?? preparationMode);
+    changePreparationMode(savedPreparationSource ?? preparationMode);
     setSourceReviewStep(1);
     setInputStep(1);
   }
@@ -1156,109 +1174,75 @@ export function FastCourseGenerator({
     );
   }
 
-  const savedContentRatio = course.content?.moduleTimingPlan?.knowledgeLectureContentBudget?.contentRatio;
-  const savedStudentTimeReservePercent = savedContentRatio === undefined ? null : 100 - Math.round(savedContentRatio * 100);
-  const displayedStudentTimeReservePercent = studentTimeReservePercent ?? savedStudentTimeReservePercent;
-  const studentTimeReserveSetting = (
-    <label className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-slate-700">
-      <span className="font-medium text-slate-900">学生机动时间</span>
-      <select aria-label="学生机动时间" className="min-h-11 rounded-lg border border-slate-200 bg-white px-3 text-sm" disabled={submitting} value={studentTimeReservePercent ?? "legacy"} onChange={(event) => setStudentTimeReservePercent(Number(event.target.value))}>
-        {studentTimeReservePercent === null ? <option value="legacy" disabled>{savedStudentTimeReservePercent === null ? "沿用原任务" : `${savedStudentTimeReservePercent}%（原任务）`}</option> : null}
-        {Array.from({ length: DEFAULT_STUDENT_TIME_RESERVE_PERCENT + 1 }, (_, index) => DEFAULT_STUDENT_TIME_RESERVE_PERCENT - index).map((percent) => <option value={percent} key={percent}>{percent}%</option>)}
-      </select>
-      <span className="text-xs leading-6 text-slate-500">{displayedStudentTimeReservePercent === null ? "沿用原任务的时间安排，可选择新的预留比例。" : `预设内容占 AI 讲授阶段的 ${100 - displayedStudentTimeReservePercent}%，其余留给提问、操作和答题延长。`}</span>
-    </label>
+  const collaborative = preparationMode === "collaborative-preparation";
+  function toggleResource(key: keyof GenerationOptions) {
+    setOptions((current) => ({ ...current, [key]: !current[key] }));
+  }
+  function toggleDeepInteraction() {
+    setGenerationMode((current) => current === "deep-interaction" ? "standard" : "deep-interaction");
+  }
+  const collaborativeOptions = (
+    <>
+      {RESOURCE_OPTIONS.map(({ key, label, icon, description }) => key === "enableVideoGeneration"
+        ? <GenerationOptionButton key={key} label={label} icon={icon} active={false} description={VIDEO_UNAVAILABLE_MESSAGE}
+          onClick={() => toast.info(VIDEO_UNAVAILABLE_MESSAGE, { id: "collaborative-preparation-video-unavailable" })} />
+        : <GenerationOptionButton key={key} label={label} icon={icon}
+          active={options[key]} description={description} onClick={() => toggleResource(key)} />)}
+      <GenerationOptionButton label="深度交互" icon={Sparkles} active={generationMode === "deep-interaction"}
+        description="开启后可安排模拟、编程与探索。关闭时采用普通讲授。" onClick={toggleDeepInteraction} />
+    </>
   );
 
   const packageGenerationSettings = (
         <details className="rounded-xl border border-slate-200 bg-white px-5 py-3 sm:px-6">
           <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">生成设置<span className="ml-2 font-normal text-slate-500">{generationScope === "test-lesson" ? "测试首小节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "讲授模式"}</span></summary>
           <fieldset className="space-y-5 border-t border-slate-100 py-4" disabled={submitting}>
-            {studentTimeReserveSetting}
             <div role="group" aria-label="生成内容选项" className="flex flex-wrap gap-3">
-              <OptionToggle active={options.enableImageGeneration} description="为适合的课堂页面生成配图" icon={ImageIcon} label="图片" onClick={() => setOptions((current) => ({ ...current, enableImageGeneration: !current.enableImageGeneration }))} />
-              <OptionToggle active={options.enableTTS} description="为授课内容生成中文语音" icon={Volume2} label="语音" onClick={() => setOptions((current) => ({ ...current, enableTTS: !current.enableTTS }))} />
-              <OptionToggle active={options.enableVideoGeneration} description="在适合的页面尝试生成视频资源" icon={Video} label="视频" onClick={() => setOptions((current) => ({ ...current, enableVideoGeneration: !current.enableVideoGeneration }))} />
-              <OptionToggle active={options.enableInteractiveWhiteboard} description="为重难点生成随讲解展开的互动白板" icon={Presentation} label="互动白板" onClick={() => setOptions((current) => ({ ...current, enableInteractiveWhiteboard: !current.enableInteractiveWhiteboard }))} />
+              {RESOURCE_OPTIONS.map(({ key, packageLabel, icon, description }) => <OptionToggle key={key} label={packageLabel} icon={icon}
+                active={options[key]} description={description} onClick={() => toggleResource(key)} />)}
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
               <GenerationModeButton active={generationScope === "test-lesson"} ariaLabel={generationScope === "test-lesson" ? "关闭测试模式，生成完整课程" : "开启首小节测试模式"} icon={FlaskConical} label="测试首小节" description="规划整课结构与时长，仅生成首小节大纲、讲稿、页面和资源；满意后保留首节，继续补齐全课。" onClick={() => setGenerationScope((current) => current === "test-lesson" ? "full-course" : "test-lesson")} />
               <GenerationModeButton active={assessmentMode === "constructed-response"} ariaLabel={assessmentMode === "constructed-response" ? "关闭深度作答，使用普通检测" : "开启深度作答模式"} icon={PenLine} label="深度作答" description="每小节用一道综合简答题检测理解；默认使用多种客观题。" onClick={() => setAssessmentMode((current) => current === "constructed-response" ? "adaptive" : "constructed-response")} />
-              <GenerationModeButton active={generationMode === "deep-interaction"} ariaLabel={generationMode === "deep-interaction" ? "关闭深度交互，使用讲授模式" : "开启深度交互模式"} icon={Sparkles} label="深度交互" description="在适合的知识点安排模拟、编程与探索。" onClick={() => setGenerationMode((current) => current === "deep-interaction" ? "standard" : "deep-interaction")} />
+              <GenerationModeButton active={generationMode === "deep-interaction"} ariaLabel={generationMode === "deep-interaction" ? "关闭深度交互，使用讲授模式" : "开启深度交互模式"} icon={Sparkles} label="深度交互" description="在适合的知识点安排模拟、编程与探索。" onClick={toggleDeepInteraction} />
             </div>
           </fieldset>
         </details>
   );
 
-  const generationSettings = preparationMode === "resource-package" ? packageGenerationSettings : (
-    <section aria-label="生成设置" className={styles.generationSettings}>
-      <header><h2>课程生成设置</h2><p>选择生成范围与课堂形式，确认后按以下设置生成。</p><span>{generationScope === "test-lesson" ? "测试首小节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "讲授模式"}</span></header>
-      <div className="mt-5">{studentTimeReserveSetting}</div>
-      <div className={styles.settingGroups}>
-        <GenerationChoiceGroup label="生成范围" value={generationScope} onChange={setGenerationScope} disabled={submitting} choices={[
-          { value: "full-course", label: "完整课程", description: "生成全部知识讲授内容，完成检查后可发布。" },
-          { value: "test-lesson", label: "测试首小节", description: "规划整课结构与时长，仅生成首小节大纲、讲稿、页面和资源；满意后保留首节，继续补齐全课。" },
+  function renderCollaborativeGenerationSettings(disabled: boolean) {
+    return <div className={styles.settingFields}>
+      <GenerationSelect label="生成范围" icon={Layers} value={generationScope} onChange={setGenerationScope} disabled={disabled}
+        choices={[
+          ["full-course", "完整课程", "生成已规划的全部小节"],
+          ["test-lesson", "测试首小节", "先生成首小节，可继续补齐全课"],
         ]} />
-        <GenerationChoiceGroup label="课堂检测" value={assessmentMode} onChange={setAssessmentMode} disabled={submitting} choices={[
-          { value: "adaptive", label: "普通检测", description: "每小节用多种客观题检查学生理解。" },
-          { value: "constructed-response", label: "综合简答", description: "每小节用一道综合简答题，引导学生解释思路。" },
+      <GenerationSelect label="课堂检测" icon={ListChecks} value={assessmentMode} onChange={setAssessmentMode} disabled={disabled}
+        choices={[
+          ["adaptive", "普通检测", "根据教学内容选用客观题"],
+          ["constructed-response", "综合简答", "每小节用一道简答题检查思路"],
         ]} />
-        <GenerationChoiceGroup label="交互方式" value={generationMode} onChange={setGenerationMode} disabled={submitting} choices={[
-          { value: "standard", label: "讲授模式", description: "通过连续讲解、案例示范与节末检测推进，不生成操作互动页。" },
-          { value: "deep-interaction", label: "深度交互", description: "在适合的知识点安排模拟、编程与探索。" },
-        ]} />
-      </div>
-      <fieldset className={styles.mediaSettings} disabled={submitting}>
-        <legend>生成资源</legend><p>按课堂需要开启或关闭，蓝色表示已开启。</p>
-        <div role="group" aria-label="生成内容选项">
-          <OptionToggle active={options.enableImageGeneration} description="为适合的课堂页面生成配图" icon={ImageIcon} label="图片" showState onClick={() => setOptions((current) => ({ ...current, enableImageGeneration: !current.enableImageGeneration }))} />
-          <OptionToggle active={options.enableTTS} description="为授课内容生成中文语音" icon={Volume2} label="语音" showState onClick={() => setOptions((current) => ({ ...current, enableTTS: !current.enableTTS }))} />
-          <OptionToggle active={options.enableVideoGeneration} description="在适合的页面尝试生成视频资源" icon={Video} label="视频" showState onClick={() => setOptions((current) => ({ ...current, enableVideoGeneration: !current.enableVideoGeneration }))} />
-          <OptionToggle active={options.enableInteractiveWhiteboard} description="为重难点生成随讲解展开的互动白板" icon={Presentation} label="互动白板" showState onClick={() => setOptions((current) => ({ ...current, enableInteractiveWhiteboard: !current.enableInteractiveWhiteboard }))} />
-        </div>
-      </fieldset>
-    </section>
-  );
+    </div>;
+  }
 
-  const modeChosen = hasChosenMode || Boolean(course.content?.preparationSource || course.content?.resourcePackage || packageSnapshot || job || outlineDetailsAvailable);
-  const collaborativeTextbookSelector = <CourseTextbookSelector disabled={submitting} value={collaborativeTextbooks}
-    onChange={changeCollaborativeTextbooks} returnTo={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`} />;
+  const textbookTopic = [course.name, course.subject].filter((part) => part && !/^(?:未命名课程|新建课程)$/u.test(part.trim())).join(" ");
   const effectiveInputStep = sourceReviewOpen ? sourceReviewStep : inputStep;
   function changeInputStep(step: number) { setSourceReviewStep(step); setInputStep(step); }
 
   return (
-    <section className="mx-auto w-full max-w-[1120px] px-4 py-4 sm:px-6">
-      <header className={styles.header} data-expanded={!modeChosen}>
-        <div className={styles.introduction}>
-          <h1>{modeChosen ? preparationMode === "collaborative-preparation" ? "AI 协同备课" : "准备课程资料" : "选择备课方式"}</h1>
-          {!modeChosen && <p>从已有资料开始，或与 AI 一起推敲教学想法。</p>}
-        </div>
-        {!jobLoaded && !error && !modeChosen ? <p role="status" className="text-sm text-slate-500">正在读取备课方式…</p> : <div role="group" aria-label="备课模式" className={styles.modes} data-expanded={!modeChosen}>
-          {modeChosen ? <>
-            <button type="button" aria-label="导入交接包" aria-pressed={preparationMode === "resource-package"} disabled={submitting || uploadingReference || (!jobLoaded && !error)} className={styles.modeButton} onClick={() => changePreparationMode("resource-package")}><FileText className={styles.modeIcon} aria-hidden="true" /><strong>导入交接包</strong></button>
-            <button type="button" aria-label="AI 协同备课" aria-pressed={preparationMode === "collaborative-preparation"} disabled={submitting || uploadingReference || (!jobLoaded && !error)} className={styles.modeButton} onClick={() => changePreparationMode("collaborative-preparation")}><Sparkles className={styles.modeIcon} aria-hidden="true" /><strong>AI 协同备课</strong></button>
-          </> : <>
-            <section aria-label="导入交接包" className={styles.entryCard}>
-              <div className={styles.entryHeading}><span><FileText aria-hidden="true" /></span><div><h2>导入交接包</h2><p>已有课程资料，从这里开始</p></div></div>
-              <p className={styles.entryDescription}>把整理好的教案与知识资料交给系统，核对解析结果后即可生成课程。</p>
-              <div className={styles.packageContents}><h3>一个 ZIP，带上课程资料</h3><ul><li><Check aria-hidden="true" />SKILL.md 教案</li><li><Check aria-hidden="true" />references/知识点.md</li><li><Check aria-hidden="true" />assets/教师PPT.pdf</li></ul><p>支持 ZIP 格式，最大 50 MiB。</p></div>
-              <div className={styles.entryAction}><button type="button" className={styles.entryPrimary} disabled={!packageUploadReady || submitting} onClick={() => uploadInput.current?.click()}><Paperclip aria-hidden="true" />选择交接包<ArrowRight aria-hidden="true" /></button><div className={styles.entryFoot}><p>选择文件后自动上传并解析。</p><button type="button" onClick={() => changePreparationMode("resource-package")}>查看导入说明</button></div></div>
-            </section>
-            <section aria-label="AI 协同备课" className={styles.entryCard}>
-              <div className={styles.entryHeading}><span><Sparkles aria-hidden="true" /></span><h2>AI 协同备课</h2></div>
-              <p className={styles.entryDescription}>{PREPARATION_CLASSROOM_FORMAT}</p>
-              <form className={styles.ideaForm} onSubmit={(event) => { event.preventDefault(); if (!initialIdea.trim() || submitting) return; setInitialMessage(initialIdea.trim()); changePreparationMode("collaborative-preparation"); }}>
-                <label htmlFor={ideaInputId}>这次想和学生一起学什么？</label>
-                <textarea id={ideaInputId} aria-label="课程想法" maxLength={12000} value={initialIdea} onChange={(event) => updateInitialIdea(event.target.value)} placeholder="例如：给初一学生上一节 45 分钟的课，让他们用校园用水数据理解平均数，最后提出节水建议。" />
-                <details className={styles.entryTextbooks}>
-                  <summary>选择参考教材 <span>{collaborativeTextbooks.length ? `已选 ${collaborativeTextbooks.length} 本` : "未选时自动匹配"}</span></summary>
-                  {collaborativeTextbookSelector}
-                </details>
-                <div className={styles.entryAction}><button type="submit" className={styles.entryPrimary} disabled={!initialIdea.trim() || submitting}><Sparkles aria-hidden="true" />开始协同备课<ArrowRight aria-hidden="true" /></button></div>
-              </form>
-            </section>
-          </>}
-        </div>}
+    <section className={cn("mx-auto w-full max-w-[1120px] px-4 py-4 sm:px-6", styles.entryShell)}>
+      <header className={styles.header}>
+        <h1 ref={modeHeading} tabIndex={-1}>{collaborative ? "AI 协同备课" : "准备课程资料"}</h1>
+        {collaborative ? <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <button aria-label="更多备课操作" title="更多备课操作" className={styles.headerAction} disabled={submitting || uploadingReference || !jobLoaded} type="button"><Ellipsis size={20} aria-hidden="true" /></button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className={cn("pbl-platform-theme", preparationThemeClassName)}>
+            <DropdownMenuItem className="min-h-11 px-3" onSelect={() => changePreparationMode("resource-package")}><FileText aria-hidden="true" />导入交接包</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu> : (
+          <button type="button" className={styles.headerAction} disabled={submitting || uploadingReference || !jobLoaded} onClick={() => changePreparationMode("collaborative-preparation")}><ArrowLeft size={16} aria-hidden="true" />返回协同备课</button>
+        )}
         {!simplified ? <button className="min-h-11 rounded-lg border border-slate-300 bg-white px-4 text-sm" onClick={() => void onOpenDetailed()} type="button"><Settings2 className="mr-2 inline size-4" />课程设计</button> : null}
       </header>
       {failedJob ? <section aria-label="课程生成未完成" className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-red-200 bg-red-50 p-4">
@@ -1266,14 +1250,12 @@ export function FastCourseGenerator({
         <div className="flex flex-wrap gap-2"><GenerationRecoveryAction action={failedJob.recovery?.action} configurationHref={configurationHref} onConfirmSource={openSourceConfirmation} onInspect={inspectRecovery} />
         <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--pbl-teacher-border)] bg-white px-4 text-sm font-semibold text-[var(--pbl-teacher)] disabled:opacity-45" disabled={submitting || classroomRetrying || uploadingReference || failedJob.recovery?.available === false} onClick={() => void (classroomFailed ? resumeClassroomGeneration() : resumeSavedFirstDraft())} type="button">{submitting || classroomRetrying ? '正在恢复…' : '恢复生成'}</button></div>
       </section> : null}
-      {/* Keep package recovery mounted while the teacher chooses a starting point. */}
-      <div hidden={!modeChosen}>
-      {preparationMode === "collaborative-preparation" ? <CollaborativePreparation
+      {!jobLoaded ? <p role="status" className="py-10 text-center text-sm text-slate-500">正在读取备课进度…</p> : collaborative ? <CollaborativePreparation
         key={`${teacherId ?? "teacher"}:${course.id}`} courseId={course.id} teacherId={teacherId}
-        autoStartEnabled={jobLoaded && !sourceReviewOpen && !failedJob && !designSync.error}
+        autoStartEnabled={!sourceReviewOpen && !failedJob && !designSync.error}
         disabled={submitting || uploadingReference} referenceMaterials={collaborativeReferences} textbookSelections={collaborativeTextbooks}
-        textbookControls={collaborativeTextbookSelector} onRestoreSources={restoreCollaborativeSources} onConfirmed={start}
-        initialMessage={initialMessage} onInitialMessageConsumed={consumeInitialMessage} generationSettings={generationSettings}
+        textbookTopic={textbookTopic} onTextbookChange={changeCollaborativeTextbooks} onRestoreSources={restoreCollaborativeSources} onConfirmed={start}
+        generationSettings={settings} generationSettingsControls={renderCollaborativeGenerationSettings} generationOptions={collaborativeOptions}
         sourceControls={<section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
           <CompactKnowledgeUpload disabled={submitting || collaborativeReferences.length >= MAX_GENERATION_REFERENCE_FILES} uploading={uploadingReference} onFiles={(files) => void uploadKnowledgeReferences(files)} />
           {collaborativeReferences.length ? <ul aria-label="已上传知识资料" className="flex flex-wrap gap-2">{collaborativeReferences.map((item) => <li key={item.id} className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 pl-3 text-sm"><span className="max-w-60 truncate">{item.fileName}</span><button className="grid size-11 shrink-0 place-items-center" aria-label={`移除知识资料 ${item.fileName}`} disabled={submitting || uploadingReference} type="button" onClick={() => void removeKnowledgeReference(item)}><X className="size-4" /></button></li>)}</ul> : null}
@@ -1288,7 +1270,7 @@ export function FastCourseGenerator({
         </li>)}
       </ol>
       <div hidden={effectiveInputStep === 2}>
-        <ResourcePackageForm uploadInputRef={uploadInput} onUploadAvailabilityChange={setPackageUploadReady} onUploadSelected={() => changePreparationMode("resource-package")} courseId={course.id} teacherId={teacherId} disabled={submitting || running || classroomRunning} displayStep={effectiveInputStep === 0 ? "upload" : "review"} onConfirmed={handleConfirmedPackage} onPackagePresent={setHasResourcePackage} onSnapshot={handlePackageSnapshot} />
+        <ResourcePackageForm courseId={course.id} teacherId={teacherId} disabled={submitting || running || classroomRunning} displayStep={effectiveInputStep === 0 ? "upload" : "review"} onConfirmed={handleConfirmedPackage} onPackagePresent={setHasResourcePackage} onSnapshot={handlePackageSnapshot} />
         <div className="flex flex-wrap justify-between gap-3">
           {effectiveInputStep === 1 ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm text-slate-700" onClick={() => changeInputStep(0)} type="button"><ArrowLeft className="size-4" />上一步：资源包</button> : <span />}
           {effectiveInputStep === 0 && packageSnapshot?.package && ["ready", "blocked"].includes(packageSnapshot.status) ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white" onClick={() => changeInputStep(1)} type="button">核对解析结果<ArrowRight className="size-4" /></button> : null}
@@ -1308,7 +1290,7 @@ export function FastCourseGenerator({
           {referenceMaterials.length ? <ul aria-label="已上传知识资料" className="mt-3 flex flex-wrap gap-2">{referenceMaterials.map((material) => <li className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 pl-3 text-sm text-slate-700" key={material.id}><span className="max-w-72 truncate">{material.fileName}</span><button aria-label={`移除知识资料 ${material.fileName}`} className="grid size-11 shrink-0 place-items-center rounded-lg hover:bg-slate-200" disabled={submitting || uploadingReference} onClick={() => void removeKnowledgeReference(material)} type="button"><X className="size-4" /></button></li>)}</ul> : null}
         </section>
         <details className="rounded-xl border border-slate-200 bg-white px-5 py-3 sm:px-6"><summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">选用教材（可选）<span className="ml-2 font-normal text-slate-500">{textbookSelections.length ? `已选 ${textbookSelections.length} 本` : "使用教材原文作为课程依据"}</span></summary><div className="pb-2 pt-3"><CourseTextbookSelector disabled={submitting} onChange={setTextbookSelections} value={textbookSelections} returnTo={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`} /></div></details>
-        {generationSettings}
+        {packageGenerationSettings}
         {job?.status !== 'failed' || changedFailedInputs ? <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 p-4 shadow-lg backdrop-blur">
           <div><button className="inline-flex min-h-11 items-center gap-2 text-sm text-slate-600" onClick={() => changeInputStep(confirmedPackage ? 1 : 0)} type="button"><ArrowLeft className="size-4" />返回核对资料</button>{teacherId ? <p className="text-xs text-slate-500">未提交的要求保留在当前浏览器会话。</p> : null}</div>
           <div className="flex flex-wrap gap-2">
@@ -1317,7 +1299,6 @@ export function FastCourseGenerator({
         </div> : null}
       </div> : null}
       </>}
-      </div>
       {outlineDetailsAvailable ? <div className="mt-5"><button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700" onClick={() => void viewOutlineDetails()} type="button"><FileText className="size-4" />查看大纲与蓝图</button></div> : null}
       {activeSync.error ? <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-stone-600" role="status">
         <p>暂时无法同步生成进度。如果仍无法同步，{GENERATION_SUPPORT_MESSAGE}</p>
@@ -1413,20 +1394,40 @@ function CompactKnowledgeUpload({
   </div>;
 }
 
-function GenerationChoiceGroup<T extends string>({ label, value, choices, onChange, disabled }: {
+function GenerationSelect<T extends string>({ label, icon: Icon, value, choices, disabled, onChange }: {
   label: string;
+  icon: LucideIcon;
   value: T;
-  choices: Array<{ value: T; label: string; description: string }>;
-  onChange: (value: T) => void;
+  choices: Array<[value: T, label: string, description: string]>;
   disabled: boolean;
+  onChange: (value: T) => void;
 }) {
-  const name = useId();
-  return <fieldset role="radiogroup" aria-labelledby={`${name}-label`} className={styles.settingGroup} disabled={disabled}><legend id={`${name}-label`}>{label}</legend>{choices.map((choice) =>
-    <label key={choice.value} className={styles.settingChoice} data-pbl-focus-surface data-selected={choice.value === value}>
-      <input type="radio" name={name} aria-label={choice.label} value={choice.value} checked={choice.value === value} onChange={() => onChange(choice.value)} />
-      <span><strong>{choice.label}</strong><small>{choice.description}</small></span>
-    </label>
-  )}</fieldset>;
+  const labelId = useId();
+  const valueId = `${labelId}-value`;
+  return <div className={styles.settingField}>
+    <span id={labelId} className={styles.settingLabel}><Icon size={16} aria-hidden="true" />{label}</span>
+    <Select.Root disabled={disabled} value={value} onValueChange={(nextValue) => onChange(nextValue as T)}>
+      <Select.Trigger aria-labelledby={labelId} aria-describedby={valueId} className={styles.settingTrigger}>
+        <Select.Value id={valueId} />
+        <Select.Icon asChild><ChevronDown size={16} aria-hidden="true" /></Select.Icon>
+      </Select.Trigger>
+      <Select.Portal>
+        <Select.Content aria-labelledby={labelId} position="popper" align="end" sideOffset={6} collisionPadding={12}
+          className={cn("pbl-platform-theme", preparationThemeClassName, styles.settingMenu)}>
+          <Select.Viewport className={styles.settingMenuItems}>
+            {choices.map(([option, text, description]) => <Select.Item key={option} value={option} className={styles.settingOption}
+              aria-describedby={`${labelId}-${option}`}>
+              <div className={styles.settingOptionText}>
+                <Select.ItemText>{text}</Select.ItemText>
+                <small id={`${labelId}-${option}`}>{description}</small>
+              </div>
+              <Select.ItemIndicator className={styles.settingIndicator}><Check size={16} aria-hidden="true" /></Select.ItemIndicator>
+            </Select.Item>)}
+          </Select.Viewport>
+        </Select.Content>
+      </Select.Portal>
+    </Select.Root>
+  </div>;
 }
 
 function GenerationModeButton({
@@ -1469,14 +1470,12 @@ function OptionToggle({
   icon: Icon,
   label,
   onClick,
-  showState = false,
 }: {
   active: boolean;
   description: string;
-  icon: typeof Mic2;
+  icon: LucideIcon;
   label: string;
   onClick: () => void;
-  showState?: boolean;
 }) {
   return (
     <button
@@ -1490,7 +1489,19 @@ function OptionToggle({
       title={description}
       type="button"
     >
-      <Icon className="size-3.5" />{label}{showState && <span className="text-xs font-normal">{active ? "已开启" : "已关闭"}</span>}
+      <Icon className="size-3.5" aria-hidden="true" />{label}
     </button>
   );
+}
+
+function GenerationOptionButton({ active, description, icon: Icon, label, onClick }: {
+  active: boolean;
+  description: string;
+  icon: LucideIcon;
+  label: string;
+  onClick: () => void;
+}) {
+  return <button type="button" aria-pressed={active} title={description} className={styles.generationOption} onClick={onClick}>
+    <Icon size={15} aria-hidden="true" />{label}
+  </button>;
 }

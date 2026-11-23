@@ -1,4 +1,13 @@
+import type { CourseGenerationSettings } from "@/lib/teacher/course-generation-draft";
 import type { PreparationPlan } from "./types";
+
+export const preparationGenerationSettingsFixture = {
+  generationMode: "deep-interaction",
+  generationScope: "test-lesson",
+  assessmentMode: "constructed-response",
+  studentTimeReservePercent: 10,
+  options: { enableImageGeneration: true, enableTTS: false, enableVideoGeneration: false, enableInteractiveWhiteboard: true },
+} satisfies CourseGenerationSettings;
 
 export function preparationPlanFixture(): PreparationPlan {
   return {

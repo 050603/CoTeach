@@ -1,15 +1,22 @@
 "use client";
 
-import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, LoaderCircle, MessageSquare, Send, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowLeft, ArrowRight, BookOpen, LoaderCircle, MessageSquare, Paperclip, Send, SlidersHorizontal, Sparkles } from "lucide-react";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import type { TextbookRecommendation } from "@/app/teacher/textbooks/textbook-view-types";
 import { PREPARATION_CLASSROOM_FORMAT } from "@/lib/collaborative-preparation/classroom-format";
 import type { ConfirmedPreparation, PreparationMutationInput, PreparationSessionSnapshot, PreparationTextbook } from "@/lib/collaborative-preparation/types";
+import type { CourseGenerationSettings } from "@/lib/teacher/course-generation-draft";
 import type { CourseTextbookSelection } from "@/lib/textbook/course-evidence-types";
 import { readJsonResponse } from "@/lib/http/read-json-response";
 import { GENERATION_SUPPORT_MESSAGE, teacherCourseRequestError } from "@/lib/course-generation/teacher-generation-feedback";
+import { CourseTextbookRecommendations } from "./course-textbook-recommendations";
+import { CourseTextbookSelector } from "./course-textbook-selector";
 import { PreparationDiscussionHistory } from "./preparation-discussion-history";
 import { PreparationPlanSidebar } from "./preparation-plan-summary";
 import { PreparationPlanReview } from "./preparation-plan-review";
+import { preparationThemeClassName } from "./preparation-shell";
 import styles from "./collaborative-preparation.module.css";
 import { InkStreamMarkdown } from "@/components/ai/ink-stream";
 import { AiThinkingStatus } from "@/components/ai/ai-thinking-status";
@@ -19,6 +26,7 @@ type SessionResponse = { session?: PreparationSessionSnapshot | null; error?: st
 const primary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 py-2 text-sm font-semibold text-white enabled:hover:bg-[var(--pbl-teacher-hover)] disabled:cursor-not-allowed disabled:opacity-45";
 const secondary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 enabled:hover:bg-[var(--pbl-surface-soft)] disabled:opacity-45";
 const AUTO_START_SECONDS = 15;
+type SetupPanel = "settings" | "references";
 
 function GenerationCountdown({ id, onElapsed }: { id: string; onElapsed: () => void }) {
   const [seconds, setSeconds] = useState(AUTO_START_SECONDS);
@@ -55,20 +63,32 @@ function TextbookList({ books }: { books: PreparationTextbook[] }) {
   </li>)}</ul>;
 }
 
-export function CollaborativePreparation({ courseId, teacherId, referenceMaterials, textbookSelections, textbookControls, sourceControls, generationSettings, autoStartEnabled = true, disabled = false, onRestoreSources, onConfirmed, initialMessage, onInitialMessageConsumed }: {
+function GenerationSettingsSummary({ settings }: { settings: CourseGenerationSettings }) {
+  const { enableImageGeneration, enableTTS, enableVideoGeneration, enableInteractiveWhiteboard } = settings.options;
+  const resources = [enableImageGeneration && "图片", enableTTS && "语音", enableVideoGeneration && "视频",
+    enableInteractiveWhiteboard && "互动白板"].filter(Boolean).join("、");
+  return <section aria-label="已确认的生成设置" className="rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm leading-7 sm:px-6">
+    <h3 className="text-base font-semibold text-slate-900">生成设置</h3>
+    <p className="mt-1 text-slate-700">{settings.generationScope === "test-lesson" ? "测试首小节" : "完整课程"} · {settings.assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {settings.generationMode === "deep-interaction" ? "深度交互" : "讲授模式"}</p>
+    <p className="text-slate-600">{resources ? `生成${resources}` : "未开启资源生成"}</p>
+  </section>;
+}
+
+export function CollaborativePreparation({ courseId, teacherId, referenceMaterials, textbookSelections, textbookTopic, onTextbookChange, sourceControls, generationSettings, generationSettingsControls, generationOptions, autoStartEnabled = true, disabled = false, onRestoreSources, onConfirmed }: {
   courseId: string;
   teacherId?: string;
   referenceMaterials: Reference[];
   textbookSelections: CourseTextbookSelection[];
-  textbookControls?: ReactNode;
+  textbookTopic?: string;
+  onTextbookChange?: (selections: CourseTextbookSelection[]) => void;
   sourceControls: ReactNode;
-  generationSettings: ReactNode;
+  generationSettings: CourseGenerationSettings;
+  generationSettingsControls: (disabled: boolean) => ReactNode;
+  generationOptions?: ReactNode;
   autoStartEnabled?: boolean;
   disabled?: boolean;
   onRestoreSources: (references: Reference[], textbooks: CourseTextbookSelection[]) => void;
   onConfirmed: (snapshot: ConfirmedPreparation) => Promise<void>;
-  initialMessage?: string;
-  onInitialMessageConsumed?: () => void;
 }) {
   const endpoint = `/api/courses/${encodeURIComponent(courseId)}/collaborative-preparation`;
   const draftKey = teacherId ? `openpbl:preparation-message:v1:${encodeURIComponent(teacherId)}:${encodeURIComponent(courseId)}` : "";
@@ -78,9 +98,8 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
   const busy = operation !== null;
   const starting = operation === "generation";
   const [error, setError] = useState("");
-  const [message, setMessage] = useState(initialMessage ?? "");
-  const initialSubmission = useRef(initialMessage);
-  const initialSubmissionConsumed = useRef(false);
+  const [message, setMessage] = useState("");
+  const [composing, setComposing] = useState(false);
   const [selected, setSelected] = useState("");
   const [review, setReview] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -88,11 +107,16 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
   const [retryPending, setRetryPending] = useState(false);
   const [planDetailsOpen, setPlanDetailsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [textbookDialog, setTextbookDialog] = useState<{ recommendation?: TextbookRecommendation } | null>(null);
+  const textbookPickerOpen = textbookDialog !== null;
+  const textbookOpener = useRef<HTMLButtonElement>(null);
+  const [setupPanel, setSetupPanel] = useState<SetupPanel>();
   const panel = useRef<HTMLElement>(null);
   const decisionPanel = useRef<HTMLElement>(null);
   const currentQuestion = useRef<HTMLDivElement>(null);
   const focusAfterReply = useRef(false);
   const inputId = useId();
+  const setupId = useId();
   const decisionStatusId = useId();
   const restoredSources = useRef(false);
   const restoreSources = useRef(onRestoreSources);
@@ -128,7 +152,7 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
   useEffect(() => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => void load(controller.signal).catch((cause) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "无法读取备课会话"); }), 0);
-    if (draftKey && !initialSubmission.current) try { const saved = window.sessionStorage.getItem(draftKey); if (saved) queueMicrotask(() => setMessage(saved)); } catch { /* Browser draft is optional. */ }
+    if (draftKey) try { const saved = window.sessionStorage.getItem(draftKey); if (saved) queueMicrotask(() => setMessage(saved)); } catch { /* Browser draft is optional. */ }
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [draftKey, load]);
   useEffect(() => {
@@ -161,7 +185,7 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
   const showDecision = review || (ready && !editing && operation !== "discussion");
   const canSubmit = !locked && Boolean(message.trim() || (selected && selected !== "other"));
   useEffect(() => {
-    if (!loaded || historyOpen || planDetailsOpen || busy || processing) return;
+    if (!loaded || historyOpen || planDetailsOpen || textbookPickerOpen || busy || processing) return;
     const frame = requestAnimationFrame(() => {
       const body = currentQuestion.current;
       if (body) body.scrollTop = 0;
@@ -177,7 +201,7 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [loaded, review, showDecision, historyOpen, planDetailsOpen, busy, processing, questionIdentity, error]);
+  }, [loaded, review, showDecision, historyOpen, planDetailsOpen, textbookPickerOpen, busy, processing, questionIdentity, error]);
 
   const sourcesChanged = Boolean(session) && sourceIdentity(session!.referenceIds, session!.textbookSelections) !== sourceIdentity(referenceMaterials.map((item) => item.id), textbookSelections);
   const textbooksChanged = Boolean(session) && sourceIdentity([], session!.textbookSelections) !== sourceIdentity([], textbookSelections);
@@ -192,7 +216,13 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
     if (!replay && !action && !answer) return;
     const request = replay ? pending.current : {
       method: action ? "PATCH" as const : "POST" as const,
-      body: { revision: session?.revision ?? 0, requestId: crypto.randomUUID(), ...(action ? { action } : {}), ...(answer ? { message: answer } : {}), ...(!action && selectedOption ? { selectedOptionId: selectedOption.id } : {}), referenceIds: referenceMaterials.map((item) => item.id), textbookSelections },
+      body: {
+        revision: session?.revision ?? 0, requestId: crypto.randomUUID(),
+        ...(action ? { action } : {}), ...(answer ? { message: answer } : {}),
+        ...(!action && selectedOption ? { selectedOptionId: selectedOption.id } : {}),
+        ...(!session ? { generationSettings } : {}),
+        referenceIds: referenceMaterials.map((item) => item.id), textbookSelections,
+      },
     };
     if (!request) return;
     focusAfterReply.current = request.body.action !== "confirm";
@@ -213,15 +243,7 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
       else { setMessage(""); setEditing(false); setReview(false); }
     } catch (cause) { setError(cause instanceof Error ? cause.message : "备课提交失败，请重试"); }
     finally { inFlight.current = false; setOperation(null); }
-  }, [disabled, processing, loaded, session, selected, message, referenceMaterials, textbookSelections, endpoint, acceptSession, load, onConfirmed]);
-  useEffect(() => {
-    const firstMessage = initialSubmission.current;
-    if (!firstMessage || !loaded || disabled || initialSubmissionConsumed.current) return;
-    initialSubmissionConsumed.current = true;
-    onInitialMessageConsumed?.();
-    // A restored discussion is authoritative; keep the idea as an unsent draft.
-    if (!session) void submit(undefined, firstMessage);
-  }, [loaded, disabled, session, submit, onInitialMessageConsumed]);
+  }, [disabled, processing, loaded, session, selected, message, generationSettings, referenceMaterials, textbookSelections, endpoint, acceptSession, load, onConfirmed]);
   function pauseAutoStart() {
     if (session) setAutoStartPausedRevision(session.revision);
   }
@@ -241,7 +263,7 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
   }
   const autoStart = autoStartEnabled && session?.status === "ready" && ready && !activeQuestion
     && Boolean(freshAssistantId && freshAssistantId === latestAssistant?.id)
-    && autoStartPausedRevision !== session.revision && !review && !editing && !historyOpen && !planDetailsOpen
+    && autoStartPausedRevision !== session.revision && !review && !editing && !historyOpen && !planDetailsOpen && !textbookPickerOpen
     && !locked && !error && !sourcesChanged && !message.trim();
   const decisionBar = showDecision && session ? (
     <section ref={decisionPanel} tabIndex={-1} aria-label="课程生成操作" aria-describedby={decisionStatusId} className={styles.decision}>
@@ -282,9 +304,129 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
     {sourcesChanged && <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900"><p>资料已调整，请更新方案后再确认生成。</p><button className="mt-2 min-h-11 font-semibold underline" disabled={locked} onClick={() => void submit("revise", "请根据本次选用的教材和参考资料更新课程方案，保留此前明确的教师要求，并说明需要进一步讨论的变化。")} type="button">根据新资料更新方案</button></div>}
   </>;
 
-  if (review && session) return <div className="space-y-5">
+  if (!loaded) return <div className={styles.entry}>{error ? feedback : <AiThinkingStatus className={styles.status} phase="recovering" label="正在读取备课会话…" />}</div>;
+
+  function toggleReferencePanel() {
+    pauseAutoStart();
+    setSetupPanel((current) => current === "references" ? undefined : "references");
+  }
+  function changeSettingsOpen(open: boolean) {
+    setSetupPanel((current) => open ? "settings" : current === "settings" ? undefined : current);
+  }
+  function openTextbookPicker(recommendation?: TextbookRecommendation, trigger?: HTMLButtonElement) {
+    pauseAutoStart();
+    focusAfterReply.current = false;
+    textbookOpener.current = trigger ?? null;
+    setSetupPanel(undefined);
+    setTextbookDialog({ recommendation });
+  }
+  function submitAnswer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (canSubmit) void submit(editing ? "revise" : undefined);
+  }
+  const messageInput = <textarea id={inputId} aria-label={editing ? "修改课程设想" : session ? "备课想法" : "课程想法"} maxLength={12000} disabled={locked} value={message} onFocus={pauseAutoStart} onChange={(event) => { pauseAutoStart(); setMessage(event.target.value); }}
+    onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+    onKeyDown={(event) => {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        if (canSubmit) void submit(editing ? "revise" : undefined);
+      }
+    }}
+    placeholder={selected && selected !== "other" ? "已选好方向，可直接提交；也可以补充理由。" : session ? "补充理由、提出不同方案，或问 AI 为什么这样安排。" : "例如，给初一学生上一节 45 分钟的课，用校园用水数据理解平均数。"} />;
+
+  const textbookPicker = onTextbookChange && <Dialog open={textbookPickerOpen} onOpenChange={(open) => {
+    if (open) openTextbookPicker();
+    else setTextbookDialog(null);
+  }}>
+    <DialogTrigger asChild>
+      <button aria-label={textbookSelections.length ? `引用教材 · ${textbookStatus}` : "引用教材"} className={styles.entryTool} disabled={locked} type="button">
+        <BookOpen size={16} aria-hidden="true" />引用教材{textbookSelections.length > 0 && <span>{textbookSelections.length} 本</span>}
+      </button>
+    </DialogTrigger>
+    <DialogContent className={`pbl-platform-theme ${preparationThemeClassName} ${styles.textbookDialog}`} showCloseButton={false} onCloseAutoFocus={(event) => {
+      if (textbookOpener.current?.isConnected) {
+        event.preventDefault();
+        textbookOpener.current.focus();
+      }
+      textbookOpener.current = null;
+    }}>
+      <header className={styles.textbookDialogHeader}>
+        <div><DialogTitle>引用教材</DialogTitle><DialogDescription>可引用整本教材，也可勾选章节。未选时自动匹配。</DialogDescription></div>
+        <DialogClose asChild><button type="button" className={primary}>完成</button></DialogClose>
+      </header>
+      <div className={styles.textbookDialogBody}><fieldset className="min-w-0" disabled={locked}>
+        <CourseTextbookSelector value={textbookSelections} onChange={onTextbookChange} disabled={locked}
+          returnTo={`/teacher/prepare/${encodeURIComponent(courseId)}/verify`} initialRecommendation={textbookDialog?.recommendation} />
+      </fieldset></div>
+    </DialogContent>
+  </Dialog>;
+
+  const sourceTools = <>
+    <div className={styles.entrySources} role="group" aria-label="备课资料">
+      <button type="button" className={styles.entryTool} aria-controls={`${setupId}-references`} disabled={locked}
+        aria-expanded={setupPanel === "references"} onClick={toggleReferencePanel}>
+        <Paperclip size={16} aria-hidden="true" />参考资料{referenceMaterials.length ? <span>{referenceMaterials.length} 份</span> : null}
+      </button>
+      {textbookPicker}
+    </div>
+    <fieldset id={`${setupId}-references`} hidden={setupPanel !== "references"} className={styles.entryPanel} disabled={locked}>{sourceControls}</fieldset>
+  </>;
+
+  if (!session) {
+    const testingFirstSection = generationSettings.generationScope === "test-lesson";
+    return <section aria-label="协同备课输入" className={styles.entry} data-preparation-entry>
+      <h2 className={styles.entryTitle}>这次想和学生一起学什么？</h2>
+      {feedback}
+      <form className={styles.entryComposer} data-pbl-focus-surface onSubmit={submitAnswer}>
+        {messageInput}
+        <div className={styles.entryToolbar}>
+          <fieldset aria-label="生成选项" disabled={locked} className={styles.entryOptions}>
+            {generationOptions}
+            <Popover open={setupPanel === "settings"} onOpenChange={changeSettingsOpen}>
+              <PopoverTrigger asChild>
+                <button type="button" className={styles.entryTool} disabled={locked}
+                  aria-label={testingFirstSection ? "更多生成设置 · 测试首小节" : "更多生成设置"} title="生成范围和课堂检测"
+                  data-selected={testingFirstSection || undefined}>
+                  <SlidersHorizontal size={16} aria-hidden="true" />
+                  {testingFirstSection ? <>
+                    <span className={styles.scopeIndicator}>测试首小节</span>
+                    <span className={styles.compactScopeIndicator}>设置</span>
+                  </> : "设置"}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent aria-label="生成设置" align="end" sideOffset={10} collisionPadding={12}
+                className={`pbl-platform-theme ${preparationThemeClassName} ${styles.settingsPopover}`}>
+                <h3 className={styles.settingsTitle}>生成设置</h3>
+                {generationSettingsControls(locked)}
+              </PopoverContent>
+            </Popover>
+          </fieldset>
+          <button className={`${primary} ${styles.entrySubmit}`} disabled={!canSubmit} title="Ctrl / ⌘ + Enter" type="submit">
+            {busy ? "正在提交…" : "开始协同备课"}
+            {busy ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <ArrowRight className="size-4" aria-hidden="true" />}
+          </button>
+        </div>
+      </form>
+      {sourceTools}
+      {onTextbookChange && <CourseTextbookRecommendations query={message.trim() || textbookTopic || ""}
+        value={textbookSelections} disabled={locked} paused={composing} onOpen={openTextbookPicker} />}
+    </section>;
+  }
+
+  const composer = <form className={styles.composer} onSubmit={submitAnswer}>
+    <label htmlFor={inputId}>{editing ? "修改你的课程设想" : selected && selected !== "other" ? "补充说明（可选）" : "你的想法或问题"}<span>Ctrl / ⌘ + Enter 提交 · Enter 换行</span></label>
+    {messageInput}
+    <div className={styles.composerActions}>
+      {!editing && <button className={secondary} type="button" disabled={locked} onClick={() => { pauseAutoStart(); setEditing(true); setSelected(""); }}>修改已有理解</button>}
+      {editing && <button className={secondary} type="button" disabled={locked} onClick={() => setEditing(false)}>取消修改</button>}
+      <button className={primary} disabled={!canSubmit} type="submit">{busy || processing ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <Send className="size-4" aria-hidden="true" />}提交回答</button>
+    </div>
+  </form>;
+
+  if (review) return <div className="space-y-5">
     {decisionBar}
     {feedback}
+    {session.generationSettings && <GenerationSettingsSummary settings={session.generationSettings} />}
     <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-7"><PreparationPlanReview plan={session.plan} fieldOrigins={session.fieldOrigins} confirmed={Boolean(session.confirmed)} /></div>
     <section aria-label="采用资料" className="rounded-xl border border-slate-200 bg-white p-5 text-sm leading-7 sm:p-6">
       <h3 className="text-base font-semibold text-slate-900">采用资料</h3>
@@ -299,7 +441,10 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
       {session.plan.stagePlan?.stages.some(({ key }) => key === "launch") && <p className="mt-4 border-t border-slate-100 pt-3 text-slate-500">项目启动使用教学方案说明卡，可在生成后补充启动 PPT。</p>}
     </section>
     {session.suggestions.length > 0 && <section className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm leading-7"><h3 className="font-semibold">需要留意的教学取舍</h3><ul className="list-disc pl-5">{session.suggestions.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
-    <fieldset className="min-w-0" disabled={locked}>{generationSettings}</fieldset>
+    {!session.generationSettings && <fieldset aria-label="生成设置" className="min-w-0 space-y-3" disabled={locked}>
+      <div role="group" aria-label="生成选项" className={styles.entryOptions}>{generationOptions}</div>
+      {generationSettingsControls(locked)}
+    </fieldset>}
   </div>;
 
   const discussion = <div className={styles.workspace}>
@@ -311,14 +456,6 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
         </div>
         <div ref={currentQuestion} className={styles.current} role="region" aria-label="当前备课问题" tabIndex={-1} data-preparation-current-scroll>
           {!showDecision && <div className="space-y-3 empty:hidden">{feedback}</div>}
-          {textbookControls && <div className={styles.textbookSources}>
-            <details>
-              <summary onClick={pauseAutoStart}>选择参考教材 <span>{textbookStatus}</span></summary>
-              <fieldset className="min-w-0" disabled={locked}>{textbookControls}</fieldset>
-            </details>
-            {resolvedTextbooks?.length ? <TextbookList books={resolvedTextbooks} /> : null}
-          </div>}
-          {!loaded && !error && <AiThinkingStatus className={styles.status} phase="recovering" label="正在恢复备课会话…" />}
           {processing || operation === "discussion" ? <>
             <AiThinkingStatus className={styles.status} label="正在推敲你的回答，下一问会显示在这里。已提交的讨论会自动保存。" />
             {latestAnswer && <div className={styles.lastAnswer}><strong>你最近的想法</strong><p>{latestAnswer.content}</p></div>}
@@ -337,28 +474,13 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
                 </div>
               </fieldset>
               {currentExplanation?.content && currentExplanation.content !== session.currentQuestion.prompt && <details className={styles.explanation}><summary>AI 对这轮讨论的说明</summary><InkStreamMarkdown reveal={currentExplanation.id === freshAssistantId} className="text-sm leading-7">{currentExplanation.content}</InkStreamMarkdown></details>}
-            </> : loaded && !session ? <div className={styles.ready}><p className={styles.eyebrow}>从你的教学想法开始</p><h3>这次想和学生一起学什么？</h3><p>可以先说主题、学生情况，或一条你想尝试的教学思路。AI 会逐题与你讨论，不需要一次写完整教案。</p></div>
-              : !session?.readyToConfirm && latestAssistant ? <InkStreamMarkdown reveal={latestAssistant.id === freshAssistantId} className="text-sm leading-7">{latestAssistant.content}</InkStreamMarkdown> : null}
+            </> : !session.readyToConfirm && latestAssistant ? <InkStreamMarkdown reveal={latestAssistant.id === freshAssistantId} className="text-sm leading-7">{latestAssistant.content}</InkStreamMarkdown> : null}
           {showDecision && !activeQuestion && currentExplanation?.content ? <InkStreamMarkdown reveal={currentExplanation.id === freshAssistantId} className="text-sm leading-7">{currentExplanation.content}</InkStreamMarkdown> : null}
         </div>
-        <form className={styles.composer} onSubmit={(event) => { event.preventDefault(); if (canSubmit) void submit(editing ? "revise" : undefined); }}>
-          <label htmlFor={inputId}>{editing ? "修改你的课程设想" : selected && selected !== "other" ? "补充说明（可选）" : session ? "你的想法或问题" : "描述你的课程想法"}<span>Ctrl / ⌘ + Enter 提交 · Enter 换行</span></label>
-          <textarea id={inputId} aria-label={editing ? "修改课程设想" : "备课想法"} maxLength={12000} disabled={locked} value={message} onFocus={pauseAutoStart} onChange={(event) => { pauseAutoStart(); setMessage(event.target.value); }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-                event.preventDefault();
-                if (canSubmit) void submit(editing ? "revise" : undefined);
-              }
-            }}
-            placeholder={selected && selected !== "other" ? "已选好方向，可直接提交；也可以补充理由。" : session ? "补充理由、提出不同方案，或问 AI 为什么这样安排。" : "例如：我想给初一学生上数据分析课，用图表解释生活中的问题。"} />
-          <div className={styles.composerActions}>
-            {session && !editing && <button className={secondary} type="button" disabled={locked} onClick={() => { pauseAutoStart(); setEditing(true); setSelected(""); }}>修改已有理解</button>}
-            {editing && <button className={secondary} type="button" disabled={locked} onClick={() => setEditing(false)}>取消修改</button>}
-            <button className={primary} disabled={!canSubmit} type="submit">{busy || processing ? <LoaderCircle className="size-4 animate-spin" /> : <Send className="size-4" />}{session ? "提交回答" : "开始协同备课"}</button>
-          </div>
-        </form>
+        {composer}
       </section>
-      <details className={styles.sources}><summary onClick={pauseAutoStart}>参考资料{referenceMaterials.length > 0 ? ` · ${referenceMaterials.length} 份` : ""}</summary><fieldset className="min-w-0" disabled={locked}>{sourceControls}</fieldset></details>
+      {sourceTools}
+      {resolvedTextbooks?.length ? <TextbookList books={resolvedTextbooks} /> : null}
     </div>
     <PreparationPlanSidebar plan={session?.plan ?? {}} fieldOrigins={session?.fieldOrigins} confirmed={Boolean(session?.confirmed)} missingFields={session?.missingFields ?? []} onDetailsOpenChange={(open) => { setPlanDetailsOpen(open); if (open) { pauseAutoStart(); focusAfterReply.current = false; } }} />
   </div>;

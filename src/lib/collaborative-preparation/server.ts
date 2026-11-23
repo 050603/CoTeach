@@ -12,7 +12,7 @@ import { fingerprintGenerationValue } from "@/lib/course-generation/page-checkpo
 import { CourseEvidenceError, resolveCourseEvidenceSnapshot } from "@/lib/textbook/course-evidence";
 import { formatCourseEvidenceContext, formatCourseTextbookSectionOrder, type CourseTextbookSelection } from "@/lib/textbook/course-evidence-types";
 import { createTextbookSearchContext, searchLibraryTextbookEvidence } from "@/lib/textbook/service";
-import { chineseSearchTokens, normalizeConceptName } from "@/lib/textbook/text";
+import { preparationTextbookQueryTerms, relevantPreparationTextbookHits } from "@/lib/textbook/text";
 import { resolveLlmRequestTimeoutMs } from "@/lib/llm/request-policy";
 import { LlmNotConfiguredError } from "@/lib/llm/types";
 import { preparationClassroomConflicts, PREPARATION_CLASSROOM_ADJUSTMENT, projectPreparationDecision } from "./classroom-format";
@@ -92,29 +92,14 @@ function adoptedTextbooks(state: Pick<State, "textbookSelections" | "resolvedTex
     : (state.resolvedTextbooks ?? []).map(({ revisionId, primary, sectionIds }) => ({ revisionId, primary, sectionIds }));
 }
 
-const preparationSearchStopWords = new Set(chineseSearchTokens("我想 给学生 上一节 课程 教师 教学 课时 分钟 小学 初中 高中 让他们 学习 了解 掌握 希望 使用 请继续 讨论 方案"));
-
 async function matchPreparationTextbooks(query: string): Promise<CourseTextbookSelection[]> {
-  const topic = query.replace(/(?:小学|初中|高中)?[一二三四五六七八九十0-9]+年级|[初高][一二三]|\d+\s*(?:分钟|学时|课时)/gu, " ");
-  const queryTerms = new Set(chineseSearchTokens(topic).filter((term) => !preparationSearchStopWords.has(term) && !/^\d+$/.test(term)));
+  const queryTerms = preparationTextbookQueryTerms(query);
   if (!queryTerms.size) return [];
   const searchContext = createTextbookSearchContext({ query, timeoutMs: 5_000 });
   const { hits } = await searchLibraryTextbookEvidence({ query, lexicalQuery: [...queryTerms].join(" "), limit: 60, maxSemanticDistance: 0.4, searchContext })
     .finally(() => searchContext.dispose());
-  const normalizedQuery = normalizeConceptName(query);
-  const rankedRevisions = new Set<string>();
-  for (const hit of hits) {
-    // The ranker returns the closest items even for an unrelated query. Require
-    // a strong vector match or corroborating terms in the retrieved text.
-    const sharedTerms = chineseSearchTokens(`${hit.title ?? ""}\n${hit.content}`).filter((term) => queryTerms.has(term));
-    const title = normalizeConceptName(hit.title ?? "");
-    const exactTitle = title.length >= 2 && normalizedQuery.includes(title);
-    const relevantLexical = hit.lexicalRank !== null && sharedTerms.length > 0
-      && (exactTitle || sharedTerms.length >= 2 || queryTerms.size === 1 || sharedTerms.some((term) => /^[a-z][a-z0-9]{2,}$/i.test(term)));
-    if (hit.semanticRank !== null || relevantLexical) rankedRevisions.add(hit.revisionId);
-    if (rankedRevisions.size === 5) break;
-  }
-  return [...rankedRevisions].map((revisionId, index) => ({ revisionId, primary: index === 0, sectionIds: [] }));
+  const rankedRevisions = new Set(relevantPreparationTextbookHits(hits, query, queryTerms).map((hit) => hit.revisionId));
+  return [...rankedRevisions].slice(0, 5).map((revisionId, index) => ({ revisionId, primary: index === 0, sectionIds: [] }));
 }
 
 async function resolveSources(courseId: string, ownerId: string, state: State, teacherBrief: string, matchQuery: string) {
@@ -222,7 +207,11 @@ export async function submitPreparationMutation(courseId: string, ownerId: strin
     await assertNoRunningGeneration(tx, courseId);
     if (!row) {
       if (input.action) throw new PreparationError("请先描述课程需求。", "PREPARATION_NOT_STARTED", 400);
-      row = await tx.coursePreparationSession.create({ data: { templateId: courseId, ownerId: template.ownerId, state: json(emptyState()) }, include: { turns: true } });
+      if (!input.generationSettings) throw new PreparationError("请刷新备课页面并确认课程生成设置。", "PREPARATION_SETTINGS_REQUIRED");
+      row = await tx.coursePreparationSession.create({ data: { templateId: courseId, ownerId: template.ownerId,
+        state: json({ ...emptyState(), generationSettings: input.generationSettings }) }, include: { turns: true } });
+    } else if (input.generationSettings) {
+      throw new PreparationError("当前备课已保存生成设置，请按已保存的设置继续。", "PREPARATION_SETTINGS_LOCKED", 409);
     }
     const previous = stateOf(row);
     const revision = row.revision + 1;
@@ -233,6 +222,7 @@ export async function submitPreparationMutation(courseId: string, ownerId: strin
       const plan = preparationPlanSchema.safeParse(previous.plan);
       if (!plan.success || !previous.readyToConfirm) throw new PreparationError(`请先完善方案：${preparationMissingFields(previous.plan).join("、") || "继续讨论后再确认"}。`, "PREPARATION_INCOMPLETE", 409);
       const confirmed: ConfirmedPreparation = { sessionId: row.id, revision, confirmedAt: new Date().toISOString(), confirmedBy: ownerId, plan: plan.data,
+        ...(previous.generationSettings ? { generationSettings: previous.generationSettings } : {}),
         referenceIds: previous.referenceIds, textbookSelections: adoptedTextbooks(previous) };
       await setCourseConfirmation(tx, courseId, ownerId, confirmed);
       await tx.coursePreparationTurn.create({ data: { sessionId: row.id, requestId: input.requestId, revision, action: "confirm", status: "COMPLETED", userMessage: "已确认课程方案。", request: json({ ...input, actorId: ownerId }) } });

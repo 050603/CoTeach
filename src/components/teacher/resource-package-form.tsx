@@ -2,7 +2,7 @@
 
 import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
 import { browserRandomUUID } from "@/lib/browser/random-uuid";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, CheckCircle2, CircleAlert, Clock3, FileArchive, FileCheck2, LoaderCircle, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { readJsonResponse } from "@/lib/http/read-json-response";
 import { GENERATION_SUPPORT_MESSAGE, teacherCourseRequestError } from "@/lib/course-generation/teacher-generation-feedback";
@@ -83,7 +83,7 @@ function openReviewSection(section: ResourcePackageDraftIssueSection) {
   if (target instanceof HTMLDetailsElement) target.open = true;
 }
 
-export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed, onPackagePresent, onSnapshot, displayStep, uploadInputRef, onUploadSelected, onUploadAvailabilityChange }: {
+export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed, onPackagePresent, onSnapshot, displayStep }: {
   courseId: string;
   teacherId?: string;
   disabled: boolean;
@@ -91,9 +91,6 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
   onPackagePresent?: (value: boolean) => void;
   onSnapshot?: (value: ResourcePackageJobSnapshot | null) => void;
   displayStep?: "upload" | "review";
-  uploadInputRef?: Ref<HTMLInputElement>;
-  onUploadSelected?: () => void;
-  onUploadAvailabilityChange?: (available: boolean) => void;
 }) {
   const [snapshot, setSnapshot] = useState<ResourcePackageJobSnapshot | null>(null);
   const [draft, setDraft] = useState<ResourcePackageDraft | null>(null);
@@ -109,7 +106,6 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
   const storageKey = teacherId ? `openpbl:resource-package-draft:${encodeURIComponent(teacherId)}:${encodeURIComponent(courseId)}` : "";
   const processing = snapshot?.status === "running" || snapshot?.status === "queued";
   const locked = disabled || busy || processing || !loaded;
-  useEffect(() => { onUploadAvailabilityChange?.(!locked); }, [locked, onUploadAvailabilityChange]);
   const validationIssues = useMemo(() => draft ? resourcePackageDraftIssues(draft) : [], [draft]);
   const validation = validationIssues.map((issue) => issue.message);
   const lectureSections = draft?.lectureSections;
@@ -227,7 +223,6 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
 
   async function upload(file: File) {
     if (locked) return;
-    onUploadSelected?.();
     if (!/\.zip$/i.test(file.name)) { setError("请上传 ZIP 格式的完整资源包。"); return; }
     if (file.size > 50 * 1024 * 1024) { setError("资源包不能超过 50 MiB。"); return; }
     onPackagePresent?.(true);
@@ -267,7 +262,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
         <label className={`${snapshot ? BUTTON : PRIMARY_BUTTON} ${locked ? "cursor-not-allowed opacity-45" : "cursor-pointer"}`}>
           {busy ? <LoaderCircle aria-hidden className="size-4 animate-spin motion-reduce:animate-none" /> : <FileArchive aria-hidden className="size-4" />}
           {snapshot ? "更换资源包" : "上传资源包（必填）"}
-          <input ref={uploadInputRef} accept=".zip,application/zip,application/x-zip-compressed" aria-label="上传课堂资源包" className="sr-only" disabled={locked} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file); }} type="file" />
+          <input accept=".zip,application/zip,application/x-zip-compressed" aria-label="上传课堂资源包" className="sr-only" disabled={locked} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file); }} type="file" />
         </label>
       </div>
       {!displayStep ? <ol aria-label="资源包处理步骤" className="grid grid-cols-3 gap-2 border-y border-stone-200 py-3">

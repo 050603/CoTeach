@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
+import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
 import { designCallLabel, FastCourseGenerator } from "./fast-course-generator";
 import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
 import { courseGenerationDraftKey } from "@/lib/teacher/course-generation-draft";
@@ -8,10 +9,16 @@ import { courseGenerationDraftKey } from "@/lib/teacher/course-generation-draft"
 function confirmedPackageJob() {
   const draft = emptyResourcePackageDraft();
   return { id: "package-job", status: "ready", progress: 100, message: "已确认", package: {
-    schemaVersion: 1, id: "package-1", revision: 3, confirmedAt: "2026-09-12T00:00:00Z",
+    schemaVersion: 1 as const, id: "package-1", revision: 3, confirmedAt: "2026-09-12T00:00:00Z",
     source: { id: "upload-package", fileName: "教学资源.zip", url: "/api/uploads/upload-package" }, documents: {},
     draft: { ...draft, courseName: "机器学习", grade: "高中", drivingQuestion: "如何设计可靠的分类器？", learningObjectives: ["验证模型"], expectedOutcome: "分类模型", knowledgePoints: [{ name: "分类", description: "", subPoints: [] }], totalMinutes: 135, stages: draft.stages.map((stage, index) => ({ ...stage, durationMin: [15, 30, 60, 20, 10][index] })) },
   } };
+}
+
+function courseWithPackage(id: string) {
+  const course = createPblTemplateCourse(id);
+  course.content.resourcePackage = confirmedPackageJob().package;
+  return course;
 }
 
 const push = vi.fn();
@@ -33,7 +40,7 @@ describe("FastCourseGenerator knowledge references", () => {
     vi.unstubAllGlobals();
   });
 
-  it("opens the ZIP chooser directly, stays expanded on cancellation, and restores the mode only after a file is selected", async () => {
+  it("enters the ZIP upload page through the corner menu and restores the selected view", async () => {
     const mutations: Array<{ url: string; body: BodyInit | null | undefined }> = [];
     vi.stubGlobal("fetch", vi.fn(async (url, init?: RequestInit) => {
       if (init?.method === "POST") mutations.push({ url: String(url), body: init.body });
@@ -42,28 +49,20 @@ describe("FastCourseGenerator knowledge references", () => {
     }));
     const props = { course: { id: "new-mode-course" } as Course, teacherId: "teacher-1", onOpenDetailed: vi.fn(), simplified: true };
     const first = render(<FastCourseGenerator {...props} />);
-    const choose = await screen.findByRole("button", { name: "选择交接包" });
-    await waitFor(() => expect(choose).toBeEnabled());
-    expect(screen.getByRole("heading", { name: "选择备课方式" })).toBeVisible();
-    expect(screen.getByText("SKILL.md 教案")).toBeVisible();
-    expect(screen.getByText("references/知识点.md")).toBeVisible();
-    expect(screen.getByText("assets/教师PPT.pdf")).toBeVisible();
-
-    expect(screen.getByRole("group", { name: "备课模式" })).toHaveAttribute("data-expanded", "true");
-    expect(screen.queryByRole("heading", { name: "上传课程资源包" })).toBeNull();
+    expect(await screen.findByRole("textbox", { name: "课程想法" })).toBeEnabled();
+    expect(screen.queryByRole("menuitem", { name: "导入交接包" })).toBeNull();
+    expect(screen.queryByLabelText("上传课堂资源包")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("button", { name: "更多备课操作" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "导入交接包" }));
     const upload = screen.getByLabelText("上传课堂资源包") as HTMLInputElement;
-    const openPicker = vi.spyOn(upload, "click");
-    fireEvent.click(choose);
-    expect(openPicker).toHaveBeenCalledOnce();
+    await waitFor(() => expect(upload).toBeEnabled());
+    expect(screen.getByRole("heading", { name: "上传课程资源包" })).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "课程想法" })).toBeNull();
     fireEvent.change(upload, { target: { files: [] } });
-    expect(screen.getByRole("group", { name: "备课模式" })).toHaveAttribute("data-expanded", "true");
-    expect(window.localStorage.getItem("openpbl:preparation-mode:v1:teacher-1:new-mode-course")).toBeNull();
+    expect(screen.getByRole("button", { name: "返回协同备课" })).toBeVisible();
     expect(mutations).toEqual([]);
     const archive = new File(["archive"], "课程资料.zip", { type: "application/zip" });
     fireEvent.change(upload, { target: { files: [archive] } });
-    expect(screen.getByRole("group", { name: "备课模式" })).toHaveAttribute("data-expanded", "false");
-    expect(screen.getByRole("heading", { name: "上传课程资源包" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "导入交接包" })).toHaveAttribute("aria-pressed", "true");
     await waitFor(() => expect(mutations).toHaveLength(2));
     expect(mutations[0].url).toBe("/api/uploads");
     expect((mutations[0].body as FormData).get("file")).toBe(archive);
@@ -72,18 +71,16 @@ describe("FastCourseGenerator knowledge references", () => {
     expect(window.localStorage.getItem("openpbl:preparation-mode:v1:teacher-1:new-mode-course")).toBe("resource-package");
     first.unmount();
     render(<FastCourseGenerator {...props} />);
-    await waitFor(() => expect(screen.getByRole("group", { name: "备课模式" })).toHaveAttribute("data-expanded", "false"));
-    expect(screen.getByRole("heading", { name: "上传课程资源包" })).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "选择备课方式" })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "上传课程资源包" })).toBeVisible();
   });
 
   it("restores unsubmitted requirements and settings after returning to the same source", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/resource-package")
       ? Response.json({ job: confirmedPackageJob() }) : Response.json({ backgroundEnabled: true, job: null, textbooks: [] })));
-    const props = { course: { id: "draft-course" } as Course, teacherId: "teacher-1", onOpenDetailed: vi.fn(), simplified: true };
+    const props = { course: courseWithPackage("draft-course"), teacherId: "teacher-1", onOpenDetailed: vi.fn(), simplified: true };
     const first = render(<FastCourseGenerator {...props} />);
     await screen.findByRole("button", { name: "开始生成课程" });
-    expect(screen.getByRole("group", { name: "备课模式" })).toHaveAttribute("data-expanded", "false");
+    expect(screen.getByRole("heading", { name: "准备课程资料" })).toBeVisible();
     await waitFor(() => expect(window.sessionStorage.getItem(courseGenerationDraftKey("teacher-1", "draft-course"))).not.toBeNull());
     fireEvent.change(screen.getByLabelText("补充课程生成要求（可选）"), { target: { value: "重点解释学生容易混淆的条件" } });
     fireEvent.click(screen.getByText("生成设置", { exact: false, selector: "summary" }));
@@ -138,10 +135,11 @@ describe("FastCourseGenerator knowledge references", () => {
       if (url === "/api/uploads") return Response.json(init?.body instanceof FormData && init.body.get("purpose") === "course-resource-package"
         ? { id: "replacement-upload", fileName: "新的课程资料.zip" } : { id: "reference-1", fileName: "教师案例.md" });
       if (url.startsWith("/api/textbooks/book-1?view=sections")) return Response.json({ sections: [{ id: "book-section-1", title: "分类模型评估" }] });
+      if (url.startsWith("/api/textbooks/book-1?view=section-preview")) return Response.json({ excerpts: [] });
       if (url.startsWith("/api/textbooks")) return Response.json({ textbooks: [{ id: "book-1", title: "课程教材", currentRevision: { id: "book-revision-1", version: 1, status: "READY" } }] });
       return Response.json({ backgroundEnabled: true, job: null });
     }));
-    const props = { course: { id: "reconfirm-course" } as Course, teacherId: "teacher-1", onOpenDetailed: vi.fn(), simplified: true };
+    const props = { course: courseWithPackage("reconfirm-course"), teacherId: "teacher-1", onOpenDetailed: vi.fn(), simplified: true };
     const key = courseGenerationDraftKey("teacher-1", "reconfirm-course");
     const first = render(<FastCourseGenerator {...props} />);
     await screen.findByRole("button", { name: "开始生成课程" });
@@ -154,7 +152,7 @@ describe("FastCourseGenerator knowledge references", () => {
     fireEvent.change(screen.getByLabelText("上传知识资料"), { target: { files: [new File(["案例"], "教师案例.md")] } });
     await screen.findByText("教师案例.md");
     fireEvent.click(screen.getByText("选用教材（可选）", { selector: "summary", exact: false }));
-    fireEvent.click(await screen.findByRole("button", { name: /^课程教材/, expanded: false }));
+    fireEvent.click(await screen.findByRole("button", { name: "课程教材 · 预览章节" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "分类模型评估" }));
     fireEvent.click(screen.getByRole("button", { name: "查看或修改资料" }));
     if (replacement) {
@@ -230,7 +228,7 @@ describe("FastCourseGenerator knowledge references", () => {
 
     render(
       <FastCourseGenerator
-        course={{ id: "course-1" } as Course}
+        course={courseWithPackage("course-1")}
         onOpenDetailed={vi.fn()}
         simplified
       />,
@@ -286,28 +284,27 @@ describe("FastCourseGenerator knowledge references", () => {
     });
   });
 
-  it.each([15, 10, 0])("submits and restores the %s percent student reserve", async (percent) => {
+  it("leaves timing to planning even with a reserve in an older browser draft", async () => {
     const posts: Record<string, unknown>[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/resource-package")) return Response.json({ job: confirmedPackageJob() });
       if (init?.method === "POST" && String(input).endsWith("/design-generation")) posts.push(JSON.parse(String(init.body)));
       return Response.json({ backgroundEnabled: true, job: null, textbooks: [] });
     }));
-    const props = { course: { id: "reserve-course" } as Course, teacherId: "teacher", onOpenDetailed: vi.fn(), simplified: true };
-    const first = render(<FastCourseGenerator {...props} />);
-    await screen.findByRole("button", { name: "开始生成课程" });
-    fireEvent.click(screen.getByText("生成设置", { exact: false, selector: "summary" }));
-    expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue("15");
-    fireEvent.change(screen.getByRole("combobox", { name: "学生机动时间" }), { target: { value: String(percent) } });
-    expect(screen.getByText(`预设内容占 AI 讲授阶段的 ${100 - percent}%，其余留给提问、操作和答题延长。`)).toBeVisible();
-    await waitFor(() => expect(JSON.parse(window.sessionStorage.getItem(courseGenerationDraftKey("teacher", "reserve-course"))!).studentTimeReservePercent).toBe(percent));
-    first.unmount();
+    const props = { course: courseWithPackage("reserve-course"), teacherId: "teacher", onOpenDetailed: vi.fn(), simplified: true };
+    const key = courseGenerationDraftKey("teacher", "reserve-course");
+    window.sessionStorage.setItem(key, JSON.stringify({ sourceKey: "package-1:3", jobId: null, brief: "保留教材中的实验记录",
+      generationMode: "standard", generationScope: "full-course", assessmentMode: "adaptive", studentTimeReservePercent: 0,
+      options: { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false, enableInteractiveWhiteboard: false },
+      referenceMaterials: [], textbookSelections: [] }));
     render(<FastCourseGenerator {...props} />);
     await screen.findByRole("button", { name: "开始生成课程" });
     fireEvent.click(screen.getByText("生成设置", { exact: false, selector: "summary" }));
-    expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue(String(percent));
+    expect(screen.queryByRole("combobox", { name: "学生机动时间" })).toBeNull();
+    await waitFor(() => expect(screen.getByLabelText("补充课程生成要求（可选）")).toHaveValue("保留教材中的实验记录"));
     fireEvent.click(screen.getByRole("button", { name: "开始生成课程" }));
-    await waitFor(() => expect(posts.at(-1)).toMatchObject({ studentTimeReservePercent: percent }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).not.toHaveProperty("studentTimeReservePercent");
   });
 
   it("keeps deep interaction and deep response independent and submits both states", async () => {
@@ -319,7 +316,7 @@ describe("FastCourseGenerator knowledge references", () => {
       return Response.json({ backgroundEnabled: true, job: null }, { status: method === "POST" ? 202 : 200 });
     }));
 
-    render(<FastCourseGenerator course={{ id: "course-2" } as Course} onOpenDetailed={vi.fn()} simplified />);
+    render(<FastCourseGenerator course={courseWithPackage("course-2")} onOpenDetailed={vi.fn()} simplified />);
     await waitFor(() => expect(requests.some((request) => request.method === "GET")).toBe(true));
 
     fireEvent.click(await screen.findByText("生成设置", { exact: false, selector: "summary" }));
@@ -357,7 +354,7 @@ describe("FastCourseGenerator knowledge references", () => {
       if (init?.method === "POST") post(JSON.parse(String(init.body)));
       return Response.json({ backgroundEnabled: true, job: null });
     }));
-    render(<FastCourseGenerator course={{ id: "course-3" } as Course} onOpenDetailed={vi.fn()} simplified />);
+    render(<FastCourseGenerator course={courseWithPackage("course-3")} onOpenDetailed={vi.fn()} simplified />);
     expect(await screen.findByRole("button", { name: /补充要求与生成/ })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "开始生成课程" })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "确认并保存教学要求" }));
@@ -408,7 +405,7 @@ describe("FastCourseGenerator knowledge references", () => {
       if (init?.method === "POST") post(JSON.parse(String(init.body)));
       return Response.json({ backgroundEnabled: true, job: null }, { status: init?.method === "POST" ? 202 : 200 });
     }));
-    render(<FastCourseGenerator course={{ id: "test-scope-course" } as Course} onOpenDetailed={vi.fn()} simplified />);
+    render(<FastCourseGenerator course={courseWithPackage("test-scope-course")} onOpenDetailed={vi.fn()} simplified />);
     fireEvent.click(await screen.findByText("生成设置", { exact: false, selector: "summary" }));
     const testToggle = await screen.findByRole("button", { name: "开启首小节测试模式" });
     expect(screen.getByText("规划整课结构与时长，仅生成首小节大纲、讲稿、页面和资源；满意后保留首节，继续补齐全课。")).toBeTruthy();

@@ -1849,8 +1849,8 @@ try {
     const reloadedDraft = await checkedRequest(teacher, 'GET', `/api/courses/${pblCreatedId}/state`);
     assert.equal(reloadedDraft.course.id, pblCreatedId);
     assert.equal(reloadedDraft.course.name, pblCreated.title);
-    await pblCreatePage.getByRole('heading', { name: '选择备课方式', exact: true }).waitFor();
-    await pblCreatePage.getByRole('button', { name: '选择交接包', exact: true }).click({ trial: true });
+    await pblCreatePage.getByRole('heading', { name: 'AI 协同备课', exact: true }).waitFor();
+    await pblCreatePage.getByRole('button', { name: '更多备课操作', exact: true }).click({ trial: true });
     await pblCreatePage.getByRole('textbox', { name: '课程想法', exact: true }).waitFor();
     assert.equal(await pblCreatePage.getByRole('button', { name: '开始协同备课', exact: true }).isDisabled(), true);
     await pblCreatePage.screenshot({ path: path.join(output, 'teacher-pbl-draft-created.png') });

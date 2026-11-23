@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
 import { COURSE_GENERATION_POLICY_VERSION } from "@/lib/openmaic/generation/course-generation-policy";
+import { preparationGenerationSettingsFixture as generationSettings } from "@/lib/collaborative-preparation/fixtures.test-support";
 
 const mocks = vi.hoisted(() => {
   class TestLessonPromotionError extends Error {
@@ -596,6 +597,24 @@ describe("resource-package design generation admission", () => {
         teachingAnimationPolicy: 'teaching-animation-v5',
         teachingAnimationAuthoringVersion: 'planned-ppt-routing-v1',
       }) }),
+    }));
+  });
+
+  it('enqueues generation using the settings saved in the confirmed preparation', async () => {
+    const confirmedPreparation = { sessionId: 'preparation-1', revision: 3, plan: { teacherRequirements: [] },
+      referenceIds: [], textbookSelections: [], generationSettings };
+    mocks.preparation.mockResolvedValue(confirmedPreparation);
+    mocks.create.mockImplementation(({ data }) => Promise.resolve(storedJob(data.request, 'queued')));
+
+    const response = await POST(request({
+      preparationSessionId: 'preparation-1', preparationRevision: 3,
+      generationScope: 'full-course', assessmentMode: 'adaptive', generationMode: 'standard', studentTimeReservePercent: 15,
+      options: { enableTTS: true, enableInteractiveWhiteboard: false },
+    }), context);
+
+    expect(response.status).toBe(202);
+    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ request: expect.objectContaining({ ...generationSettings, confirmedPreparation }) }),
     }));
   });
 
