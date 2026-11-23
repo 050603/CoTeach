@@ -155,7 +155,7 @@ export function useVisualTargetFragmentGeometries({
       targetElementIds: targetIds === undefined ? undefined : JSON.parse(targetIds) as string[],
     });
     const containerRect = container.getBoundingClientRect();
-    const rects = resolved?.textRects?.length ? resolved.textRects : resolved ? [resolved.rect] : [];
+    const rects = resolved?.memberRects ?? (resolved?.textRects?.length ? resolved.textRects : resolved ? [resolved.rect] : []);
     const next = rects
       .map((rect) => visualTargetRectToPercentageGeometry(containerRect, rect))
       .filter((item): item is VisualTargetGeometry => item !== null);

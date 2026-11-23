@@ -6,7 +6,7 @@ import type { SlideLayoutAudit, SlideLayoutRepairResult } from './slide-layout-a
 const { audit } = vi.hoisted(() => ({ audit: vi.fn() }));
 vi.mock('./slide-layout-audit', () => ({ auditAndRepairSlideOnce: audit }));
 
-import { auditGeneratedSlideLocally, collectNarrationAdvisories, knowledgeInstructionalDesignPolicy, resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy,
+import { auditGeneratedSlideLocally, collectNarrationAdvisories, knowledgeInstructionalDesignPolicy, newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy,
   usesActualQuizTiming, usesEditableEvidenceSubmissionPolicy, usesSemanticInteractivePresentationPolicy, nativePromptVersionForPolicy,
   usesTeacherExplanationGuidancePolicy, usesConciseKnowledgeTopicNamingPolicy, PREVIOUS_COHERENT_CASE_GENERATION_POLICY_VERSION, PREVIOUS_TEACHING_ARC_GENERATION_POLICY_VERSION, PREVIOUS_CONCISE_TOPIC_GENERATION_POLICY_VERSION, PREVIOUS_PPT_CASE_CONTEXT_GENERATION_POLICY_VERSION, PREVIOUS_TEACHER_EXPLANATION_GENERATION_POLICY_VERSION, PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION,
   PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION,
@@ -26,6 +26,13 @@ const content: GeneratedSlideContent = { elements: [] };
 
 describe('shared first-pass course policy', () => {
   beforeEach(() => audit.mockReset());
+
+  it('carries the submitted spotlight scope through handoff without adding it to historical requests', () => {
+    const fresh = newCourseGenerationExecutionPins();
+    expect(fresh.spotlightScopeVersion).toBe('spotlight-scope-v1');
+    expect(resolveCourseGenerationPolicyPins(fresh, 'saved-job').spotlightScopeVersion).toBe(fresh.spotlightScopeVersion);
+    expect(resolveCourseGenerationPolicyPins({}, 'saved-job')).not.toHaveProperty('spotlightScopeVersion');
+  });
 
   it.each([
     { inputEncodingPolicy: 'lossless-records-v1' },

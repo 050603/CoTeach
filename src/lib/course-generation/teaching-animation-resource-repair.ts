@@ -44,6 +44,7 @@ const contentStrategies: readonly ContentStrategy[] = ['alternate-generation', '
 const repairFingerprint = (scene: Scene, outline: SceneOutline, request: PersistedCourseGenerationRequest) => fingerprintGenerationValue({
   scene, outline, model: request.generationModelString, source: request.updateTarget!.baseSourceFingerprint,
   policy: request.teachingAnimationPolicy,
+  ...(request.spotlightScopeVersion ? { spotlightScopeVersion: request.spotlightScopeVersion } : {}),
   ...(request.generationPolicyVersion && usesTeacherExplanationGuidancePolicy(request.generationPolicyVersion)
     ? { teacherExplanationGuidancePolicy: TEACHER_EXPLANATION_GUIDANCE_VERSION } : {}),
   ...(request.teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion: request.teachingAnimationAuthoringVersion } : {}),
@@ -362,6 +363,7 @@ export async function runTeachingAnimationResourceRepair(job: CourseGenerationJo
     const compiled = posterDraft ?? await generateManuscriptVisualActions({ outline: authoringOutline,
       content: scene.teachingSurface === 'animation' ? { elements: [] } : scene.content.type === 'slide' ? scene.content.canvas : neverSlide(),
       narration, teachingSourceContext: source, teachingAnimationPolicy: request.teachingAnimationPolicy,
+      spotlightScopeVersion: request.spotlightScopeVersion,
       ...(request.generationPolicyVersion && usesTeacherExplanationGuidancePolicy(request.generationPolicyVersion)
         ? { teacherExplanationGuidance: true } : {}),
       teachingAnimationAuthoringVersion: request.teachingAnimationAuthoringVersion,

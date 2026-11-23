@@ -53,6 +53,52 @@ it('preserves rendered spacing and binds only a unique width-equivalent phrase w
   }
 });
 
+it('keeps a complete observed line when the native manuscript maps into a shared text box', () => {
+  const spoken = '入口现在要到哪里找？';
+  const fullLine = '查找成本：功能多、菜单层级深时，找入口更费力。';
+  const element = { ...content.elements[0]!, content: `<p>回忆：想起和输入命令。</p><p>${fullLine}</p>` } as PPTElement;
+  const planned = { ...outline, teachingBrief: { teachingPlan: { teachingSurface: 'ppt' }, manuscript: {
+    sectionId: 'section', segmentIds: ['saved-id'], pptCues: [{ segmentId: 'saved-id', speechQuote: spoken, displayQuote: '找入口更费力' }],
+  } } } as SceneOutline;
+  const draft = { outline: planned, content: { elements: [element] }, narration: narration(spoken) };
+  const options = { allowStaticComparison: true, useManuscriptCues: true, bindToNativeTargets: true };
+  const legacy = compileConfirmedSlideActions(draft, options);
+  expect(legacy?.actions[0]).not.toHaveProperty('selector');
+  const precise = compileConfirmedSlideActions({ ...draft, spotlightScopeVersion: 'spotlight-scope-v1' }, options);
+  expect(precise?.actions[0]).toMatchObject({ type: 'spotlight', selector: { quote: fullLine }, speechAnchor: { quote: spoken } });
+});
+
+it('retains one confirmed method from a line of independent statements separated by dividers', () => {
+  const spoken = '如果第一轮没找到正确答案，之后还能找回来吗？';
+  const fact = '检索式受候选库与召回限制';
+  const element = { ...content.elements[0]!, content: `<p>模板式受句式覆盖限制　｜　${fact}　｜　生成式更灵活，但仍需核查事实</p>` } as PPTElement;
+  const planned = { ...outline, teachingBrief: { teachingPlan: { teachingSurface: 'ppt' }, manuscript: {
+    sectionId: 'section', segmentIds: ['saved-id'], pptCues: [{ segmentId: 'saved-id', speechQuote: spoken, displayQuote: '候选库与召回' }],
+  } } } as SceneOutline;
+  const result = compileConfirmedSlideActions({ outline: planned, content: { elements: [element] }, narration: narration(spoken),
+    spotlightScopeVersion: 'spotlight-scope-v1' }, { allowStaticComparison: true, useManuscriptCues: true, bindToNativeTargets: true });
+  expect(result?.actions[0]).toMatchObject({ type: 'spotlight', selector: { quote: fact } });
+});
+
+it('bounds a model-authored whole-box spotlight only for an unambiguous complete spoken observation', async () => {
+  const spoken = '功能多、菜单层级深时，找入口更费力。';
+  const fullLine = '查找成本：' + spoken;
+  const element = { ...content.elements[0]!, content: `<p>回忆：想起和输入命令。</p><p>${fullLine}</p>` } as PPTElement;
+  const generate = async (text: string, precise: boolean) => {
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: outline.id, cues: [{ type: 'spotlight',
+      target: { elementId: element.id }, speechId: 'saved-id', speechAnchor: { quote: text } }] }));
+    const result = await generateManuscriptVisualActions({ outline, content: { elements: [element] }, narration: narration(text),
+      enableInteractiveWhiteboard: false, spotlightScopeVersion: precise ? 'spotlight-scope-v1' : undefined, aiCall });
+    expect(aiCall).toHaveBeenCalledTimes(1);
+    expect(aiCall.mock.calls[0]![0].includes('SPOTLIGHT_SCOPE_V1:')).toBe(precise);
+    expect(aiCall.mock.calls[0]![0].includes('use selector.quote only when')).toBe(!precise);
+    return result.actions[0];
+  };
+  expect(await generate(spoken, true)).toMatchObject({ type: 'spotlight', selector: { quote: fullLine } });
+  expect(await generate(spoken, false)).not.toHaveProperty('selector');
+  expect(await generate('比较回忆和查找这两种负担。', true)).not.toHaveProperty('selector');
+});
+
 it('compiles a static spotlight only from unambiguous visible words in the saved narration', () => {
   const planned = { ...outline, teachingBrief: { teachingPlan: { teachingSurface: 'ppt' } } } as SceneOutline;
   const text = '用同一个起点进行测量';
@@ -103,6 +149,23 @@ it('binds a column comparison to its full real row only when the saved speech ex
   ]);
   expect(result?.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
   expect(compileConfirmedSlideActions({ ...draft, narration: narration('较长时听到声音较低。') }, options)).toBeUndefined();
+});
+
+it('keeps individually taught values in separate cells even when the segment names both of them', () => {
+  const table = { ...content.elements.at(-1)!, data: [['条件', '甲', '乙'], ['观测', '声音较低', '声音较高']]
+    .map((row, i) => row.map((text, j) => ({ id: `cell-${i}-${j}`, colspan: 1, rowspan: 1, text }))) } as PPTElement;
+  const pptCues = [
+    { segmentId: 'saved-id', displayQuote: '声音较低', speechQuote: '先听声音较低' },
+    { segmentId: 'saved-id', displayQuote: '声音较高', speechQuote: '再听声音较高' },
+  ];
+  const planned = { ...outline, teachingBrief: { manuscript: { sectionId: 'section', segmentIds: ['saved-id'], pptCues } } } as SceneOutline;
+  const draft = { outline: planned, enableInteractiveWhiteboard: false, narration: narration('先听声音较低，再听声音较高。'),
+    content: { elements: [table] } };
+  const options = { allowStaticComparison: true, useManuscriptCues: true, bindToNativeTargets: true };
+  const result = compileConfirmedSlideActions({ ...draft, spotlightScopeVersion: 'spotlight-scope-v1' }, options);
+  expect(result?.actions.filter(action => action.type === 'spotlight').map(action => action.selector)).toEqual([
+    { cellId: 'cell-1-1' }, { cellId: 'cell-1-2' },
+  ]);
 });
 
 it('preserves a complete table when the confirmed focus is an adjacent native evidence block', () => {

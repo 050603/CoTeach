@@ -10,7 +10,8 @@ import type { NarrationModuleOutput, NarrationAnchor } from './action-binding-ty
 import type { AICallFn } from './pipeline-types';
 import { compileActionBindings, type ActionCompilationResult, type VisualActionCue } from './action-bindings';
 import { actualSlideForNarration, TEACHING_VISUAL_CUE_RULES } from './teaching-narration';
-import { findSpeechCueAnchorRange } from './speech-cue-boundaries';
+import { precisePassageRule, withPreciseSpotlightScope, type SpotlightScopeVersion } from './spotlight-scope';
+import { findSpeechCueAnchorRange, speechCueSentenceEnd } from './speech-cue-boundaries';
 import { buildSlideTargetInventory, extractVisibleElementText, diagnoseMissingProcessGuidance, hasValidProcessLaserConnections, processGuidanceRegions, isValidSlideVisualTarget, isValidSpotlightTargetElementIds, type SlideVisualTarget } from './semantic-visual-cues';
 import { parseJsonResponse } from './json-repair';
 import { invalidGeneratedOutput, isInvalidGeneratedOutput } from './generated-output-retry';
@@ -151,23 +152,47 @@ const TEACHER_EXPLANATION_GUIDANCE_RULES = [
   'For a genuine process, use a laser to follow the actual directed edges as the teacher explains the change and its consequence, even when the speech describes the case rather than reading node labels. Every target switch has its own exact spoken anchor; keep loops, branches and independent processes intact. The endSpeechAnchor must be at or after the final waypoint and release after the process explanation concludes. A stationary static explanation or comparison is a spotlight, never an invented traversal. Do not supply milliseconds, coordinates, guessed timing, unseen nodes or invented edges. Preserve useful existing fallback cues; the host owns audio alignment and surface suppression while a whiteboard or teaching animation is actually active.',
 ].join('\n\n');
 
-function withTeacherExplanationGuidance(system: string, input: { teacherExplanationGuidance?: boolean; outline: SceneOutline }) {
+function withTeacherExplanationGuidance(system: string, input: { teacherExplanationGuidance?: boolean; spotlightScopeVersion?: SpotlightScopeVersion; outline: SceneOutline }) {
+  if (input.spotlightScopeVersion && input.outline.teachingBrief?.teachingPlan?.teachingSurface !== 'animation') {
+    system = withPreciseSpotlightScope(system);
+  }
   const guided = input.teacherExplanationGuidance ? `${system}\n\n${TEACHER_EXPLANATION_GUIDANCE_RULES}` : system;
   const policy = input.outline.teachingBrief?.sectionLecturePolicy;
   if (!policy || input.outline.teachingBrief?.teachingPlan?.teachingSurface === 'animation') return guided;
   return `${guided}\n\nWhen the teacher invites an observation or prediction, focus the actual premise, example or comparison visible at that phrase. Save emphasis on the result or classification for the phrase where the teacher explains it. A spotlight guides attention on an already visible slide; it cannot hide answers. Omit a cue if the needed evidence is absent. Keep the saved narration and continuous playback.`;
 }
 
-function actualVisualSlide(content: GeneratedSlideContent, outline: SceneOutline) {
-  return { ...actualSlideForNarration(content, usesSourceGroundedLecture(outline.teachingBrief?.sectionLecturePolicy)),
+function actualVisualSlide(content: GeneratedSlideContent, outline: SceneOutline, spotlightScopeVersion?: SpotlightScopeVersion) {
+  return { ...actualSlideForNarration(content, !!spotlightScopeVersion || usesSourceGroundedLecture(outline.teachingBrief?.sectionLecturePolicy)),
     ...(content.relationshipPresentation ? { relationshipPresentation: content.relationshipPresentation } : {}) };
 }
 
 const normalizeFocus = (text: string) => text.normalize('NFKC').replace(/\s+/gu, '');
 
-function nativePptFocusTargets(content: GeneratedSlideContent, title: string, cues: readonly { displayQuote: string }[]) {
+/** Keep labels, values and qualifications together. A whole block remains the
+ * valid target if the evidence spans lines, is repeated or lacks an exact match. */
+function matchingVisibleLine(visible: string, evidence: string) {
+  const lines = visible.split(/\n+/u).map(line => line.trim()).filter(Boolean);
+  const needle = normalizeFocus(evidence);
+  if (!needle) return;
+  const matches = lines.filter(line => normalizeFocus(line).includes(needle));
+  const [line] = matches;
+  if (matches.length !== 1 || !line) return;
+  // A slide can put independent statements on one line with a spaced divider.
+  // Keep short labels with their value and preserve an explicitly compared set.
+  const statements = line.split(/\s+[|｜]\s+/u).map(part => part.trim());
+  if (statements.length > 1 && statements.every(part => normalizeFocus(part).length >= 6)) {
+    const selected = statements.filter(part => normalizeFocus(part).includes(needle));
+    if (selected.length === 1) return selected[0];
+  }
+  // A bare heading does not carry the evidence or qualifications below it.
+  return lines.length > 1 && normalizeFocus(line).length >= 6 ? line : undefined;
+}
+
+function nativePptFocusTargets(content: GeneratedSlideContent, title: string, cues: readonly { displayQuote: string }[],
+  scopeVersion?: SpotlightScopeVersion) {
   const inventory = buildSlideTargetInventory(content.elements);
-  type FocusTarget = { target: SlideVisualTarget; rowIndex?: number; columnIndex?: number; text: string };
+  type FocusTarget = { target: SlideVisualTarget; rowIndex?: number; columnIndex?: number; text: string; visibleText?: string };
   const targets = inventory.flatMap<FocusTarget>(({ elementId, table, type, visibleText }) => {
     if (table) return table.rows.filter(row => row.rowIndex > 0).flatMap(row => {
       const rowTarget = { target: { elementId, selector: { rowIndex: row.rowIndex } }, rowIndex: row.rowIndex,
@@ -178,8 +203,12 @@ function nativePptFocusTargets(content: GeneratedSlideContent, title: string, cu
     });
     const text = normalizeFocus(visibleText ?? '');
     return (type === 'text' || type === 'shape') && text && text !== normalizeFocus(title)
-      ? [{ target: { elementId }, text }] : [];
+      ? [{ target: { elementId }, text, visibleText }] : [];
   });
+  function confirmedTarget(candidate: FocusTarget, quote: string): SlideVisualTarget {
+    const line = scopeVersion && candidate.visibleText && matchingVisibleLine(candidate.visibleText, quote);
+    return line ? { ...candidate.target, selector: { quote: line } } : candidate.target;
+  }
   return cues.map(({ displayQuote }, cueIndex): SlideVisualTarget | undefined => {
     const adopted = normalizeFocus(displayQuote);
     if (!adopted) return;
@@ -191,13 +220,17 @@ function nativePptFocusTargets(content: GeneratedSlideContent, title: string, cu
         && candidate.rowIndex === entry.rowIndex && candidate.columnIndex === entry.columnIndex
         && candidate.text.includes(quote));
       if (quote && (quote === adopted || quote.length >= 4 && adopted.includes(quote)) && matches.length === 1) {
-        return matches[0]!.target;
+        return confirmedTarget(matches[0]!, quote);
       }
     }
     const matchingTargets = targets.filter(candidate => candidate.text.includes(adopted));
+    const cells = matchingTargets.filter(candidate => candidate.columnIndex !== undefined);
+    if (scopeVersion && cells.length === 1
+      && matchingTargets.every(candidate => candidate.target.elementId === cells[0]!.target.elementId
+        && candidate.rowIndex === cells[0]!.rowIndex)) return cells[0]!.target;
     const rowsOrElements = matchingTargets.filter(candidate => candidate.columnIndex === undefined);
     // Prefer a native row or evidence block when it is the unique exact match.
-    if (rowsOrElements.length === 1) return rowsOrElements[0]!.target;
+    if (rowsOrElements.length === 1) return confirmedTarget(rowsOrElements[0]!, adopted);
     return matchingTargets.length === 1 ? matchingTargets[0]!.target : undefined;
   });
 }
@@ -237,7 +270,7 @@ export function compileConfirmedSlideActions(
   if (options.useManuscriptCues) {
     const authored = outline.teachingBrief?.manuscript?.pptCues;
     if (!authored?.length) return;
-    const nativeTargets = options.bindToNativeTargets ? nativePptFocusTargets(content, outline.title, authored) : undefined;
+    const nativeTargets = options.bindToNativeTargets ? nativePptFocusTargets(content, outline.title, authored, input.spotlightScopeVersion) : undefined;
     const nativeTables = options.bindToNativeTargets ? buildSlideTargetInventory(content.elements).filter(item => item.table) : [];
     const spokenComparisonRows = new Set<string>();
     for (const [index, cue] of authored.entries()) {
@@ -248,9 +281,11 @@ export function compileConfirmedSlideActions(
         || segment.text.indexOf(cue.speechQuote) !== segment.text.lastIndexOf(cue.speechQuote)) return;
       const start = findSpeechCueAnchorRange(segment.text, { quote: cue.speechQuote });
       if (!start) return;
+      let comparisonEnd = speechCueSentenceEnd(segment.text, start.end);
       if (cue.endSpeechQuote) {
         const end = findSpeechCueAnchorRange(segment.text, { quote: cue.endSpeechQuote });
         if (!end || end.end < start.end || segment.text.indexOf(cue.endSpeechQuote) !== segment.text.lastIndexOf(cue.endSpeechQuote)) return;
+        comparisonEnd = end.end;
       }
       const selector = target.selector;
       const targetElementId = target.elementId;
@@ -262,8 +297,16 @@ export function compileConfirmedSlideActions(
       // Retain the whole comparison only when the saved speech names both
       // distinct values in that exact rendered row.
       const values = comparison?.cells.slice(1).map(cell => cell.text.trim()) ?? [];
+      if (input.spotlightScopeVersion && !cue.endSpeechQuote) {
+        for (const next of authored) {
+          if (next.segmentId !== cue.segmentId) continue;
+          const boundary = segment.text.indexOf(next.speechQuote);
+          if (boundary > start.start) comparisonEnd = Math.min(comparisonEnd, boundary);
+        }
+      }
+      const comparisonSpeech = input.spotlightScopeVersion ? segment.text.slice(start.start, comparisonEnd) : segment.text;
       if (comparison && values.length >= 2 && new Set(values).size === values.length
-        && values.every(value => value.length >= 4 && segment.text.includes(value))) {
+        && values.every(value => value.length >= 4 && comparisonSpeech.includes(value))) {
         target = { elementId: target.elementId, selector: { rowIndex: comparison.rowIndex } };
         spokenComparisonRows.add(target.elementId);
       }
@@ -313,7 +356,7 @@ async function repairMissingProcessGuidance(input: Parameters<typeof generateMan
   if (!targets.length || input.skipLocalRepair) return { output, compiled };
   const root = record(output);
   if (!root || !Array.isArray(root.cues)) return { output, compiled };
-  const request = { pageId: input.outline.id, actualSlide: actualVisualSlide(input.content, input.outline),
+  const request = { pageId: input.outline.id, actualSlide: actualVisualSlide(input.content, input.outline, input.spotlightScopeVersion),
     processRegions: processGuidanceRegions(input.outline, input.content),
     segments: input.narration.segments.map(({ id, text }) => ({ id, text })),
     existingCues: root.cues, diagnostics: targets.map(issue => issue.message) };
@@ -352,6 +395,7 @@ export function compileManuscriptVisualActions(input: {
   teachingAnimationPolicy?: TeachingAnimationAuthoringPolicy;
   teachingAnimationAuthoringVersion?: TeachingAnimationAuthoringVersion;
   teacherExplanationGuidance?: boolean;
+  spotlightScopeVersion?: SpotlightScopeVersion;
   formulaMeasurements?: WhiteboardFormulaMeasurements;
   isKnownImageSource?: (src: string) => boolean;
 }): ActionCompilationResult {
@@ -388,7 +432,7 @@ export function compileManuscriptVisualActions(input: {
     if (!segment || raw?.type !== 'spotlight' && raw?.type !== 'laser') {
       diagnose(`动作 ${id} 的讲稿编号或动作类型无效，已保留原讲稿`); return;
     }
-    const target = visualTarget(raw.target, input.content, raw.type === 'spotlight',
+    let target = visualTarget(raw.target, input.content, raw.type === 'spotlight',
       usesSourceGroundedLecture(input.outline.teachingBrief?.sectionLecturePolicy));
     const start = speechAnchor(raw.speechAnchor, segment.text);
     const end = raw.endSpeechAnchor === undefined ? undefined : speechAnchor(raw.endSpeechAnchor, segment.text);
@@ -398,6 +442,19 @@ export function compileManuscriptVisualActions(input: {
     const startRange = findSpeechCueAnchorRange(segment.text, start)!;
     if (end && findSpeechCueAnchorRange(segment.text, end)!.start < startRange.start) {
       diagnose(`动作 ${id} 的结束锚点早于开始锚点`); return;
+    }
+    // The target supplier sometimes binds a whole multi-paragraph box even
+    // when the entire spoken observation is a literal part of just one line.
+    // Paraphrases and broad comparisons retain the model's chosen scope.
+    if (input.spotlightScopeVersion && raw.type === 'spotlight' && !target.selector && !target.targetElementIds) {
+      const elementId = target.elementId;
+      const element = input.content.elements.find(item => item.id === elementId);
+      if (element?.type === 'text' || element?.type === 'shape') {
+        const stop = end ? findSpeechCueAnchorRange(segment.text, end)!.end : speechCueSentenceEnd(segment.text, startRange.end);
+        const spoken = segment.text.slice(startRange.start, stop).trim().replace(/[。.!！?？]+$/u, '');
+        const line = normalizeFocus(spoken).length >= 6 && matchingVisibleLine(extractVisibleElementText(element), spoken);
+        if (line) target = { ...target, selector: { quote: line } };
+      }
     }
     const waypoints: LaserWaypoint[] = [];
     if (raw.waypoints !== undefined) {
@@ -534,6 +591,7 @@ export async function generateManuscriptVisualActions(input: {
   demonstrationPolicy?: boolean;
   /** New teacher-explanation contract; omit for historical request reuse. */
   teacherExplanationGuidance?: boolean;
+  spotlightScopeVersion?: SpotlightScopeVersion;
   teachingAnimationPolicy?: TeachingAnimationAuthoringPolicy;
   teachingAnimationAuthoringVersion?: TeachingAnimationAuthoringVersion;
   compactFullPageAnimation?: boolean;
@@ -590,7 +648,7 @@ export async function generateManuscriptVisualActions(input: {
     ].join('\n\n'), input), JSON.stringify({ pageId: input.outline.id,
       ...(formulaBoard ? { boardEntry: formulaBoard.beats[0], boardExit: formulaBoard.exit } : {}),
       processRegions: processGuidanceRegions(input.outline, input.content),
-      actualSlide: actualVisualSlide(input.content, input.outline),
+      actualSlide: actualVisualSlide(input.content, input.outline, input.spotlightScopeVersion),
       segments: input.narration.segments.map(({ id, text }) => ({ id, text })) }));
     if (formulaBoard) await input.onAuthoringResponse?.(response);
     let output: unknown;
@@ -682,7 +740,7 @@ export async function generateManuscriptVisualActions(input: {
       explanationNodes: input.outline.teachingBrief?.authoring?.nodes,
       sourceClaims: input.outline.semanticSourceClaims,
     },
-    actualSlide: actualVisualSlide(input.content, input.outline),
+    actualSlide: actualVisualSlide(input.content, input.outline, input.spotlightScopeVersion),
     segments: input.narration.segments.map(({ id, text }) => ({ id, text })),
   };
   const response = await input.aiCall(system, JSON.stringify(request));
@@ -900,6 +958,8 @@ function independentTeachingAnimationAuthoringRequest(input: Parameters<typeof g
   const authored = resilient || input.teachingAnimationPolicy === 'teaching-animation-v4' || input.teachingAnimationPolicy === 'teaching-animation-v3';
   const htmlPolicy = input.teachingAnimationPolicy === 'teaching-animation-v2' || authored;
   const animationOnly = input.outline.teachingBrief?.teachingPlan?.teachingSurface === 'animation';
+  const rules = resilient && input.teachingAnimationAuthoringVersion === IMMUTABLE_CUE_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION
+    ? IMMUTABLE_MANUSCRIPT_VISUAL_CUE_RULES : TEACHING_ANIMATION_PPT_GUIDANCE.rules;
   return {
     pageId: input.outline.id, title: input.outline.title,
     ...(animationOnly ? { teachingSurface: 'animation', staticSlide: 'derived-from-animation-final-frame' } : {}),
@@ -912,10 +972,9 @@ function independentTeachingAnimationAuthoringRequest(input: Parameters<typeof g
       sourceBindings: input.outline.teachingBrief?.sourceBindings, evidence: input.outline.teachingBrief?.evidence,
       conditions: input.outline.teachingBrief?.conditions, explanationNodes: input.outline.teachingBrief?.authoring?.nodes,
       sourceClaims: input.outline.semanticSourceClaims },
-    actualSlide: actualVisualSlide(input.content, input.outline),
-    ...(!animationOnly ? { pptGuidance: resilient
-      && input.teachingAnimationAuthoringVersion === IMMUTABLE_CUE_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION
-      ? { ...TEACHING_ANIMATION_PPT_GUIDANCE, rules: IMMUTABLE_MANUSCRIPT_VISUAL_CUE_RULES } : TEACHING_ANIMATION_PPT_GUIDANCE } : {}),
+    actualSlide: actualVisualSlide(input.content, input.outline, input.spotlightScopeVersion),
+    ...(!animationOnly ? { pptGuidance: { ...TEACHING_ANIMATION_PPT_GUIDANCE,
+      rules: input.spotlightScopeVersion ? rules.map(precisePassageRule) : rules } } : {}),
     segments: input.narration.segments.map(({ id, text }) => ({ id, text })),
     ...(htmlPolicy ? {
       renderingConstraints: {

@@ -52,7 +52,7 @@ function useVisualTargetMeasurements(
     const rootRect = root?.getBoundingClientRect();
     const geometry = resolved && rootRect
       ? visualTargetRectToPercentageGeometry(rootRect, resolved.rect) : null;
-    const rects = resolved?.textRects?.length ? resolved.textRects : resolved ? [resolved.rect] : [];
+    const rects = resolved?.memberRects ?? (resolved?.textRects?.length ? resolved.textRects : resolved ? [resolved.rect] : []);
     const fragments = rootRect ? rects
       .map((rect) => visualTargetRectToPercentageGeometry(rootRect, rect))
       .filter((rect): rect is PercentageGeometry => rect !== null) : [];

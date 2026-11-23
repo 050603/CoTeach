@@ -209,6 +209,41 @@ describe('resolveVisualTargetGeometry', () => {
     })).toBeNull();
   });
 
+  it('measures multiline code quotes across paragraphs and nonbreaking indentation', () => {
+    document.body.innerHTML = '<div id="canvas"><div data-slide-element-id="code"><div class="element-content">'
+      + '<p><strong>train</strong> = [</p><p>&nbsp;&nbsp;1]</p></div></div></div>';
+    const root = document.querySelector<HTMLElement>('#canvas')!;
+    const bounds = (range: Range) => {
+      switch (range.toString()) {
+        case 'train': return rect(10, 20, 50, 16);
+        case ' = [': return rect(60, 20, 30, 16);
+        case '\u00a0\u00a01]': return rect(10, 42, 36, 16);
+        default: throw new Error('Unexpected code range');
+      }
+    };
+    Object.defineProperties(Range.prototype, {
+      getBoundingClientRect: { configurable: true, value(this: Range) { return bounds(this); } },
+      getClientRects: { configurable: true, value(this: Range) { return [bounds(this)]; } },
+    });
+    const target = { elementId: 'code', selector: { quote: 'train = [\n  1]' } };
+    expect(resolveVisualTarget(root, target)?.textRects).toMatchObject([
+      { left: 10, top: 20, width: 80, height: 16 },
+      { left: 10, top: 42, width: 36, height: 16 },
+    ]);
+    expect(resolveVisualTarget(root, { ...target, selector: { quote: 'train = [\n  2]' } })).toBeNull();
+  });
+
+  it('uses the rendered formula bounds inside an oversized left-aligned formula slot', () => {
+    document.body.innerHTML = '<div id="canvas"><div data-slide-element-id="formula" data-slide-element-type="latex">'
+      + '<div class="element-content"><span class="katex-html">π</span></div></div></div>';
+    const root = document.querySelector<HTMLElement>('#canvas')!;
+    setRect(root.querySelector('.element-content')!, rect(100, 80, 180, 32));
+    setRect(root.querySelector('.katex-html')!, rect(100, 86, 14, 20));
+    expect(resolveVisualTarget(root, { elementId: 'formula' })?.rect).toMatchObject({
+      left: 100, top: 86, width: 14, height: 20,
+    });
+  });
+
   it('places a quote laser inside its first rendered line fragment', () => {
     document.body.innerHTML = `
       <div id="canvas"><div data-slide-element-id="text"><div class="element-content">
@@ -348,6 +383,25 @@ describe('resolveVisualTargetGeometry', () => {
     expect(resolveVisualTarget(root, target)).toBeNull();
     members[2]!.parentElement!.remove();
     expect(resolveVisualTarget(root, target)).toBeNull();
+  });
+
+  it('splits a composite across unrelated teaching content while keeping adjacent members together', () => {
+    document.body.innerHTML = '<div id="canvas">' + ['top', 'middle', 'bottom'].map(id =>
+      `<div data-slide-element-id="${id}" data-slide-element-type="text"><div class="element-content">${id}</div></div>`
+    ).join('') + '</div>';
+    const root = document.querySelector<HTMLElement>('#canvas')!;
+    const members = root.querySelectorAll('.element-content');
+    setRect(members[0]!, rect(65, 90, 210, 30));
+    setRect(members[1]!, rect(65, 160, 210, 30));
+    setRect(members[2]!, rect(65, 230, 210, 30));
+    const target = { elementId: 'top', targetElementIds: ['top', 'bottom'] };
+    expect(resolveVisualTarget(root, target)?.memberRects).toMatchObject([
+      { top: 90, height: 30 }, { top: 230, height: 30 },
+    ]);
+    expect(resolveVisualTarget(root, { ...target, targetElementIds: ['top', 'middle'] })?.memberRects).toBeUndefined();
+    members[1]!.parentElement!.setAttribute('data-slide-element-type', 'shape');
+    members[1]!.textContent = '';
+    expect(resolveVisualTarget(root, target)?.memberRects).toBeUndefined();
   });
 
   it('measures a horizontal relation path including its scaled stroke when its wrapper is empty', () => {

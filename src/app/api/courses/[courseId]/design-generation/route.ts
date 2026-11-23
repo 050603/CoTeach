@@ -351,6 +351,7 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
         ? previousRequest?.authoringRequestId : randomUUID(),
       generationModelString: previousRequest ? previousRequest.generationModelString : findServerDefaultModelString(),
       ...(previousRequest ? {
+        ...(previousRequest.spotlightScopeVersion ? { spotlightScopeVersion: previousRequest.spotlightScopeVersion } : {}),
         ...(previousRequest.interactiveGenerationPolicy ? { interactiveGenerationPolicy: previousRequest.interactiveGenerationPolicy } : {}),
         ...(previousRequest.outputBudgetPolicy ? { outputBudgetPolicy: previousRequest.outputBudgetPolicy } : {}),
         ...(previousRequest.generationPolicyVersion ? { generationPolicyVersion: previousRequest.generationPolicyVersion } : {}),

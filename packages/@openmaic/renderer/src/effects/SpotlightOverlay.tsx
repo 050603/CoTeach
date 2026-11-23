@@ -4,7 +4,7 @@ import { useId, type RefObject } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import type { SpotlightEffectOptions } from '../types/effects';
 import type { PercentageGeometry } from '../utils/geometry';
-import { useVisualTargetGeometry } from '../hooks/useVisualTargetGeometry';
+import { useVisualTargetGeometry, useVisualTargetFragmentGeometries } from '../hooks/useVisualTargetGeometry';
 import { padSpotlightGeometry, visualTargetKey } from '../utils/visualTarget';
 
 export interface SpotlightOverlayProps {
@@ -32,8 +32,13 @@ export function SpotlightOverlay({
     rootRef,
     geometry === undefined ? options : undefined,
   );
+  const measuredFragments = useVisualTargetFragmentGeometries(
+    rootRef,
+    geometry === undefined && geometries === undefined ? options : undefined,
+  );
   const rect = geometry === undefined ? measuredGeometry : geometry;
-  const rects = (geometries?.length ? geometries : rect ? [rect] : [])
+  const fragments = geometries ?? measuredFragments;
+  const rects = (fragments.length ? fragments : rect ? [rect] : [])
     .map((fragment) => padSpotlightGeometry(fragment, canvasSize?.width, canvasSize?.height));
   const active = !!options?.elementId && !!rect;
   const targetKey = options ? visualTargetKey(options) : 'inactive';

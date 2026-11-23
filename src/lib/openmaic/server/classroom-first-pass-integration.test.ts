@@ -441,6 +441,9 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(resolveManuscriptVisualActionVersion({ ...capability, generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION,
       imageGuidanceVersion: 'image-grounded-guidance-v1' }))
       .toBe(`${old}:continuous-lecture-process-guidance-v1:teacher-explanation-guidance-v1:image-grounded-guidance-v1`);
+    expect(resolveManuscriptVisualActionVersion({ ...capability, generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION,
+      imageGuidanceVersion: 'image-grounded-guidance-v1', spotlightScopeVersion: 'spotlight-scope-v1' }))
+      .toBe(`${old}:continuous-lecture-process-guidance-v1:teacher-explanation-guidance-v1:image-grounded-guidance-v1:spotlight-scope-v1`);
   });
 
   it('pins demonstration checkpoints only for explicitly new demonstration jobs', () => {

@@ -273,14 +273,15 @@ export interface GenerateClassroomInput extends CourseGenerationPolicyPins {
   agentMode?: 'default' | 'generate';
 }
 
-export function resolveManuscriptVisualActionVersion(input: Pick<GenerateClassroomInput, 'enableInteractiveWhiteboard' | 'whiteboardTeachingPolicy' | 'whiteboardDemonstrationPolicy' | 'teachingAnimationPolicy' | 'teachingAnimationAuthoringVersion' | 'generationPolicyVersion' | 'imageGuidanceVersion'>): string {
+export function resolveManuscriptVisualActionVersion(input: Pick<GenerateClassroomInput, 'enableInteractiveWhiteboard' | 'whiteboardTeachingPolicy' | 'whiteboardDemonstrationPolicy' | 'teachingAnimationPolicy' | 'teachingAnimationAuthoringVersion' | 'generationPolicyVersion' | 'imageGuidanceVersion' | 'spotlightScopeVersion'>): string {
   const historical = historicalManuscriptVisualActionVersion(input);
   const imageRevision = input.imageGuidanceVersion === IMAGE_GUIDANCE_VERSION ? `:${IMAGE_GUIDANCE_VERSION}` : '';
+  const scopeRevision = input.spotlightScopeVersion ? `:${input.spotlightScopeVersion}` : '';
   if (input.generationPolicyVersion && usesTeacherExplanationGuidancePolicy(input.generationPolicyVersion)) {
-    return `${historical}:continuous-lecture-process-guidance-v1:${TEACHER_EXPLANATION_GUIDANCE_VERSION}${imageRevision}`;
+    return `${historical}:continuous-lecture-process-guidance-v1:${TEACHER_EXPLANATION_GUIDANCE_VERSION}${imageRevision}${scopeRevision}`;
   }
   return `${input.generationPolicyVersion === PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION
-    ? `${historical}:continuous-lecture-process-guidance-v1` : historical}${imageRevision}`;
+    ? `${historical}:continuous-lecture-process-guidance-v1` : historical}${imageRevision}${scopeRevision}`;
 }
 
 function historicalManuscriptVisualActionVersion(input: Pick<GenerateClassroomInput, 'enableInteractiveWhiteboard' | 'whiteboardTeachingPolicy' | 'whiteboardDemonstrationPolicy' | 'teachingAnimationPolicy' | 'teachingAnimationAuthoringVersion' | 'generationPolicyVersion'>): string {
@@ -3063,6 +3064,7 @@ async function generateClassroomInternal(
           const guidanceStarted = performance.now();
           const staticGuidance = input.hostMicrocoursePolicy && manuscriptVisualActions && !animationTeachingPage
             ? compileConfirmedSlideActions({ outline: safeOutline, content: slideContent, narration: teachingNarration,
+              spotlightScopeVersion: input.spotlightScopeVersion,
               enableInteractiveWhiteboard: input.enableInteractiveWhiteboard,
               teachingAnimationPolicy: input.teachingAnimationPolicy,
               teachingAnimationAuthoringVersion: input.teachingAnimationAuthoringVersion }, {
@@ -3075,6 +3077,7 @@ async function generateClassroomInternal(
           const compiled = staticGuidance ?? (manuscriptVisualActions
             ? await validateAuthoringResponse(safeOutline, 'actions', actionInputFingerprint,
                 () => generateManuscriptVisualActions({ outline: safeOutline, content: slideContent, narration: teachingNarration,
+                  spotlightScopeVersion: input.spotlightScopeVersion,
                   ...(input.imageGuidanceVersion ? { imageGuidanceVersion: input.imageGuidanceVersion } : {}),
                   imageVisionAvailable: generationVision,
                   signal: options.signal,

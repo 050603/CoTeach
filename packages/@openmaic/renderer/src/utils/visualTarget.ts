@@ -15,6 +15,8 @@ export interface ResolvedVisualTarget {
   rect: DOMRect;
   /** Individual rendered line fragments for a quote target. */
   textRects?: DOMRect[];
+  /** Separate cutouts when a composite frame would expose unrelated slide content. */
+  memberRects?: DOMRect[];
   /** Element whose layout changes can invalidate `rect`. */
   observeElement: HTMLElement;
   /** Every member must be observed for a composite target. */
@@ -41,39 +43,46 @@ function findByDataAttribute(
   return null;
 }
 
-function findQuoteRange(scope: HTMLElement, quote: string, occurrence: number): Range | null {
-  if (!quote || !Number.isInteger(occurrence) || occurrence < 0) return null;
-
+/** Mirror the authored plain-text line breaks while retaining offsets into DOM text nodes. */
+function findQuoteRanges(scope: HTMLElement, quote: string, occurrence: number): Range[] {
+  if (!quote || !Number.isInteger(occurrence) || occurrence < 0) return [];
   const document = scope.ownerDocument;
-  const walker = document.createTreeWalker(scope, 4 /* NodeFilter.SHOW_TEXT */);
   const nodes: Array<{ node: Text; start: number; end: number }> = [];
+  const needle = quote.replaceAll('\u00a0', ' ');
+  // Previously saved single-line selectors could span adjacent paragraphs without a separator.
+  const includeBreaks = needle.includes('\n');
   let text = '';
-  let current: Node | null;
-
-  while ((current = walker.nextNode())) {
-    const node = current as Text;
-    const start = text.length;
-    text += node.data;
-    nodes.push({ node, start, end: text.length });
+  function visit(node: Node) {
+    if (node.nodeType === 3) {
+      const value = node as Text;
+      const start = text.length;
+      text += value.data.replaceAll('\u00a0', ' ');
+      nodes.push({ node: value, start, end: text.length });
+      return;
+    }
+    for (const child of node.childNodes) visit(child);
+    if (includeBreaks && /^(?:BR|P|DIV|LI|H[1-6]|TR|TD|TH)$/.test(node.nodeName)) {
+      text += '\n';
+    }
   }
+  visit(scope);
 
   let matchStart = -1;
   let fromIndex = 0;
   for (let index = 0; index <= occurrence; index += 1) {
-    matchStart = text.indexOf(quote, fromIndex);
-    if (matchStart < 0) return null;
-    fromIndex = matchStart + quote.length;
+    matchStart = text.indexOf(needle, fromIndex);
+    if (matchStart < 0) return [];
+    fromIndex = matchStart + needle.length;
   }
 
-  const matchEnd = matchStart + quote.length;
-  const startNode = nodes.find(({ start, end }) => matchStart >= start && matchStart < end);
-  const endNode = nodes.find(({ start, end }) => matchEnd > start && matchEnd <= end);
-  if (!startNode || !endNode) return null;
-
-  const range = document.createRange();
-  range.setStart(startNode.node, matchStart - startNode.start);
-  range.setEnd(endNode.node, matchEnd - endNode.start);
-  return range;
+  const matchEnd = matchStart + needle.length;
+  return nodes.filter(({ start, end }) => end > matchStart && start < matchEnd && end > start)
+    .map(({ node, start, end }) => {
+      const range = document.createRange();
+      range.setStart(node, Math.max(0, matchStart - start));
+      range.setEnd(node, Math.min(end, matchEnd) - start);
+      return range;
+    });
 }
 
 function unionRects(rects: DOMRect[]): DOMRect | null {
@@ -162,6 +171,25 @@ export function visualTargetRectToPercentageGeometry(
   return { x, y, w, h, centerX: x + w / 2, centerY: y + h / 2 };
 }
 
+/** Keep adjacent labels together. Split a composite only when its empty span
+ * contains the center of another teaching element outside all requested members. */
+function compositeIncludesOtherContent(root: HTMLElement, ids: string[], bounds: DOMRect, members: DOMRect[]): boolean {
+  const containsCenter = (container: DOMRect, x: number, y: number) =>
+    x > container.left && x < container.right && y > container.top && y < container.bottom;
+  for (const element of root.querySelectorAll<HTMLElement>('[data-slide-element-id]')) {
+    const id = element.getAttribute(ELEMENT_ID_ATTRIBUTE)!;
+    if (ids.includes(id)) continue;
+    const type = element.getAttribute('data-slide-element-type');
+    // A background, border or unlabelled connector is not a separate teaching target.
+    if (type === 'line' || (type === 'shape' && !element.textContent?.trim())) continue;
+    const rect = resolveElementVisualTarget(element, { elementId: id })?.rect;
+    if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    if (containsCenter(bounds, x, y) && !members.some((member) => containsCenter(member, x, y))) return true;
+  }
+  return false;
+}
+
 /**
  * Resolve an effect target strictly inside one rendered slide root.
  * Fine-grained selectors intentionally return `null` when stale or invalid;
@@ -181,17 +209,22 @@ export function resolveVisualTarget(
     const members = ids.map((elementId) => resolveVisualTarget(root, { elementId }));
     if (members.some((member) => !member || member.rect.width <= 0 || member.rect.height <= 0)) return null;
     const resolved = members as ResolvedVisualTarget[];
-    const rect = unionRects(resolved.map((member) => member.rect));
+    const memberRects = resolved.map((member) => member.rect);
+    const rect = unionRects(memberRects);
     if (!rect) return null;
     return {
       rect,
+      ...(compositeIncludesOtherContent(root, ids, rect, memberRects) ? { memberRects } : {}),
       observeElement: resolved[0]!.observeElement,
       observeElements: resolved.flatMap((member) => member.observeElements),
     };
   }
 
   const element = findByDataAttribute(root, ELEMENT_ID_ATTRIBUTE, target.elementId);
-  if (!element) return null;
+  return element ? resolveElementVisualTarget(element, target) : null;
+}
+
+function resolveElementVisualTarget(element: HTMLElement, target: VisualTarget): ResolvedVisualTarget | null {
   if (target.selector && 'imageRegion' in target.selector) {
     if (element.getAttribute('data-slide-element-type') !== 'image'
       || !isImageRegionVisualTargetSelector(target.selector)) return null;
@@ -231,20 +264,35 @@ export function resolveVisualTarget(
 
   if (target.selector?.quote !== undefined) {
     const quoteScope = targetElement;
-    const range = findQuoteRange(
+    const ranges = findQuoteRanges(
       quoteScope,
       target.selector.quote,
       target.selector.occurrence ?? 0,
     );
-    if (!range) return null;
+    if (!ranges.length) return null;
     const vertical = getComputedStyle(quoteScope).writingMode.startsWith('vertical');
-    const textRects = mergeLineRects(getRangeRects(range), vertical);
+    const textRects = mergeLineRects(ranges.flatMap(getRangeRects), vertical);
+    // Measuring each selected text node excludes the full-width paragraph boxes
+    // browsers include when a Range spans several code lines.
+    const rect = unionRects(ranges.map((range) => range.getBoundingClientRect()));
+    if (!rect) return null;
     return {
-      rect: range.getBoundingClientRect(),
+      rect,
       textRects,
       observeElement: quoteScope,
       observeElements: [quoteScope],
     };
+  }
+
+  // The formula's allocated box may be much larger than its aligned KaTeX
+  // content. Measure the visible formula, excluding its hidden MathML copy.
+  if (!target.selector && element.getAttribute('data-slide-element-type') === 'latex') {
+    const formula = targetElement.querySelector<HTMLElement>('.katex-html');
+    const path = targetElement.querySelector<SVGPathElement>('svg > g > path');
+    const rect = (formula ?? path)?.getBoundingClientRect();
+    if (rect && rect.width > 0 && rect.height > 0) {
+      return { rect, observeElement: targetElement, observeElements: [targetElement, ...(formula ? [formula] : [])] };
+    }
   }
 
   // Lines may have a zero-height wrapper (horizontal paths). Measure their
