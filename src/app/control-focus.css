@@ -1,13 +1,34 @@
 :root {
-  --pbl-control-shadow: 0 2px 8px rgb(15 23 42 / 15%);
-  --pbl-control-focus-mark: #526175;
+  --pbl-control-shadow: 0 2px 4px rgb(15 23 42 / 8%), 0 6px 15px rgb(15 23 42 / 12%);
+  --pbl-control-focus-shadow: 0 3px 6px rgb(15 23 42 / 11%), 0 9px 21px rgb(15 23 42 / 17%);
+  --pbl-control-focus-halo: rgb(15 23 42 / 18%);
+  --pbl-control-translate-transition: translate 150ms ease-out;
 }
 
 .dark, html[data-student-classroom-theme="dark"] {
-  --pbl-control-shadow: 0 3px 10px rgb(0 0 0 / 32%);
+  --pbl-control-shadow: 0 2px 4px rgb(0 0 0 / 22%), 0 6px 15px rgb(0 0 0 / 32%);
+  --pbl-control-focus-shadow: 0 3px 6px rgb(0 0 0 / 28%), 0 9px 21px rgb(0 0 0 / 40%);
+  --pbl-control-focus-halo: rgb(203 213 225 / 23%);
 }
 
 .dark { --pbl-control-focus-border: var(--input); }
+
+@property --pbl-control-translate {
+  syntax: "*";
+  inherits: false;
+}
+
+@layer base {
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    :where(button, input, textarea, select, summary, [data-slot="button"], [data-slot="tabs-trigger"],
+      .pbl-choice, .pbl-teacher-segmented > a, .pbl-teacher-search, [data-pbl-focus-surface],
+      .pbl-student-code-cell) {
+      /* Controls with their own translate utilities keep their original positioning. */
+      translate: var(--pbl-control-translate, revert-layer);
+      transition: var(--pbl-control-translate-transition), box-shadow 180ms ease-out;
+    }
+  }
+}
 
 @media (hover: hover) {
   :where(button:not([role="tab"]), [data-slot="button"],
@@ -15,10 +36,10 @@
     :disabled, [aria-disabled="true"], [data-disabled], [data-variant="link"], label:has(> input:disabled)
   )) {
     box-shadow: var(--pbl-control-shadow);
+    --pbl-control-translate: 0 -1px;
   }
 }
 
-/* The neutral inner edge stays visible in clipped toolbars and on filled buttons. */
 :is([data-pbl-focus-surface], .pbl-teacher-search):has(
   :where(input:not([type="checkbox"], [type="radio"], [type="file"]):focus, textarea:focus, select:focus,
     input:is([type="checkbox"], [type="radio"], [type="file"]):focus-visible)
@@ -36,8 +57,8 @@
   /* Override legacy page-level focus rings and Tailwind utilities. */
   outline: var(--pbl-control-focus-outline, none) !important;
   outline-offset: var(--pbl-control-outline-offset, 2px) !important;
-  box-shadow: var(--pbl-control-shadow), inset 0 -2px var(--pbl-control-focus-mark),
-    inset 0 -3px #fff !important;
+  box-shadow: var(--pbl-control-focus-shadow), 0 0 6px var(--pbl-control-focus-halo) !important;
+  --pbl-control-translate: 0 -2px !important;
 }
 
 /* Only the visible container carries focus feedback for composite fields. */
@@ -58,7 +79,7 @@
 }
 
 :where([aria-invalid="true"], [data-pbl-focus-surface]:has(:focus[aria-invalid="true"])) {
-  --pbl-control-focus-mark: var(--pbl-danger);
+  --pbl-control-focus-halo: color-mix(in srgb, var(--pbl-danger) 28%, transparent);
 }
 
 @media (forced-colors: active) {

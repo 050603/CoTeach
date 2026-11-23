@@ -92,7 +92,8 @@ for (const profile of desktopAcceptanceProfiles(profiles)) {
     if (viewport.width >= 1024 && viewport.height < 800) expect(await sidebar.evaluate((element) => getComputedStyle(element).position)).toBe("static");
     await enter.focus();
     await expect(enter).toHaveCSS("outline-style", "none");
-    await expect(enter).toHaveCSS("box-shadow", /inset/);
+    await expect(enter).toHaveCSS("box-shadow", /, (?:rgba?|color)\(/);
+    await expect(enter).not.toHaveCSS("box-shadow", /inset/);
     await enter.evaluate((element) => { if (element instanceof HTMLElement) element.blur(); });
     await captureDesktopScreenshot(page, info.outputPath("classroom-detail.png"), true);
     await page.getByRole("button", { name: /历史课堂/ }).click();

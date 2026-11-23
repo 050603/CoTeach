@@ -10,6 +10,7 @@
   border-color: var(--pbl-choice-border, var(--pbl-border));
   color: var(--pbl-choice-color);
   box-shadow: var(--pbl-control-shadow);
+  --pbl-control-translate: 0 -1px;
 }
 
 @media (forced-colors: active) {
