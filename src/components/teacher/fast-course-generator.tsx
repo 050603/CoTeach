@@ -1447,7 +1447,7 @@ function GenerationOptionButton({ active, description, icon: Icon, label, onClic
   label: string;
   onClick: () => void;
 }) {
-  return <button type="button" aria-pressed={active} title={description} className={styles.generationOption} onClick={onClick}>
+  return <button type="button" aria-pressed={active} title={description} className={`${styles.generationOption} pbl-choice`} onClick={onClick}>
     <Icon size={15} aria-hidden="true" />{label}
   </button>;
 }

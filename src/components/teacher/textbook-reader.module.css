@@ -8,7 +8,6 @@
 .bookIdentity>p { display:flex; flex-wrap:wrap; gap:14px; margin-top:9px; color:#718097; font-size:12px; }
 .bookIdentity>p>span { padding-left:14px; border-left:1px solid #d6dfeb; }
 .bookSearch { position:relative; flex:0 1 370px; display:flex; align-items:center; gap:10px; min-width:260px; height:46px; padding:0 14px; border:1px solid #dce5ef; border-radius:12px; background:white; color:#8190a5; z-index:25; }
-.bookSearch:focus-within { border-color:#7298ee; box-shadow:0 0 0 3px #3768d80b; }
 .bookSearch>input { min-width:0; width:100%; background:transparent; outline:none; color:#24354c; font-size:13px; }
 .bookSearch>button { flex-shrink:0; display:grid; place-items:center; width:32px; min-height:44px; }
 .searchDropdown { position:absolute; top:calc(100% + 10px); right:0; width: min(550px,calc(100vw - 32px)); border:1px solid #dce5ef; border-radius:14px; background:white; box-shadow:0 16px 50px #19325224; overflow:hidden; color:#24354c; }

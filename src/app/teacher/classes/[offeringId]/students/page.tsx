@@ -313,7 +313,7 @@ function TeacherStudentsContent() {
       </header>
       {error ? <div className="mt-5"><PlatformError message={error} onRetry={() => void refresh()}/></div> : null}
       {loading ? <PlatformLoading label="正在汇总学生学习记录…"/> : summary ? <>
-        <section aria-label="班级学习概览" className={styles.stats}>{stats.map(({ label, value, filter: attention, hint, icon: Icon }) => <button key={label} className={styles.stat} onClick={() => filter({ attention })} aria-pressed={navigation.attention === attention}>
+        <section aria-label="班级学习概览" className={styles.stats}>{stats.map(({ label, value, filter: attention, hint, icon: Icon }) => <button key={label} className={`${styles.stat} pbl-choice`} onClick={() => filter({ attention })} aria-pressed={navigation.attention === attention}>
           <span className={styles.statIcon}><Icon size={18}/></span><span><span className={styles.statLabel}>{label}</span><strong>{value}</strong><small>{hint}</small></span>
         </button>)}</section>
         <section aria-label="筛选学生" className={styles.filters}>

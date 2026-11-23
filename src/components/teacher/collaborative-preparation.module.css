@@ -58,10 +58,10 @@
 .entryOptions .entryTool { min-width: 44px; justify-content: center; border-color: var(--pbl-border); white-space: nowrap; }
 .compactScopeIndicator { display: none; }
 .entryTool:hover:not(:disabled), .entryTool[aria-expanded="true"], .entryTool[data-selected] {
-  border-color: var(--pbl-teacher-border);
   background: var(--pbl-teacher-soft);
   color: var(--pbl-teacher);
 }
+.entryTool[aria-expanded="true"], .entryTool[data-selected] { box-shadow: var(--pbl-control-shadow); }
 .entryTool:disabled { opacity: .5; }
 .entryTool > svg { flex-shrink: 0; }
 .entrySources .entryTool > span { font-size: 12px; }
@@ -167,9 +167,7 @@
 .reason { margin-top: 10px; font-size: 13px; line-height: 1.8; color: var(--pbl-text-muted); }
 .options { display: grid; gap: 10px; margin-top: 16px; }
 .option { display: flex; align-items: flex-start; min-width: 0; min-height: 44px; gap: 10px; padding: 12px 14px; border: 1px solid var(--pbl-border); border-radius: 10px; cursor: pointer; }
-.option:hover { border-color: var(--pbl-teacher-border); background: #f8faff; }
-.option[data-selected] { border-color: var(--pbl-teacher); background: var(--pbl-teacher-soft); }
-.option:focus-within { outline: 2px solid var(--pbl-teacher); outline-offset: 2px; }
+.option:hover:not(:has(:checked, :disabled)) { background: #f8faff; }
 .option input { margin-top: 4px; flex-shrink: 0; accent-color: var(--pbl-teacher); }
 .option strong { display: block; font-size: 14px; line-height: 1.6; }
 .option small { display: block; margin-top: 3px; color: var(--pbl-text-muted); font-size: 12px; line-height: 1.8; }
@@ -180,7 +178,6 @@
 .composer > label { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; font-weight: 600; }
 .composer > label > span { font-size: 11px; font-weight: 400; color: var(--pbl-text-muted); }
 .composer > textarea { display: block; width: 100%; height: 72px; max-height: 144px; resize: vertical; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--pbl-border-strong); border-radius: 8px; background: white; font-size: 14px; line-height: 1.7; }
-.composer > textarea:focus-visible { outline: 2px solid var(--pbl-teacher); outline-offset: 1px; }
 .composerActions { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .composerActions > button:last-child { margin-left: auto; }
 .status { display: flex; align-items: start; gap: 10px; font-size: 14px; line-height: 1.8; color: var(--pbl-text-muted); }

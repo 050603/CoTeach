@@ -35,14 +35,12 @@
 .pbl-platform-theme :where(.font-serif) { font-family: var(--font-sans), sans-serif; }
 .pbl-platform-theme :where(h1,h2,h3,p,a,dd) { overflow-wrap: anywhere; }
 .pbl-platform-theme :where(h1,h2,h3) { text-wrap: pretty; }
-.pbl-platform-theme :where(button,a,input,textarea,select):focus-visible { outline-color: var(--pbl-focus-color); outline-offset: -2px; }
 .pbl-platform-theme :where(button,a) { -webkit-tap-highlight-color: transparent; transition: background-color .18s ease, border-color .18s ease, box-shadow .18s ease, color .18s ease; }
 .pbl-platform-theme :where(button:not(:disabled),select,summary) { cursor: pointer; }
 .pbl-platform-theme :where(button:disabled) { cursor: not-allowed; opacity: .55; }
 .pbl-platform-theme :where(button,a).min-h-11 { border-radius: 10px; }
 .pbl-platform-theme :where(input:not([type=checkbox]):not([type=radio]),textarea,select) { border-radius: 10px; }
 .pbl-platform-theme :where(input,textarea)::placeholder { color: #77869b; }
-.pbl-platform-theme :where(input:not([type=checkbox]):not([type=radio]),textarea,select):focus { border-color: var(--pbl-accent); }
 .pbl-platform-theme .pbl-workspace { padding: 0; }
 .pbl-platform-theme .pbl-workspace-teacher { padding: 0; }
 .pbl-platform-theme .pbl-platform-topbar { position: sticky; top: 0; z-index: 45; height: 4.5rem; border-bottom: 1px solid #dce5ee; background: #ffffffed; backdrop-filter: blur(16px); }
@@ -275,7 +273,7 @@
 .pbl-dialog-field > span small { color: var(--pbl-text-muted); font-size: 9px; font-weight: 450; }
 .pbl-dialog-field > small { display: block; margin-top: 7px; color: var(--pbl-text-muted); font-size: 9px; font-weight: 450; line-height: 1.55; }
 .pbl-course-editor-dialog :is(input,textarea,select), .pbl-platform-form-dialog :is(input,textarea,select) { border-color: #ccd8e6; background: #fbfcfe; }
-.pbl-course-editor-dialog :is(input,textarea,select):focus, .pbl-platform-form-dialog :is(input,textarea,select):focus { border-color: var(--pbl-teacher); background: #fff; box-shadow: 0 0 0 3px var(--pbl-teacher-soft); outline: 0; }
+.pbl-course-editor-dialog :is(input,textarea,select):focus, .pbl-platform-form-dialog :is(input,textarea,select):focus { background: #fff; }
 .pbl-dialog-inline-note { display: flex; align-items: center; gap: 7px; margin-top: 11px; color: var(--pbl-student); font-size: 10px; }
 .pbl-dialog-empty-notice { display: flex; gap: 12px; margin-top: 14px; padding: 15px 17px; border-left: 3px solid var(--pbl-teacher); background: #f3f6fc; color: var(--pbl-teacher); }
 .pbl-dialog-empty-notice > svg { flex-shrink: 0; margin-top: 1px; }
@@ -524,7 +522,7 @@
 .pbl-platform-theme .pbl-auth-input-wrap:focus-within .pbl-auth-input-icon { color: var(--pbl-auth-accent); transform: translateY(-50%) scale(1.05); }
 .pbl-platform-theme .pbl-auth-input { width: 100%; height: 52px; border: 1px solid rgba(113,128,150,.24); border-radius: 10px; outline: none; background: rgba(255,255,255,.6); padding: 0 16px 0 46px; color: var(--pbl-text-strong); font-size: 13px; box-shadow: inset 0 1px 0 rgba(255,255,255,.7); backdrop-filter: blur(8px); transition: border-color .2s ease,background-color .2s ease,box-shadow .2s ease,transform .2s ease; }
 .pbl-platform-theme .pbl-auth-input:hover:not(:disabled) { border-color: rgba(var(--pbl-auth-accent-rgb),.34); background: rgba(255,255,255,.78); }
-.pbl-platform-theme .pbl-auth-input:focus { border-color: rgba(var(--pbl-auth-accent-rgb),.78); background: rgba(255,255,255,.9); box-shadow: 0 0 0 3px rgba(var(--pbl-auth-accent-rgb),.08); }
+.pbl-platform-theme .pbl-auth-input:focus { background: rgba(255,255,255,.9); }
 .pbl-platform-theme .pbl-auth-input:disabled { background: rgba(234,239,244,.58); color: var(--pbl-text-muted); }
 .pbl-platform-theme .pbl-auth-primary { position: relative; display: flex; width: 100%; height: 52px; overflow: hidden; align-items: center; justify-content: space-between; border-radius: 10px; background: var(--pbl-auth-accent); padding: 0 18px 0 20px; color: white; font-size: 13px; font-weight: 600; box-shadow: 0 12px 30px rgba(var(--pbl-auth-accent-rgb),.2); transition: background-color .2s ease,box-shadow .2s ease,transform .2s ease; }
 .pbl-platform-theme .pbl-auth-primary::before { position: absolute; top: -30%; left: -45%; width: 34%; height: 160%; background: linear-gradient(90deg,transparent,rgba(255,255,255,.22),transparent); content: ''; transform: skewX(-18deg); transition: left .55s ease; }
@@ -659,7 +657,7 @@
 .pbl-platform-theme .pbl-student-code-input:focus, .pbl-platform-theme .pbl-student-code-input:focus-visible { outline: 0 !important; box-shadow: none; }
 .pbl-platform-theme .pbl-student-code-input::selection { background: transparent; color: transparent; }
 .pbl-platform-theme .pbl-student-code-group[data-busy=false]:hover .pbl-student-code-cell { border-color: rgba(var(--pbl-auth-accent-rgb),.5); background: white; }
-.pbl-platform-theme .pbl-student-code-group:focus-within .pbl-student-code-cell[data-active=true] { border-color: var(--pbl-student); background: white; }
+.pbl-platform-theme .pbl-student-code-group:focus-within .pbl-student-code-cell[data-active=true] { background: white; }
 .pbl-platform-theme .pbl-student-code-cell[data-filled=true] { border-color: rgba(var(--pbl-auth-accent-rgb),.48); background: #f4faf7; color: var(--pbl-student); animation: pbl-student-code-pop .24s cubic-bezier(.22,1,.36,1); }
 .pbl-platform-theme .pbl-student-code-group[data-busy=true] .pbl-student-code-cell { animation: pbl-student-code-check .8s ease-in-out infinite alternate; }
 .pbl-platform-theme .pbl-student-code-group[data-busy=true] .pbl-student-code-cell:nth-child(2) { animation-delay: .08s; }
@@ -761,7 +759,6 @@
 .pbl-platform-theme .pbl-teacher-create-button:hover:not(:disabled) { background: #2f56bd; transform: translateY(-1px); }
 .pbl-platform-theme .pbl-teacher-list-toolbar { min-height: 62px; margin: 0 0 22px; padding: 8px 0; border-bottom: 0; }
 .pbl-platform-theme .pbl-teacher-search { display: flex; width: min(100%,360px); min-height: 46px; align-items: center; gap: 10px; padding: 0 14px; border: 1px solid #d4deea; border-radius: 10px; background: white; color: var(--pbl-text-muted); transition: border-color .18s, box-shadow .18s; }
-.pbl-platform-theme .pbl-teacher-search:focus-within { border-color: var(--pbl-teacher); box-shadow: 0 0 0 3px #365fca12; }
 .pbl-platform-theme .pbl-teacher-search svg { flex-shrink: 0; }
 .pbl-platform-theme .pbl-teacher-search input { width: 100%; min-width: 0; min-height: 44px; background: transparent; font-size: 13px; outline: 0; }
 .pbl-platform-theme .pbl-teacher-toolbar-actions { display: flex; align-items: center; gap: 16px; }
@@ -855,7 +852,6 @@
   outline: 2px solid var(--pbl-accent);
   outline-offset: 2px;
 }
-.pbl-platform-theme .survey-paper-option:has(input:focus-visible) { outline: 2px solid var(--pbl-student); outline-offset: 2px; }
 @media (max-width: 1180px) {
   .pbl-platform-theme .pbl-teacher-dashboard-heading > .pbl-learning-art { display: none; }
   .pbl-platform-theme .pbl-teacher-dashboard-heading .pbl-heading-metrics { display: none; }

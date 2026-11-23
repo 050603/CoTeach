@@ -11,8 +11,6 @@
 .button:disabled, .primary:disabled { opacity: .5; cursor: not-allowed; }
 .stats { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px; margin-top: 24px; }
 .stat { min-width: 0; display: flex; align-items: flex-start; gap: 12px; padding: 18px; border: 1px solid var(--pbl-border); border-radius: 12px; background: var(--pbl-surface); text-align: left; transition: border-color .15s, background .15s; }
-.stat[aria-pressed=true] { border-color: var(--pbl-teacher); background: var(--pbl-teacher-soft); }
-.stat:hover { border-color: var(--pbl-teacher-border); }
 .statIcon { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; border-radius: 10px; background: var(--pbl-bg); color: var(--pbl-teacher); }
 .statLabel { font-size: 13px; color: var(--pbl-text-muted); }
 .stat strong { display: block; margin: 3px 0; font-size: 28px; line-height: 1.25; font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -22,7 +20,6 @@
 .field { display: grid; min-width: 0; flex: 1 1 180px; gap: 7px; font-size: 12px; font-weight: 550; color: var(--pbl-text-muted); }
 .field select { width: 100%; min-height: 44px; min-width: 0; max-width: 100%; border: 1px solid var(--pbl-border); border-radius: 9px; background: var(--pbl-surface); padding: 9px 32px 9px 12px; color: var(--pbl-text); font-size: 14px; font-weight: 400; text-overflow: ellipsis; }
 .search { display: flex; align-items: center; gap: 9px; flex: 2 1 230px; min-width: 0; min-height: 44px; border: 1px solid var(--pbl-border); border-radius: 9px; background: white; padding: 0 12px; color: var(--pbl-text-muted); }
-.search:focus-within { border-color: var(--pbl-teacher); box-shadow: 0 0 0 2px var(--pbl-teacher-soft); }
 .search input { width: 100%; min-width: 0; min-height: 44px; background: transparent; outline: none; font-size: 14px; color: var(--pbl-text); }
 .search button { display: grid; place-items: center; min-width: 44px; min-height: 44px; }
 .more { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; max-width: 620px; padding-top: 14px; }

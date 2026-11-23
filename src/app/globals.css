@@ -297,13 +297,6 @@ select {
   outline: none;
 }
 
-/* The quick-course composer uses its rounded container as the focus surface. */
-.quick-course-brief:focus,
-.quick-course-brief:focus-visible {
-  outline: none !important;
-  box-shadow: none !important;
-}
-
 /* The document workspace is already a full-page editing surface. Do not draw
    a second input-style focus frame around the whole Plate editor. */
 .pbl-document-editor:focus,

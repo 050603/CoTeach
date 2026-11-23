@@ -1,15 +1,14 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-async function expectFocusOutline(control: Locator) {
-  await expect(control).toHaveCSS('outline-style', 'solid');
-  await expect(control).toHaveCSS('outline-width', '2px');
-  await expect(control).toHaveCSS('box-shadow', 'none');
+async function expectFocusFeedback(control: Locator) {
+  await expect(control).toHaveCSS('outline-style', 'none');
+  await expect(control).toHaveCSS('box-shadow', /inset/);
 }
 
 test.use({ reducedMotion: 'reduce' });
 
 for (const role of ['student', 'teacher']) {
-  test(`${role} login keeps one input boundary and visible keyboard focus`, async ({ page }) => {
+  test(`${role} login uses the same focus feedback for pointer and keyboard input`, async ({ page }) => {
     await page.goto(`/${role}/login`);
     const input = page.getByRole('textbox').first();
     const password = page.locator('input[type="password"]');
@@ -18,21 +17,23 @@ for (const role of ['student', 'teacher']) {
 
     await input.click();
     await expect(input).toBeFocused();
-    await expectFocusOutline(input);
+    await expectFocusFeedback(input);
     await expect(input).toHaveCSS('border-radius', radius);
     await input.press('Tab');
     await expect(password).toBeFocused();
-    await expectFocusOutline(password);
+    await expectFocusFeedback(password);
     await password.press('Tab');
     await expect(button).toBeFocused();
-    await expectFocusOutline(button);
+    await expectFocusFeedback(button);
 
     if (role === 'student') {
       await password.click();
       await button.click();
       const hidePassword = page.getByRole('button', { name: '隐藏密码', exact: true });
       await expect(hidePassword).toBeFocused();
+      await page.mouse.move(0, 0);
       await expect(hidePassword).toHaveCSS('outline-style', 'none');
+      await expect(hidePassword).toHaveCSS('box-shadow', 'none');
     }
   });
 }
@@ -43,11 +44,11 @@ async function focusMatrix(page: Page) {
   await page.addStyleTag({ content: `
     #focus-matrix { position: fixed; inset: 20px; z-index: 9999; overflow: auto;
       padding: 24px; background: white; display: grid; gap: 16px; align-content: start; }
-    #focus-matrix :where(input,textarea,select,button,a,label) {
-      min-height: 44px; border: 1px solid #d6d3d1; border-radius: 12px; padding: 8px; }
+    :where(#focus-matrix :is(input,textarea,select,button,a,label)) {
+      min-height: 44px; border: 1px solid var(--pbl-border); border-radius: 12px; padding: 8px; }
     #focus-matrix :is(input,textarea,select,button,a):focus-visible,
-    #focus-matrix [data-pbl-focus-surface]:focus-within {
-      outline: 3px solid blue; }
+    #focus-matrix [data-pbl-focus-surface]:has(input:focus-visible) {
+      outline: 3px solid blue; box-shadow: 0 0 0 5px blue; }
     #focus-matrix .centred { translate: -50% 0px; position: relative; left: 50%; width: 100px; }
     #focus-matrix .monaco-editor textarea.inputarea { outline: none; box-shadow: none; }
   ` });
@@ -62,6 +63,7 @@ async function focusMatrix(page: Page) {
       <a href="#focus-matrix">键盘链接</a>
       <label data-pbl-focus-surface><input aria-label="组合搜索" type="search"></label>
       <label class="pbl-choice" data-pbl-focus-surface><input aria-label="隐藏单选" type="radio" class="sr-only">选项</label>
+      <label data-pbl-focus-surface><input aria-label="文件输入" type="file" class="sr-only">上传文件</label>
       <input aria-label="错误输入" aria-invalid="true" style="border-color: rgb(185,28,28)">
       <input aria-label="禁用输入" disabled>
       <div class="pbl-document-editor" contenteditable="true" aria-label="文档编辑器">正文</div>
@@ -80,7 +82,7 @@ test('focus preserves control dimensions and the geometry of centered controls',
     const control = matrix.getByLabel(name).or(matrix.getByRole('button', { name, exact: true }));
     const idle = await control.boundingBox();
     await control.focus();
-    await expectFocusOutline(control);
+    await expectFocusFeedback(control);
     expect(await control.boundingBox()).toEqual(idle);
   }
   await expect(matrix.getByLabel('普通输入')).toHaveValue('保留原值');
@@ -90,26 +92,40 @@ test('focus preserves control dimensions and the geometry of centered controls',
   await matrix.getByRole('button', { name: '居中按钮' }).focus();
   await page.keyboard.press('Tab');
   await expect(matrix.getByRole('link')).toBeFocused();
-  await expectFocusOutline(matrix.getByRole('link'));
+  await expectFocusFeedback(matrix.getByRole('link'));
 });
 
-test('selected cards and checked inputs retain their state after focus moves', async ({ page }) => {
+test('hover, focus and selection use shadows without stacking outlines', async ({ page }) => {
   const matrix = await focusMatrix(page);
   const active = matrix.getByRole('button', { name: '已选项目' });
   const inactive = matrix.getByRole('button', { name: '其他项目' });
   const activeBackground = await active.evaluate(element => getComputedStyle(element).backgroundColor);
+  const selectedShadow = await active.evaluate(element => getComputedStyle(element).boxShadow);
   const inactiveBackground = await inactive.evaluate(element => getComputedStyle(element).backgroundColor);
+  const inactiveBorder = await inactive.evaluate(element => getComputedStyle(element).borderTopColor);
   expect(activeBackground).not.toBe(inactiveBackground);
+  expect(selectedShadow).not.toBe('none');
+  await expect(active).toHaveCSS('border-top-color', inactiveBorder);
+  await inactive.scrollIntoViewIfNeeded();
+  const inactiveBounds = await inactive.boundingBox();
+  await inactive.hover();
+  await expect(inactive).not.toHaveCSS('box-shadow', 'none');
+  expect(await inactive.boundingBox()).toEqual(inactiveBounds);
+  await page.mouse.move(0, 0);
+  await expect(inactive).toHaveCSS('box-shadow', 'none');
+
+  await page.keyboard.press('Tab');
   await active.focus();
-  await expectFocusOutline(active);
+  await expectFocusFeedback(active);
   await expect(active).toHaveCSS('background-color', activeBackground);
 
   const search = matrix.getByLabel('组合搜索');
   await search.focus();
-  await expectFocusOutline(search.locator('..'));
+  await expectFocusFeedback(search.locator('..'));
   await expect(search).toHaveCSS('outline-style', 'none');
+  await expect(search).toHaveCSS('box-shadow', 'none');
   await expect(active).toHaveCSS('outline-style', 'none');
-  await expect(active).toHaveCSS('box-shadow', 'none');
+  await expect(active).toHaveCSS('box-shadow', selectedShadow);
   await expect(active).toHaveCSS('background-color', activeBackground);
 
   const choice = matrix.getByLabel('隐藏单选');
@@ -117,13 +133,18 @@ test('selected cards and checked inputs retain their state after focus moves', a
   const uncheckedBackground = await label.evaluate(element => getComputedStyle(element).backgroundColor);
   await page.keyboard.press('Tab');
   await expect(choice).toBeFocused();
-  await expectFocusOutline(label);
+  await expectFocusFeedback(label);
   await expect(choice).toHaveCSS('outline-style', 'none');
   await choice.press('Space');
+  await page.keyboard.press('Tab');
+  const file = matrix.getByLabel('文件输入');
+  await expect(file).toBeFocused();
+  await expectFocusFeedback(file.locator('..'));
+  await expect(file).toHaveCSS('box-shadow', 'none');
   await search.focus();
   await expect(choice).toBeChecked();
   await expect(label).toHaveCSS('outline-style', 'none');
-  await expect(label).toHaveCSS('box-shadow', 'none');
+  await expect(label).toHaveCSS('box-shadow', selectedShadow);
   await expect(label).not.toHaveCSS('background-color', uncheckedBackground);
 });
 
@@ -131,8 +152,9 @@ test('error and editor focus retain their own meaning', async ({ page }) => {
   const matrix = await focusMatrix(page);
   const error = matrix.getByLabel('错误输入');
   await error.focus();
-  await expectFocusOutline(error);
-  await expect(error).toHaveCSS('outline-color', 'rgb(185, 28, 28)');
+  await expectFocusFeedback(error);
+  await expect(error).toHaveCSS('border-top-color', 'rgb(185, 28, 28)');
+  await expect(error).toHaveCSS('box-shadow', /rgb\(185, 28, 28\).*inset/);
   const disabled = matrix.getByLabel('禁用输入');
   await disabled.focus();
   await expect(disabled).not.toBeFocused();
@@ -149,10 +171,12 @@ test('forced colors retain a keyboard indicator', async ({ page }) => {
   const matrix = await focusMatrix(page);
   const control = matrix.getByLabel('普通输入');
   await control.focus();
-  await expectFocusOutline(control);
+  await expect(control).toHaveCSS('outline-style', 'solid');
+  await expect(control).toHaveCSS('outline-width', '2px');
   const search = matrix.getByLabel('组合搜索');
   await search.focus();
-  await expectFocusOutline(search.locator('..'));
+  await expect(search.locator('..')).toHaveCSS('outline-style', 'solid');
+  await expect(search.locator('..')).toHaveCSS('outline-width', '2px');
   await expect(search).toHaveCSS('outline-style', 'none');
 });
 
@@ -163,13 +187,13 @@ test('invitation focus appears on the active visible cell', async ({ page }) => 
   await expect(input).toHaveCSS('box-shadow', 'none');
   const activeCell = page.locator('.pbl-student-code-cell[data-active="true"]');
   await expect(activeCell).toHaveCount(1);
-  await expectFocusOutline(activeCell);
+  await expectFocusFeedback(activeCell);
   await input.fill('ABC');
   await expect(input).toHaveValue('ABC');
-  await expectFocusOutline(activeCell);
+  await expectFocusFeedback(activeCell);
 });
 
-test('teacher registration switches flat tabs on phones and desktop', async ({ page }) => {
+test('teacher registration switches raised selections on phones and desktop', async ({ page }) => {
   await page.route('**/api/platform/auth/teacher-register', route => route.fulfill({ json: { available: true, organizations: [] } }));
   for (const width of [320, 1366]) {
     await page.setViewportSize({ width, height: 800 });
@@ -182,11 +206,14 @@ test('teacher registration switches flat tabs on phones and desktop', async ({ p
       return { x: x - list.x, y: y - list.y, width, height };
     });
     const before = await tabBounds();
-    await expect(register).toHaveCSS('box-shadow', 'none');
+    await expect(register).not.toHaveCSS('box-shadow', 'none');
     await status.click();
+    await page.mouse.move(0, 0);
     await expect(status).toHaveAttribute('aria-selected', 'true');
     await expect(register).toHaveAttribute('aria-selected', 'false');
-    await expect(status).toHaveCSS('box-shadow', 'none');
+    await expect(register).toHaveCSS('box-shadow', 'none');
+    await expect(status).not.toHaveCSS('box-shadow', 'none');
+    await expect(status).toHaveCSS('outline-style', 'none');
     expect(await tabBounds()).toEqual(before);
   }
 });

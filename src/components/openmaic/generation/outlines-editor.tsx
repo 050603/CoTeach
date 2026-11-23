@@ -722,7 +722,7 @@ function SceneRow({
       className={cn(
         'group/scene relative rounded-[var(--radius-sm)] px-3 py-3 transition-colors md:px-4',
         scriptWorkspace
-          ? 'overflow-hidden rounded-[10px] border border-stone-200 bg-white p-0 hover:border-stone-300 focus-within:border-[var(--pbl-teacher-border)] md:p-0'
+          ? 'overflow-hidden rounded-[10px] border border-stone-200 bg-white p-0 hover:border-stone-300 md:p-0'
           : distinguishAudience
           ? isTeacherResource
             ? 'border-l-2 border-violet-400 bg-violet-50/45 hover:bg-violet-50/70 focus-within:bg-violet-50/70'
@@ -1052,7 +1052,7 @@ function SceneRow({
         <aside className="mx-4 mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-[9px] bg-stone-50/90 px-3.5 py-2.5 md:mx-5 md:mb-5" aria-label={`第 ${index + 1} 页设置`}>
           <label className="flex items-center gap-2 text-[11px] font-semibold text-stone-500">
             <span>时长</span>
-            <span className={cn(SETTINGS_CONTROL_CLASS, 'h-7 min-w-[88px] hover:bg-white focus-within:border-[var(--pbl-teacher)] focus-within:ring-2 focus-within:ring-[var(--pbl-teacher)]/20')}>
+            <span className={cn(SETTINGS_CONTROL_CLASS, 'h-7 min-w-[88px] hover:bg-white')} data-pbl-focus-surface>
               <Clock3 className="size-3.5 text-stone-400" aria-hidden />
               <input
                 aria-label="目标时长（分钟）"
