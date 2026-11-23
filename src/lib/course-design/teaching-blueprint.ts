@@ -19,7 +19,7 @@ import { loadSnippet } from "@/lib/openmaic/prompts";
 import type { PageLearningTask, SharedTeachingContext, TeacherReviewItem, TeachingBrief, TeachingDifficultyStrategy, TeachingLearningBoundary, TeachingResourceNeed, TeachingTaskConnection, TeachingUnderstandingCriteria } from "@/lib/course-quality-review/types";
 import { deriveTeachingLearningBoundaries, groupKnowledgePointsBySection } from "@/lib/course-design/learning-boundary";
 import type { MediaGenerationRequest } from "@/lib/openmaic/media/types";
-import { baselineInteractiveDesignGuidance, compileDiagramComponent, DIAGRAM_TOPOLOGIES, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, validateDiagramPlan, normalizeDiagramEdgeEndpoints, DiagramValidationError, resolveDiagramSequenceGroups, type DiagramPlan, type InteractiveGenerationPolicy } from "@openmaic/generation";
+import { baselineInteractiveDesignGuidance, compileDiagramComponent, DIAGRAM_TOPOLOGIES, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, validateDiagramPlan, normalizeDiagramEdgeEndpoints, normalizeDiagramPlan as executableDiagramPlan, DiagramValidationError, resolveDiagramSequenceGroups, type DiagramPlan, type InteractiveGenerationPolicy } from "@openmaic/generation";
 import type { TextbookTeachingOrder } from "@/lib/textbook/teaching-order";
 import type { CourseEvidenceSnapshot, CourseEvidenceSource, CourseSourceSequenceContract } from "@/lib/textbook/course-evidence-types";
 import { findBlueprintFigureSequenceIssues } from "@/lib/textbook/course-visual-binding";
@@ -360,7 +360,8 @@ function normalizeDiagramPlan(value: unknown): { diagram?: DiagramPlan; issue?: 
     if (resolvedGroups) diagram = { ...diagram, sequenceGroups: resolvedGroups };
     // Validate node/edge feasibility. An independent annotation is laid out
     // as full-width text by the first-pass compiler, not inside the ring.
-    compileDiagramComponent({ ...diagram, annotation: undefined, type: "diagram", id: "blueprint-fit", left: 50, top: 112, width: 900, height: 394 });
+    const measured = diagram.rendering === 'directed-segment' ? executableDiagramPlan(diagram) : diagram;
+    compileDiagramComponent({ ...measured, annotation: undefined, type: "diagram", id: "blueprint-fit", left: 50, top: 112, width: 900, height: 394 });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (diagram.rendering === 'directed-segment' && !(error instanceof DiagramValidationError)) {

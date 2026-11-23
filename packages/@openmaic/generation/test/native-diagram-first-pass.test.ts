@@ -182,22 +182,32 @@ describe('native diagrams in the original single-response generation path', () =
     expect(ai.mock.calls[0]![1]).not.toContain('Required complete display units');
   });
 
-  it('retains native10 body and complete plan when a domain profile has unsupported geometry instead of inventing cards', async () => {
-    const diagram = { topology: 'graph' as const, rendering: 'directed-segment' as const,
+  it.each([true, false])('compiles a complete graph from a mislabeled native component (archived plan: %s)', async (archivedPlan) => {
+    const diagram = { topology: 'graph' as const, ...(archivedPlan ? { rendering: 'directed-segment' as const } : {}),
       nodes: ['a', 'b', 'c'].map(id => ({ id, label: `真实对象${id}`, mark: 'point' as const })),
-      edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }] };
+      edges: [{ from: 'a', to: 'b', label: '开始' }, { from: 'b', to: 'c', label: '测量' }, { from: 'c', to: 'b', label: '失败时重试' }] };
     const before = structuredClone(diagram), failure = vi.fn();
+    const response = JSON.stringify({ elements: [originalBody], components: [{ ...diagram, rendering: 'directed-segment',
+      type: 'diagram', id: 'domain', left: 510, top: 150, width: 440, height: 340 }] });
+    const author = vi.fn<AICallFn>(async () => response);
     const result = await generateSceneContent({ ...page, visualIntent: { representation: 'native-diagram', observationGoal: '保留领域关系', diagram } },
-      async () => JSON.stringify({ elements: [originalBody], components: [{ type: 'diagram', id: 'domain',
-        left: 510, top: 150, width: 440, height: 280 }] }), { componentAuthoring: true,
+      author, { componentAuthoring: true, nativeAuthoringMode: 'whole-page',
         preserveNativeComposition: true, nativeDesignBaseline: '4615a98d', authoringContent: requiredRowCatalog,
-        authoringRequirements: [], retainNativeDraftOnMeasurementFailure: true,
-        retainDiagramDraftOnAllocationFailure: true, textMeasure: measure, onFailure: failure });
-    expect(failure).not.toHaveBeenCalled(); expect(diagram).toEqual(before);
-    if (!result || !('elements' in result)) throw new Error('Expected original usable body');
-    expect(result.elements.map(({ id }) => id)).toEqual([originalBody.id]);
-    expect(result.relationshipPresentation).toBeUndefined();
-    expect(result.qualityDiagnostics).toContainEqual(expect.stringMatching(/^Missing adopted native diagram:/u));
+        retainNativeDraftOnMeasurementFailure: true, textMeasure: measure, onFailure: failure });
+    expect(author).toHaveBeenCalledOnce();
+    expect(failure).not.toHaveBeenCalled();
+    expect(diagram).toEqual(before);
+    if (archivedPlan) {
+      expect(author.mock.calls[0]![1]).toContain(JSON.stringify(before));
+      expect(author.mock.calls[0]![1]).toContain('before an optional selected annotation: []. Choose');
+    }
+    if (!result || !('elements' in result)) throw new Error('Expected the original body and complete graph');
+    expect(result.elements.map(({ id }) => id)).toContain(originalBody.id);
+    expect(result.elements.filter(({ type }) => type === 'line')).toHaveLength(diagram.edges.length);
+    const region = result.relationshipPresentation!.regions[0]!;
+    expect(result.relationshipPresentation!.validation?.status).not.toBe('needs-review');
+    expect(region.nodes).toEqual(diagram.nodes);
+    expect(region.edges.map(({ id: _id, ...edge }) => edge)).toEqual(diagram.edges);
   });
 
   it('shares glyph requests within one page and starts a fresh measurement cache for the next page', async () => {

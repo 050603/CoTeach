@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY, PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY, PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY, PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY, PREVIOUS_MATERIAL_LIBRARY_SPOKEN_SECTION_POLICY, PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY, PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY, PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY } from './teaching-section-authoring';
 import { describe, expect, it, vi } from 'vitest';
-import { buildSpokenSectionRequest, compileSpokenSection, generateSpokenTeachingBlueprint, spokenBlueprintIssues, spokenBlueprintCoverageDiagnostics,
+import { buildSpokenSectionRequest, compileSavedSpokenSection, compileSpokenSection, generateSpokenTeachingBlueprint, spokenBlueprintIssues, spokenBlueprintCoverageDiagnostics,
   LEGACY_SPOKEN_SECTION_POLICY, PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY, PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY, PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY,
   PREVIOUS_ORAL_SPOKEN_SECTION_POLICY, PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY, PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_SPOKEN_SECTION_POLICY, PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY, PREVIOUS_GENERATION_MODE_SPOKEN_SECTION_POLICY, PREVIOUS_OPERATION_SPOKEN_SECTION_POLICY, PREVIOUS_RESPONSE_EVIDENCE_SPOKEN_SECTION_POLICY, PREVIOUS_PAGE_REFERENCE_POLICY, PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY, PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY, PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY, PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY, PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY, PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY, PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY, PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY, PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY, PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY, PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY, PREVIOUS_PPT_CASE_CONTEXT_SPOKEN_SECTION_POLICY, PREVIOUS_TEACHING_ARC_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY, PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY, savedSpokenSectionPolicy } from './teaching-section-authoring';
 import { buildTeachingBlueprintPrompt, adaptTeachingBlueprintResourceCapabilities, applyReviewedOutlinesToTeachingBlueprint, generateTeachingBlueprint, revalidateStoredTeachingBlueprint, teachingBlueprintToOutlines,
@@ -1853,6 +1853,44 @@ describe('source-first spoken sections', () => {
     expect(author).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(raw)).toBe(originalRaw);
     expect(source).toEqual(originalInput);
+  });
+
+  it('projects an incompatible renderer in a new section and preserves the matching historical outline on recovery', () => {
+    const source = { ...input(), generationModelFingerprint: 'narration-model' };
+    const request = buildSpokenSectionRequest(source, 0, [], SPOKEN_SECTION_POLICY);
+    const parsed = JSON.parse(response(0));
+    const graph = { topology: 'graph' as const, rendering: 'directed-segment' as const,
+      nodes: [{ id: 'start', label: '输入', mark: 'point' as const }, { id: 'check', label: '检查', mark: 'point' as const },
+        { id: 'confirm', label: '确认', mark: 'point' as const }],
+      edges: [{ from: 'start', to: 'check', label: '提交' }, { from: 'check', to: 'confirm', label: '条件满足' },
+        { from: 'check', to: 'start', label: '条件不满足时重新选择' }] };
+    parsed.pages[0].visualRelationship = { kind: 'process', preferredForm: 'diagram', description: '观察条件和反馈回路', diagram: graph };
+    parsed.pages[0].displayGroups = [];
+    const raw = JSON.stringify(parsed);
+    const section = compileSpokenSection(raw, source, 0, request);
+    const page = section.pages[0]!;
+    expect(page.visualRelationship?.diagram).toEqual({ ...graph, rendering: undefined });
+    expect(page.displayGroups).toEqual([]);
+    expect(section.qualityDiagnostics).toContainEqual(expect.stringContaining('单线段标记不适用于当前关系'));
+
+    const historical = structuredClone(section);
+    historical.pages[0]!.visualRelationship!.diagram = graph;
+    const identity = { schemaVersion: 1, inputFingerprint: request.fingerprint, modelFingerprint: source.generationModelFingerprint,
+      authoringPolicy: request.authoringPolicy, authoringRequestId: 'original-request' };
+    const accepted = { ...identity, status: 'validated', rawFingerprint: fingerprintGenerationValue(raw), section: historical };
+    const checkpoints = new Map<string, unknown>([
+      ['design-authoring:spoken-section:1', { ...identity, status: 'response-complete', complete: true, rawResponse: raw }],
+      ['course-design-attempt:spoken-section:1', { ...identity, attemptsStarted: 1 }],
+      ['course-design:spoken-section:1', accepted],
+    ]);
+    const restored = compileSavedSpokenSection(raw, source, 0, request, { checkpoints, authoringRequestId: identity.authoringRequestId });
+    expect(restored).toEqual({ section: historical, reused: true });
+
+    const invalid = structuredClone(historical);
+    invalid.pages[0]!.visualRelationship!.diagram!.edges!.pop();
+    checkpoints.set('course-design:spoken-section:1', { ...accepted, section: invalid });
+    expect(compileSavedSpokenSection(raw, source, 0, request, { checkpoints, authoringRequestId: identity.authoringRequestId }))
+      .toEqual({ section, reused: false });
   });
 
   it.each([

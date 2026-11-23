@@ -30,6 +30,8 @@ export interface DiagramCompilerOptions {
   minimumDiagramFontSize?: number;
   /** Permit bounded local spacing retries without changing the authored page. */
   preserveNativeComposition?: boolean;
+  /** Try a wider measured caption band inside an already authored rectangle. */
+  allowWiderGraphCaptions?: boolean;
   /** Host-provided font measurement; the package does not depend on a browser. */
   measureText?: (text: string, fontSize: number, fontName: string, fontWeight: number) => number;
   canvasWidth?: number;
@@ -97,6 +99,7 @@ export interface MeasuredDiagramCompilerOptions {
   /** Try bounded local geometry and report a typed allocation failure if the
    * complete graph still cannot fit, unless draft continuation is explicit. */
   preserveNativeComposition?: boolean;
+  allowWiderGraphCaptions?: boolean;
   /** Explicit first-draft continuation after a geometric allocation failure.
    * Requires onDiagnostic; the retained graph is not certified to fit. */
   retainDraftOnAllocationFailure?: boolean;
@@ -554,12 +557,11 @@ export function normalizeDiagramEdgeEndpoints<T>(plan: T, artifactId?: string): 
   return changed ? { ...plan, edges } : plan;
 }
 
-/** The authoritative structural contract, before measurement or provider calls. */
-export function validateDiagramPlan(plan: DiagramPlan, artifactId?: string): void {
+function validatedDiagramEdges(plan: DiagramPlan, artifactId?: string): DirectedEdge[] {
   try {
-    plan = normalizeDiagramEdgeEndpoints(plan, artifactId);
-    parseEdges(plan);
+    const edges = parseEdges(plan);
     if (plan.annotation !== undefined && typeof plan.annotation !== 'string') fail('annotation must be text');
+    return edges;
   } catch (error) {
     if (artifactId && error instanceof DiagramValidationError) {
       throw new DiagramValidationError(error.code, error.message.replace(/^Invalid diagram component: /u, ''), artifactId);
@@ -568,11 +570,25 @@ export function validateDiagramPlan(plan: DiagramPlan, artifactId?: string): voi
   }
 }
 
-/** Only vocabulary mistakes with a complete, unambiguous edge set are projected.
- * Legacy sequence adjacency, labels, node identities and saved source stay intact. */
+/** The authoritative structural contract, before measurement or provider calls. */
+export function validateDiagramPlan(plan: DiagramPlan, artifactId?: string): void {
+  validatedDiagramEdges(normalizeDiagramEdgeEndpoints(plan, artifactId), artifactId);
+}
+
+function fitsDirectedSegment(plan: DiagramPlan, edges: readonly DirectedEdge[]): boolean {
+  return plan.nodes.length === 2 && edges.length === 1 && edges[0]!.from !== edges[0]!.to
+    && !plan.sequenceGroups?.length && plan.nodes.every(({ mark }) => mark === 'point' || mark === 'surface');
+}
+
+/** A rendering hint may be incompatible with an otherwise complete graph.
+ * Validate the graph first, then project just the hint on an execution copy. */
 export function normalizeDiagramPlan<T extends DiagramPlan>(plan: T, onDiagnostic?: (detail: string) => void, artifactId?: string): T {
   const normalized = projectExplicitBranchDiagram(normalizeDiagramEdgeEndpoints(plan, artifactId), onDiagnostic);
-  validateDiagramPlan(normalized, artifactId);
+  const edges = validatedDiagramEdges(normalized, artifactId);
+  if (normalized.rendering === 'directed-segment' && !fitsDirectedSegment(normalized, edges)) {
+    onDiagnostic?.('图示的单线段标记不适用于当前关系，已保留完整关系图的节点、连线和条件。请核对需要体现的空间位置。');
+    return { ...normalized, rendering: undefined };
+  }
   return normalized;
 }
 
@@ -1444,7 +1460,14 @@ function* positionGraphCandidates(component: DiagramComponent, options: DiagramC
     && levels.length === component.nodes.length && levels.every((level) => level.length === 1)) {
     const ordered = { ...component, nodes: levels.map((level) => component.nodes.find((node) => node.id === level[0])!) };
     const backboneProfiles = new Set<string>();
-    if (component.orientation !== 'vertical') for (const channelGap of [undefined, 32, 30]) for (const captionWidth of [84, 72, 68]) for (const nodeLimit of channelGap ? [260, 220, 180, 140] : [260]) {
+    const profiles = [undefined, 32, 30].flatMap((channelGap) => [84, 72, 68].map((captionWidth) => ({ channelGap, captionWidth })));
+    if (options.allowWiderGraphCaptions) {
+      // Long labels can fit above a compact row without widening every gap.
+      // Limit the extra profile and validate every caption and return route.
+      const widest = Math.max(0, ...forward.map(({ label }) => label ? edgeLabelWidth(label, options) : 0));
+      if (widest > 84) for (const channelGap of [32, 30]) profiles.push({ channelGap, captionWidth: Math.min(128, widest) });
+    }
+    if (component.orientation !== 'vertical') for (const { channelGap, captionWidth } of profiles) for (const nodeLimit of channelGap ? [260, 220, 180, 140] : [260]) {
       try {
         const margin = 12, sizes = ordered.nodes.map((node) => {
           const size = nodeSize({ ...ordered, nodes: [node] }, options,
@@ -1847,12 +1870,10 @@ function stepDisplayLabel(label: string, index: number): string {
 /** Domain endpoints and their one explicit straight direction. Ordinary
  * relationship cards never opt into this drawing by labels or proximity. */
 function compileDirectedSegment(component: DiagramComponent, options: DiagramCompilerOptions, edges: DirectedEdge[]): PPTElement[] {
-  const edge = edges[0];
-  if (component.nodes.length !== 2 || edges.length !== 1 || !edge || edge.from === edge.to
-    || component.sequenceGroups?.length
-    || component.nodes.some((node) => node.mark !== 'point' && node.mark !== 'surface')) {
+  if (!fitsDirectedSegment(component, edges)) {
     throw new DiagramGeometryError('directed-segment requires two explicit point/surface endpoint objects and their one real edge');
   }
+  const edge = edges[0]!;
   if (component.graphGroups?.length) {
     const group = component.graphGroups[0]!;
     if (component.graphGroups.length !== 1 || group.nodeIds.length !== 2
@@ -2335,7 +2356,7 @@ export async function compileMeasuredDiagramComponent(
     ? [18, 16].filter((size) => size < adoptedFont && size >= (options.minimumDiagramFontSize ?? 0)) : [])])];
   for (const fontSize of fontSizes) for (const candidate of candidates) {
     try {
-      const elements = await compileMeasuredDiagram(candidate, textMeasure, fontSize, false, options.preserveNativeComposition, options.minimumDiagramFontSize);
+      const elements = await compileMeasuredDiagram(candidate, textMeasure, { ...options, nodeFontSize: fontSize });
       options.onPresentation?.(diagramRelationshipPresentation(candidate, edges, elements));
       if (fontSize < adoptedFont) options.onDiagnostic?.(`Native relationship typography measured at ${fontSize}px (adopted ${adoptedFont}px); every node, edge and label retained`);
       return elements;
@@ -2397,7 +2418,7 @@ export async function compileMeasuredDiagramComponent(
       if (!(error instanceof RelationshipLayoutError)) throw error;
       // Keep an unresolved paid draft as actual nodes and directional routes,
       // even if its readable dimensions exceed the current page rectangle.
-      const elements = await compileMeasuredDiagram(draft, textMeasure, options.nodeFontSize, true, true, options.minimumDiagramFontSize);
+      const elements = await compileMeasuredDiagram(draft, textMeasure, { ...options, preserveNativeComposition: true }, true);
       result = { elements, presentation: diagramRelationshipPresentation(draft, edges, elements), overflow: true };
     }
     const detail = `${lastError instanceof Error ? lastError.message : String(lastError)}; no verified relationship layout fits the allocated page region; retaining the complete measured draft without a fit claim; requires review`;
@@ -2415,12 +2436,11 @@ export async function compileMeasuredDiagramComponent(
 async function compileMeasuredDiagram(
   component: DiagramComponent,
   textMeasure: import('./text-layout-compiler.js').TextMeasure,
-  nodeFontSize = NODE_FONT_SIZE,
+  measuredOptions: Pick<MeasuredDiagramCompilerOptions, 'nodeFontSize' | 'preserveNativeComposition' | 'minimumDiagramFontSize' | 'allowWiderGraphCaptions'>,
   directionalReview = false,
-  preserveNativeComposition = false,
-  minimumDiagramFontSize?: number,
 ): Promise<PPTElement[]> {
-  nodeFontSize = Math.max(nodeFontSize, minimumDiagramFontSize ?? 0);
+  const { minimumDiagramFontSize, preserveNativeComposition, allowWiderGraphCaptions } = measuredOptions;
+  const nodeFontSize = diagramFontSize(measuredOptions.nodeFontSize ?? NODE_FONT_SIZE, measuredOptions);
   validateDiagramPlan(component);
   if (component.annotation !== undefined) {
     const { compileTextComponents } = await import('./text-layout-compiler.js');
@@ -2433,7 +2453,7 @@ async function compileMeasuredDiagram(
     const reserve = annotation.height + 12;
     if (reserve >= component.height) fail('graph nodes do not fit below the complete measured annotation');
     const diagram = await compileMeasuredDiagram({ ...component, annotation: undefined,
-      top: component.top + reserve, height: component.height - reserve }, textMeasure, nodeFontSize, directionalReview, preserveNativeComposition, minimumDiagramFontSize);
+      top: component.top + reserve, height: component.height - reserve }, textMeasure, measuredOptions, directionalReview);
     return [...diagram, annotation];
   }
   const widths = new Map<string, number>();
@@ -2484,7 +2504,7 @@ async function compileMeasuredDiagram(
       lineHeight: 1.5, paragraphSpace: 5, align: 'center' });
     widths.set(key, result.naturalWidth);
   }));
-  const options: DiagramCompilerOptions = { nodeFontSize, minimumDiagramFontSize, preserveNativeComposition, measureText: (text, size, _font, weight) => {
+  const options: DiagramCompilerOptions = { nodeFontSize, minimumDiagramFontSize, preserveNativeComposition, allowWiderGraphCaptions, measureText: (text, size, _font, weight) => {
     const result = widths.get(`${size}:${weight >= 600 ? 700 : 400}:${text}`);
     if (result === undefined) throw new Error(`Unmeasured diagram text: ${text}`);
     return result;

@@ -236,7 +236,7 @@ describe('first-pass relationship geometry', () => {
     expectVisibleConnectors(elements, component); expect(component).toEqual(before);
   });
 
-  it('measures the exact directed profile and never substitutes a card chain, implicit edge or missing endpoint', async () => {
+  it('measures the exact directed profile and rejects missing nodes or edges', async () => {
     const plan = { topology: 'graph' as const, rendering: 'directed-segment' as const,
       nodes: [{ id: 'a', label: '对象甲', mark: 'point' as const }, { id: 'b', label: '对象乙', mark: 'surface' as const }],
       edges: [{ from: 'b', to: 'a', label: '真实方向' }] };
@@ -247,11 +247,12 @@ describe('first-pass relationship geometry', () => {
     const elements = await compileMeasuredDiagramComponent({ ...plan, type: 'diagram', id: 'measured-domain', ...selected }, measure,
       { nodeFontSize: 18, allowFontReduction: false, onPresentation: () => {} });
     expect(elementsOfType(elements, 'shape').find(element => element.id.endsWith('-node-b'))!.width).toBe(3);
-    for (const partial of [plan.nodes.slice(0, 1), [...plan.nodes, { id: 'c', label: '额外对象', mark: 'point' as const }],
-      plan.nodes.map(({ mark: _mark, ...node }) => node)]) {
+    for (const partial of [plan.nodes.slice(0, 1), [...plan.nodes, { id: 'c', label: '额外对象', mark: 'point' as const }]]) {
       await expect(compileMeasuredDiagramComponent({ ...plan, nodes: partial, type: 'diagram', id: 'invalid-domain',
         left: 50, top: 140, width: 900, height: 360 }, measure, { nodeFontSize: 18, onPresentation: () => {} })).rejects.toThrow();
     }
+    await expect(compileMeasuredDiagramComponent({ ...plan, edges: [], type: 'diagram', id: 'invalid-domain',
+      left: 50, top: 140, width: 900, height: 360 }, measure)).rejects.toThrow(/explicit directed edges/u);
     await expect(compileMeasuredDiagramComponent({ ...plan, type: 'diagram', id: 'short-domain', left: 50, top: 140,
       width: 150, height: 80 }, measure, { nodeFontSize: 18, allowFontReduction: false, onPresentation: () => {} }))
       .rejects.toBeInstanceOf(DiagramAllocationError);

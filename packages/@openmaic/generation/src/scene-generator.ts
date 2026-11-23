@@ -821,10 +821,6 @@ async function generateSlideContent(
   minimumDiagramFontSize?: number,
   omitEquationTags = false,
 ): Promise<GeneratedSlideContent | null> {
-  // A source graph failure belongs to this outline. Reject it before authoring
-  // another page that would receive the exact same invalid authoritative plan.
-  if (outline.visualIntent?.diagram) normalizeDiagramPlan(outline.visualIntent.diagram, undefined, outline.id);
-  const diagramOnlyCatalog = Boolean(nativeDesignBaseline && authoringContent?.length === 0 && outline.visualIntent?.diagram);
   if (preserveNativeComposition && !outline.presentationTypography) {
     outline = { ...outline, presentationTypography: {
       bodyFontSize: 18, minimumBodyFontSize: 16, titleFontSize: 32, minimumTitleFontSize: 28,
@@ -835,6 +831,14 @@ async function generateSlideContent(
     qualityDiagnostics.push(detail);
     log.warn(`Slide quality finding for ${outline.title}: ${detail}`);
   };
+  // Reject invalid source graphs before authoring. A complete graph with an
+  // inapplicable renderer can still be measured and compiled on a local copy.
+  const adoptedDiagram = outline.visualIntent?.diagram;
+  const normalizedDiagram = adoptedDiagram && normalizeDiagramPlan(adoptedDiagram,
+    adoptedDiagram.rendering === 'directed-segment' ? reportQuality : undefined, outline.id);
+  const projectedRendering = adoptedDiagram?.rendering === 'directed-segment' && normalizedDiagram?.rendering === undefined;
+  const plannedDiagram = projectedRendering ? normalizedDiagram : adoptedDiagram;
+  const diagramOnlyCatalog = Boolean(nativeDesignBaseline && authoringContent?.length === 0 && plannedDiagram);
   if (componentAuthoring && !textMeasure) {
     reportQuality('Playback text measurement is unavailable; retaining authored geometry without a measured-fit claim');
     textMeasure = () => { throw new Error('Playback text measurement is unavailable'); };
@@ -1136,24 +1140,22 @@ async function generateSlideContent(
   }
   const diagramBounds = { left: 50, top: diagramTop, maxWidth: 900, maxHeight: 512.5 - diagramTop };
   let diagramAllocations: DiagramAllocation[] = [];
-  if (useComponents && !useFlow && (!preserveNativeComposition || nativeDesignBaseline) && outline.visualIntent?.diagram && textMeasure) {
+  if (useComponents && !useFlow && (!preserveNativeComposition || nativeDesignBaseline) && plannedDiagram && textMeasure) {
     try {
-      const measuredPlan = nativeDesignBaseline && !diagramOnlyCatalog ? { ...outline.visualIntent.diagram, annotation: undefined }
-        : outline.visualIntent.diagram;
+      const measuredPlan = nativeDesignBaseline && !diagramOnlyCatalog ? { ...plannedDiagram, annotation: undefined } : plannedDiagram;
       diagramAllocations = await measureDiagramAllocations(measuredPlan, textMeasure, diagramBounds, nativeDesignBaseline
         ? { nodeFontSize: outline.presentationTypography?.bodyFontSize, minimumDiagramFontSize, preserveNativeComposition: true, allowRelationshipAlternatives: true }
         : { minimumDiagramFontSize, allowRelationshipAlternatives: true });
     } catch (error) {
       if (isAbortError(error)) throw error;
       const detail = error instanceof Error ? error.message : String(error);
-      reportQuality(detail.includes('planned diagram has no feasible measured allocation')
-        ? 'The complete relationship has no measured node-and-arrow allocation; use a measured alternative presentation on this page'
-        : `Diagram allocation measurement was unavailable: ${detail}`);
+      const noSuggestedRectangle = detail.includes('planned diagram has no feasible measured allocation');
+      if (noSuggestedRectangle) log.debug(detail);
+      else reportQuality(`Diagram allocation measurement was unavailable: ${detail}`);
       // Decide the page layout before the first content call. Flow preserves
       // the planned relationship and can place its explanation on a continuation
       // page when a local native rectangle cannot hold the measured diagram.
-      useFlow = !preserveNativeComposition && error instanceof Error
-        && error.message.includes('planned diagram has no feasible measured allocation');
+      useFlow = !preserveNativeComposition && noSuggestedRectangle;
     }
   }
   const textAllocations = useComponents && !useFlow && authoringContent?.length && textMeasure
@@ -1161,8 +1163,7 @@ async function generateSlideContent(
       ? advisoryMeasurements ? [outline.presentationTypography.bodyFontSize]
         : [outline.presentationTypography.bodyFontSize, outline.presentationTypography.minimumBodyFontSize] : undefined) : undefined;
   const diagramHints: NativeDiagramAllocationHint[] = [];
-  if (useComponents && !useFlow && advisoryMeasurements && outline.visualIntent?.diagram && textMeasure) {
-    const planned = outline.visualIntent.diagram;
+  if (useComponents && !useFlow && advisoryMeasurements && plannedDiagram && textMeasure) {
     const nodeFontSize = Math.max(outline.presentationTypography?.bodyFontSize ?? 18, minimumDiagramFontSize ?? 0);
     // The author must see measurements for the exact direction and presentation
     // the compiler will use, including the original labels and optional caption.
@@ -1176,11 +1177,11 @@ async function generateSlideContent(
     const profiles = (['cards', 'steps'] as const).flatMap((presentation) =>
       (['vertical', 'horizontal'] as const).map((orientation) => ({ presentation, orientation })));
     for (const profile of profiles) {
-      if (profile.presentation === 'steps' && planned.topology !== 'sequence') continue;
-      for (const annotationIncluded of planned.annotation ? [true, false] : [false]) {
+      if (profile.presentation === 'steps' && plannedDiagram.topology !== 'sequence') continue;
+      for (const annotationIncluded of plannedDiagram.annotation ? [true, false] : [false]) {
         try {
-          const allocations = await measureDiagramAllocations({ ...planned,
-            annotation: annotationIncluded ? planned.annotation : undefined }, diagramMeasure, diagramBounds,
+          const allocations = await measureDiagramAllocations({ ...plannedDiagram,
+            annotation: annotationIncluded ? plannedDiagram.annotation : undefined }, diagramMeasure, diagramBounds,
           { nodeFontSize, minimumDiagramFontSize, preserveNativeComposition: true, allowRelationshipAlternatives: true, ...profile });
           diagramHints.push(...allocations.map((allocation) => ({ ...allocation, ...profile, minimumTop: diagramTop,
             nodeFontSize, annotationIncluded })));
@@ -1193,12 +1194,15 @@ async function generateSlideContent(
   }
   // Reserve the complete measured graph before authoring the surrounding page.
   // A two-column composition is possible only when the real graph fits there.
+  // Legacy native requests for the rejected profile advertised no feasible
+  // allocations. Keep that prompt identity so the exact paid response reloads.
+  const requestDiagramAllocations = nativeDesignBaseline && projectedRendering ? [] : diagramAllocations;
   let reservedDiagram: ReturnType<typeof reserveDiagramAllocation> = null;
   if (nativeDesignBaseline && !useFlow && outline.visualIntent?.diagram) {
     if (nativeDiagramPlacement) {
       const { kind, width } = nativeDiagramPlacement;
       const valid = (kind === 'media-side' || kind === 'media-stacked') && Number.isFinite(width) && width > 0 && width <= 900;
-      const selected = valid ? reserveDiagramAllocation(diagramAllocations, {
+      const selected = valid ? reserveDiagramAllocation(requestDiagramAllocations, {
         left: kind === 'media-side' ? 950 - width : 50 + (900 - width) / 2,
         top: diagramTop, maxWidth: width, maxHeight: diagramBounds.maxHeight,
       }) : null;
@@ -1206,13 +1210,13 @@ async function generateSlideContent(
         ? { ...selected, top: 512.5 - selected.height } : selected;
       else reportQuality(`Adopted native diagram placement ${kind}/${width}px has no feasible measured rectangle; retaining the authored composition without claiming this placement was adopted`);
     } else {
-      reservedDiagram = reserveDiagramAllocation(diagramAllocations,
+      reservedDiagram = reserveDiagramAllocation(requestDiagramAllocations,
         { left: 510, top: diagramTop, maxWidth: 440, maxHeight: diagramBounds.maxHeight })
-        ?? reserveDiagramAllocation(diagramAllocations, diagramBounds);
+        ?? reserveDiagramAllocation(requestDiagramAllocations, diagramBounds);
     }
   }
   const authoring = useComponents ? (useFlow ? flowAuthoringContract(outline, authoringContent)
-    : nativeDesignBaseline ? restoredComponentAuthoringContract(outline, diagramAllocations, false, reservedDiagram ?? undefined, authoringContent, textAllocations, authoringRequirements, nativeAuthoringMode === 'whole-page')
+    : nativeDesignBaseline ? restoredComponentAuthoringContract(outline, requestDiagramAllocations, false, reservedDiagram ?? undefined, authoringContent, textAllocations, authoringRequirements, nativeAuthoringMode === 'whole-page')
     : componentAuthoringContract(outline, diagramAllocations, authoringContent, textAllocations,
       preserveNativeComposition, advisoryMeasurements, diagramHints)) : undefined;
   if (authoring) userPrompt += `\n\n${authoring.user}`;
@@ -1235,7 +1239,7 @@ async function generateSlideContent(
     delete generatedData.layout;
   }
   const contentBindings = new NativeContentBindings(authoringContent);
-  if (generatedData) contentBindings.capture(generatedData, outline.id, outline.visualIntent?.diagram);
+  if (generatedData) contentBindings.capture(generatedData, outline.id, plannedDiagram);
   const nativeConnectorTextIds = (elements: readonly PPTElement[]) => {
     if (!nativeDesignBaseline || !authoringContent?.length) return undefined;
     const adopted = new Set(authoringContent.map(({ id }) => id));
@@ -1286,9 +1290,9 @@ async function generateSlideContent(
 
   let flowPages: CompiledFlowPage[] | undefined;
   let relationshipPresentation: RelationshipPresentation | undefined;
-  const groundedNativeDiagram = nativeAuthoringMode === 'whole-page' && outline.visualIntent?.diagram
+  const groundedNativeDiagram = nativeAuthoringMode === 'whole-page' && plannedDiagram
     && !(generatedData.components ?? []).map(normalizeDiagramComponent).some(isDiagramComponent)
-    ? groundNativeDiagram(generatedData.elements as unknown as PPTElement[], outline.visualIntent.diagram, outline.id) : undefined;
+    ? groundNativeDiagram(generatedData.elements as unknown as PPTElement[], plannedDiagram, outline.id) : undefined;
   if (groundedNativeDiagram) {
     relationshipPresentation = groundedNativeDiagram;
     contentBindings.relationship(groundedNativeDiagram);
@@ -1299,7 +1303,7 @@ async function generateSlideContent(
       if (!textMeasure) throw new Error('First-draft text measurement is required');
       const nativeElements = generatedData.elements;
       if (nativeElements.length) reportQuality('Flow authoring also supplied native elements; retaining both authored content paths');
-      flowPages = await compileFlowLayout(generatedData.layout, { title: outline.title, id: outline.id, textMeasure, diagram: outline.visualIntent?.diagram,
+      flowPages = await compileFlowLayout(generatedData.layout, { title: outline.title, id: outline.id, textMeasure, diagram: plannedDiagram,
         typography: outline.presentationTypography,
         onDiagnostic: reportQuality,
         resourceDescriptions: Object.fromEntries((outline.visualIntent?.resourceRefs ?? []).map((reference) => [reference.resourceId, reference.observationGoal || reference.reason || outline.title])),
@@ -1330,7 +1334,7 @@ async function generateSlideContent(
       // plan was structurally validated before this request; it still owns the
       // existing deterministic graph component without inventing body text.
       const needsPlannedOwner = Boolean(nativeDesignBaseline && (authoringContent !== undefined || nativeAuthoringMode === 'whole-page')
-        && outline.visualIntent?.diagram && !groundedNativeDiagram && !components.some(isDiagramComponent));
+        && plannedDiagram && !groundedNativeDiagram && !components.some(isDiagramComponent));
       if (reservedDiagram) {
         const owner = components.findIndex(isDiagramComponent);
         if (owner >= 0) components[owner] = { ...components[owner] as Record<string, unknown>, ...reservedDiagram };
@@ -1388,8 +1392,8 @@ async function generateSlideContent(
       });
       plannedOwnerObstacles.push(...reservations.values());
       const missingPlannedDiagram = (detail: string) => reportQuality(`Missing adopted native diagram: ${detail}; retaining the authored native content and the complete adopted graph plan`);
-      if (needsPlannedOwner && outline.visualIntent?.diagram) {
-        const planned = outline.visualIntent.diagram;
+      if (needsPlannedOwner && plannedDiagram) {
+        const planned = plannedDiagram;
         let allocations = diagramAllocations;
         // Optional adopted captions are part of this owner's measured content,
         // even when the ordinary model-owned graph advice excluded a caption.
@@ -1435,14 +1439,14 @@ async function generateSlideContent(
           id: 'id' in rawComponent && typeof rawComponent.id === 'string' ? rawComponent.id : `${outline.id}-component-${componentIndex}` } : rawComponent;
         if (isDiagramComponent(component)) {
           const plannedOwner = componentIndex === plannedOwnerIndex;
-          const planned = outline.visualIntent?.diagram;
+          const planned = plannedDiagram;
           if (retainNativeDraftOnMeasurementFailure && nativeMeasurementUnavailable && planned) {
             missingPlannedDiagram('native obstacle measurement was unavailable; the planned graph remains adopted but no geometry was certified');
             continue;
           }
           // The teaching plan owns meaning; measured reservations own the
           // graph rectangle, while the page author supplies visual styling.
-          let diagram = planned ? { ...component, ...planned,
+          let diagram = planned ? { ...component, ...planned, rendering: planned.rendering,
             // The measured reservation owns these geometric choices. A model
             // preference cannot turn the measured horizontal area vertical or
             // add unmeasured numbered-step decoration.
@@ -1482,6 +1486,7 @@ async function generateSlideContent(
             // Measure this local allocation first. A retained review graph
             // carries the unresolved fit diagnosis rather than a fit claim.
             preserveNativeComposition,
+            allowWiderGraphCaptions: preserveNativeComposition,
             retainDraftOnAllocationFailure: !plannedOwner && retainDiagramDraftOnAllocationFailure,
             ...(plannedOwner ? { allowFontReduction: false } : {}),
             reallocationCandidates: reallocationRegions,
@@ -1663,7 +1668,7 @@ async function generateSlideContent(
             ? `Authored native composition retained after measured layout conflict: ${firstDetail}`
             : `Automatic native allocation did not resolve the layout issue: ${firstDetail}; ${detail}`);
           generatedData.elements = [...generatedData.elements, ...compiled];
-          if (retainNativeDraftOnMeasurementFailure && outline.visualIntent?.diagram
+          if (retainNativeDraftOnMeasurementFailure && plannedDiagram
             && !relationshipPresentation?.regions.length) reportQuality(`Missing adopted native diagram: ${firstDetail}; retaining the authored native content and the complete adopted graph plan`);
         } else {
           log.error(`First-draft component compilation failed for ${outline.title}: ${detail}`);

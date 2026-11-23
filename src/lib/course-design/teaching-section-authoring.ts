@@ -18,7 +18,7 @@ import { PPT_PAGE_PLANNING_CONTRACT as LEGACY_PAGE_CONTRACT, PPT_PAGE_PLANNING_G
 import type { SourceSequenceUse } from '@/lib/textbook/source-sequence-use';
 import type { CourseEvidenceItem } from '@/lib/textbook/course-evidence-types';
 import { loadSnippet } from '@/lib/openmaic/prompts';
-import { baselineInteractiveDesignGuidance, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, validateDiagramPlan } from '@openmaic/generation';
+import { baselineInteractiveDesignGuidance, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, validateDiagramPlan, normalizeDiagramPlan, DiagramValidationError, DiagramGeometryError, type DiagramPlan } from '@openmaic/generation';
 import { compatibleSpokenSectionRequestFingerprints, spokenSectionRequestFingerprint } from './spoken-section-request-identity';
 import { normalizeInteractiveWidgetContract, resolveInteractiveLearningTaskAlias } from '@/lib/openmaic/generation/interactive-widget-contract';
 import { GUIDED_TEACHING_CONTRACT, GUIDED_TEACHING_CONTRACT_V2, GUIDED_TEACHING_CONTRACT_V3, GUIDED_TEACHING_CONTRACT_V4 } from './legacy-guided-prompt-compat';
@@ -508,7 +508,7 @@ function spokenCompilationSources(input: TeachingBlueprintInput,
 /** Accept the equivalent root-level graph envelope without losing the
  * author's nodes, labels, edges or independent sequence groups. No layout or
  * feasibility decision belongs in this normalization. */
-function nativeVisualRelationship(value: unknown, directedSegment = false): TeachingBlueprintPage['visualRelationship'] {
+function nativeVisualRelationship(value: unknown, directedSegment: boolean, onDiagnostic: (detail: string) => void): TeachingBlueprintPage['visualRelationship'] {
   const raw = object(value);
   const graph = raw.diagram === undefined ? raw : object(raw.diagram);
   const groups = Array.isArray(graph.sequenceGroups) ? graph.sequenceGroups.map(object) : undefined;
@@ -546,7 +546,7 @@ function nativeVisualRelationship(value: unknown, directedSegment = false): Teac
   }
   const hasGraph = canonicalGraph.topology !== undefined && Array.isArray(canonicalGraph.nodes);
   const diagram = hasGraph ? Object.fromEntries(['topology', 'presentationMode', 'nodes', 'edges', 'sequenceGroups', 'graphGroups', 'annotation', ...(directedSegment ? ['rendering'] : [])]
-    .filter((key) => canonicalGraph[key] !== undefined).map((key) => [key, canonicalGraph[key]])) : undefined;
+    .filter((key) => canonicalGraph[key] !== undefined).map((key) => [key, canonicalGraph[key]])) as unknown as DiagramPlan : undefined;
   const relationship = raw as NonNullable<TeachingBlueprintPage['visualRelationship']>;
   // diagram/table are form aliases, not a claim about the teaching relation.
   // A form without authored nodes never creates a graph from readingOrder.
@@ -555,7 +555,20 @@ function nativeVisualRelationship(value: unknown, directedSegment = false): Teac
       ...(raw.preferredForm === undefined ? { preferredForm: 'diagram' as const } : {}) } : {}),
     ...(raw.kind === 'table' ? { kind: 'statement',
       ...(raw.preferredForm === undefined ? { preferredForm: 'table' as const } : {}) } : {}),
-    ...(diagram ? { diagram: diagram as unknown as NonNullable<typeof relationship.diagram> } : {}) };
+    ...(diagram ? { diagram: normalizeSectionDiagramRendering(diagram, onDiagnostic) } : {}) };
+}
+
+function normalizeSectionDiagramRendering(diagram: DiagramPlan,
+  onDiagnostic?: (detail: string) => void) {
+  if (diagram.rendering !== 'directed-segment') return diagram;
+  try {
+    const normalized = normalizeDiagramPlan(diagram, onDiagnostic);
+    if (!normalized.rendering) return normalized;
+  } catch (error) {
+    if (!(error instanceof DiagramValidationError || error instanceof DiagramGeometryError)) throw error;
+    // Retain malformed source topology for existing source-diagram recovery.
+  }
+  return diagram;
 }
 
 /** A real authored graph can be the visible lesson content without a second
@@ -2182,7 +2195,8 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     if ('diagnostic' in projected && projected.diagnostic) sourceDiagnostics.add(String(projected.diagnostic));
     const page = projected.page, title = text(page.title);
     const visualRelationship = page.visualRelationship
-      ? native ? nativeVisualRelationship(page.visualRelationship, isWorkloadFirstSpokenPolicy(request.authoringPolicy))
+      ? native ? nativeVisualRelationship(page.visualRelationship, isWorkloadFirstSpokenPolicy(request.authoringPolicy),
+        (detail) => sourceDiagnostics.add(`${title}：${detail}`))
         : page.visualRelationship as TeachingBlueprintPage['visualRelationship'] : undefined;
     const diagramOnly = isVisualSpokenPolicy(request.authoringPolicy) && hasExecutableDiagram(visualRelationship)
       && (page.displayGroups === undefined || Array.isArray(page.displayGroups) && page.displayGroups.length === 0);
@@ -2506,6 +2520,11 @@ export function compileSavedSpokenSection(response: string, input: TeachingBluep
       || historical.qualityDiagnostics?.some(issue => typeof issue !== 'string')) return fallback;
     const comparable = structuredClone(historical);
     comparable.qualityDiagnostics = compiled.qualityDiagnostics;
+    // Compare renderer hints on a copy. The accepted section still supplies
+    // the original outline and downstream authoring fingerprints on recovery.
+    for (const page of comparable.pages) if (page.visualRelationship?.diagram?.rendering === 'directed-segment') {
+      page.visualRelationship.diagram = normalizeSectionDiagramRendering(page.visualRelationship.diagram);
+    }
     if (historical.guidedTeachingPolicy && isGuidedSpokenPolicy(request.authoringPolicy)) {
       if (!['guided-case-v1', 'guided-case-v2'].includes(historical.guidedTeachingPolicy)) return fallback;
       const source = object(parseJsonResponse(response));
