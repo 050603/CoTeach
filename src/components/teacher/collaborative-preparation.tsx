@@ -466,11 +466,11 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
                 <legend><h3>{session.currentQuestion.prompt}</h3></legend>
                 {session.currentQuestion.reason && <p className={styles.reason}>{session.currentQuestion.reason}</p>}
                 <div className={styles.options}>
-                  {session.currentQuestion.options.map((option) => <label key={option.id} className={styles.option} data-pbl-focus-surface data-selected={selected === option.id || undefined}>
+                  {session.currentQuestion.options.map((option) => <label key={option.id} className={`${styles.option} pbl-choice`} data-pbl-focus-surface>
                     <input name={`preparation-question-${session.currentQuestion!.id}`} type="radio" value={option.id} checked={selected === option.id} onChange={() => setSelected(option.id)} />
                     <span><strong>{option.label}</strong><small>{option.description}</small></span>
                   </label>)}
-                  <label className={styles.option} data-pbl-focus-surface data-selected={selected === "other" || undefined}><input name={`preparation-question-${session.currentQuestion.id}`} type="radio" aria-label="其他／自己输入" value="other" checked={selected === "other"} onChange={() => setSelected("other")} /><span><strong>其他／自己输入</strong><small>在下方写下你的想法或问题。</small></span></label>
+                  <label className={`${styles.option} pbl-choice`} data-pbl-focus-surface><input name={`preparation-question-${session.currentQuestion.id}`} type="radio" aria-label="其他／自己输入" value="other" checked={selected === "other"} onChange={() => setSelected("other")} /><span><strong>其他／自己输入</strong><small>在下方写下你的想法或问题。</small></span></label>
                 </div>
               </fieldset>
               {currentExplanation?.content && currentExplanation.content !== session.currentQuestion.prompt && <details className={styles.explanation}><summary>AI 对这轮讨论的说明</summary><InkStreamMarkdown reveal={currentExplanation.id === freshAssistantId} className="text-sm leading-7">{currentExplanation.content}</InkStreamMarkdown></details>}

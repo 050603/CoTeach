@@ -198,7 +198,7 @@ export function ExperimentQuestionCard({ question, index, answer, onAnswerChange
         <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(48px, 1fr))" }}>
           {scores.map((score) => {
             const selected = answer === score;
-            return <label className={`flex min-h-12 cursor-pointer items-center justify-center rounded-[10px] border px-2 py-2 text-sm font-semibold tabular-nums transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--pbl-student)] motion-reduce:transition-none ${selected ? "border-[var(--pbl-student)] bg-[var(--pbl-student)] text-white" : "border-[var(--pbl-border)] bg-[var(--pbl-bg)] text-[var(--pbl-text-strong)] hover:border-[var(--pbl-student-border)] hover:bg-[var(--pbl-student-soft)]"}`} key={score}>
+            return <label className={`flex min-h-12 cursor-pointer items-center justify-center rounded-[10px] border px-2 py-2 text-sm font-semibold tabular-nums transition-colors motion-reduce:transition-none ${selected ? "border-[var(--pbl-student)] bg-[var(--pbl-student)] text-white" : "border-[var(--pbl-border)] bg-[var(--pbl-bg)] text-[var(--pbl-text-strong)] hover:border-[var(--pbl-student-border)] hover:bg-[var(--pbl-student-soft)]"}`} data-pbl-focus-surface key={score}>
               <input aria-label={`${score} 分`} checked={selected} className="sr-only" disabled={readOnly} name={inputName} onChange={() => onAnswerChange(score)} type="radio" value={score} />{score}
             </label>;
           })}
@@ -213,7 +213,7 @@ export function ExperimentQuestionCard({ question, index, answer, onAnswerChange
           const multiple = question.type === "multiple-choice";
           const selected = multiple ? Array.isArray(answer) && answer.includes(choice) : answer === choice;
           const text = question.type === "true-false" ? choice === "true" ? "正确" : "错误" : choice;
-          return <label className={`flex min-h-14 min-w-0 cursor-pointer items-start gap-3 rounded-[10px] border px-3.5 py-3 text-sm leading-6 transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--pbl-student)] motion-reduce:transition-none ${selected ? "border-[var(--pbl-student)] bg-[var(--pbl-student-soft)] text-[var(--pbl-text-strong)]" : "border-[var(--pbl-border)] bg-[var(--pbl-bg)] text-[var(--pbl-text)] hover:border-[var(--pbl-student-border)] hover:bg-white"}`} key={choice}>
+          return <label className={`flex min-h-14 min-w-0 cursor-pointer items-start gap-3 rounded-[10px] border px-3.5 py-3 text-sm leading-6 transition-colors motion-reduce:transition-none ${selected ? "border-[var(--pbl-student)] bg-[var(--pbl-student-soft)] text-[var(--pbl-text-strong)]" : "border-[var(--pbl-border)] bg-[var(--pbl-bg)] text-[var(--pbl-text)] hover:border-[var(--pbl-student-border)] hover:bg-white"}`} data-pbl-focus-surface key={choice}>
             <input
               aria-label={text}
               checked={selected}

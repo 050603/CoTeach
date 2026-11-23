@@ -237,10 +237,7 @@
 }
 
 .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-input):focus {
-  outline: none;
-  border-color: var(--pbl-auth-accent);
   background: #fff;
-  box-shadow: inset 0 0 0 1px var(--pbl-auth-accent);
 }
 
 .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-input-wrap):has(:global(.pbl-auth-password-toggle)) input,
@@ -308,11 +305,6 @@
 .shell:global(.pbl-auth-scene)[data-role] button:disabled {
   cursor: not-allowed;
   opacity: .55;
-}
-
-.shell:global(.pbl-auth-scene)[data-role] :is(a, button):focus-visible {
-  outline: 2px solid var(--pbl-auth-accent);
-  outline-offset: -2px;
 }
 
 .shell:global(.pbl-auth-scene)[data-role] :is(:global(.pbl-auth-error), :global(.pbl-auth-success), :global(.pbl-auth-notice)) {

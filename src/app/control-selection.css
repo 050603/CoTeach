@@ -7,11 +7,11 @@
   [data-state="active"], :has(> input:checked)) {
   --pbl-choice-color: var(--pbl-choice-accent, var(--pbl-focus-color, var(--pbl-teacher)));
   background-color: color-mix(in srgb, var(--pbl-choice-color) 9%, var(--pbl-surface));
-  border-color: var(--pbl-choice-outline, color-mix(in srgb, var(--pbl-choice-color) 63%, var(--pbl-border)));
+  border-color: var(--pbl-choice-border, var(--pbl-border));
   color: var(--pbl-choice-color);
-  box-shadow: none;
+  box-shadow: var(--pbl-control-shadow);
 }
 
 @media (forced-colors: active) {
-  :root { --pbl-choice-outline: Highlight; }
+  :root { --pbl-choice-border: Highlight; }
 }

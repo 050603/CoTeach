@@ -1,8 +1,27 @@
-/* Keep keyboard focus visible without moving a control or raising its surface. */
-:is([data-pbl-focus-surface], .pbl-teacher-search,
-  [class*="focus-within:ring-"], [class*="focus-within:outline-"]):has(
-  :is(input:not([type="checkbox"], [type="radio"]):focus, textarea:focus, select:focus,
-    :is([type="checkbox"], [type="radio"]):focus-visible)
+:root {
+  --pbl-control-shadow: 0 2px 8px rgb(15 23 42 / 15%);
+  --pbl-control-focus-mark: #526175;
+}
+
+.dark, html[data-student-classroom-theme="dark"] {
+  --pbl-control-shadow: 0 3px 10px rgb(0 0 0 / 32%);
+}
+
+.dark { --pbl-control-focus-border: var(--input); }
+
+@media (hover: hover) {
+  :where(button:not([role="tab"]), [data-slot="button"],
+    .pbl-choice:is(a, button, label), label[data-pbl-focus-surface]:has(> input[type="file"])):hover:not(:where(
+    :disabled, [aria-disabled="true"], [data-disabled], [data-variant="link"], label:has(> input:disabled)
+  )) {
+    box-shadow: var(--pbl-control-shadow);
+  }
+}
+
+/* The neutral inner edge stays visible in clipped toolbars and on filled buttons. */
+:is([data-pbl-focus-surface], .pbl-teacher-search):has(
+  :where(input:not([type="checkbox"], [type="radio"], [type="file"]):focus, textarea:focus, select:focus,
+    input:is([type="checkbox"], [type="radio"], [type="file"]):focus-visible)
 ),
 .pbl-student-code-group:focus-within .pbl-student-code-cell[data-active="true"],
 :where(:focus-visible, input:focus, textarea:focus, select:focus):not(:where(
@@ -11,28 +30,37 @@
   [role="dialog"], [role="alertdialog"], [contenteditable="true"],
   [data-slate-editor], .pbl-document-editor, .prosemirror-editor,
   .monaco-editor textarea.inputarea, .monaco-editor .native-edit-context,
-  .pbl-student-code-input, .quick-course-brief,
-  :is([data-pbl-focus-surface], .pbl-teacher-search,
-    [class*="focus-within:ring-"], [class*="focus-within:outline-"])
-    :is(input, textarea, select)
+  .pbl-student-code-input,
+  :is([data-pbl-focus-surface], .pbl-teacher-search) :is(input, textarea, select)
 )) {
-  outline: 2px solid var(--pbl-control-outline, var(--pbl-focus-color, var(--pbl-teacher))) !important;
+  /* Override legacy page-level focus rings and Tailwind utilities. */
+  outline: var(--pbl-control-focus-outline, none) !important;
   outline-offset: var(--pbl-control-outline-offset, 2px) !important;
-  box-shadow: none !important;
+  box-shadow: var(--pbl-control-shadow), inset 0 -2px var(--pbl-control-focus-mark),
+    inset 0 -3px #fff !important;
 }
 
-/* Composites draw the outline around the visible container. */
-:is([data-pbl-focus-surface], .pbl-teacher-search,
-  [class*="focus-within:ring-"], [class*="focus-within:outline-"])
-  :is(input, textarea, select):focus {
+/* Only the visible container carries focus feedback for composite fields. */
+:is([data-pbl-focus-surface], .pbl-teacher-search) :is(input, textarea, select):focus {
   outline: none !important;
   box-shadow: none !important;
 }
 
-:where([aria-invalid="true"], [data-pbl-focus-surface]:has([aria-invalid="true"])) {
-  --pbl-control-outline: var(--pbl-danger);
+:where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"],
+    [type="file"], .pbl-student-code-input, .monaco-editor textarea.inputarea):focus,
+  textarea:not(.monaco-editor textarea.inputarea):focus,
+  select:focus, [role="combobox"]:focus-visible
+):not(:where([aria-invalid="true"],
+  :is([data-pbl-focus-surface], .pbl-teacher-search) :is(input, textarea, select)
+)) {
+  border-color: var(--pbl-control-focus-border, var(--pbl-border-strong)) !important;
+}
+
+:where([aria-invalid="true"], [data-pbl-focus-surface]:has(:focus[aria-invalid="true"])) {
+  --pbl-control-focus-mark: var(--pbl-danger);
 }
 
 @media (forced-colors: active) {
-  :root { --pbl-control-outline: Highlight; }
+  :root { --pbl-control-focus-outline: 2px solid Highlight; }
 }

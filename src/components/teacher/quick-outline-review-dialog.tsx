@@ -180,7 +180,7 @@ export function QuickOutlineReviewDialog({
           <nav aria-label={choosingTest ? "浏览与选择测试小节" : "课程小节目录"} className={`${directoryOpen ? "absolute inset-0 z-10 flex" : "hidden"} min-h-0 flex-col border-r border-stone-200 bg-white md:static md:flex md:w-64 md:shrink-0`} id="outline-section-directory">
             <div className="shrink-0 border-b border-stone-100 p-3">
               <div className="mb-2 flex items-center justify-between text-xs text-stone-500"><span>{sectionSummaries.length} 个小节 · {displayedOutlines.length} 页</span><button aria-label="收起小节目录" className="grid size-9 place-items-center rounded-lg hover:bg-stone-100 md:hidden" onClick={() => setDirectoryOpen(false)} type="button"><X className="size-4" /></button></div>
-              <label className="flex items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 focus-within:border-[var(--pbl-teacher)]">
+              <label className="flex items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3" data-pbl-focus-surface>
                 <Search aria-hidden className="size-4 shrink-0 text-stone-400" />
                 <input aria-label="搜索小节或页面" className="min-h-11 min-w-0 flex-1 bg-transparent text-sm text-stone-800 outline-none" onChange={(event) => setSearch(event.target.value)} placeholder="搜索小节或页面" type="search" value={search} />
               </label>
