@@ -76,14 +76,16 @@ describe('shared visual target resolver app contract', () => {
     const root = document.querySelector<HTMLElement>('#canvas')!;
     vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 1000, 500));
     const originalCreateRange = document.createRange.bind(document);
-    let startParent = '';
+    const measured: Array<{ cellId: string | undefined; text: string }> = [];
     vi.spyOn(document, 'createRange').mockImplementation(() => {
       const range = originalCreateRange();
       Object.defineProperty(range, 'getBoundingClientRect', {
         configurable: true,
         value: () => {
-          startParent = range.startContainer.parentElement?.tagName.toLowerCase() ?? '';
-          return rect(400, 100, 50, 25);
+          const cellId = range.startContainer.parentElement?.closest<HTMLElement>('[data-slide-cell-id]')?.dataset.slideCellId;
+          const text = range.toString();
+          measured.push({ cellId, text });
+          return text === 'P' ? rect(400, 100, 15, 25) : rect(415, 100, 35, 25);
         },
       });
       return range;
@@ -95,7 +97,7 @@ describe('shared visual target resolver app contract', () => {
         selector: { cellId: 'lesson', quote: 'PBL', occurrence: 0 },
       }),
     ).toEqual({ x: 40, y: 20, w: 5, h: 5, centerX: 42.5, centerY: 22.5 });
-    expect(startParent).toBe('span');
+    expect(measured).toEqual([{ cellId: 'lesson', text: 'P' }, { cellId: 'lesson', text: 'BL' }]);
     expect(
       resolveVisualTargetGeometry(root, {
         elementId: 'table',
@@ -113,17 +115,21 @@ describe('shared visual target resolver app contract', () => {
       </section>`;
     const root = document.querySelector<HTMLElement>('#canvas')!;
     vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(rect(10, 20, 1000, 500));
-    const boundaries: string[] = [];
+    const fragments: string[] = [];
+    const boundsByTag: Record<string, DOMRect> = {
+      span: rect(310, 145, 15, 25),
+      strong: rect(325, 145, 35, 25),
+      em: rect(510, 190, 50, 25),
+    };
     const originalCreateRange = document.createRange.bind(document);
     vi.spyOn(document, 'createRange').mockImplementation(() => {
       const range = originalCreateRange();
       Object.defineProperty(range, 'getBoundingClientRect', {
         configurable: true,
         value: () => {
-          const start = (range.startContainer.parentElement?.tagName ?? '').toLowerCase();
-          const end = (range.endContainer.parentElement?.tagName ?? '').toLowerCase();
-          boundaries.push(`${start}:${end}`);
-          return rect(310, 145, 50, 25);
+          const tag = range.startContainer.parentElement?.localName ?? '';
+          fragments.push(`${tag}:${range.toString()}`);
+          return boundsByTag[tag];
         },
       });
       return range;
@@ -140,8 +146,8 @@ describe('shared visual target resolver app contract', () => {
         elementId: 'copy',
         selector: { quote: 'PBL', occurrence: 1 },
       }),
-    ).not.toBeNull();
-    expect(boundaries).toEqual(['span:strong', 'em:em']);
+    ).toEqual({ x: 50, y: 34, w: 5, h: 5, centerX: 52.5, centerY: 36.5 });
+    expect(fragments).toEqual(['span:P', 'strong:BL', 'em:PBL']);
     expect(
       resolveVisualTargetGeometry(root, {
         elementId: 'copy',
