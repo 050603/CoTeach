@@ -228,7 +228,7 @@
   font-size: var(--pbl-auth-input-size, 16px);
   box-shadow: none;
   backdrop-filter: none;
-  transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease;
+  transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease, var(--pbl-control-translate-transition);
 }
 
 .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-input)::placeholder {

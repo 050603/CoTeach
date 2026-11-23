@@ -2,7 +2,8 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 async function expectFocusFeedback(control: Locator) {
   await expect(control).toHaveCSS('outline-style', 'none');
-  await expect(control).toHaveCSS('box-shadow', /inset/);
+  await expect(control).toHaveCSS('box-shadow', /, (?:rgba?|color)\(/);
+  await expect(control).not.toHaveCSS('box-shadow', /inset/);
 }
 
 test.use({ reducedMotion: 'reduce' });
@@ -75,15 +76,15 @@ async function focusMatrix(page: Page) {
   return page.locator('#focus-matrix');
 }
 
-test('focus preserves control dimensions and the geometry of centered controls', async ({ page }) => {
+test('focused and hovered controls lift without changing dimensions or disturbing centering', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   const matrix = await focusMatrix(page);
   for (const name of ['普通输入', '多行输入', '原生选择', '居中按钮']) {
     const control = matrix.getByLabel(name).or(matrix.getByRole('button', { name, exact: true }));
-    const idle = await control.boundingBox();
+    const idle = (await control.boundingBox())!;
     await control.focus();
     await expectFocusFeedback(control);
-    expect(await control.boundingBox()).toEqual(idle);
+    await expect.poll(() => control.boundingBox()).toEqual({ ...idle, y: idle.y - (name === '居中按钮' ? 0 : 2) });
   }
   await expect(matrix.getByLabel('普通输入')).toHaveValue('保留原值');
   await expect(matrix.getByLabel('多行输入')).toHaveValue('草稿内容');
@@ -93,6 +94,14 @@ test('focus preserves control dimensions and the geometry of centered controls',
   await page.keyboard.press('Tab');
   await expect(matrix.getByRole('link')).toBeFocused();
   await expectFocusFeedback(matrix.getByRole('link'));
+
+  const selected = matrix.getByRole('button', { name: '已选项目' });
+  const hover = matrix.getByRole('button', { name: '其他项目' });
+  await expect(selected).toHaveCSS('translate', '0px -1px');
+  await hover.scrollIntoViewIfNeeded();
+  const idle = (await hover.boundingBox())!;
+  await hover.hover();
+  await expect.poll(() => hover.boundingBox()).toEqual({ ...idle, y: idle.y - 1 });
 });
 
 test('hover, focus and selection use shadows without stacking outlines', async ({ page }) => {
@@ -150,11 +159,14 @@ test('hover, focus and selection use shadows without stacking outlines', async (
 
 test('error and editor focus retain their own meaning', async ({ page }) => {
   const matrix = await focusMatrix(page);
+  const input = matrix.getByLabel('普通输入');
+  await input.focus();
+  const normalShadow = await input.evaluate(element => getComputedStyle(element).boxShadow);
   const error = matrix.getByLabel('错误输入');
   await error.focus();
   await expectFocusFeedback(error);
   await expect(error).toHaveCSS('border-top-color', 'rgb(185, 28, 28)');
-  await expect(error).toHaveCSS('box-shadow', /rgb\(185, 28, 28\).*inset/);
+  await expect(error).not.toHaveCSS('box-shadow', normalShadow);
   const disabled = matrix.getByLabel('禁用输入');
   await disabled.focus();
   await expect(disabled).not.toBeFocused();
