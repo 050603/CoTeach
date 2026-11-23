@@ -6,7 +6,7 @@ async function expectFocusFeedback(control: Locator) {
   await expect(control).not.toHaveCSS('box-shadow', /inset/);
 }
 
-test.use({ reducedMotion: 'reduce' });
+test.use({ contextOptions: { reducedMotion: 'reduce' } });
 
 for (const role of ['student', 'teacher']) {
   test(`${role} login uses the same focus feedback for pointer and keyboard input`, async ({ page }) => {
@@ -119,6 +119,7 @@ test('hover, focus and selection use shadows without stacking outlines', async (
   const inactiveBounds = await inactive.boundingBox();
   await inactive.hover();
   await expect(inactive).not.toHaveCSS('box-shadow', 'none');
+  await expect(inactive).toHaveCSS('translate', 'none');
   expect(await inactive.boundingBox()).toEqual(inactiveBounds);
   await page.mouse.move(0, 0);
   await expect(inactive).toHaveCSS('box-shadow', 'none');
