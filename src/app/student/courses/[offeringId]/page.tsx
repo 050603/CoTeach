@@ -13,7 +13,6 @@ import {
   ChevronDown,
   FileText,
   LockKeyhole,
-  LoaderCircle,
 } from "lucide-react";
 import { CoTeachLogo } from "@/components/brand/coteach-logo";
 import { ActivityTypeIcon } from "@/components/platform/activity-type-icon";
@@ -45,6 +44,7 @@ type Activity = {
   title: string;
   description: string | null;
   isOpen: boolean;
+  classroomStatus?: "scheduled" | "teaching" | "finished" | null;
   progress: ActivityProgress;
 };
 
@@ -117,6 +117,15 @@ function isInProgress(activity: Activity) {
   return normalized(activity.progress.status) === "in_progress";
 }
 
+function classroomActivityLabel(activity: Activity, courseFinished: boolean) {
+  if (activity.type !== "Classroom") return null;
+  if (activity.classroomStatus === "finished") return "课堂已结束";
+  if (courseFinished) return "课程已结束";
+  if (activity.classroomStatus === "teaching") return "正在上课";
+  if (activity.classroomStatus === "scheduled") return "等待开课";
+  return activity.classroomStatus === null ? "待安排课堂" : null;
+}
+
 function flattenTasks(course: Course): CourseTask[] {
   return course.chapters.flatMap((chapter, chapterIndex) =>
     chapter.activities.map((activity, taskIndex) => ({
@@ -128,13 +137,16 @@ function flattenTasks(course: Course): CourseTask[] {
   );
 }
 
-function findNextTask(course: Course) {
-  const accessible = flattenTasks(course).filter(
-    ({ chapter, activity }) => chapter.isOpen && activity.isOpen,
+function findNextTask(tasks: CourseTask[]) {
+  const unfinished = tasks.filter(
+    ({ chapter, activity }) => chapter.isOpen && activity.isOpen && !isCompleted(activity),
   );
+  const learningTasks = unfinished.filter(({ activity }) => activity.classroomStatus !== "finished");
   return (
-    accessible.find(({ activity }) => isInProgress(activity)) ??
-    accessible.find(({ activity }) => !isCompleted(activity))
+    learningTasks.find(({ activity }) => isInProgress(activity)) ??
+    learningTasks[0] ??
+    unfinished.find(({ activity }) => isInProgress(activity)) ??
+    unfinished[0]
   );
 }
 
@@ -356,7 +368,7 @@ export default function StudentCoursePage() {
         if (!found) throw new Error("你尚未加入该课程，或课程尚未开放。");
         if (!active) return;
 
-        const next = findNextTask(found);
+        const next = findNextTask(flattenTasks(found));
         const initiallyOpen =
           next?.chapter.id ??
           found.chapters.find((chapter) => chapter.isOpen)?.id ??
@@ -379,7 +391,9 @@ export default function StudentCoursePage() {
 
   const tasks = useMemo(() => (course ? flattenTasks(course) : []), [course]);
   const completed = tasks.filter(({ activity }) => isCompleted(activity)).length;
-  const nextTask = course ? findNextTask(course) : undefined;
+  const nextTask = useMemo(() => findNextTask(tasks), [tasks]);
+  const nextClassroomStatus = nextTask?.activity.classroomStatus;
+  const viewClassroom = nextClassroomStatus !== undefined && nextClassroomStatus !== "teaching";
   const courseFinished = course
     ? ["finished", "archived"].includes(normalized(course.status))
     : false;
@@ -390,10 +404,11 @@ export default function StudentCoursePage() {
     const recordsHref = `/student/courses/${encodeURIComponent(course.id)}?tab=records`;
     if (allCompleted) return [{ text: "你已完成全部学习任务，可以查看学习记录。", href: recordsHref }];
     const items: CourseReminder[] = [];
-    if (nextTask) {
-      items.push({ text: `${isInProgress(nextTask.activity) ? "继续" : "下一项"}：${nextTask.activity.title}`, href: `/student/activities/${encodeURIComponent(nextTask.activity.id)}` });
-    } else if (courseFinished) {
+    if (courseFinished) {
       items.push({ text: "课程已经结束，当前可以查看已完成的学习记录。", href: recordsHref });
+    } else if (nextTask) {
+      const action = viewClassroom ? "查看课堂" : isInProgress(nextTask.activity) ? "继续" : "下一项";
+      items.push({ text: `${action}：${nextTask.activity.title}`, href: `/student/activities/${encodeURIComponent(nextTask.activity.id)}` });
     } else {
       items.push({ text: "当前没有已开放且未完成的任务。" });
     }
@@ -401,7 +416,7 @@ export default function StudentCoursePage() {
       items.push({ text: `${lockedChapters} 个章节尚待教师解锁。` });
     }
     return items;
-  }, [allCompleted, course, courseFinished, lockedChapters, nextTask]);
+  }, [allCompleted, course, courseFinished, lockedChapters, nextTask, viewClassroom]);
 
   if (error) {
     return (
@@ -487,9 +502,8 @@ export default function StudentCoursePage() {
                 >
                   {courseFinished
                     ? "查看学习记录"
-                    : completed || isInProgress(nextTask.activity)
-                      ? "继续学习"
-                      : "开始学习"}
+                    : viewClassroom ? "查看课堂"
+                    : completed || isInProgress(nextTask.activity) ? "继续学习" : "开始学习"}
                   <ArrowRight size={16} />
                 </Link>
               ) : (
@@ -501,7 +515,7 @@ export default function StudentCoursePage() {
 
               {nextTask ? (
                 <div className="pbl-student-next-task">
-                  <span>{courseFinished ? "最近学习任务" : "下一项学习任务"}</span>
+                  <span>{courseFinished ? "最近学习任务" : nextClassroomStatus === "finished" ? "已结束课堂" : "下一项学习任务"}</span>
                   <strong title={nextTask.activity.title}>{nextTask.activity.title}</strong>
                   <p>
                     {activityTypeLabel(nextTask.activity.type)} · 第 {nextTask.chapterIndex + 1} 章 {nextTask.chapter.title}
@@ -588,6 +602,8 @@ export default function StudentCoursePage() {
                                 {chapter.activities.map((activity, taskIndex) => {
                                   const isOpen = chapter.isOpen && activity.isOpen;
                                   const current = nextTask?.activity.id === activity.id;
+                                  const classroomLabel = classroomActivityLabel(activity, courseFinished);
+                                  const inProgress = isOpen && !courseFinished && (classroomLabel ? activity.classroomStatus === "teaching" : isInProgress(activity));
                                   const row = (
                                     <div
                                       role="listitem"
@@ -600,16 +616,16 @@ export default function StudentCoursePage() {
                                         </span>
                                         <strong title={activity.title}>{activity.title}</strong>
                                       </span>
-                                      <span className={`pbl-student-task-state${isOpen && isInProgress(activity) ? " is-progress" : ""}`}>
+                                      <span className={`pbl-student-task-state${inProgress ? " is-progress" : ""}`}>
                                         {!isOpen ? (
                                           <><LockKeyhole size={14} /> 未解锁</>
-                                        ) : isCompleted(activity) ? (
+                                        ) : classroomLabel ?? (isCompleted(activity) ? (
                                           <><Check size={15} /> 已完成</>
                                         ) : isInProgress(activity) ? (
-                                          <><LoaderCircle size={15} /> 进行中</>
+                                          courseFinished ? "未完成" : "已开始"
                                         ) : (
                                           "未开始"
-                                        )}
+                                        ))}
                                       </span>
                                       {isOpen ? <ArrowRight size={15} aria-hidden="true" /> : null}
                                     </div>

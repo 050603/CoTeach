@@ -50,6 +50,7 @@ const course = {
           title: "城市问题发现课",
           description: null,
           isOpen: true,
+          classroomStatus: "teaching",
           progress: { status: "in_progress" },
         },
       ],
@@ -81,7 +82,7 @@ function respond(value: Omit<typeof course, "description"> & { description: stri
       ok: true,
       status: 200,
       json: async () => ({
-        courses: [value],
+        courses: [structuredClone(value)],
         viewer: { id: "student-1", displayName: "林晓雨" },
       }),
     }),
@@ -250,6 +251,36 @@ describe("学生课程工作区", () => {
       "href",
       "/student/activities/task-current",
     );
+    expect(within(screen.getByRole("link", { name: /城市问题发现课/ })).getByText("课程已结束")).toBeVisible();
+  });
+
+  it("uses the refreshed classroom state and prioritizes the independent posttest", async () => {
+    const [firstChapter, secondChapter] = course.chapters;
+    const classroom = { ...firstChapter.activities[1], classroomStatus: "teaching" };
+    const posttest = { ...firstChapter.activities[0], id: "posttest", type: "PostTest", title: "独立后测", progress: { status: "in_progress" } };
+    respond({ ...course, chapters: [
+      { ...firstChapter, activities: [firstChapter.activities[0], classroom, posttest] },
+      secondChapter,
+    ] });
+    const teaching = render(<StudentCoursePage />);
+
+    const classroomRow = within(await screen.findByRole("link", { name: /城市问题发现课/ }));
+    expect(classroomRow.getByText("正在上课")).toBeVisible();
+
+    teaching.unmount();
+    classroom.classroomStatus = "finished";
+    const withPosttest = render(<StudentCoursePage />);
+    const endedRow = within(await screen.findByRole("link", { name: /城市问题发现课/ }));
+    expect(endedRow.getByText("课堂已结束")).toBeVisible();
+    expect(endedRow.queryByText("进行中")).toBeNull();
+    expect(screen.getByRole("link", { name: "继续学习" })).toHaveAttribute("href", "/student/activities/posttest");
+    expect(within(screen.getByRole("link", { name: /独立后测/ })).getByText("已开始")).toBeVisible();
+    expect(screen.getByRole("progressbar", { name: "课程学习进度" })).toHaveAttribute("aria-valuenow", "1");
+
+    withPosttest.unmount();
+    posttest.progress.status = "completed";
+    render(<StudentCoursePage />);
+    expect(await screen.findByRole("link", { name: "查看课堂" })).toHaveAttribute("href", "/student/activities/task-current");
   });
 
   it("keeps request failures inside the new workspace", async () => {

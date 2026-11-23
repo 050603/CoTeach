@@ -54,6 +54,7 @@ function enrollment(offeringId: string, coverImageUrl: string | null, classroomC
           opensAt: null,
           archivedAt: null,
           config: null,
+          classroomInstances: [] as Array<{ status: string }>,
         })),
       }],
     },
@@ -64,6 +65,28 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.student.mockResolvedValue({ id: "student-1" });
   mocks.instances.mockResolvedValue([]);
+});
+
+it("projects the latest open classroom's state independently of the offering lifecycle", async () => {
+  const row = enrollment("offering-1", "/custom-cover.webp", 3);
+  const [finished, scheduled, locked] = row.offering.chapters[0].activities;
+  finished.classroomInstances = [{ status: "FINISHED" }];
+  scheduled.classroomInstances = [{ status: "scheduled" }];
+  locked.classroomInstances = [{ status: "TEACHING" }];
+  locked.isOpen = false;
+  mocks.enrollments.mockResolvedValue([row]);
+
+  const [course] = await listStudentOfferings(claims);
+
+  const query = mocks.enrollments.mock.calls[0][0];
+  expect(query.include.offering.include.chapters.include.activities.include.classroomInstances).toMatchObject({
+    orderBy: { runNo: "desc" },
+    take: 1,
+    select: { status: true },
+  });
+  expect(course.status).toBe("open");
+  expect(course.chapters[0].activities.map((activity) => activity.classroomStatus)).toEqual(["finished", "scheduled", undefined]);
+  expect(mocks.instances).not.toHaveBeenCalled();
 });
 
 describe("student course cover", () => {

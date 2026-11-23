@@ -14,6 +14,13 @@ import {
   studentPrimary,
 } from "@/components/platform/student-shell";
 
+type CourseActivity = {
+  type: string;
+  isOpen: boolean;
+  classroomStatus?: string | null;
+  progress: { status: string };
+};
+
 type PlatformCourse = {
   id: string;
   name: string;
@@ -21,10 +28,22 @@ type PlatformCourse = {
   coverImageUrl: string | null;
   startsAt: string | null;
   term: string | null;
-  status?: string;
+  status: string;
   teacher: { displayName: string } | null;
-  chapters: Array<{ isOpen?: boolean; activities: Array<{ id?: string; title?: string; isOpen?: boolean; progress: { status: string; lastAccessedAt?: string | null } }> }>;
+  chapters: Array<{ activities: CourseActivity[] }>;
 };
+
+const courseFilters = [["all", "全部课程"], ["open", "开放课程"], ["finished", "已结课"]] as const;
+
+function classroomStatusLabel(activities: CourseActivity[]) {
+  const classrooms = activities.filter((activity) => activity.type === "Classroom" && activity.isOpen);
+  if (!classrooms.length) return null;
+  if (classrooms.some((activity) => activity.classroomStatus === "teaching")) return "正在上课";
+  if (classrooms.some((activity) => activity.classroomStatus === "scheduled")) return "等待开课";
+  if (classrooms.every((activity) => activity.classroomStatus === "finished")) return "课堂已结束";
+  if (classrooms.some((activity) => activity.classroomStatus === "finished")) return "有课堂已结束";
+  return "待安排课堂";
+}
 
 function StudentEntryPageContent() {
   const router = useRouter();
@@ -38,30 +57,45 @@ function StudentEntryPageContent() {
   const [joinError, setJoinError] = useState<string | null>(null);
   const [showJoin, setShowJoin] = useState(false);
   const [keyword, setKeyword] = useState("");
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState<(typeof courseFilters)[number][0]>("all");
   useEffect(() => {
-    let active = true;
-    fetch("/api/platform/courses", { cache: "no-store" })
-      .then(async (response) => {
+    const controller = new AbortController();
+    let pending = false;
+    async function loadCourses() {
+      if (pending || controller.signal.aborted) return;
+      pending = true;
+      try {
+        const response = await fetch("/api/platform/courses", { cache: "no-store", signal: controller.signal });
+        if (controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403) {
           router.replace("/student/login");
           return;
         }
         const data = await response.json();
-        if (!response.ok) throw new Error(data.message ?? "课程加载失败");
-        if (!active) return;
+        if (controller.signal.aborted) return;
+        if (!response.ok) throw new Error("课程加载失败");
         if (data.courses.length === 1 && !showAll) {
           router.replace(`/student/courses/${data.courses[0].id}`);
           return;
         }
         setCourses(data.courses);
         setError(null);
-      })
-      .catch(() => {
-        if (active) setError("暂时无法加载课程，请重试。");
-      });
+      } catch {
+        if (!controller.signal.aborted) setError("暂时无法加载课程，请重试。");
+      } finally {
+        pending = false;
+      }
+    }
+    function refreshOnReturn() {
+      if (!document.hidden) void loadCourses();
+    }
+    void loadCourses();
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    window.addEventListener("focus", refreshOnReturn);
     return () => {
-      active = false;
+      controller.abort();
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+      window.removeEventListener("focus", refreshOnReturn);
     };
   }, [router, showAll, retry]);
   async function join(event: React.FormEvent) {
@@ -142,7 +176,7 @@ function StudentEntryPageContent() {
         </form>
       ) : null}
       {courses && courses.length > 0 && <section className="pbl-student-toolbar" aria-label="课程筛选">
-        <div className="pbl-student-filters">{[["all", "全部课程"], ["open", "进行中"], ["finished", "已结束"]].map(([value, label]) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}{value === "all" && <span>{courses.length}</span>}</button>)}</div>
+        <div className="pbl-student-filters">{courseFilters.map(([value, label]) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}{value === "all" && <span>{courses.length}</span>}</button>)}</div>
         <label className="pbl-student-search"><Search size={18} aria-hidden="true"/><input aria-label="搜索课程" placeholder="搜索课程、教师或学期" value={keyword} onChange={event => setKeyword(event.target.value)}/></label>
       </section>}
       {error ? (
@@ -169,6 +203,11 @@ function StudentEntryPageContent() {
             const completed = tasks.filter(
               (task) => task.progress.status === "completed",
             ).length;
+            const status = course.status === "open" ? "课程开放"
+              : course.status === "finished" ? "已结课"
+              : course.status === "archived" ? "已归档" : "待开放";
+            const classroom = course.status === "open" ? classroomStatusLabel(tasks) : null;
+            const canReview = course.status === "finished" || course.status === "archived";
             return (
               <Link
                 key={course.id}
@@ -181,7 +220,7 @@ function StudentEntryPageContent() {
                   name={course.name}
                   className="pbl-student-cover"
                 />
-                <span className="pbl-student-course-status" data-status={course.status}>{course.status === "finished" ? "已结束" : course.status === "open" ? "进行中" : "待开放"}</span>
+                <span className="pbl-student-course-status" data-status={course.status}>{classroom ? `${classroom} · ${status}` : status}</span>
                 </div>
                 <div className="pbl-student-course-copy">
                   <p className="text-xs text-[var(--pbl-text-muted)]">
@@ -201,7 +240,7 @@ function StudentEntryPageContent() {
                       {course.chapters.length} 章 · 已完成 {completed}/
                       {tasks.length} 项
                     </span>
-                    <span className="pbl-student-course-enter">{course.status === "finished" ? "回顾课程" : "进入课程"}<ArrowRight size={16}/></span>
+                    <span className="pbl-student-course-enter">{canReview ? "回顾课程" : "进入课程"}<ArrowRight size={16}/></span>
                   </div>
                 </div>
               </Link>

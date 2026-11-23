@@ -65,7 +65,6 @@ export function StudentClassroomDetail({ initialActivity }: { initialActivity: S
     enabled: activity.isOpen && activity.offering.status === "open" && !pretestPending });
   const canEnter = Boolean(instance?.status === "teaching" && instance.canWrite && activity.isOpen && activity.offering.status === "open" && !pretestPending);
   const history = (activity.instances ?? []).filter((item) => item.status === "finished" && item.id !== instance?.id);
-  // The API orders by creation time; do not infer an order from missing dates.
   const canReview = Boolean(instance?.status === "finished" && activity.isOpen);
   const mainAction = pretestPending && pretest?.available ? "pretest" : posttest?.count && !posttest.submitted && posttest.available ? "posttest" : canEnter ? "enter" : canReview ? "review" : null;
   const phase = mainAction === "pretest" || mainAction === "posttest" ? mainAction : undefined;

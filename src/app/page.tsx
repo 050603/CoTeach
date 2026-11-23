@@ -10,6 +10,7 @@ import { CampusEntry } from "@/components/home/campus-entry";
 import { CosmicReveal } from "@/components/home/cosmic-reveal";
 import { ProductFilm } from "@/components/home/product-film";
 import styles from "@/components/home/home.module.css";
+import { appVersion } from "@/lib/runtime/app-version";
 
 const STAGES = [
   { label: "项目启动", icon: Flag, desc: "教师明确学习主题、目标与任务" },
@@ -50,6 +51,7 @@ export default function Home() {
       <main id="main-content">
         <section className={styles.hero} aria-labelledby="home-title">
           <div className={styles.heroMesh} aria-hidden="true" />
+          <small className={styles.version}>Vision {appVersion}</small>
           <div className={styles.eyebrow}><span />AI 协同教学平台</div>
           <BrandScene />
           <h1 id="home-title" aria-label="共同教、共同学、共同创造" className={styles.heroTitle}>

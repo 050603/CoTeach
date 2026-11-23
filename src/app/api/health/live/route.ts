@@ -9,11 +9,10 @@
 // new traffic to this pod, but we do NOT fail liveness for any other reason
 // (a transient DB blip must not cause a restart — that's readiness' job).
 
+import { appVersion as version } from "@/lib/runtime/app-version";
 import { isShuttingDown } from "@/lib/runtime/lifecycle";
 
 export const runtime = "nodejs";
-
-const version = process.env.npm_package_version || "0.1.0";
 
 export async function GET() {
   if (isShuttingDown()) {

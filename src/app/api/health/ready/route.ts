@@ -21,13 +21,12 @@ import {
   generateTraceId,
 } from "@/lib/observability/request-id";
 import { logger } from "@/lib/observability/logger";
+import { appVersion as version } from "@/lib/runtime/app-version";
 import { isShuttingDown } from "@/lib/runtime/lifecycle";
 import { authorizeInternalMonitor } from "@/lib/auth/request-guards";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const version = process.env.npm_package_version || "0.1.0";
 
 export async function GET(request: Request) {
   const denied = authorizeInternalMonitor(request);

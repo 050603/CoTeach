@@ -24,6 +24,7 @@ import { normalizeUsername, requireStudentUser, requireTeacherUser, type Platfor
 const ACTIVE_ENROLLMENT_STATUSES = ["ACTIVE", "active", "COMPLETED", "completed"];
 const VISIBLE_OFFERING_STATUSES = ["DRAFT", "draft", "OPEN", "open", "FINISHED", "finished", "ARCHIVED", "archived"];
 const ENROLLABLE_OFFERING_STATUSES = new Set(["draft", "open"]);
+const VISIBLE_CLASSROOM_RUN_STATUSES = ["SCHEDULED", "TEACHING", "FINISHED", "scheduled", "teaching", "finished"];
 
 function jsonValue(value: unknown): Prisma.InputJsonValue {
   return value as Prisma.InputJsonValue;
@@ -216,7 +217,20 @@ export async function listStudentOfferings(claims: AuthClaims) {
         include: {
           teachers: { include: { user: { select: { displayName: true } } } },
           resources: { where: { activityId: null }, orderBy: { createdAt: "asc" }, include: { fileAsset: true } },
-          chapters: { where: { archivedAt: null }, orderBy: { position: "asc" }, include: { activities: { where: { archivedAt: null }, orderBy: { position: "asc" } } } },
+          chapters: {
+            where: { archivedAt: null },
+            orderBy: { position: "asc" },
+            include: { activities: {
+              where: { archivedAt: null },
+              orderBy: { position: "asc" },
+              include: { classroomInstances: {
+                where: { status: { in: VISIBLE_CLASSROOM_RUN_STATUSES } },
+                orderBy: { runNo: "desc" },
+                take: 1,
+                select: { status: true },
+              } },
+            } },
+          },
         },
       },
       activityProgress: true,
@@ -238,9 +252,9 @@ export async function listStudentOfferings(claims: AuthClaims) {
     const instances = await prisma.classroomInstance.findMany({
       where: {
         activityId: { in: [...singleClassroomActivityByOffering.values()] },
-        status: { in: ["SCHEDULED", "TEACHING", "FINISHED", "scheduled", "teaching", "finished"] },
+        status: { in: VISIBLE_CLASSROOM_RUN_STATUSES },
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: { runNo: "desc" },
       select: { activityId: true, templateVersion: { select: { snapshot: true } } },
     });
     const seenActivityIds = new Set<string>();
@@ -273,7 +287,14 @@ export async function listStudentOfferings(claims: AuthClaims) {
         activities: chapter.activities.map((activity) => {
           const progress = row.activityProgress.find((item) => item.activityId === activity.id);
           const open = courseReleased && isActivityOpen(chapter, activity, at);
-          return { id: activity.id, type: activityTypeForApi(activity.type), title: activity.title, description: activity.description, position: activity.position, opensAt: activity.opensAt, isOpen: open, progress: progress ? { status: normalizedStatus(progress.status), startedAt: progress.startedAt, completedAt: progress.completedAt, lastAccessedAt: progress.lastAccessedAt } : { status: "not_started" }, ...(open ? { config: publicActivityConfig(activity.config) } : {}) };
+          const type = activityTypeForApi(activity.type);
+          const classroomRun = activity.classroomInstances[0];
+          return {
+            id: activity.id, type, title: activity.title, description: activity.description, position: activity.position, opensAt: activity.opensAt, isOpen: open,
+            progress: progress ? { status: normalizedStatus(progress.status), startedAt: progress.startedAt, completedAt: progress.completedAt, lastAccessedAt: progress.lastAccessedAt } : { status: "not_started" },
+            ...(open ? { config: publicActivityConfig(activity.config) } : {}),
+            ...(open && type === "Classroom" ? { classroomStatus: classroomRun ? normalizedStatus(classroomRun.status) : null } : {}),
+          };
         }),
       })),
     };
@@ -284,7 +305,7 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string,
   const user = await requireStudentUser(claims);
   const activity = await prisma.activity.findUnique({
     where: { id: activityId },
-    include: { chapter: { include: { offering: true } }, classroomInstances: { where: { status: { in: ["SCHEDULED", "TEACHING", "FINISHED", "scheduled", "teaching", "finished"] } }, orderBy: { createdAt: "desc" }, include: { templateVersion: { select: { id: true, version: true, snapshot: true, mediaRefs: true } } } } },
+    include: { chapter: { include: { offering: true } }, classroomInstances: { where: { status: { in: VISIBLE_CLASSROOM_RUN_STATUSES } }, orderBy: { runNo: "desc" }, include: { templateVersion: { select: { id: true, version: true, snapshot: true, mediaRefs: true } } } } },
   });
   if (!activity || activity.archivedAt) throw new PlatformError("NOT_FOUND", "活动不存在", 404);
   const offering = activity.chapter.offering;

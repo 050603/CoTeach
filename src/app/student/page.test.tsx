@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import StudentEntryPage from "./page";
 const navigation = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
@@ -135,8 +135,38 @@ describe("student learning entry", () => {
     expect(screen.getByText("没有找到匹配的课程")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
     expect(screen.getByRole("link", { name: /城市生态/ })).toHaveAttribute("href", "/student/courses/series-1");
-    fireEvent.click(screen.getByRole("button", { name: "已结束" }));
+    fireEvent.click(screen.getByRole("button", { name: "已结课" }));
     expect(screen.getByText("没有找到匹配的课程")).toBeInTheDocument();
   });
 
+  it("refreshes the classroom badge independently of the course and student progress", async () => {
+    query.all = true;
+    const classroom = { type: "Classroom", isOpen: true, classroomStatus: "teaching", progress: { status: "in_progress" } };
+    const learningCourse = { ...course, status: "open", chapters: [{ activities: [classroom, { type: "Form", isOpen: true, progress: { status: "not_started" } }] }] };
+    const closedCourse = { ...course, id: "ended", name: "可持续校园", status: "finished" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => url === "/api/platform/courses" ? { courses: [learningCourse, closedCourse] } : { user: null },
+    })));
+    render(<StudentEntryPage />);
+
+    const openCard = within(await screen.findByRole("link", { name: /城市生态/ }));
+    expect(openCard.getByText("正在上课 · 课程开放")).toBeVisible();
+
+    classroom.classroomStatus = "finished";
+    fireEvent(window, new Event("focus"));
+    expect(await openCard.findByText("课堂已结束 · 课程开放")).toBeVisible();
+    expect(openCard.getByText("进入课程")).toBeVisible();
+    expect(openCard.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
+
+    classroom.classroomStatus = "scheduled";
+    fireEvent(window, new Event("focus"));
+    expect(await openCard.findByText("等待开课 · 课程开放")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "已结课" }));
+    expect(screen.queryByRole("link", { name: /城市生态/ })).toBeNull();
+    const closedCard = within(screen.getByRole("link", { name: /可持续校园/ }));
+    expect(closedCard.getByText("已结课")).toBeVisible();
+    expect(closedCard.getByText("回顾课程")).toBeVisible();
+  });
 });

@@ -6,8 +6,7 @@ import {
   getServerTTSProviders,
 } from '@openmaic/lib/server/provider-config';
 import { runReadinessChecks } from '@/lib/observability/health-checks';
-
-const version = process.env.npm_package_version || '0.1.0';
+import { appVersion as version } from '@/lib/runtime/app-version';
 
 // Legacy health endpoint. New clients should use:
 //   - GET /api/health/live  (liveness)

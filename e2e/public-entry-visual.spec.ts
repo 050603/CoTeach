@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import packageJson from "../package.json";
 import { DEFAULT_STAGES } from "../src/lib/session/types";
 
 const routes = ["/", "/teacher/login", "/teacher/register", "/student/login", "/student/register", "/student/reset-password"];
@@ -62,16 +63,23 @@ for (const viewport of [
     for (const route of routes) {
       await page.goto(route);
       await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      const brandAnimation = page.locator("[data-brand-scene] [data-coteach-animation]").filter({ visible: true });
       if (route === "/teacher/register" && viewport.width <= 560) {
-        await expect(page.locator("[data-coteach-animation]")).toBeHidden();
+        await expect(brandAnimation).toHaveCount(0);
       } else {
-        await expect(page.locator("[data-coteach-animation]")).toBeVisible();
+        await expect(brandAnimation).toBeVisible();
       }
       if (route === "/") {
+        const versionText = `Vision ${packageJson.version}`;
+        const hero = page.getByRole("main").locator('section[aria-labelledby="home-title"]');
+        const versionLabel = hero.getByText(versionText, { exact: true });
+        await expect(versionLabel).toBeVisible();
+        await expect(versionLabel).toBeInViewport({ ratio: 1 });
+        await expect(page.getByRole("banner").getByText(versionText, { exact: true })).toHaveCount(0);
         const teacherEntry = page.getByRole("navigation", { name: "首页导航" }).getByRole("link", { name: "教师入口", exact: true });
         await expect(teacherEntry).toHaveAttribute("href", "/teacher/login");
         await expect(teacherEntry).toBeInViewport();
-        await expect(page.locator("#workflow li h3")).toHaveText(DEFAULT_STAGES.map(stage => stage.label));
+        await expect(page.getByRole("main").locator("#workflow li h3")).toHaveText(DEFAULT_STAGES.map(stage => stage.label));
         const entry = page.getByRole("link", { name: "开始学习", exact: true }).first();
         await expect(entry).toHaveAttribute("href", "/student/login");
         if (viewport.height >= 740) await expect(entry).toBeInViewport();

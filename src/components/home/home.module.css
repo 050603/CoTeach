@@ -27,6 +27,7 @@
 .hero { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: calc(100svh - 76px); padding: 34px 24px 98px; text-align: center; isolation: isolate; }
 .hero::before { content: ''; position: absolute; z-index: -2; inset: -76px 0 0; background: radial-gradient(ellipse at 24% 30%, #e6f0fcaa, transparent 55%), radial-gradient(ellipse at 83% 53%, #e1f5ef80, transparent 50%), linear-gradient(#f8fbfd, #f6fafc); }
 .heroMesh { position: absolute; z-index: -1; inset: 0; background-image: radial-gradient(#527d9b35 .65px, transparent .65px); background-size: 24px 24px; mask-image: radial-gradient(ellipse 42% 60% at 50% 42%, #000, transparent); }
+.version { position: absolute; inset-block-start: 16px; inset-inline-start: max(48px, calc((100% - 1320px) / 2)); color: #606f7a; font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .eyebrow { display: inline-flex; align-items: center; gap: 10px; color: #53768a; font-size: 12px; font-weight: 500; letter-spacing: .14em; margin-bottom: 0; }
 .eyebrow > span { width: 6px; height: 6px; border-radius: 50%; background: #0b9e99; box-shadow: 0 0 0 4px #0b9e990d; }
 .heroTitle { position: relative; margin: 2px 0 0; font-size: clamp(30px, 3.8vw, 52px); line-height: 1.35; font-weight: 700; letter-spacing: -.045em; text-wrap: balance; }
@@ -155,6 +156,7 @@
 }
 @media (max-width: 1000px) {
   .container, .headerInner, .footerInner { width: calc(100% - 56px); }
+  .version { inset-inline-start: 28px; }
   .roles { gap: 28px; }
   .role p { min-height: 106px; }
   .featureCard { padding: 28px 25px 0; }
@@ -166,6 +168,7 @@
 }
 @media (max-width: 767px) {
   .container, .headerInner, .footerInner { width: calc(100% - 40px); }
+  .version { inset-inline-start: 20px; }
   .headerInner { height: 68px; }
   .nav { gap: 0; }
   .nav > a:not(.primary):not(.teacherEntry) { display: none; }

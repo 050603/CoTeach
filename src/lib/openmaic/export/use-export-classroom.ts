@@ -26,6 +26,7 @@ import {
 } from './inline-assets';
 import { createProxiedFetch } from './proxied-fetch';
 import type { SceneContent } from '@openmaic/lib/types/stage';
+import { appVersion } from '@/lib/runtime/app-version';
 
 export async function inlineSceneContent(
   content: SceneContent,
@@ -187,7 +188,7 @@ export function useExportClassroom() {
       const manifest: ClassroomManifest = {
         formatVersion: CLASSROOM_ZIP_FORMAT_VERSION,
         exportedAt: new Date().toISOString(),
-        appVersion: process.env.npm_package_version || '0.0.0',
+        appVersion,
         stage: manifestStage,
         agents: manifestAgents,
         scenes: manifestScenes,
