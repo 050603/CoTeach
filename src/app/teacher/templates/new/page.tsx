@@ -26,8 +26,8 @@ type Draft = { content: TemplateContent; brief: string; step: Step };
 
 const STORAGE_KEY = "openpbl:teacher:new-template-draft:v1";
 const field = "min-h-11 w-full rounded-[6px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)]";
-const secondary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-[6px] border border-[var(--pbl-border)] px-4 text-sm font-medium transition hover:bg-black/5 disabled:opacity-50";
-const primary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-[6px] bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-50";
+const secondary = "pbl-action-button inline-flex min-h-11 items-center justify-center gap-2 rounded-[6px] border border-[var(--pbl-border)] px-4 text-sm font-medium transition hover:bg-black/5 disabled:opacity-50";
+const primary = "pbl-action-button inline-flex min-h-11 items-center justify-center gap-2 rounded-[6px] bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-50";
 
 function emptyContent(): TemplateContent {
   return {

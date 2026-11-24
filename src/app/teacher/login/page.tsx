@@ -71,7 +71,7 @@ function TeacherLoginPageContent() {
         <form className="pbl-auth-fields" onSubmit={onSubmit}>
           <label className="pbl-auth-field">
             <span>账号</span>
-            <div className="pbl-auth-input-wrap">
+            <div className="pbl-auth-input-wrap" data-pbl-focus-surface>
               <User
                 aria-hidden="true"
                 className="pbl-auth-input-icon"
@@ -90,7 +90,7 @@ function TeacherLoginPageContent() {
 
           <label className="pbl-auth-field">
             <span>密码</span>
-            <div className="pbl-auth-input-wrap">
+            <div className="pbl-auth-input-wrap" data-pbl-focus-surface>
               <Lock
                 aria-hidden="true"
                 className="pbl-auth-input-icon"

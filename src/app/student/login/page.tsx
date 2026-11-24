@@ -47,7 +47,7 @@ export default function StudentLoginPage() {
       <form className="pbl-auth-fields" onSubmit={submit} aria-busy={busy}>
         <label className="pbl-auth-field">
           <span>学号</span>
-          <span className="pbl-auth-input-wrap">
+          <span className="pbl-auth-input-wrap" data-pbl-focus-surface>
             <UserRound aria-hidden="true" className="pbl-auth-input-icon" size={17} />
             <input
               className="pbl-auth-input"
@@ -61,7 +61,7 @@ export default function StudentLoginPage() {
         </label>
         <label className="pbl-auth-field">
           <span id="student-password-label">密码</span>
-          <span className="pbl-auth-input-wrap">
+          <span className="pbl-auth-input-wrap" data-pbl-focus-surface>
             <Lock aria-hidden="true" className="pbl-auth-input-icon" size={17} />
             <input
               className="pbl-auth-input"

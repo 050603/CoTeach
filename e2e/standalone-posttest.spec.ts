@@ -81,6 +81,11 @@ for (const viewport of [
     await page.setViewportSize(viewport);
     await mockPlatform(page, "teacher");
     await page.goto(`${baseURL}/teacher/classes/posttest-course`);
+    const chapter = page.locator(".pbl-teacher-chapter-toggle");
+    await chapter.hover();
+    await expect(chapter).toHaveCSS("box-shadow", "none");
+    await chapter.focus();
+    await expect(chapter).toHaveCSS("translate", "none");
     await page.getByRole("button", { name: "添加学习内容", exact: true }).click();
     await page.getByLabel("内容类型", { exact: true }).selectOption("PostTest");
     await page.getByRole("button", { name: "应用 CoTeach 后测模板", exact: true }).click();

@@ -185,7 +185,7 @@ function StudentRegisterPageContent() {
         {invitation ? <form key="account" className="pbl-auth-fields pbl-auth-register-fields pbl-student-step" onSubmit={register} aria-busy={busy}>
           <label className="pbl-auth-field">
             <span>学号</span>
-            <span className="pbl-auth-input-wrap">
+            <span className="pbl-auth-input-wrap" data-pbl-focus-surface>
               <UserRound aria-hidden="true" className="pbl-auth-input-icon" size={17} />
               <input
                 className="pbl-auth-input"
@@ -200,7 +200,7 @@ function StudentRegisterPageContent() {
           </label>
           <label className="pbl-auth-field">
             <span>姓名</span>
-            <span className="pbl-auth-input-wrap">
+            <span className="pbl-auth-input-wrap" data-pbl-focus-surface>
               <Badge aria-hidden="true" className="pbl-auth-input-icon" size={17} />
               <input
                 className="pbl-auth-input"
@@ -214,7 +214,7 @@ function StudentRegisterPageContent() {
           </label>
           <label className="pbl-auth-field">
             <span id="student-password-label">密码</span>
-            <span className="pbl-auth-input-wrap">
+            <span className="pbl-auth-input-wrap" data-pbl-focus-surface>
               <Lock aria-hidden="true" className="pbl-auth-input-icon" size={17} />
               <input
                 className="pbl-auth-input"
@@ -235,7 +235,7 @@ function StudentRegisterPageContent() {
           </label>
           <label className="pbl-auth-field">
             <span>确认密码</span>
-            <span className="pbl-auth-input-wrap">
+            <span className="pbl-auth-input-wrap" data-pbl-focus-surface>
               <Lock aria-hidden="true" className="pbl-auth-input-icon" size={17} />
               <input
                 className="pbl-auth-input"

@@ -177,7 +177,7 @@ function StudentEntryPageContent() {
       ) : null}
       {courses && courses.length > 0 && <section className="pbl-student-toolbar" aria-label="课程筛选">
         <div className="pbl-student-filters">{courseFilters.map(([value, label]) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}{value === "all" && <span>{courses.length}</span>}</button>)}</div>
-        <label className="pbl-student-search"><Search size={18} aria-hidden="true"/><input aria-label="搜索课程" placeholder="搜索课程、教师或学期" value={keyword} onChange={event => setKeyword(event.target.value)}/></label>
+        <label className="pbl-student-search" data-pbl-focus-surface><Search size={18} aria-hidden="true"/><input aria-label="搜索课程" placeholder="搜索课程、教师或学期" value={keyword} onChange={event => setKeyword(event.target.value)}/></label>
       </section>}
       {error ? (
         <div role="alert" className="mt-10">

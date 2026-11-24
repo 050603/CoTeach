@@ -127,12 +127,12 @@ export function StudentClassroomDetail({ initialActivity }: { initialActivity: S
           <div className={styles.entryMeta}><span>本次课堂{instance?.runNo ? ` · 第 ${instance.runNo} 次` : ""}</span><span className={styles.status} data-live={instance?.status === "teaching" && activity.isOpen && !closed && !accessLost}><span aria-hidden="true" />{accessLost ? "访问受限" : status}</span></div>
           <h2 aria-live="polite">{accessLost ? "暂时无法访问课堂" : heading}</h2>
           <p className={styles.entryDescription}>{accessLost ? "登录状态或课堂访问权限已变化，请返回课程重新确认。" : description}</p>
-          {accessLost ? <Link className={styles.primary} href={`/student/courses/${activity.offering.id}`}>返回课程<ArrowRight size={17} aria-hidden="true" /></Link>
-            : busy ? <button className={styles.primary} disabled type="button"><LoaderCircle size={17} aria-hidden="true" />正在打开课堂…</button>
-              : instance && phase ? <Link className={styles.primary} href={studentExperimentHref(activity.id, instance.id, phase)}>开始{phase === "pretest" ? "前测" : "后测"}<ArrowRight size={17} aria-hidden="true" /></Link>
-                : instance && (mainAction === "enter" || mainAction === "review") ? <button className={styles.primary} onClick={() => void enter(instance)} type="button">{mainAction === "review" ? "查看课堂记录" : "进入课堂"}<ArrowRight size={17} aria-hidden="true" /></button>
+          {accessLost ? <Link className={`pbl-action-button ${styles.primary}`} href={`/student/courses/${activity.offering.id}`}>返回课程<ArrowRight size={17} aria-hidden="true" /></Link>
+            : busy ? <button className={`pbl-action-button ${styles.primary}`} disabled type="button"><LoaderCircle size={17} aria-hidden="true" />正在打开课堂…</button>
+              : instance && phase ? <Link className={`pbl-action-button ${styles.primary}`} href={studentExperimentHref(activity.id, instance.id, phase)}>开始{phase === "pretest" ? "前测" : "后测"}<ArrowRight size={17} aria-hidden="true" /></Link>
+                : instance && (mainAction === "enter" || mainAction === "review") ? <button className={`pbl-action-button ${styles.primary}`} onClick={() => void enter(instance)} type="button">{mainAction === "review" ? "查看课堂记录" : "进入课堂"}<ArrowRight size={17} aria-hidden="true" /></button>
                   : <div className={styles.waiting}><Clock3 size={16} aria-hidden="true" />{!activity.isOpen ? "等待教师开放" : closed || entryUnavailable ? "当前不可进入" : !instance ? "等待课堂安排" : "等待开课"}</div>}
-          {!accessLost && !busy && phase === "posttest" && instance && (canEnter || canReview) ? <button className={styles.secondary} onClick={() => void enter(instance)} type="button">{canReview ? "查看课堂记录" : "进入课堂"}<ArrowRight size={15} aria-hidden="true" /></button> : null}
+          {!accessLost && !busy && phase === "posttest" && instance && (canEnter || canReview) ? <button className={`pbl-action-button ${styles.secondary}`} onClick={() => void enter(instance)} type="button">{canReview ? "查看课堂记录" : "进入课堂"}<ArrowRight size={15} aria-hidden="true" /></button> : null}
           {entryError && entryError.instanceId === instance?.id ? <p className={styles.error} role="alert">{entryError.message}</p> : null}
           {instance && !accessLost && (pretest?.visible || posttest?.visible) ? <div className={styles.assessments} aria-label="本次课堂测评">{assessment(instance, "pretest", phase === "pretest")}{assessment(instance, "posttest", phase === "posttest")}</div> : null}
           <div className={styles.sync}>
@@ -150,7 +150,7 @@ export function StudentClassroomDetail({ initialActivity }: { initialActivity: S
       <button className={styles.historyToggle} aria-expanded={historyOpen} aria-controls="classroom-history" onClick={() => setHistoryOpen(!historyOpen)} type="button"><span className={styles.historyTitle}><History size={19} aria-hidden="true" /><strong>历史课堂</strong><span className={styles.historyCount}>{history.length}</span></span><span className={styles.historyHint}>{historyOpen ? "收起记录" : "展开查看"}<ChevronDown size={17} className={historyOpen ? styles.rotated : ""} aria-hidden="true" /></span></button>
       <div id="classroom-history" hidden={!historyOpen}>
         {history.map((item) => <article className={styles.historyItem} key={item.id}>
-          <div className={styles.historyItemHeading}><div><h3>{item.runNo ? `第 ${item.runNo} 次课堂` : "已结束课堂"}</h3><p>{instanceDate(item)}</p></div><button className={styles.secondary} disabled={busy || accessLost || !activity.isOpen} onClick={() => void enter(item)} type="button">{busyInstance === item.id ? "正在打开…" : "查看课堂记录"}<ArrowRight size={15} aria-hidden="true" /></button></div>
+          <div className={styles.historyItemHeading}><div><h3>{item.runNo ? `第 ${item.runNo} 次课堂` : "已结束课堂"}</h3><p>{instanceDate(item)}</p></div><button className={`pbl-action-button ${styles.secondary}`} disabled={busy || accessLost || !activity.isOpen} onClick={() => void enter(item)} type="button">{busyInstance === item.id ? "正在打开…" : "查看课堂记录"}<ArrowRight size={15} aria-hidden="true" /></button></div>
           <div className={styles.historyAssessments}>{assessment(item, "pretest")}{assessment(item, "posttest")}</div>
           {entryError?.instanceId === item.id ? <p className={styles.error} role="alert">{entryError.message}</p> : null}
         </article>)}
