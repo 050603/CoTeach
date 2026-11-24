@@ -43,8 +43,8 @@ const COURSE_LIBRARY_FILTERS: Array<{ value: CourseLibraryFilter; label: string 
   { value: "archived", label: "已归档" },
 ];
 const field = "min-h-11 w-full rounded-[6px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)]";
-const primary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-[6px] bg-[var(--pbl-teacher)] px-5 text-sm font-medium text-white disabled:opacity-50";
-const secondary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-[6px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-4 text-sm hover:bg-[var(--pbl-surface-soft)] disabled:opacity-50";
+const primary = "pbl-action-button inline-flex min-h-11 items-center justify-center gap-2 rounded-[6px] bg-[var(--pbl-teacher)] px-5 text-sm font-medium text-white disabled:opacity-50";
+const secondary = "pbl-action-button inline-flex min-h-11 items-center justify-center gap-2 rounded-[6px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-4 text-sm hover:bg-[var(--pbl-surface-soft)] disabled:opacity-50";
 const emptyContent = (): TemplateContent => ({ schemaVersion: 1, title: "", subject: "", grade: "", durationMinutes: 45, summary: "", learningObjectives: [""], outline: [{ title: "", durationMinutes: 45, description: "" }], resources: [] });
 
 const scopes: Array<{ scope: CourseLibraryScope; label: string; href: string }> = [
@@ -345,7 +345,7 @@ function TeacherTemplatesWorkspace() {
         </div> : <button type="button" className={secondary} disabled={loading || !!busy || visible.length === 0} onClick={() => setSelection({ scope, ids: new Set() })}><ListChecks size={17} aria-hidden/>批量管理</button>)}
       </div>
       <div className="pbl-list-toolbar pbl-teacher-list-toolbar pbl-template-toolbar">
-        <label className="pbl-teacher-search"><Search size={17}/><input aria-label="搜索课程" placeholder={scope === "site" ? "搜索课程、教师或学科" : "搜索课程名称或简介"} value={query} onChange={(event) => {
+        <label className="pbl-teacher-search" data-pbl-focus-surface><Search size={17}/><input aria-label="搜索课程" placeholder={scope === "site" ? "搜索课程、教师或学科" : "搜索课程名称或简介"} value={query} onChange={(event) => {
           setQuery(event.target.value);
           setManagementError("");
           if (selecting) setSelection({ scope, ids: new Set() });

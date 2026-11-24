@@ -23,8 +23,8 @@ import { AiThinkingStatus } from "@/components/ai/ai-thinking-status";
 
 type Reference = { id: string; fileName: string; mimeType?: string };
 type SessionResponse = { session?: PreparationSessionSnapshot | null; error?: string; detail?: string; message?: string };
-const primary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 py-2 text-sm font-semibold text-white enabled:hover:bg-[var(--pbl-teacher-hover)] disabled:cursor-not-allowed disabled:opacity-45";
-const secondary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 enabled:hover:bg-[var(--pbl-surface-soft)] disabled:opacity-45";
+const primary = "pbl-action-button inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 py-2 text-sm font-semibold text-white enabled:hover:bg-[var(--pbl-teacher-hover)] disabled:cursor-not-allowed disabled:opacity-45";
+const secondary = "pbl-action-button inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 enabled:hover:bg-[var(--pbl-surface-soft)] disabled:opacity-45";
 const AUTO_START_SECONDS = 15;
 type SetupPanel = "settings" | "references";
 

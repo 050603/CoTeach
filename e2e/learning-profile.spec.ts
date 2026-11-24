@@ -28,7 +28,19 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 560
       return route.fulfill({ status: 503, body: "Unexpected request in isolated learning profile fixture" });
     });
     await page.setViewportSize(viewport);
-    await page.goto("/student/courses/profile-offering?tab=records");
+    await page.goto("/student?all=1");
+    const search = page.getByRole("textbox", { name: "搜索课程" });
+    await search.fill("探究");
+    await expect(search.locator("..")).not.toHaveCSS("box-shadow", "none");
+    await expect(search).toHaveCSS("box-shadow", "none");
+    await page.goto("/student/courses/profile-offering");
+    for (const entry of [page.getByRole("button", { name: "课程学习", exact: true }), page.locator(".pbl-student-chapter-heading")]) {
+      await entry.hover();
+      await expect(entry).toHaveCSS("box-shadow", "none");
+      await entry.focus();
+      await expect(entry).toHaveCSS("box-shadow", "none");
+    }
+    await page.getByRole("button", { name: "学习档案", exact: true }).click();
     await expect(page.getByRole("region", { name: "课堂阶段矩阵" })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator(".recharts-surface")).toHaveCount(1);
     await expect(page.getByRole("list", { name: "知识点已核验得分率", exact: true })).toBeVisible();

@@ -39,7 +39,7 @@ const attentionLabels: Record<StudentAttentionReason, string> = {
 };
 const tabLabels: Record<Exclude<DetailTab, "account">, string> = { progress: "成长概览", journey: "学习历程", submissions: "活动提交", classrooms: "课堂与评价" };
 const fieldClass = "min-h-11 rounded-[10px] border border-[var(--pbl-border)] bg-white px-3 text-sm outline-none";
-const secondaryButton = "inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border border-[var(--pbl-border)] bg-white px-4 text-sm font-medium hover:border-[var(--pbl-teacher)] disabled:opacity-50";
+const secondaryButton = "pbl-action-button inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border border-[var(--pbl-border)] bg-white px-4 text-sm font-medium hover:border-[var(--pbl-teacher)] disabled:opacity-50";
 const defaultExportSections: ExportSection[] = ["summary", "activity_progress", "activity_submissions", "classrooms", "artifacts", "reflections", "evaluations"];
 const exportOptions: Array<{ value: ExportSection; label: string; description: string }> = [
   { value: "summary", label: "学生与学习摘要", description: "身份、完成比例、课堂参与、最近学习时间和关注原因" },

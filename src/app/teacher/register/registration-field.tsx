@@ -19,7 +19,7 @@ export function RegistrationField({
   const [revealed, setRevealed] = useState(false);
   return <div className={`pbl-auth-field ${styles.field}${className ? ` ${className}` : ""}`}>
     <label htmlFor={id}>{label}</label>
-    <div className="pbl-auth-input-wrap">
+    <div className="pbl-auth-input-wrap" data-pbl-focus-surface>
       <input
         required
         {...input}

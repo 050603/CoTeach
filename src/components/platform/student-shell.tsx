@@ -18,7 +18,7 @@ export function StudentShell({ children, focus = false, backHref, backLabel, con
 export const studentInput =
   "mt-2 min-h-11 w-full rounded-[6px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]";
 export const studentPrimary =
-  "inline-flex min-h-11 items-center justify-center gap-2 rounded-[6px] bg-[var(--pbl-student)] px-5 text-sm font-semibold text-white disabled:opacity-50";
+  "pbl-action-button inline-flex min-h-11 items-center justify-center gap-2 rounded-[6px] bg-[var(--pbl-student)] px-5 text-sm font-semibold text-white disabled:opacity-50";
 export function courseDate(value?: string | null) {
   if (!value) return "待教师公布";
   const date = new Date(value);

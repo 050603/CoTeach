@@ -18,11 +18,11 @@ for (const role of ['student', 'teacher']) {
 
     await input.click();
     await expect(input).toBeFocused();
-    await expectFocusFeedback(input);
+    await expectFocusFeedback(input.locator('..'));
     await expect(input).toHaveCSS('border-radius', radius);
     await input.press('Tab');
     await expect(password).toBeFocused();
-    await expectFocusFeedback(password);
+    await expectFocusFeedback(password.locator('..'));
     await password.press('Tab');
     await expect(button).toBeFocused();
     await expectFocusFeedback(button);
@@ -60,7 +60,7 @@ async function focusMatrix(page: Page) {
       <input aria-label="普通输入" value="保留原值">
       <textarea aria-label="多行输入">草稿内容</textarea>
       <select aria-label="原生选择"><option>第一项</option><option>第二项</option></select>
-      <button class="centred">居中按钮</button>
+      <button class="pbl-action-button centred">居中按钮</button>
       <a href="#focus-matrix">键盘链接</a>
       <label data-pbl-focus-surface><input aria-label="组合搜索" type="search"></label>
       <label class="pbl-choice" data-pbl-focus-surface><input aria-label="隐藏单选" type="radio" class="sr-only">选项</label>
@@ -70,7 +70,8 @@ async function focusMatrix(page: Page) {
       <div class="pbl-document-editor" contenteditable="true" aria-label="文档编辑器">正文</div>
       <div class="monaco-editor"><textarea class="inputarea" aria-label="代码输入"></textarea></div>
       <button class="pbl-choice" aria-pressed="true">已选项目</button>
-      <button class="pbl-choice" aria-pressed="false">其他项目</button>`;
+      <button class="pbl-choice" aria-pressed="false">其他项目</button>
+      <button data-slot="button">悬停按钮</button>`;
     document.body.append(fixture);
   });
   return page.locator('#focus-matrix');
@@ -93,11 +94,11 @@ test('focused and hovered controls lift without changing dimensions or disturbin
   await matrix.getByRole('button', { name: '居中按钮' }).focus();
   await page.keyboard.press('Tab');
   await expect(matrix.getByRole('link')).toBeFocused();
-  await expectFocusFeedback(matrix.getByRole('link'));
+  await expect(matrix.getByRole('link')).toHaveCSS('outline-style', 'solid');
 
   const selected = matrix.getByRole('button', { name: '已选项目' });
-  const hover = matrix.getByRole('button', { name: '其他项目' });
-  await expect(selected).toHaveCSS('translate', '0px -1px');
+  const hover = matrix.getByRole('button', { name: '悬停按钮' });
+  await expect(selected).toHaveCSS('translate', 'none');
   await hover.scrollIntoViewIfNeeded();
   const idle = (await hover.boundingBox())!;
   await hover.hover();
@@ -113,12 +114,12 @@ test('hover, focus and selection use shadows without stacking outlines', async (
   const inactiveBackground = await inactive.evaluate(element => getComputedStyle(element).backgroundColor);
   const inactiveBorder = await inactive.evaluate(element => getComputedStyle(element).borderTopColor);
   expect(activeBackground).not.toBe(inactiveBackground);
-  expect(selectedShadow).not.toBe('none');
-  await expect(active).toHaveCSS('border-top-color', inactiveBorder);
+  expect(selectedShadow).toBe('none');
+  await expect(active).not.toHaveCSS('border-top-color', inactiveBorder);
   await inactive.scrollIntoViewIfNeeded();
   const inactiveBounds = await inactive.boundingBox();
   await inactive.hover();
-  await expect(inactive).not.toHaveCSS('box-shadow', 'none');
+  await expect(inactive).toHaveCSS('box-shadow', 'none');
   await expect(inactive).toHaveCSS('translate', 'none');
   expect(await inactive.boundingBox()).toEqual(inactiveBounds);
   await page.mouse.move(0, 0);
@@ -126,7 +127,7 @@ test('hover, focus and selection use shadows without stacking outlines', async (
 
   await page.keyboard.press('Tab');
   await active.focus();
-  await expectFocusFeedback(active);
+  await expect(active).toHaveCSS('outline-style', 'solid');
   await expect(active).toHaveCSS('background-color', activeBackground);
 
   const search = matrix.getByLabel('组合搜索');
@@ -206,7 +207,7 @@ test('invitation focus appears on the active visible cell', async ({ page }) => 
   await expectFocusFeedback(activeCell);
 });
 
-test('teacher registration switches raised selections on phones and desktop', async ({ page }) => {
+test('teacher registration switches selections without lifting navigation on phones and desktop', async ({ page }) => {
   await page.route('**/api/platform/auth/teacher-register', route => route.fulfill({ json: { available: true, organizations: [] } }));
   for (const width of [320, 1366]) {
     await page.setViewportSize({ width, height: 800 });
@@ -219,13 +220,13 @@ test('teacher registration switches raised selections on phones and desktop', as
       return { x: x - list.x, y: y - list.y, width, height };
     });
     const before = await tabBounds();
-    await expect(register).not.toHaveCSS('box-shadow', 'none');
+    await expect(register).toHaveCSS('box-shadow', 'none');
     await status.click();
     await page.mouse.move(0, 0);
     await expect(status).toHaveAttribute('aria-selected', 'true');
     await expect(register).toHaveAttribute('aria-selected', 'false');
     await expect(register).toHaveCSS('box-shadow', 'none');
-    await expect(status).not.toHaveCSS('box-shadow', 'none');
+    await expect(status).toHaveCSS('box-shadow', 'none');
     await expect(status).toHaveCSS('outline-style', 'none');
     expect(await tabBounds()).toEqual(before);
   }

@@ -22,8 +22,8 @@ type SourceQuestion = { bank: string; question: ExperimentQuestion };
 const emptyExperiment: ExperimentConfig = { enabled: false, sharedQuestions: [], pretest: [], posttest: [], randomizeQuestionOrder: true, randomizeOptionOrder: true };
 const bankLabels: Record<QuestionBank, string> = { sharedQuestions: "前后测共用", pretest: "前测专属", posttest: "后测专属" };
 const field = "min-h-11 w-full rounded-lg border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 py-2 text-sm";
-const secondary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-4 text-sm font-medium disabled:opacity-50";
-const primary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white disabled:opacity-50";
+const secondary = "pbl-action-button inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-4 text-sm font-medium disabled:opacity-50";
+const primary = "pbl-action-button inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white disabled:opacity-50";
 
 function cloneQuestion(question: ExperimentQuestion): ExperimentQuestion {
   return { ...question, id: clientUUID(), ...(question.options ? { options: [...question.options] } : {}), ...(Array.isArray(question.correctAnswer) ? { correctAnswer: [...question.correctAnswer] } : {}), ...(question.scale ? { scale: { ...question.scale } } : {}), ...(question.group ? { group: { ...question.group, id: clientUUID() } } : {}) };

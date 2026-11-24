@@ -181,6 +181,7 @@ export function PrimaryButton({
         sizes[size],
         className,
       )}
+      data-slot="button"
       data-pbl-control-feedback={controlFeedback}
       disabled={disabled}
       onClick={onClick}
