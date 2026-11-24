@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -90,8 +90,9 @@ async function verify() {
     const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
     const user = (name: string, role = "STUDENT") => prisma.user.create({ data: { username: `monitor-${name}`, usernameKey: `monitor-${name}`, displayName: name, role, passwordHash: "test-only-unusable" } });
     const teacher = await user("teacher", "TEACHER"), student = await user("student"), second = await user("second"), outsider = await user("outsider");
-    const claims = (u: typeof student): AuthClaims => u.role === "TEACHER"
-      ? { sub: u.id, role: "teacher", sv: 1, username: u.username, displayName: u.displayName }
+    const admin = await user("admin", "ADMIN");
+    const claims = (u: typeof student): AuthClaims => u.role === "TEACHER" || u.role === "ADMIN"
+      ? { sub: u.id, role: u.role === "ADMIN" ? "admin" : "teacher", sv: 1, username: u.username, displayName: u.displayName }
       : { sub: u.id, role: "student", sv: 1, studentName: u.displayName };
     const studentClaims = claims(student), teacherClaims = claims(teacher);
     const offering = await prisma.courseOffering.create({ data: { name: "文档粘贴提醒隔离验收", status: "OPEN", teachers: { create: { userId: teacher.id } } } });
@@ -123,7 +124,7 @@ async function verify() {
     }
     const participation = participants[0];
     const text = "根据连续五天的称重记录，我们发现主食剩余集中在固定大份配餐，而提供小份后仍可续取的方案能够兼顾不同食量。因此选择小份加续餐方案，先在两个班试行一周，保持菜品和用餐人数可比，每日记录每人平均剩余重量，并比较实施前后的变化。如果平均剩余量降低且学生满意度没有下降，再扩大实施范围。".repeat(3);
-    const body = (requestId: string, pastedText = text): ContentMonitorCheckInput => ({ courseId: instance.id, requestId, fragments: [{ text: pastedText, beforeText: "" }], documentText: pastedText });
+    const body = (requestId: string, pastedText = text): ContentMonitorCheckInput => ({ courseId: instance.id, requestId, fragments: [{ text: pastedText, beforeText: "" }], undo: [{ before: "", after: pastedText, left: "<p>", right: "</p>" }], documentText: pastedText });
     const classified = (input: Parameters<typeof policy.classifyDocumentPaste>[0], options?: Parameters<typeof policy.classifyDocumentPaste>[1]) => policy.classifyDocumentPaste(input, { ...options,
       generate: async () => JSON.stringify({ category: "core-answer", confidence: "high", reason: "片段已经给出具体方案、选择理由和验证方法", pasteExcerpt: text.slice(0, 180), taskRequirement: requirements }) });
     const runNext = async (classify = classified) => {
@@ -138,8 +139,14 @@ async function verify() {
     let receipt = await service.readContentMonitorCheck(studentClaims, instance.id, "first");
     assert.equal(receipt.status, "flagged"); assert.ok(receipt.event);
     const eventId = receipt.event.id;
-    const original = await prisma.domainEvent.findUniqueOrThrow({ where: { id: eventId } });
+    assert.equal(await prisma.domainEvent.findUnique({ where: { id: eventId } }), null);
+    const active = await service.listContentMonitorEvents(studentClaims, { courseId: instance.id });
+    assert.equal(active.privateEventsComplete, true); assert.equal(active.events[0].requiresDecision, true);
+    const hidden = await service.listContentMonitorEvents(teacherClaims, { courseId: instance.id, studentId: student.id });
+    assert.deepEqual(hidden.events, []); assert.equal(hidden.pendingCount, 0);
     const terminal = await prisma.aiTask.findUniqueOrThrow({ where: { id: firstJob.id } });
+    const policyVersion = service.CONTENT_MONITOR_POLICY_VERSION;
+    assert.deepEqual(terminal.output, { status: "flagged", policyVersion, decision: "evidence-flagged", eventId, privateEvent: receipt.event });
     assert.ok(!JSON.stringify(terminal.input).includes("连续五天")); assert.ok(!("fragments" in (terminal.input as object)));
     console.log("PASS PostgreSQL atomic submit, concurrent duplicate receipt, fingerprint conflict, claim, grounded flag and input cleanup");
 
@@ -148,13 +155,24 @@ async function verify() {
     await assert.rejects(() => service.listContentMonitorEvents(claims(outsider), { courseId: instance.id }), (e: { code: string }) => e.code === "STUDENT_SCOPE_MISMATCH");
     await assert.rejects(() => service.submitContentMonitorCheck(studentClaims, { ...body("wrong-class"), courseId: other.id }), (e: { code: string }) => e.code === "STUDENT_SCOPE_MISMATCH");
     await assert.rejects(() => service.updateContentMonitorEvent(claims(second), eventId, { courseId: instance.id, action: "acknowledge" }), (e: { code: string }) => e.code === "EVENT_NOT_FOUND");
-    await service.updateContentMonitorEvent(studentClaims, eventId, { courseId: instance.id, action: "explain", source: "own-draft", explanation: "这是课前自写草稿" });
+    await assert.rejects(() => service.updateContentMonitorEvent(studentClaims, eventId, { courseId: instance.id, action: "acknowledge" }), (e: { code: string }) => e.code === "CONTENT_MONITOR_CHOICE_REQUIRED");
+    await Promise.all(Array.from({ length: 2 }, () => service.updateContentMonitorEvent(studentClaims, eventId, { courseId: instance.id,
+      action: "explain", source: "own-draft", explanation: "这是课前自写草稿" })));
+    const original = await prisma.domainEvent.findUniqueOrThrow({ where: { id: eventId } });
+    assert.ok(!JSON.stringify(original.payload).includes("requiresDecision"));
+    assert.ok(!JSON.stringify((await prisma.aiTask.findUniqueOrThrow({ where: { id: firstJob.id } })).output).includes("privateEvent"));
+    await service.updateContentMonitorEvent(claims(admin), eventId, { courseId: instance.id, action: "review", status: "reviewed", note: "管理员已核对来源" });
+    const afterAdmin = await service.listContentMonitorEvents(teacherClaims, { courseId: instance.id });
+    assert.equal(afterAdmin.events[0].status, "reviewed");
+    assert.equal(afterAdmin.events[0].history.at(-1)?.actor, "admin");
+    assert.equal(afterAdmin.pendingCount, 0);
+    assert.deepEqual(afterAdmin.studentCounts, [{ studentId: student.id, pendingCount: 0, reviewedCount: 1, dismissedCount: 0 }]);
     await service.updateContentMonitorEvent(teacherClaims, eventId, { courseId: instance.id, action: "review", status: "dismissed", note: "已核对草稿" });
     receipt = await service.readContentMonitorCheck(studentClaims, instance.id, "first");
     assert.equal(receipt.event?.status, "dismissed"); assert.equal(receipt.event?.studentExplanation, "这是课前自写草稿");
     assert.deepEqual((await prisma.domainEvent.findUniqueOrThrow({ where: { id: eventId } })).payload, original.payload);
     assert.equal((await service.listContentMonitorEvents(teacherClaims, { courseId: instance.id })).pendingCount, 0);
-    assert.equal(await prisma.domainEvent.count({ where: { eventType: "document_content_reminder_history" } }), 2);
+    assert.equal(await prisma.domainEvent.count({ where: { eventType: "document_content_reminder_history" } }), 3);
     assert.equal(await prisma.aiInteractionEvent.count(), 0);
     const processEvidence = await readProcessEvidence(participation.id);
     assert.deepEqual(processEvidence.evidence, []);
@@ -162,12 +180,27 @@ async function verify() {
     assert.ok(!JSON.stringify(service.redactContentMonitorEvent(receipt.event!, false)).includes("连续五天"));
     console.log("PASS cross-student/classroom isolation, immutable observation plus append-only explanations/reviews, default export redaction and process-score isolation");
 
+    const incomplete = await service.submitContentMonitorCheck(studentClaims, { ...body("no-inverse"), undo: undefined });
+    assert.equal(incomplete.status, "incomplete");
+    await service.submitContentMonitorCheck(studentClaims, body("legacy-queued"));
+    await prisma.$executeRaw`UPDATE "AiTask" SET input=input-'undo' WHERE input->>'requestId'='legacy-queued'`;
+    const legacyJob = await runNext(async () => { throw new Error("Legacy job must not request paid classification"); });
+    assert.deepEqual((await prisma.aiTask.findUniqueOrThrow({ where: { id: legacyJob.id } })).output, { status: "incomplete", policyVersion, decision: "undo-unavailable" });
+    const submissions = await Promise.allSettled(Array.from({ length: 10 }, (_, i) =>
+      service.submitContentMonitorCheck(studentClaims, body(`concurrent-${i}`))));
+    assert.equal(submissions.filter(item => item.status === "fulfilled" && item.value.status === "pending").length, 8);
+    assert.equal(submissions.filter(item => item.status === "rejected" && item.reason?.code === "CONTENT_MONITOR_BUSY").length, 2);
+    await service.submitContentMonitorCheck(claims(second), body("other-student"));
+    for (let i = 0; i < 9; i++) await runNext(async () => ({ outcome: "clear" }));
+    console.log("PASS concurrent submissions respect the per-student limit and leave capacity for other students");
+
     const aiText = "系统AI帮助整理的表格与背景说明，学生可在这些资料基础上独立分析并作出自己的决定。".repeat(10);
     const conversation = await prisma.aiConversation.create({ data: { userId: student.id, offeringId: offering.id, participationId: participation.id } });
     await prisma.aiMessage.create({ data: { conversationId: conversation.id, role: "assistant", content: aiText } });
     await service.submitContentMonitorCheck(studentClaims, body("system-ai", aiText));
     let generated = false;
-    await runNext((input, options) => policy.classifyDocumentPaste(input, { ...options, generate: async () => { generated = true; throw new Error("Owned AI text must bypass the model"); } }));
+    const exempt = await runNext((input, options) => policy.classifyDocumentPaste(input, { ...options, generate: async () => { generated = true; throw new Error("Owned AI text must bypass the model"); } }));
+    assert.deepEqual((await prisma.aiTask.findUniqueOrThrow({ where: { id: exempt.id } })).output, { status: "clear", policyVersion, decision: "rule-exempt" });
     assert.equal(generated, false); assert.equal((await service.readContentMonitorCheck(studentClaims, instance.id, "system-ai")).status, "clear");
     assert.equal(await prisma.domainEvent.count({ where: { eventType: "document_content_reminder" } }), 1);
     await service.submitContentMonitorCheck(studentClaims, body("mixed", `${aiText}\n\n${text}`));
@@ -188,8 +221,11 @@ async function verify() {
     const countBefore = await prisma.domainEvent.count({ where: { eventType: "document_content_reminder" } });
     await worker.runContentMonitorJob(stale, new AbortController().signal, classified);
     assert.equal(await prisma.domainEvent.count({ where: { eventType: "document_content_reminder" } }), countBefore);
-    await runNext(async () => ({ outcome: "clear" }));
-    assert.equal((await service.readContentMonitorCheck(studentClaims, instance.id, "lease")).status, "clear");
+    await runNext((input, options) => policy.classifyDocumentPaste(input, { ...options,
+      generate: async () => JSON.stringify({ category: "clear", clearReasonCode: "reference-material" }) }));
+    assert.deepEqual(await service.readContentMonitorCheck(studentClaims, instance.id, "lease"), { requestId: "lease", status: "clear" });
+    assert.deepEqual((await prisma.aiTask.findUniqueOrThrow({ where: { id: stale.id } })).output,
+      { status: "clear", policyVersion, decision: "model-clear", clearReasonCode: "reference-material" });
     console.log("PASS one technical retry, terminal cleanup, expired lease recovery and stale-owner commit prevention");
 
     await service.submitContentMonitorCheck(studentClaims, body("off"));
@@ -211,6 +247,7 @@ async function verify() {
     await prisma.aiTask.update({ where: { id: expired.id }, data: { attemptCount: 2, leaseUntil: new Date(0) } });
     await worker.retireContentMonitorJobs();
     assert.equal((await service.readContentMonitorCheck(studentClaims, instance.id, "expired")).status, "incomplete");
+    assert.deepEqual((await prisma.aiTask.findUniqueOrThrow({ where: { id: expired.id } })).output, { policyVersion, decision: "retries-exhausted" });
     await service.submitContentMonitorCheck(studentClaims, body("revoked"));
     await prisma.user.update({ where: { id: student.id }, data: { sessionVersion: 2 } });
     await worker.retireContentMonitorJobs();
@@ -242,6 +279,32 @@ async function verify() {
     await prisma.classroomSubmission.create({ data: { participationId: participation.id, stageKey: "make:document", payload: { collection: "submissions", view: {
       id: "monitor-browser-document", courseId: instance.id, studentId: student.id, groupId: `grp-${student.id}`, stageKey: "make", title: "我的调查方案", type: "document", content: `<p>${text}</p>`, version: 1, status: "draft", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     } } } });
+    const prior = await prisma.classroomSubmission.findUniqueOrThrow({ where: { participationId_stageKey: { participationId: participation.id, stageKey: "make:document" } } });
+    const restored = "<p>自己写的原稿</p>", withPaste = `<p>${text}</p>`;
+    const { captureDocumentPasteUndo } = await import("../src/lib/browser/document-paste-undo");
+    const undo = captureDocumentPasteUndo(restored, withPaste)!;
+    await service.submitContentMonitorCheck(studentClaims, { ...body("withdraw"), undo: [undo] });
+    const undoJob = await runNext();
+    const privateId = `reminder:${undoJob.id}`;
+    const digest = (content: string) => createHash("sha256").update(content).digest("hex");
+    const proof = { courseId: instance.id, action: "withdraw" as const, submissionId: "monitor-browser-document", version: 1, contentHash: digest(withPaste) };
+    const publishCount = await prisma.domainEvent.count({ where: { eventType: "document_content_reminder" } });
+    await assert.rejects(() => service.withdrawContentMonitorEvent(studentClaims, privateId, { ...proof, version: 2 }), (e: { status: number }) => e.status === 409);
+    await assert.rejects(() => service.withdrawContentMonitorEvent(studentClaims, privateId, { ...proof, contentHash: digest("other") }), (e: { status: number }) => e.status === 409);
+    await assert.rejects(() => service.withdrawContentMonitorEvent(studentClaims, eventId, proof), (e: { status: number }) => e.status === 409);
+    await assert.rejects(() => service.withdrawContentMonitorEvent(claims(second), privateId, proof), (e: { status: number }) => e.status === 404);
+    const withdrawals = await Promise.all([1, 2].map(() => service.withdrawContentMonitorEvent(studentClaims, privateId, proof)));
+    assert.deepEqual(withdrawals, Array(2).fill({ withdrawn: true, eventId: privateId, submissionId: proof.submissionId, version: 2, contentHash: digest(restored) }));
+    await assert.rejects(() => service.updateContentMonitorEvent(studentClaims, privateId, { courseId: instance.id, action: "explain", source: "own-draft", explanation: "" }), (e: { status: number }) => e.status === 409);
+    assert.equal((await service.readContentMonitorCheck(studentClaims, instance.id, "withdraw")).status, "cancelled");
+    const afterUndo = await prisma.classroomSubmission.findUniqueOrThrow({ where: { id: prior.id } });
+    assert.deepEqual((afterUndo.payload as { view: { content: string } }).view.content, restored);
+    assert.equal(await prisma.domainEvent.count({ where: { eventType: "document_content_reminder" } }), publishCount);
+    assert.equal((await service.listContentMonitorEvents(studentClaims, { courseId: instance.id })).events.some(event => event.id === privateId), false);
+    assert.ok(!JSON.stringify((await prisma.aiTask.findUniqueOrThrow({ where: { id: undoJob.id } })).output).includes("自己写的原稿"));
+    // Return this isolated fixture to the original browser starting document.
+    await prisma.classroomSubmission.update({ where: { id: prior.id }, data: { payload: json(prior.payload) } });
+    console.log("PASS private student choice, withdrawal CAS, cross-student scope, atomic rich-text restoration, idempotent replay and publication exclusion");
     const saved = JSON.parse(readFileSync(manifest, "utf8"));
     writeFileSync(manifest, JSON.stringify({ ...saved, fixture: { courseId: instance.id, otherCourseId: other.id, offeringId: offering.id, activityId: activity.id,
       teacherId: teacher.id, studentId: student.id, secondStudentId: second.id, outsiderId: outsider.id, participationId: participation.id,

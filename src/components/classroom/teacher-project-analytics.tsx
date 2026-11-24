@@ -61,7 +61,7 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
   const rank = new Map(stableOrder.map((studentId, index) => [studentId, index]));
   const orderChanged = rankRows(sort).some((studentId, index) => stableOrder[index] !== studentId);
   const [detail, setDetail] = useState<{ studentId: string; tab: DetailTab; open: boolean }>({ studentId: "", tab: "conversation", open: false });
-  const monitor = useTeacherContentMonitor(course, active && documentMode && detail.open && detail.tab === "reminders");
+  const monitor = useTeacherContentMonitor(course, active && documentMode && detail.open && detail.tab === "reminders", detail.studentId);
   const studentDetail = useProjectPracticeStudentDetail(course, detail.studentId, active && detail.open && detail.tab !== "reminders");
   const panels = useRef<Partial<Record<ProjectTab, HTMLElement | null>>>({});
   const scroll = useRef<Record<ProjectTab, number>>({ overview: 0, progress: 0, collaboration: 0 });

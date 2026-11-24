@@ -40,9 +40,10 @@ export function checkedSubmissionVersion(expected: number | undefined, current?:
 }
 
 /** The frequent personal autosave path only loads the author's submission. */
-async function savePersonalSubmission(
+export async function savePersonalSubmission(
   tx: Prisma.TransactionClient, courseId: string, envelope: ActionEnvelope, claims: AuthClaims,
-  key: string, fingerprint: string,
+  key = `course-action:${claims.sub}:${envelope.requestId}`,
+  fingerprint = createHash("sha256").update(JSON.stringify([courseId, envelope.action])).digest("hex"),
 ) {
   if (envelope.action.type !== "UPSERT_SUBMISSION") throw new Error("INVALID_SUBMISSION_ACTION");
   const submitted = envelope.action.payload.submission;

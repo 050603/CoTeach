@@ -25,7 +25,10 @@ describe("document content monitoring setting", () => {
     fireEvent.click(screen.getByRole("switch"));
     expect(await screen.findByRole("alert")).toHaveTextContent("设置尚未保存");
     expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.getByRole("button", { name: "重试保存设置" })).toBeTruthy();
+    mocks.flushSaves.mockResolvedValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "重试保存设置" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("已保存"));
+    expect(mocks.updateCourse).toHaveBeenLastCalledWith("template", { pblConfig: expect.objectContaining({ documentPasteMonitoringEnabled: true }) });
   });
 
   it("keeps ended classrooms read-only", () => {

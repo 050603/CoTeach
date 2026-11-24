@@ -17,7 +17,7 @@ export async function readContentMonitorCounts(courseId: string, studentId?: str
       SELECT h.payload->>'action' AS action FROM "DomainEvent" h
       WHERE h."eventType"=${`${CONTENT_MONITOR_EVENT_TYPE}_history`}
         AND h."classroomInstanceId"=e."classroomInstanceId" AND h.payload->>'eventId'=e.id
-        AND h.payload->>'actor'='teacher' AND h.payload->>'action' IN ('reviewed','dismissed')
+        AND h.payload->>'actor' IN ('teacher','admin') AND h.payload->>'action' IN ('reviewed','dismissed')
       ORDER BY h."createdAt" DESC, h.id DESC LIMIT 1
     ) latest ON true
     WHERE e."classroomInstanceId"=${courseId} AND e."eventType"=${CONTENT_MONITOR_EVENT_TYPE}

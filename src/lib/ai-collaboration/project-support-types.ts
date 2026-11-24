@@ -79,14 +79,14 @@ const partialSourcePrefix = new RegExp(`(?<![\\w:-])(?:${internalSourcePrefixes.
   Array.from({ length: prefix.length }, (_, index) => prefix.slice(0, index + 1))).sort((left, right) => right.length - left.length).join("|")}):?$`, "u");
 
 /** Source identifiers belong in support metadata; preserve literal code examples. */
-export function cleanProjectReplyText(value: string, { partial = false }: { partial?: boolean } = {}): string {
+export function cleanProjectReplyText(value: string, { partial = false, maxLength = MAX_PROJECT_REPLY_LENGTH }: { partial?: boolean; maxLength?: number } = {}): string {
   const parts = value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
     .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*(?:`|$))/g);
   return parts.map((part, index) => {
     if (index % 2) return part;
     const cleaned = part.replace(/(?<![\w:-])\[?(?:textbook|web|lecture|rubric):[^\s，。；！？、（）【】\]>"'`]*\]?/gu, "");
     return partial && index === parts.length - 1 ? cleaned.replace(partialSourcePrefix, "") : cleaned;
-  }).join("").trim().slice(0, MAX_PROJECT_REPLY_LENGTH).replace(/[\uD800-\uDBFF]$/, "");
+  }).join("").trim().slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, "");
 }
 
 function clean(value: unknown, maxLength: number): string {

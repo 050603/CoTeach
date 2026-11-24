@@ -15,18 +15,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import {
   buildDocumentCollaborationPrompts,
-  buildAuthoritativeCourseContext,
   documentHtmlToPlainText,
   announcesDocumentProposal,
   documentBoundaryGuidance,
-  documentFailedEditMessage,
   evaluateAiWorkPolicy,
   isDocumentCollaborationIntent,
   normalizeDocumentCollaborationResponse,
   protectedBoundaryForPolicy,
   confirmsDocumentDraftOffer,
-  isBareDocumentConfirmation,
-  detectProtectedStudentWorkRequest,
   selectDocumentDiscussionTurns,
   relevantTextWindow,
   type DocumentCollaborationIntent,
@@ -50,12 +46,11 @@ import type {
 import {
   assessmentToBoundaryResponse,
   buildDelegatedWorkAssessmentPrompts,
-  isValidDelegatedWorkAssessment,
-  inspectDelegatedWorkPlacement,
-  inspectDelegatedWorkDelivery,
+  explicitlyKeepsDeliveryInConversation,
   buildDelegatedWorkStarterPrompts,
   normalizeDelegatedWorkAssessment,
   normalizeDelegatedWorkDelivery,
+  readableDeliveryContent,
   normalizeDelegatedWorkStarters,
 } from "@/lib/ai-collaboration/delegated-work-policy";
 import {
@@ -125,6 +120,7 @@ import {
   readDocumentRequestReceipt,
   prepareDocumentRequestResponse,
   listDocumentRequests,
+  readFailedDocumentStudentTurns,
   readDelegatedWorkSummary,
   type DocumentRequestInput,
 } from "@/lib/ai-collaboration/document-request-store";
@@ -164,17 +160,28 @@ function jsonRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function hasDocumentDraft(value: Record<string, unknown>) {
+  const replacement = jsonRecord(value.suggestion)?.replacement;
+  return typeof replacement === "string" && Boolean(replacement.trim());
+}
+
+function setDraftIntroIfNeeded(value: Record<string, unknown>, workspaceKind: CollaborationWorkspaceKind) {
+  if (workspaceKind === "document" && hasDocumentDraft(value) && !(typeof value.message === "string" && value.message.trim())) {
+    value.message = "这是一版供你审阅的草稿。";
+  }
+}
+
 async function callStructuredCollaborationModel(
   messages: Array<{ role: "system" | "user"; content: string }>,
   signal: AbortSignal,
   valid: (value: Record<string, unknown>) => boolean,
   record: (attempt: StructuredModelAttempt) => Promise<void>,
-  durable?: { prepared?: Record<string, unknown>; checkpoint: (patch: Record<string, unknown>) => Promise<void> },
+  durable?: { prepared?: Record<string, unknown>; allowTextReply?: boolean; checkpoint: (patch: Record<string, unknown>) => Promise<void> },
 ): Promise<Record<string, unknown>> {
   if (durable) {
     const value = await singleGeneration({
       fingerprint: digest({ version: SINGLE_GENERATION_VERSION, messages }), prepared: durable.prepared,
-      generate: () => callCollaborationModel(messages, signal), checkpoint: durable.checkpoint, record, signal,
+      generate: () => callCollaborationModel(messages, signal), checkpoint: durable.checkpoint, record, signal, allowTextReply: durable.allowTextReply,
     });
     if (!valid(value)) throw new DocumentModelStructureError(1, "INVALID_KIND");
     return value;
@@ -508,58 +515,39 @@ async function executeDelegatedWork(input: {
     { role: "system", content: withWorkspaceInstruction(prompts.system, input.workspaceKind) },
     { role: "user", content: prompts.user },
   ];
-  const text = createCollaborationTextProjector(value => {
-    // A proposal does not exist until its operations pass validation. Stream
-    // complete explanatory sentences, leaving claims of readiness to the receipt.
-    const clauses = value.match(/[^。！？!?\n]+[。！？!?\n]+/gu) ?? [];
-    const safe: string[] = [];
-    for (const clause of clauses) {
-      if (announcesDocumentProposal(clause)) break;
-      safe.push(clause);
-    }
-    if (safe.length) publishCollaborationText(safe.join(""));
-  }, { responseVersion: 2, documentTypeField: input.workspaceKind === "document" ? "decision" : undefined });
-  const verifyBeforeDisplaying = Boolean(detectProtectedStudentWorkRequest(input.request)) || isBareDocumentConfirmation(input.request);
+  const text = createCollaborationTextProjector(publishCollaborationText, {
+    responseVersion: 2, documentTypeField: input.workspaceKind === "document" ? "decision" : undefined,
+  });
   const raw = await singleGeneration({
+    allowTextReply: true,
     fingerprint: digest({ version: SINGLE_GENERATION_VERSION, messages }), prepared: input.prepared,
     generate: () => timeProgress("document-model-initial", () => callCollaborationModel(messages, input.signal,
-      verifyBeforeDisplaying ? {} : { onTextDelta: delta => text.push(delta), onTextReset: text.reset })),
+      { onTextDelta: delta => text.push(delta), onTextReset: text.reset })),
     checkpoint: input.checkpoint, signal: input.signal,
     record: attempt => input.recordModel("single-generation", attempt),
   });
-  const context = { courseText: buildAuthoritativeCourseContext(input.course, input.student.id, input.stageKey),
-    documentText: input.documentText, request: input.request, auxiliaryRequest: input.auxiliaryRequest,
-    documentHeadings: input.documentHeadings, history: input.history };
   const message = cleanProjectReplyText(typeof raw.message === "string" ? raw.message
-    : typeof raw.studentMessage === "string" ? raw.studentMessage : "");
-  if (!message) throw new DocumentModelStructureError(1, "EMPTY_MESSAGE");
+    : typeof raw.studentMessage === "string" ? raw.studentMessage : "", { maxLength: Number.MAX_SAFE_INTEGER });
+  const delivery = jsonRecord(raw.deliverable);
+  const guidance = documentBoundaryGuidance(message, input, raw.guidance);
+  if (!message && !delivery && !guidance) throw new DocumentModelStructureError(1, "EMPTY_MESSAGE");
   const support = normalizeProjectSupportOutput({ ...(jsonRecord(raw.support) ?? {}), responseVersion: 2 }, input.projectSupportContext.sources,
     input.projectSupportContext, input.projectSupportContext.knowledgePointLabels).details;
-  if (raw.decision === "protected" && input.workspaceKind === "document") {
-    const assessment = normalizeDelegatedWorkAssessment(raw);
-    return { ...assessmentToBoundaryResponse(assessment),
-      message: documentBoundaryGuidance(message, input, assessment.protectedLearningWork, false, raw.guidance), support };
-  }
-  if (!isValidDelegatedWorkAssessment(raw, context)) {
-    if (verifyBeforeDisplaying) return { kind: "discussion", focus: "当前判断", support,
-      operationError: "这次修改缺少可以核对的材料或位置，尚未准备写入。",
-      message: "我还没能把这次修改和你已经确定的依据对应起来。你想先整理哪一处判断？" };
-    return { kind: "discussion", message, focus: "本轮辅助工作", support,
-      operationError: "本次交付的材料或操作信息不完整，未准备文档修改。" };
+  if (!["accepted", "protected", "clarify"].includes(String(raw.decision))) {
+    const body = readableDeliveryContent(typeof delivery?.content === "string" ? delivery.content : "", delivery?.documentActions);
+    const reply = body && !message.includes(body) ? [message, body].filter(Boolean).join("\n\n") : message || guidance;
+    if (!reply) throw new DocumentModelStructureError(1, "EMPTY_MESSAGE");
+    return { kind: "discussion", focus: "本轮交付", message: reply, support };
   }
   const assessment = normalizeDelegatedWorkAssessment(raw);
   if (assessment.decision !== "accepted") return { ...assessmentToBoundaryResponse(assessment),
-    message: assessment.decision === "protected" ? documentBoundaryGuidance(message, input, assessment.protectedLearningWork) : message, support };
-  const inspected = inspectDelegatedWorkDelivery(raw, { ...context, assessment });
-  if (!inspected.passed || inspectDelegatedWorkPlacement(assessment, context).length) {
-    return { kind: "discussion", message, focus: assessment.taskTitle, support,
-      operationError: `本次修改未通过材料与位置校验，未准备写入。${inspected.issues[0] ?? "请重新选择要处理的具体内容。"}` };
-  }
+    message: assessment.decision === "protected" ? guidance : message, support };
   const result = normalizeDelegatedWorkDelivery({ raw, assessment, documentText: input.documentText,
+    documentRequest: input.request,
     sources: input.projectSupportContext.sources.flatMap(source => source.type === "textbook"
       ? [{ id: source.id, type: "textbook" as const, title: source.title, locator: source.locator, note: source.excerpt }] : []),
     researchMode: "model" });
-  return { ...result, message, support };
+  return { ...result, support };
 }
 
 function collaborationFailureResponse(
@@ -1236,7 +1224,8 @@ export async function POST(request: NextRequest) {
       const parsed = await callStructuredCollaborationModel([
         { role: "system", content: withWorkspaceInstruction(prompts.system, workspaceKind) },
         { role: "user", content: prompts.user },
-      ], replySignal, (value) => typeof value.message === "string" && Boolean(value.message.trim()),
+      ], replySignal, (value) => (typeof value.message === "string" && Boolean(value.message.trim()))
+        || (workspaceKind === "document" && hasDocumentDraft(value)),
       attempt => recordInteractionEvents([{
         id: `document-reply-model:${replyClaim.token}:${attempt.attempt}`, courseId, studentId: scope.student.id,
         participationId: scope.authentication.participationId, stageKey, conversationId: commentThreadId,
@@ -1245,6 +1234,7 @@ export async function POST(request: NextRequest) {
           validation: attempt.validation, rawSha256: attempt.sha256, rawLength: attempt.raw.length, documentVersion },
       }], workspaceKind), {
         prepared: replyClaim.preparedResponse,
+        allowTextReply: workspaceKind === "document",
         checkpoint: async patch => {
           if (!await prepareDocumentRequestResponse({ ...replyTask, token: replyClaim.token,
             response: { ...replyClaim.preparedResponse, ...patch, courseSupportSnapshot: commentSupport } })) {
@@ -1252,12 +1242,13 @@ export async function POST(request: NextRequest) {
           }
         },
       });
+      setDraftIntroIfNeeded(parsed, workspaceKind);
       parsed.support = { ...(jsonRecord(parsed.support) ?? {}), responseVersion: 2 };
       const reply = normalizeDocumentCommentReply(
         parsed,
         existing.targetText,
         commentBoundary,
-        { request: message, documentText, workspaceKind, history: replyClaim.history },
+        { request: message, documentText, workspaceKind, history: replyClaim.history, readOnly: explicitlyKeepsDeliveryInConversation(message) },
       );
       if (!reply) throw new Error("EMPTY_DOCUMENT_COMMENT_REPLY");
       reply.support = normalizeProjectSupportOutput(parsed.support, commentSupport.sources,
@@ -1277,7 +1268,8 @@ export async function POST(request: NextRequest) {
       });
       const agentMessage = companionMessage({
         role: "agent",
-        content: reply.message,
+        content: workspaceKind === "document" && reply.suggestion?.replacement && !reply.message.includes(reply.suggestion.replacement)
+          ? `${reply.message}\n\n${reply.suggestion.replacement}` : reply.message,
         projectSupport: reply.support,
         visibility: "student-and-teacher",
         companionId: "critic",
@@ -1433,8 +1425,13 @@ export async function POST(request: NextRequest) {
 
   // The server, not the browser, owns the model context. This prevents old,
   // cleared, or client-injected turns from leaking back into a new task.
-  const recentMessages = selectDocumentDiscussionTurns(visibleConversationMessages(thread?.messages ?? [], currentConversationId)
-    .filter(item => !item.excludedFromAiAt), message, selectedText, DOCUMENT_MODEL_HISTORY_BUDGET.maxMessages);
+  const visible = visibleConversationMessages(thread?.messages ?? [], currentConversationId).filter(item => !item.excludedFromAiAt);
+  const failedTurns = workspaceKind === "document" ? await readFailedDocumentStudentTurns({
+    requestId, courseId, studentId: scope.student.id, participationId: scope.authentication.participationId,
+    stageKey, workspaceKind, conversationId: currentConversationId, threadStageKey: collaborationThreadKey(stageKey, workspaceKind),
+  }, DOCUMENT_MODEL_HISTORY_BUDGET.maxMessages) : [];
+  const previousTurns = failedTurns.length ? [...visible, ...failedTurns].sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : visible;
+  const recentMessages = selectDocumentDiscussionTurns(previousTurns, message, selectedText, DOCUMENT_MODEL_HISTORY_BUDGET.maxMessages);
   const restoredMessages = await timeProgress("document-history-changes", () => restoreDocumentChangeHistory({
     courseId, studentId: scope.student.id, participationId: scope.authentication.participationId,
     stageKey, workspaceKind, threadStageKey: collaborationThreadKey(stageKey, workspaceKind), conversationId: currentConversationId,
@@ -1460,6 +1457,7 @@ export async function POST(request: NextRequest) {
   const respondAsync = request.headers.get("prefer")?.split(",")
     .some(value => value.trim().toLowerCase() === "respond-async") === true;
   const taskInput: DocumentRequestInput = {
+    studentInitiated: !proactive,
     ...(respondAsync ? { executionMode: "background" as const } : {}),
     requestId,
     participationId: scope.authentication.participationId,
@@ -1608,9 +1606,10 @@ export async function POST(request: NextRequest) {
       });
       const parsed = await singleGeneration({
         fingerprint: digest({ version: SINGLE_GENERATION_VERSION, messages: llmMessages }),
+        allowTextReply: workspaceKind === "document",
         prepared: claim.preparedResponse, checkpoint: patch => checkpoint({ ...patch, courseSupportSnapshot: projectSupportContext }), signal: taskSignal,
         generate: () => timeProgress("document-model-initial", () => callCollaborationModel(llmMessages, taskSignal,
-          protectedBoundary ? {} : { onTextDelta: delta => text.push(delta), onTextReset: text.reset })),
+          { onTextDelta: delta => text.push(delta), onTextReset: text.reset })),
         record: attempt => recordInteractionEvents([{
           id: `document-model:${claim.token}:${attempt.attempt}`, courseId, studentId: scope.student.id,
           participationId: scope.authentication.participationId, stageKey, conversationId: currentConversationId,
@@ -1621,6 +1620,7 @@ export async function POST(request: NextRequest) {
             rawLength: attempt.raw.length, documentVersion },
         }], workspaceKind),
       });
+      setDraftIntroIfNeeded(parsed, workspaceKind);
       if (typeof parsed.message !== "string" || !parsed.message.trim()) throw new DocumentModelStructureError(1, "EMPTY_MESSAGE");
       parsed.support = { ...(jsonRecord(parsed.support) ?? {}), responseVersion: 2 };
       result = normalizeDocumentCollaborationResponse(
@@ -1628,7 +1628,7 @@ export async function POST(request: NextRequest) {
         selectedText,
         protectedBoundary,
         effectiveIntent,
-        proactive ? undefined : { request: message, documentText, workspaceKind, history: requestHistory },
+        !proactive || workspaceKind === "document" ? { request: message, documentText, workspaceKind, history: requestHistory } : undefined,
       );
       const normalizedSupport = normalizeProjectSupportOutput(
         { ...(jsonRecord(parsed.support) ?? {}), responseVersion: 2 },
@@ -1641,9 +1641,9 @@ export async function POST(request: NextRequest) {
     }
     if (result.deliverable || result.suggestion || (workspaceKind === "document" && result.kind === "boundary")) result.support!.nextAction = undefined;
     if (result.operationError) {
-      result.message = workspaceKind === "external-artifact" && announcesDocumentProposal(result.message)
-        ? "我还没有可供审阅的修改稿，这次操作需要重新核对。"
-        : documentFailedEditMessage(result.message, { target: selectedText, request: message, documentText, workspaceKind });
+      if (workspaceKind === "external-artifact" && announcesDocumentProposal(result.message)) {
+        result.message = "我还没有可供审阅的修改稿，这次操作需要重新核对。";
+      }
       result.support = { ...result.support!, nextAction: undefined, operationError: result.operationError };
     }
     const companionId = companionForIntent(effectiveIntent);

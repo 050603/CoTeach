@@ -48,6 +48,13 @@ export type AiMemberWorkspaceMessage = {
   change?: DocumentChangeRecord;
 };
 
+function showChangeRecord(message: AiMemberWorkspaceMessage) {
+  const change = message.change;
+  if (!change || change.status !== "reference") return Boolean(change);
+  const drafts = [change.content, ...change.actions.map(action => action.content)].filter((draft): draft is string => Boolean(draft));
+  return !drafts.length || drafts.some(draft => !message.content.includes(draft));
+}
+
 export type AiMemberPendingChange = {
   title: string;
   reason: string;
@@ -64,6 +71,7 @@ export type AiMemberPendingDelivery = {
   sources: DelegatedWorkSource[];
   researchMode: "web" | "textbook" | "model" | "none";
   previewReady?: boolean;
+  reviewNotice?: string;
   error?: string | null;
 };
 
@@ -324,9 +332,9 @@ export function AiMemberWorkspace({
               </div>
               {message.role === "assistant" ? (
                 <>
-                  <ProjectReplyContent active={message.animate} citationScope={`document-${message.id}`} content={message.content} formatDocumentReply support={message.support} />
+                  <ProjectReplyContent active={message.animate} citationScope={`document-${message.id}`} content={message.content} formatDocumentReply={message.change?.status !== "reference"} completeContent={message.change?.status === "reference"} support={message.support} />
                   <ProjectSupportCard citationScope={`document-${message.id}`} replyContent={message.content} support={message.support} />
-                  {message.change && (message.change.contributionId === activeReviewContributionId
+                  {message.change && showChangeRecord(message) && (message.change.contributionId === activeReviewContributionId
                     ? <details className="mt-2 text-xs text-[var(--pbl-text-muted)]">
                         <summary className="cursor-pointer">查看这次交付的修改明细</summary>
                         <DocumentChangeSummary change={message.change} />
@@ -405,7 +413,7 @@ export function AiMemberWorkspace({
             <section className="overflow-hidden rounded-xl border border-sky-200 bg-[var(--pbl-surface)]" aria-label="待审阅的 AI 组员交付物">
               {pendingDelivery.previewReady ? <div className="border-b border-sky-100 px-3 py-2">
                 {onViewDocument ? <button className="min-h-11 text-xs font-semibold text-emerald-800 underline underline-offset-4" onClick={onViewDocument} type="button">查看正文中的修改</button> : null}
-                <p className="text-xs leading-5 text-[var(--pbl-text-muted)]">修改尚未应用，请查看正文标记后决定。</p>
+                <p className="text-xs leading-5 text-[var(--pbl-text-muted)]">{pendingDelivery.reviewNotice ?? "修改尚未应用，请查看正文标记后决定。"}</p>
                 <div className="mt-1 flex gap-3 text-[10px] text-[var(--pbl-text-muted)]">
                   <span className="inline-flex items-center gap-1"><i className="size-2 rounded-sm bg-red-200 ring-1 ring-red-300" />拟删除</span>
                   <span className="inline-flex items-center gap-1"><i className="size-2 rounded-sm bg-emerald-200 ring-1 ring-emerald-300" />拟新增</span>
@@ -454,8 +462,12 @@ export function AiMemberWorkspace({
                       <div className="rounded-md border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-2.5 py-1.5" key={`${action.operation}-${index}`}>
                         <p className="text-xs font-semibold leading-5 text-[var(--pbl-text-strong)]">{action.description}</p>
                         {action.targetText ? (
-                          <p className="mt-1 line-clamp-2 text-[10px] leading-4 text-[var(--pbl-text-muted)]">定位段落：{action.targetText}</p>
+                          <p className={cn("mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-[var(--pbl-text-muted)]", !pendingDelivery.reviewNotice && "line-clamp-2")}>
+                            {pendingDelivery.reviewNotice ? "当前原文：" : "定位段落："}{action.targetText}
+                          </p>
                         ) : null}
+                        {pendingDelivery.reviewNotice && action.content && action.operation !== "delete" ?
+                          <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-emerald-900">拟写入：{action.content}</p> : null}
                       </div>
                     ))}
                   </div>

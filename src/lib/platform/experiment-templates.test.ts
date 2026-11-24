@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { prepareExperiment, validateExperiment } from "@/components/platform/experiment-question-builder";
 import { EXPERIMENT_QUESTION_LIMIT, ExperimentConfigSchema, composeExperimentForms, gradeExperimentAnswers, groupExperimentQuestions, publicExperimentQuestions } from "./experiment";
 import { exportExperimentConfigJson, importExperimentConfigJson, parseExperimentQuestionRows } from "./experiment-bulk";
-import { COTEACH_COMMUNITY_REFERENCE, COTEACH_SYSTEM_REFERENCE, COTEACH_TEACHER_REFERENCE, EXPERIMENT_ASSESSMENT_TEMPLATES, createAgentDecisionAssessmentTemplate, createCoTeachAssessmentTemplate } from "./experiment-templates";
+import { COTEACH_COMMUNITY_REFERENCE, COTEACH_SYSTEM_REFERENCE, COTEACH_TEACHER_REFERENCE, EXPERIMENT_ASSESSMENT_TEMPLATES, createAgentDecisionAssessmentTemplate, createAgentInteractionAssessmentTemplate, createCoTeachAssessmentTemplate } from "./experiment-templates";
 
 describe("实验课程2：智能体决策知识前后测", () => {
   it("uses the same nine required knowledge questions and supplied answer key in both phases", () => {
@@ -49,7 +49,42 @@ describe("实验课程2：智能体决策知识前后测", () => {
     template.sharedQuestions[0].options![0] = "changed";
     template.sharedQuestions[0].group!.title = "changed";
     expect(createAgentDecisionAssessmentTemplate()).toEqual(original);
-    expect(EXPERIMENT_ASSESSMENT_TEMPLATES.map((template) => template.title)).toEqual(["实验课程1", "实验课程2"]);
+  });
+});
+
+describe("实验课程3：智能体交互知识前后测与 C-SUS", () => {
+  it("shares the source knowledge questions and appends only the existing C-SUS items to the posttest", () => {
+    const template = EXPERIMENT_ASSESSMENT_TEMPLATES.find(({ title }) => title === "实验课程3")!;
+    const config = prepareExperiment(template.createConfig());
+    expect(validateExperiment(config)).toBeNull();
+    const forms = composeExperimentForms(config, "none", () => { throw new Error("Keep source order"); });
+    expect(forms.pretest).toHaveLength(9);
+    expect(forms.posttest).toHaveLength(19);
+    expect(forms.posttest.slice(0, 9)).toEqual(forms.pretest);
+    expect(forms.pretest.every((question) => question.type === "single-choice" && question.category === "knowledge" && !question.optional && question.options?.length === 5 && question.options[4] === "我不知道")).toBe(true);
+    expect(forms.pretest.map((question) => String.fromCharCode(65 + question.options!.indexOf(question.correctAnswer as string)))).toEqual(["C", "A", "D", "B", "C", "B", "A", "D", "B"]);
+    const usability = createCoTeachAssessmentTemplate().posttest.filter((question) => question.group?.id === "coteach-sus");
+    expect(usability).toHaveLength(10);
+    expect(forms.posttest.slice(9)).toEqual(usability);
+    expect(groupExperimentQuestions(forms.posttest).map((section) => section.group?.title)).toEqual([
+      "智能体交互知识测验（共9题）",
+      "系统使用体验问卷（C-SUS）",
+    ]);
+  });
+
+  it("requires the SUS responses while scoring only knowledge and hiding the answer key from students", () => {
+    const forms = composeExperimentForms(createAgentInteractionAssessmentTemplate(), "none", () => 0);
+    const correct = Object.fromEntries(forms.pretest.map((question) => [question.id, question.correctAnswer]));
+    const unknown = Object.fromEntries(forms.pretest.map((question) => [question.id, "我不知道"]));
+    const ratings = Object.fromEntries(forms.posttest.slice(9).map((question) => [question.id, "3"]));
+    expect(gradeExperimentAnswers(forms.pretest, correct)).toMatchObject({ objectiveScore: 9, objectiveTotal: 9 });
+    expect(gradeExperimentAnswers(forms.pretest, unknown)).toMatchObject({ objectiveScore: 0, objectiveTotal: 9 });
+    expect(gradeExperimentAnswers(forms.posttest, correct)).toBeNull();
+    expect(gradeExperimentAnswers(forms.posttest, { ...correct, ...ratings })).toMatchObject({ objectiveScore: 9, objectiveTotal: 9 });
+    expect(gradeExperimentAnswers(forms.posttest, { ...unknown, ...ratings })).toMatchObject({ objectiveScore: 0, objectiveTotal: 9 });
+    for (const questions of [forms.pretest, forms.posttest]) {
+      expect(publicExperimentQuestions(questions).every((question) => !Object.hasOwn(question, "correctAnswer"))).toBe(true);
+    }
   });
 });
 

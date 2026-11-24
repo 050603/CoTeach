@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Course } from "@/lib/session/types";
 import { DOCUMENT_MODEL_HISTORY_BUDGET } from "./conversation-window";
 import {
@@ -14,7 +14,6 @@ import {
   normalizeDelegatedWorkDeliveryReview,
   buildDelegatedWorkStarterReviewPrompts,
   buildDelegatedWorkStarterPrompts,
-  generateDelegatedDeliveryWithRepair,
   normalizeDelegatedWorkAssessment,
   normalizeDelegatedWorkDelivery,
   normalizeDelegatedWorkStarters,
@@ -254,24 +253,6 @@ describe("delegated work policy", () => {
     expect(headingNumberingAssessmentPolicy(request)).toEqual({});
   });
 
-  it("repairs malformed or empty delivery output only once", async () => {
-    const generate = vi.fn().mockResolvedValueOnce("not JSON")
-      .mockResolvedValueOnce(JSON.stringify({ deliverable: { content: "可审阅的术语表" } }));
-    const repaired = await generateDelegatedDeliveryWithRepair(generate);
-    expect((repaired.deliverable as { content: string }).content).toBe("可审阅的术语表");
-    expect(generate.mock.calls[0]).toEqual([false]);
-    expect(generate.mock.calls[1]).toEqual([true, [expect.stringContaining("交付结构无效")]]);
-
-    const empty = vi.fn().mockResolvedValue(JSON.stringify({ deliverable: { content: "" } }));
-    expect(await generateDelegatedDeliveryWithRepair(empty)).toEqual({});
-    expect(empty).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps upstream model failures distinct from malformed output", async () => {
-    const generate = vi.fn().mockRejectedValue(new Error("upstream unavailable"));
-    await expect(generateDelegatedDeliveryWithRepair(generate)).rejects.toThrow("upstream unavailable");
-    expect(generate).toHaveBeenCalledTimes(1);
-  });
   it("requires contextual judgment instead of a static task blacklist", () => {
     const prompts = buildDelegatedWorkAssessmentPrompts({
       course,
@@ -463,6 +444,33 @@ describe("delegated work policy", () => {
     }]);
   });
 
+  it("keeps each generated passage in chat when a document plan cannot be applied as a whole", () => {
+    const body = "逐句审阅清单";
+    const first = "一、补充这一句的依据。";
+    const last = "最后一处仍待核对。";
+    const assessment = normalizeDelegatedWorkAssessment({ decision: "accepted", documentPlacement: "document" });
+    const result = normalizeDelegatedWorkDelivery({ assessment, documentRequest: "把审阅清单写入文稿。",
+      documentText: "原句。\n重复。\n重复。", researchMode: "model", raw: {
+        message: "下面是逐句审阅清单。", deliverable: { content: body, documentActions: [
+          { operation: "replace", targetText: "原句。", content: first },
+          { operation: "replace", targetText: "重复。", content: last },
+        ] },
+      } });
+    expect(result).toMatchObject({ kind: "work-delivery", message: "下面是逐句审阅清单。",
+      deliverable: { content: [body, first, last].join("\n\n"), documentActions: [{ operation: "none" }] } });
+    expect(result.operationError).toBeUndefined();
+  });
+
+  it("keeps action-only and long document drafts intact when the task asks for chat", () => {
+    const passage = "一、".repeat(6_500) + "末句。";
+    const assessment = normalizeDelegatedWorkAssessment({ decision: "accepted", documentPlacement: "document" });
+    const result = normalizeDelegatedWorkDelivery({ assessment, documentRequest: "只在聊天里给我。",
+      documentText: "原文", researchMode: "model", raw: { deliverable: {
+        documentActions: [{ operation: "replace", targetText: "原文", content: passage }] } } });
+    expect(result).toMatchObject({ kind: "work-delivery",
+      deliverable: { content: passage, documentActions: [{ operation: "none" }] } });
+  });
+
   it("does not blame an empty model delivery on the student's scope", () => {
     const assessment = normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted", taskTitle: "整理术语表" });
     const result = normalizeDelegatedWorkDelivery({ raw: { deliverable: { content: "" } }, assessment, researchMode: "model" });
@@ -519,7 +527,7 @@ describe("delegated work policy", () => {
     expect(isValidDelegatedWorkAssessment({ ...raw, intendedUse: "" }, context)).toBe(false);
     expect(isValidDelegatedWorkAssessment({ ...raw, requirementAnchor: { source: "course", quote: "并不存在的附录要求" } }, context)).toBe(false);
     expect(isValidDelegatedWorkAssessment({ ...raw, requirementAnchor: { source: "request", quote: "整理记录" } }, context)).toBe(true);
-    expect(normalizeDelegatedWorkAssessment({ decision: "accepted" })).toMatchObject({ decision: "clarify", documentPlacement: "none" });
+    expect(normalizeDelegatedWorkAssessment({ decision: "accepted" })).toMatchObject({ decision: "accepted", documentPlacement: "none" });
   });
 
   it("distinguishes unrelated work and missing inputs from protected learning", () => {
@@ -580,43 +588,6 @@ describe("delegated work policy", () => {
     expect(normalizeDelegatedWorkDeliveryReview({ passed: true }).passed).toBe(false);
     expect(normalizeDelegatedWorkDeliveryReview({ ...passingReview, checks: { ...passingReview.checks, withinScope: false } }).passed).toBe(false);
     expect(normalizeDelegatedWorkDeliveryReview({ ...passingReview, issues: ["把访谈记录改成了无关清单"] }).passed).toBe(false);
-  });
-
-  it("repairs an unrelated delivery using the review issues before exposing it", async () => {
-    const first = JSON.stringify({ deliverable: { content: "通用清单" } });
-    const corrected = JSON.stringify({ deliverable: { content: "所需的原始记录表" } });
-    const generate = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(corrected);
-    const review = vi.fn().mockResolvedValueOnce({ passed: false, issues: ["需要记录表，不能用清单替代"] }).mockResolvedValueOnce({ passed: true, issues: [] });
-    const result = await generateDelegatedDeliveryWithRepair(generate, undefined, review);
-    expect(result).toEqual(JSON.parse(corrected));
-    expect(generate.mock.calls).toEqual([[false], [true, ["需要记录表，不能用清单替代"]]]);
-    expect(review).toHaveBeenCalledTimes(2);
-  });
-
-  it("shares one repair between malformed structure and semantic failure", async () => {
-    const generate = vi.fn().mockResolvedValueOnce("not JSON").mockResolvedValueOnce(JSON.stringify({ deliverable: { content: "替学生写的最终结论" } }));
-    const review = vi.fn().mockResolvedValue({ passed: false, issues: ["超出批准范围"] });
-    expect(await generateDelegatedDeliveryWithRepair(generate, undefined, review)).toEqual({});
-    expect(generate).toHaveBeenCalledTimes(2);
-    expect(review).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not silently accept or regenerate after a review transport failure", async () => {
-    const generate = vi.fn().mockResolvedValue(JSON.stringify({ deliverable: { content: "记录表" } }));
-    const review = vi.fn().mockRejectedValue(new Error("review upstream unavailable"));
-    await expect(generateDelegatedDeliveryWithRepair(generate, undefined, review)).rejects.toThrow("review upstream unavailable");
-    expect(generate).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not start repair after the shared deadline expires during review", async () => {
-    const controller = new AbortController();
-    const generate = vi.fn().mockResolvedValue(JSON.stringify({ deliverable: { content: "记录表" } }));
-    const review = vi.fn().mockImplementation(async () => {
-      controller.abort();
-      return { passed: false, issues: ["超出范围"] };
-    });
-    await expect(generateDelegatedDeliveryWithRepair(generate, controller.signal, review)).rejects.toMatchObject({ name: "AbortError" });
-    expect(generate).toHaveBeenCalledTimes(1);
   });
 
   it("checks raw locations and placement before the normalizer can drop operations", () => {
@@ -775,18 +746,6 @@ describe("delegated work policy", () => {
     expect(isValidDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted", materialQuotes: ["虚构的记录"] }, { ...context, courseText: "" })).toBe(false);
   });
 
-  it("uses the one shared repair for deterministic rejection before semantic review", async () => {
-    const original = "记录 3.5 升";
-    const context = { assessment: { ...normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted" }), materialQuotes: [original], documentPlacement: "none" as const }, documentText: original, request: "整理记录" };
-    const output = (content: string) => JSON.stringify({ deliverable: { content, documentActions: [{ operation: "none" }] } });
-    const generate = vi.fn().mockResolvedValueOnce(output("记录 35 升")).mockResolvedValueOnce(output(original));
-    const review = vi.fn().mockResolvedValue({ passed: true, issues: [] });
-    expect((await generateDelegatedDeliveryWithRepair(generate, undefined, review, context)).deliverable).toEqual({ content: original, documentActions: [{ operation: "none" }] });
-    expect(generate).toHaveBeenCalledTimes(2);
-    expect(review).toHaveBeenCalledTimes(1);
-    expect(generate.mock.calls[1][1]).toContain("交付内容遗漏原始数字：3.5");
-  });
-
   it("allows authorized heading numbering changes while retaining all seven document operations", () => {
     const names = ["项目简介", "观察问题", "记录方法", "已有数据", "学生分析", "学生结论", "参考资料"];
     const numbers = ["一", "二", "三", "四", "五", "六", "七"];
@@ -926,12 +885,6 @@ it("accepts a complete reference-formatting delivery with an unchanged item with
   })) } };
   expect(delivery.deliverable.documentActions[1].targetText).toBe(delivery.deliverable.documentActions[1].content);
   expect(inspectDelegatedWorkDelivery(delivery, context)).toEqual({ passed: true, issues: [] });
-  const generate = vi.fn().mockResolvedValue(JSON.stringify(delivery));
-  const review = vi.fn().mockResolvedValue({ passed: true, issues: [] });
-  expect(await generateDelegatedDeliveryWithRepair(generate, undefined, review, context)).toEqual(delivery);
-  expect(generate).toHaveBeenCalledTimes(1);
-  expect(review).toHaveBeenCalledExactlyOnceWith(delivery);
-
   const corrupted = structuredClone(delivery);
   corrupted.deliverable.content = corrupted.deliverable.content.replace("2024", "2027");
   corrupted.deliverable.documentActions[1].content = corrupted.deliverable.documentActions[1].content.replace("2024", "2027");
@@ -1056,17 +1009,6 @@ describe("whole-document heading numbering", () => {
     expect(good.raw.deliverable.documentActions.some(action => action.targetText.includes("正文记录"))).toBe(false);
   });
 
-  it("uses the existing single repair and sends the numbering issue to the model", async () => {
-    const bad = fixture(headings, numbered(2));
-    const good = fixture(headings, numbered(1));
-    const generate = vi.fn().mockResolvedValueOnce(JSON.stringify(bad.raw)).mockResolvedValueOnce(JSON.stringify(good.raw));
-    const review = vi.fn().mockResolvedValue({ passed: true, issues: [] });
-    expect(await generateDelegatedDeliveryWithRepair(generate, undefined, review, bad.context)).toEqual(good.raw);
-    expect(generate).toHaveBeenCalledTimes(2);
-    expect(generate.mock.calls[1][1].join(" ")).toContain("从1连续编号");
-    expect(review).toHaveBeenCalledTimes(1);
-  });
-
   it("merges untouched headings in original order rather than numbering the action list", () => {
     const originals = [{ text: "调查报告", level: 1 }, { text: "1 调查方法", level: 2 }, { text: "2 证据分析", level: 2 }, { text: "3 方案比较", level: 2 }];
     const { context, raw } = fixture(originals, ["# 调查报告", "## 1 调查方法", "## 2 证据分析", "## 3 方案比较"]);
@@ -1127,7 +1069,7 @@ it("scopes an explicitly requested requirement checklist to actionable requireme
     expect(prompt.system).toContain("不能据此断言学生没有开展调查或没有过程证据");
     expect(prompt.system).toContain("不附加当前文稿事实表、标题目录或缺省状态盘点");
     expect(prompt.system).toContain("学生已有文稿的事实、访谈人数和完成进度只是核对背景，不能归为课程要求");
-    expect(prompt.system).toContain("relevant/withinScope 不通过");
+    expect(prompt.system).toContain("逐项写全真实要求");
   }
   const unrelated = { ...input, request: "把我的访谈记录整理成表格。" };
   expect(buildDelegatedWorkAssessmentPrompts(unrelated).system).not.toContain("本次明确要求的是课程/项目要求自查清单");
@@ -1149,7 +1091,6 @@ it("preserves every factual requirement without requiring unrelated document evi
   }
   expect(inspectDelegatedWorkDelivery(raw(`${content}\n${documentText}`), context).issues).toContain("交付内容引入材料中没有的数字：8");
 });
-
 
 describe("accepted placement matches the original request and approved auxiliary scope", () => {
   const request = "请替我修正当前文稿中的错别字“浪废水”为“浪费水”，其他文字、观点和不确定程度逐字保持原样。这是明确委派的辅助编辑，请交付可审阅的段落替换。";
@@ -1218,4 +1159,16 @@ describe("accepted placement matches the original request and approved auxiliary
     expect(inspectDelegatedWorkDelivery(delivery([{ operation: "replace", targetText: original, content: corrected }]), documentContext).passed).toBe(true);
     expect(inspectDelegatedWorkDelivery(delivery([{ operation: "none" }]), { ...context, request: request + "只在对话中交付，不要入文。", assessment }).passed).toBe(true);
   });
+});
+
+it("locates a requested checklist in the current document at first generation", () => {
+  const input = { course, studentId: "student-1", studentName: "小林", stageKey: "make", workspaceKind: "document" as const,
+    request: "把审阅清单插入“观察结果”段落后。", documentText: "观察结果\n猜测经过核实了吗？", includeDelivery: true };
+  const prompt = buildDelegatedWorkAssessmentPrompts(input);
+  expect(prompt.user).toContain("【本轮交付位置】");
+  expect(prompt.user).toContain(input.documentText);
+  expect(prompt.system).toContain("先在当前文稿找到学生所指的真实标题或原段");
+  expect(prompt.system).toContain("按指定的前后位置用 insert-before 或 insert-after");
+  expect(prompt.system).toContain("在对话中照常给出完整成果");
+  expect(buildDelegatedWorkAssessmentPrompts({ ...input, request: "只在对话里审阅这些说法。" }).user).not.toContain("【本轮交付位置】");
 });

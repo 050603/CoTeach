@@ -35,7 +35,7 @@ vi.mock('@/components/plate-document-editor', async () => {
   return { PlateDocumentEditor: (props: ComponentProps<typeof PlateDocumentEditor>) => {
     state.editor = props;
     useImperativeHandle(props.ref, () => ({
-      getBlockCandidates: () => [{ blockId: 'p1', blockIndex: 0, type: 'p', text: props.value.replace(/<[^>]*>/g, '') }],
+      getReviewBaseHtml: () => undefined, rebaseDocumentSelection: () => null, rebaseDocumentActions: () => null, getBlockCandidates: () => [{ blockId: 'p1', blockIndex: 0, type: 'p', text: props.value.replace(/<[^>]*>/g, '') }],
       previewAiSuggestion: () => ({ ok: true, presentation: 'inline' }),
       resolveCommentSelection: () => null,
       replaceRange: () => { throw new Error('Unexpected document mutation'); },

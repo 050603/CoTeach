@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { teacherOperationStyles } from "@/components/classroom/teacher-operation-details";
 import { DocumentContentMonitorSetting } from "@/components/teacher/document-content-monitor-setting";
+import { isTeacherRole } from "@/lib/auth/roles";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
 import { PROJECT_PRACTICE_INVALIDATION_EVENT, type ProjectPracticeInvalidation } from "@/lib/browser/project-practice-invalidation";
 import { createProjectPracticeReadLane } from "@/lib/browser/project-practice-read-lane";
@@ -18,7 +19,7 @@ const STATUS_LABEL: Record<ContentMonitorEvent["status"], string> = { pending: "
 const CONTENT_LABEL: Record<ContentMonitorEvent["contentState"], string> = { unknown: "尚未核对保存稿", unchanged: "内容仍保留", modified: "之后已修改", removed: "之后已移除" };
 
 type ContentMonitorSnapshot = {
-  courseId: string;
+  query: string;
   events?: ContentMonitorEvent[];
   pendingCount?: number;
   studentCounts?: ContentMonitorStudentCount[];
@@ -27,27 +28,28 @@ type ContentMonitorSnapshot = {
   loading: boolean;
 };
 
-export type TeacherContentMonitorState = Omit<ContentMonitorSnapshot, "courseId"> & {
+export type TeacherContentMonitorState = Omit<ContentMonitorSnapshot, "query"> & {
   refresh: () => Promise<void>;
   loadMore: () => Promise<void>;
 };
 
 /** Shares reminder data between the class summary and its embedded review panel. */
-export function useTeacherContentMonitor(course: Course, active = true): TeacherContentMonitorState {
+export function useTeacherContentMonitor(course: Course, active = true, studentId?: string): TeacherContentMonitorState {
+  const query = new URLSearchParams({ courseId: course.id, ...(studentId ? { studentId } : {}) }).toString();
   const [snapshot, setSnapshot] = useState<ContentMonitorSnapshot>();
-  const request = useRef<{ courseId: string; enabled: boolean; controller?: AbortController; revision: number }>({
-    courseId: course.id, enabled: active, revision: 0,
+  const request = useRef<{ query: string; enabled: boolean; controller?: AbortController; revision: number }>({
+    query, enabled: active, revision: 0,
   });
   const pages = useRef(1);
   const refresh = useCallback(async () => {
     const state = request.current;
-    if (!course.id || state.courseId !== course.id || !state.enabled || document.hidden) return;
+    if (!course.id || state.query !== query || !state.enabled || document.hidden) return;
     state.controller?.abort();
     const controller = new AbortController();
     state.controller = controller;
     const revision = ++state.revision;
     setSnapshot(previous => ({
-      ...(previous?.courseId === course.id ? previous : { courseId: course.id, error: "" }), loading: true,
+      ...(previous?.query === query ? previous : { query, error: "" }), loading: true,
     }));
     try {
       const loaded: ContentMonitorEvent[] = [];
@@ -55,18 +57,19 @@ export function useTeacherContentMonitor(course: Course, active = true): Teacher
       let pendingCount = 0;
       let studentCounts: ContentMonitorStudentCount[] | undefined;
       for (let page = 0; page < pages.current; page++) {
-        const query = new URLSearchParams({ courseId: course.id, ...(nextCursor ? { cursor: nextCursor } : {}) });
-        const response = await boundedFetch(`/api/project-practice/content-monitor/events?${query}`, {
+        const params = new URLSearchParams(query);
+        if (nextCursor) params.set("cursor", nextCursor);
+        const response = await boundedFetch(`/api/project-practice/content-monitor/events?${params}`, {
           cache: "no-store", signal: controller.signal, headers: { "X-OpenPBL-Role": "teacher" },
         });
-        if (revision !== state.revision || controller.signal.aborted || state.courseId !== course.id) return;
+        if (revision !== state.revision || controller.signal.aborted || state.query !== query) return;
         if ([401, 403, 404].includes(response.status)) {
           state.enabled = false;
-          setSnapshot({ courseId: course.id, loading: false, error: "当前课堂提醒记录已不可访问。" });
+          setSnapshot({ query, loading: false, error: "当前课堂提醒记录已不可访问。" });
           return;
         }
         const body = await response.json();
-        if (revision !== state.revision || controller.signal.aborted || state.courseId !== course.id) return;
+        if (revision !== state.revision || controller.signal.aborted || state.query !== query) return;
         if (!response.ok) {
           throw new Error(body?.message ?? body?.error?.message ?? "提醒记录读取失败，请重试。");
         }
@@ -89,31 +92,31 @@ export function useTeacherContentMonitor(course: Course, active = true): Teacher
         nextCursor = typeof body.nextCursor === "string" && body.nextCursor ? body.nextCursor : undefined;
         if (!nextCursor) break;
       }
-      if (revision !== state.revision || controller.signal.aborted || state.courseId !== course.id) return;
-      setSnapshot({ courseId: course.id, events: Array.from(new Map(loaded.map(event => [event.id, event])).values()), pendingCount, studentCounts, nextCursor, error: "", loading: false });
+      if (revision !== state.revision || controller.signal.aborted || state.query !== query) return;
+      setSnapshot({ query, events: Array.from(new Map(loaded.map(event => [event.id, event])).values()), pendingCount, studentCounts, nextCursor, error: "", loading: false });
     } catch (reason) {
-      if (revision === state.revision && !controller.signal.aborted && state.courseId === course.id) {
+      if (revision === state.revision && !controller.signal.aborted && state.query === query) {
         setSnapshot(previous => ({
-          ...(previous?.courseId === course.id ? previous : { courseId: course.id }),
+          ...(previous?.query === query ? previous : { query }),
           error: reason instanceof Error ? reason.message : "提醒记录读取失败，请重试。", loading: false,
         }));
       }
     } finally {
       if (revision === state.revision) state.controller = undefined;
     }
-  }, [course.id]);
+  }, [course.id, query]);
 
   const loadMore = useCallback(async () => {
     const state = request.current;
-    if (state.courseId !== course.id || !state.enabled || state.controller || document.hidden) return;
+    if (state.query !== query || !state.enabled || state.controller || document.hidden) return;
     pages.current++;
     await refresh();
-  }, [course.id, refresh]);
+  }, [query, refresh]);
 
   useEffect(() => {
     const state = request.current;
-    if (state.courseId !== course.id) pages.current = 1;
-    state.courseId = course.id;
+    if (state.query !== query) pages.current = 1;
+    state.query = query;
     state.enabled = active;
     let lane = createProjectPracticeReadLane(async () => refresh(), 2_000);
     const pause = () => { state.controller?.abort(); state.controller = undefined; state.revision++; };
@@ -126,7 +129,8 @@ export function useTeacherContentMonitor(course: Course, active = true): Teacher
     };
     const onInvalidation = (event: Event) => {
       const detail = (event as CustomEvent<ProjectPracticeInvalidation>).detail;
-      if (state.enabled && !document.hidden && detail?.courseId === course.id) lane.request(detail.immediate);
+      if (state.enabled && !document.hidden && detail?.courseId === course.id
+        && (!studentId || !detail.studentId || detail.studentId === studentId)) lane.request(detail.immediate);
     };
     const first = active ? window.setTimeout(onVisible, 0) : undefined;
     const timer = active ? window.setInterval(() => { if (!document.hidden) lane.request(); }, 2_000) : undefined;
@@ -141,9 +145,9 @@ export function useTeacherContentMonitor(course: Course, active = true): Teacher
       window.removeEventListener("focus", onVisible); document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener(PROJECT_PRACTICE_INVALIDATION_EVENT, onInvalidation);
     };
-  }, [course.id, active, refresh]);
+  }, [course.id, query, studentId, active, refresh]);
 
-  const current = snapshot?.courseId === course.id ? snapshot : undefined;
+  const current = snapshot?.query === query ? snapshot : undefined;
   return {
     events: current?.events, pendingCount: current?.pendingCount, studentCounts: current?.studentCounts, nextCursor: current?.nextCursor,
     error: current?.error ?? "", loading: active && (current?.loading ?? false), refresh, loadMore,
@@ -186,7 +190,7 @@ export function TeacherContentMonitorPanel({ course, state, studentId, onStudent
     </div>
     {error ? <p role="alert" className="text-sm text-red-700">{error}{events ? " 已保留上次读取的记录。" : ""}</p> : null}
     {!events && !error ? <p role="status" className="text-sm text-stone-500">正在读取提醒记录…</p> : null}
-    {visible?.length === 0 ? <p className="text-sm text-stone-500">当前筛选下暂无提醒记录。</p> : null}
+    {visible?.length === 0 ? <p className="text-sm text-stone-500">{nextCursor ? "已读取的记录中没有匹配项，可加载更多记录。" : "当前筛选下暂无提醒记录。"}</p> : null}
     {visible?.map(event => <ContentMonitorRecord key={`${course.id}:${event.id}`} event={event} courseId={course.id} refresh={refresh} onUpdated={onUpdated} />)}
     {nextCursor ? <button className={`${teacherOperationStyles.button} min-h-11`} type="button" disabled={loading}
       onClick={() => void loadMore()}>{loading ? "正在读取…" : "加载更多记录"}</button> : null}
@@ -218,15 +222,16 @@ function ContentMonitorRecord({ event, courseId, refresh, onUpdated }: { event: 
       if (!isCurrent()) return;
       if (!response.ok) throw new Error(body?.message ?? body?.error?.message ?? "核实结果保存失败，请重试。");
       if (body?.event?.id !== event.id || body.event.status !== status) throw new Error("核实结果回执不完整，请刷新记录后重试。");
+      onUpdated?.();
       await refresh();
-      if (isCurrent()) { setNote(""); onUpdated?.(); }
+      if (isCurrent()) setNote("");
     } catch (reason) {
       if (isCurrent()) setError(reason instanceof Error ? reason.message : "核实结果保存失败，请重试。");
     } finally {
       if (isCurrent()) { request.current = undefined; setSaving(false); }
     }
   }
-  const history = event.history.filter(item => item.actor === "teacher" && item.note);
+  const history = event.history.filter(item => isTeacherRole(item.actor) && item.note);
   return <article className="space-y-3 border-t border-stone-200 pt-4 text-sm">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-bold">{event.studentName} · {STATUS_LABEL[event.status]}</h3>

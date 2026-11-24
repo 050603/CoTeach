@@ -1,5 +1,9 @@
+import { inspectRestoredDocument } from "./document-paste-restoration";
+import { ActionEnvelopeSchema, type ActionEnvelope } from "@/lib/courses/contracts";
+import { applyDocumentPasteUndo, type DocumentPasteUndo } from "@/lib/browser/document-paste-undo";
+import { lockProjectedCourse } from "@/lib/db/session-repository";
 import { canStudentAccessStage, getStudentEarlyProjectEntry, normalizeEarlyProjectAccess, normalizeEarlyProjectEntry } from "@/lib/classroom/early-project-access";
-import type { Course } from "@/lib/session/types";
+import type { ClassroomSubmission, Course } from "@/lib/session/types";
 import { readContentMonitorCounts, type ContentMonitorStudentCount } from "./content-monitor-counts";
 export type { ContentMonitorStudentCount } from "./content-monitor-counts";
 import { isTeacherRole } from "@/lib/auth/roles";
@@ -15,8 +19,8 @@ import { createPblTemplateCourse, decodePblTemplate } from "@/lib/platform/pbl-t
 import { buildCourseStageRequirementsContext } from "@/lib/resource-package/course-requirements";
 import {
   CONTENT_MONITOR_EVENT_TYPE, CONTENT_MONITOR_QUEUE, CONTENT_MONITOR_POLICY_VERSION,
-  CONTENT_MONITOR_SINGLE_MIN, CONTENT_MONITOR_WINDOW_MIN, nonWhitespaceLength,
-  type ContentMonitorCheckInput, type ContentMonitorEvent, type ContentMonitorEventAction, type ContentMonitorReceipt,
+  CONTENT_MONITOR_SINGLE_MIN, CONTENT_MONITOR_WINDOW_MIN, hasCompletePasteUndo, nonWhitespaceLength,
+  type ContentMonitorCheckInput, type ContentMonitorEvent, type ContentMonitorEventAction, type ContentMonitorReceipt, type ContentMonitorWithdrawAction, type ContentMonitorWithdrawal,
 } from "./content-monitor-contract";
 import { normalizeMonitorText } from "./content-monitor-policy";
 
@@ -27,6 +31,7 @@ export type MonitorSnapshot = {
   requestId: string; fingerprint: string; courseId: string; studentId: string; participationId: string;
   offeringId: string; researchKey: string | null; sessionVersion: number; stageVersion: number; templateVersionId: string;
   stageIndex?: number; earlyProjectEntry?: { windowId: string; enteredAt: string; classroomId: string };
+  undo?: DocumentPasteUndo[];
   studentName: string; submittedAt: string; fragments: Array<{ text: string; blockId?: string }>; documentText: string;
 };
 type MonitorScope = { runtimeConfig: unknown; stageProgress: unknown; snapshot: unknown; templateVersionId: string; instanceStatus: string;
@@ -84,11 +89,18 @@ export function clearedMonitorInput(input: MonitorSnapshot) {
 
 export { cancelContentMonitorChecks } from "./content-monitor-cancellation";
 
+function privateEventFrom(output: unknown): ContentMonitorEvent | undefined {
+  const event = monitorObject(monitorObject(output).privateEvent);
+  return event.requiresDecision === true ? event as unknown as ContentMonitorEvent : undefined;
+}
+
 async function receiptFromTask(task: { input: unknown; output: unknown; status: string }): Promise<ContentMonitorReceipt> {
   const input = monitorObject(task.input), output = monitorObject(task.output);
   const status: ContentMonitorReceipt["status"] = task.status === "PENDING" || task.status === "RUNNING" ? "pending"
     : task.status === "CANCELLED" ? "cancelled" : task.status === "FAILED" ? "incomplete" : output.status === "flagged" ? "flagged" : "clear";
   const receipt: ContentMonitorReceipt = { requestId: String(input.requestId), status };
+  const privateEvent = privateEventFrom(output);
+  if (status === "flagged" && privateEvent) return { ...receipt, event: privateEvent };
   if (status === "flagged" && typeof output.eventId === "string") {
     const row = await prisma.domainEvent.findFirst({ where: { id: output.eventId, eventType: CONTENT_MONITOR_EVENT_TYPE,
       classroomInstanceId: String(input.courseId), participationId: String(input.participationId), actorId: String(input.studentId) } });
@@ -104,7 +116,8 @@ export async function submitContentMonitorCheck(claims: AuthClaims, body: Conten
   const id = taskId(participation.id, body.requestId);
   const fingerprint = hash(body);
   const task = await prisma.$transaction(async tx => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
+    // The pending limit spans every classroom and request ID for this student.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`paste-monitor-student:${scope.user.id}`}, 0))`;
     const existing = await tx.aiTask.findUnique({ where: { id } });
     if (existing) {
       if (monitorObject(existing.input).fingerprint !== fingerprint) throw new PlatformError("IDEMPOTENCY_CONFLICT", "请求标识已用于其他检测", 409);
@@ -117,12 +130,15 @@ export async function submitContentMonitorCheck(claims: AuthClaims, body: Conten
       templateVersionId: live.templateVersionId, studentName: live.studentName, submittedAt: new Date().toISOString() };
     const eligible = body.fragments.some(f => nonWhitespaceLength(f.text) >= CONTENT_MONITOR_SINGLE_MIN)
       || body.fragments.reduce((sum, f) => sum + nonWhitespaceLength(f.text), 0) >= CONTENT_MONITOR_WINDOW_MIN;
-    const pending = eligible ? await tx.aiTask.count({ where: { queueKey: CONTENT_MONITOR_QUEUE, createdById: scope.user.id, status: { in: ["PENDING", "RUNNING"] } } }) : 0;
+    const recoverable = hasCompletePasteUndo(body.undo, body.fragments.length);
+    const queue = eligible && recoverable;
+    const pending = queue ? await tx.aiTask.count({ where: { queueKey: CONTENT_MONITOR_QUEUE, createdById: scope.user.id, status: { in: ["PENDING", "RUNNING"] } } }) : 0;
     if (pending >= 8) throw new PlatformError("CONTENT_MONITOR_BUSY", "检测暂时繁忙，文档可继续编辑保存", 429);
     return tx.aiTask.create({ data: { id, taskType: CONTENT_MONITOR_QUEUE, queueKey: CONTENT_MONITOR_QUEUE,
-      offeringId: live.offeringId, createdById: scope.user.id, status: eligible ? "PENDING" : "COMPLETED",
-      input: monitorJson(eligible ? snapshot : clearedMonitorInput(snapshot)),
-      ...(eligible ? { availableAt: new Date() } : { completedAt: new Date(), output: monitorJson({ status: "clear" }) }) } });
+      offeringId: live.offeringId, createdById: scope.user.id, status: queue ? "PENDING" : eligible ? "FAILED" : "COMPLETED",
+      input: monitorJson(queue ? snapshot : clearedMonitorInput(snapshot)),
+      ...(queue ? { availableAt: new Date() } : { completedAt: new Date(), ...(eligible ? { error: "CONTENT_MONITOR_UNDO_UNAVAILABLE" } : {}),
+        output: monitorJson({ status: eligible ? "incomplete" : "clear", policyVersion: CONTENT_MONITOR_POLICY_VERSION, decision: eligible ? "undo-unavailable" : "below-threshold" }) }) } });
   });
   return receiptFromTask(task);
 }
@@ -210,7 +226,7 @@ function applyMonitorHistory(event: ContentMonitorEvent, rows: HistoryRow[]) {
       result.studentSource = value.source as ContentMonitorEvent["studentSource"];
       result.studentExplanation = typeof value.note === "string" ? value.note : "";
     }
-    result.history.push({ at, actor: value.actor as "student" | "teacher", action: String(value.action), ...(typeof value.note === "string" ? { note: value.note } : {}) });
+    result.history.push({ at, actor: value.actor as ContentMonitorEvent["history"][number]["actor"], action: String(value.action), ...(typeof value.note === "string" ? { note: value.note } : {}) });
   }
   return result;
 }
@@ -239,6 +255,14 @@ export async function listContentMonitorEvents(claims: AuthClaims, input: { cour
   const scope = await authorizeLegacyAiScope(claims, input.courseId, input.studentId);
   const where: Prisma.DomainEventWhereInput = { classroomInstanceId: input.courseId, eventType: CONTENT_MONITOR_EVENT_TYPE,
     ...(scope.studentId ? { actorId: scope.studentId } : {}) };
+  const includePrivate = scope.user.role === "student" && !input.cursor;
+  // Poll returns the decision queue without shipping rich-text inverse operations.
+  // The student can fetch one inverse by request ID only when choosing withdrawal.
+  const privateRows = includePrivate ? await prisma.$queryRaw<Array<{ event: ContentMonitorEvent }>>`
+    SELECT (output->'privateEvent') - 'undo' AS event FROM "AiTask"
+    WHERE "queueKey"=${CONTENT_MONITOR_QUEUE} AND "createdById"=${scope.user.id} AND status='COMPLETED'
+      AND input->>'courseId'=${input.courseId} AND input->>'participationId'=${scope.participation!.id}
+      AND output#>'{privateEvent,requiresDecision}'='true'::jsonb ORDER BY "completedAt" ASC, id ASC` : [];
   const [rows, counts] = await Promise.all([
     prisma.domainEvent.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 101,
       ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}) }),
@@ -258,8 +282,82 @@ export async function listContentMonitorEvents(claims: AuthClaims, input: { cour
   const events = await Promise.all(page.map(row => projectMonitorEvent(row, saved.get(row.participationId ?? "") ?? null,
     history.filter(entry => monitorObject(entry.payload).eventId === row.id))));
   const studentCounts = counts.filter((count): count is ContentMonitorStudentCount => typeof count.studentId === "string");
-  return { events, pendingCount: counts.reduce((total, count) => total + count.pendingCount, 0), studentCounts,
+  const published = new Set(events.map(event => event.id));
+  const pending = privateRows.map(row => row.event).filter(event => event && !published.has(event.id));
+  return { events: [...pending, ...events], ...(includePrivate ? { privateEventsComplete: true } : {}), pendingCount: counts.reduce((total, count) => total + count.pendingCount, 0), studentCounts,
     ...(rows.length > 100 ? { nextCursor: rows[99].id } : {}) };
+}
+
+const decisionConflict = () => new PlatformError("CONTENT_MONITOR_DECIDED", "这条提醒已在其他窗口处理，请刷新。", 409);
+const invalidUndo = () => new PlatformError("CONTENT_MONITOR_UNDO_CONFLICT", "当前草稿与粘贴位置不匹配。请检查最新草稿，或说明来源。", 409);
+
+function privateTaskFor(tx: Prisma.TransactionClient, eventId: string, courseId: string, studentId: string, participationId: string) {
+  if (!eventId.startsWith("reminder:paste-monitor:")) return null;
+  return tx.aiTask.findFirst({ where: { id: eventId.slice("reminder:".length), queueKey: CONTENT_MONITOR_QUEUE, createdById: studentId,
+    AND: [{ input: { path: ["courseId"], equals: courseId } }, { input: { path: ["participationId"], equals: participationId } }] },
+    select: { id: true, input: true, output: true } });
+}
+
+export async function withdrawContentMonitorEvent(claims: AuthClaims, id: string, action: ContentMonitorWithdrawAction): Promise<ContentMonitorWithdrawal> {
+  if (claims.role !== "student") throw new PlatformError("FORBIDDEN", "仅学生可处理本人的提醒", 403);
+  const scope = await authorizeLegacyAiScope(claims, action.courseId);
+  const participationId = scope.participation!.id;
+  const requestHash = hash([action.submissionId, action.version, action.contentHash]);
+  const committed = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`content-monitor-event:${id}`}, 0))`;
+    const task = await privateTaskFor(tx, id, action.courseId, scope.user.id, participationId);
+    if (!task) throw new PlatformError("EVENT_NOT_FOUND", "提醒记录不存在", 404);
+    const output = monitorObject(task.output);
+    if (output.withdrawal) {
+      if (output.withdrawRequestHash !== requestHash) throw decisionConflict();
+      return { receipt: output.withdrawal as ContentMonitorWithdrawal };
+    }
+    const pending = privateEventFrom(output);
+    if (!pending) throw decisionConflict();
+    if (!pending.undo?.length) throw invalidUndo();
+    await lockProjectedCourse(tx, action.courseId);
+    const row = await tx.classroomSubmission.findUnique({ where: { participationId_stageKey: { participationId, stageKey: "make:document" } },
+      select: { id: true, payload: true, status: true } });
+    const payload = monitorObject(row?.payload);
+    const saved = monitorObject(payload.view ?? payload) as unknown as ClassroomSubmission;
+    const digest = (html: string) => createHash("sha256").update(html).digest("hex");
+    if (!row || row.status.toUpperCase() !== "DRAFT" || saved.id !== action.submissionId || saved.studentId !== scope.user.id || saved.type !== "document" || saved.stageKey !== "make"
+      || saved.courseId !== action.courseId || typeof saved.content !== "string" || (saved.version ?? 1) !== action.version || digest(saved.content) !== action.contentHash) throw invalidUndo();
+    const restored = applyDocumentPasteUndo(saved.content, pending.undo);
+    if (restored === null || restored.length > 1_000_000) throw invalidUndo();
+    const excerpt = normalizeMonitorText(pending.excerpt);
+    const recovered = inspectRestoredDocument(restored);
+    if (!recovered.safe || !excerpt) throw invalidUndo();
+    const count = (text: string) => normalizeMonitorText(text).split(excerpt).length - 1;
+    const remainingMatches = count(recovered.text);
+    if (remainingMatches > 0 && remainingMatches >= count(inspectRestoredDocument(saved.content).text)) throw invalidUndo();
+    const { savePersonalSubmission, CourseActionError } = await import("@/lib/courses/action-service");
+    let draft;
+    if (restored !== saved.content) {
+      try {
+        const submission: ClassroomSubmission = { ...saved, content: restored, status: "draft" };
+        delete submission.submittedAt;
+        const envelope: ActionEnvelope = { requestId: randomUUID(), action: { type: "UPSERT_SUBMISSION", payload: {
+          courseId: action.courseId, expectedSubmissionVersion: action.version, submission,
+        } } };
+        if (!ActionEnvelopeSchema.safeParse(envelope).success) throw invalidUndo();
+        draft = await savePersonalSubmission(tx, action.courseId, envelope, claims);
+      } catch (error) {
+        if (error instanceof CourseActionError) throw new PlatformError(error.code, error.message, error.status);
+        throw error;
+      }
+    }
+    const receipt: ContentMonitorWithdrawal = { withdrawn: true, eventId: id, submissionId: saved.id,
+      version: draft?.ack.submissionVersion ?? action.version, contentHash: digest(restored) };
+    await tx.aiTask.update({ where: { id: task.id }, data: { status: "CANCELLED", output: monitorJson({ decision: "student-withdrawn",
+      policyVersion: output.policyVersion, withdrawRequestHash: requestHash, withdrawal: receipt }) } });
+    return { receipt, realtime: draft?.event };
+  });
+  if (committed.realtime) {
+    try { await publishCourseEvent(action.courseId, committed.realtime); }
+    catch { console.warn("[content-monitor] saved draft notification unavailable"); }
+  }
+  return committed.receipt;
 }
 
 export async function updateContentMonitorEvent(claims: AuthClaims, id: string, action: ContentMonitorEventAction) {
@@ -267,13 +365,32 @@ export async function updateContentMonitorEvent(claims: AuthClaims, id: string, 
   if (action.action === "review" ? !isTeacherRole(scope.user.role) : scope.user.role !== "student") throw new PlatformError("FORBIDDEN", "无权执行此操作", 403);
   const result = await prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`content-monitor-event:${id}`}, 0))`;
-    const row = await tx.domainEvent.findFirst({ where: { id, eventType: CONTENT_MONITOR_EVENT_TYPE, classroomInstanceId: action.courseId,
+    let row = await tx.domainEvent.findFirst({ where: { id, eventType: CONTENT_MONITOR_EVENT_TYPE, classroomInstanceId: action.courseId,
       ...(scope.user.role === "student" ? { actorId: scope.user.id, participationId: scope.participation!.id } : {}) } });
+    if (!row && scope.user.role === "student") {
+      const task = await privateTaskFor(tx, id, action.courseId, scope.user.id, scope.participation!.id);
+      const pending = privateEventFrom(task?.output);
+      if (task && monitorObject(task.output).withdrawal) throw decisionConflict();
+      if (task && pending) {
+        if (action.action !== "explain") throw new PlatformError("CONTENT_MONITOR_CHOICE_REQUIRED", "请撤销本次粘贴或说明来源。", 409);
+        if (action.source === "other" && !action.explanation.trim()) throw new PlatformError("INVALID_REQUEST", "请填写其他来源的说明。", 400);
+        const event = { ...pending };
+        delete event.undo; delete event.requiresDecision; delete event.requestId;
+        const output = monitorObject(task.output);
+        row = await tx.domainEvent.create({ data: { id, idempotencyKey: id, actorId: scope.user.id, offeringId: scope.offering.id,
+          classroomInstanceId: action.courseId, participationId: scope.participation!.id, researchKey: scope.participation!.enrollment.researchKey,
+          eventType: CONTENT_MONITOR_EVENT_TYPE, payload: monitorJson({ event, publishedAfterExplanation: true, policyVersion: output.policyVersion, submittedAt: monitorObject(task.input).submittedAt }) } });
+        await tx.aiTask.update({ where: { id: task.id }, data: { output: monitorJson({ status: "flagged", decision: "student-explained", eventId: id, policyVersion: output.policyVersion }) } });
+      }
+    }
     if (!row) throw new PlatformError("EVENT_NOT_FOUND", "提醒记录不存在", 404);
     const previous = await tx.domainEvent.findMany({ where: { eventType: `${CONTENT_MONITOR_EVENT_TYPE}_history`, classroomInstanceId: action.courseId,
       payload: { path: ["eventId"], equals: id } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { payload: true, createdAt: true } });
     const payload = monitorObject(row.payload), event = applyMonitorHistory(monitorObject(payload.event) as unknown as ContentMonitorEvent, previous);
     const at = new Date().toISOString();
+    if (action.action === "explain" && event.studentSource === action.source && event.studentExplanation === action.explanation)
+      return { ...row, payload: { ...payload, event } };
+    if (action.action === "explain" && payload.publishedAfterExplanation && event.studentSource) throw decisionConflict();
     if (action.action === "acknowledge" && event.acknowledgedAt) return { ...row, payload: { ...payload, event } };
     const update = action.action === "review" ? { status: action.status }
       : action.action === "explain" ? { studentSource: action.source, studentExplanation: action.explanation, acknowledgedAt: event.acknowledgedAt ?? at }

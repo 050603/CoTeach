@@ -47,7 +47,7 @@ vi.mock('@/components/plate-document-editor', async () => {
   const { useImperativeHandle } = await import('react');
   return { PlateDocumentEditor: (props: ComponentProps<typeof PlateDocumentEditor>) => {
     state.editor = props;
-    useImperativeHandle(props.ref, () => ({ getBlockCandidates: () => [],
+    useImperativeHandle(props.ref, () => ({ getReviewBaseHtml: () => undefined, rebaseDocumentSelection: () => null, rebaseDocumentActions: () => null, getBlockCandidates: () => [],
       resolveCommentSelection: () => null,
       replaceRange: () => { throw new Error('Unexpected direct document mutation'); },
       insertAtCursor: () => { throw new Error('Unexpected direct document mutation'); },

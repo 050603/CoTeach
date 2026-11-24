@@ -137,6 +137,9 @@ importers:
       '@monaco-editor/react':
         specifier: 4.7.0
         version: 4.7.0(monaco-editor@0.56.0)(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
+      '@noble/hashes':
+        specifier: 1.8.0
+        version: 1.8.0
       '@node-rs/argon2':
         specifier: 2.0.2
         version: 2.0.2

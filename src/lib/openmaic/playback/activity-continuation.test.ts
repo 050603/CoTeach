@@ -3,6 +3,47 @@ import { continueAfterActivityConfirmation } from './activity-continuation';
 
 const quiz = { sceneId: 'quiz-1', purpose: 'quiz' as const };
 const submission = { sceneId: 'quiz-1', purpose: 'quiz-submit' as const };
+const exploration = { sceneId: 'exploration-1', purpose: 'interaction' as const };
+
+describe('player-managed exploration navigation', () => {
+  it.each(['idle', 'playing', 'paused'] as const)(
+    'continues from the current exploration during %s playback',
+    (mode) => {
+      const engine = {
+        completeActivity: vi.fn(() => false),
+        getMode: () => mode,
+        resume: vi.fn(),
+      };
+      const advanceQuiz = vi.fn();
+      const continueExploration = vi.fn();
+
+      continueAfterActivityConfirmation(engine, exploration, exploration.sceneId, false, advanceQuiz, continueExploration);
+
+      expect(continueExploration).toHaveBeenCalledExactlyOnceWith(exploration.sceneId);
+      expect(engine.completeActivity).not.toHaveBeenCalled();
+      expect(advanceQuiz).not.toHaveBeenCalled();
+    },
+  );
+
+  it('ignores navigation while a modal blocks playback or the learner is on another page', () => {
+    const continueExploration = vi.fn();
+    continueAfterActivityConfirmation(null, exploration, exploration.sceneId, true, vi.fn(), continueExploration);
+    continueAfterActivityConfirmation(null, exploration, 'somewhere-else', false, vi.fn(), continueExploration);
+    expect(continueExploration).not.toHaveBeenCalled();
+  });
+
+  it('releases older interaction gates through the playback engine', () => {
+    const engine = {
+      completeActivity: vi.fn(() => true),
+      getMode: () => 'playing' as const,
+      resume: vi.fn(),
+    };
+    const advanceQuiz = vi.fn();
+    continueAfterActivityConfirmation(engine, exploration, exploration.sceneId, false, advanceQuiz);
+    expect(engine.completeActivity).toHaveBeenCalledExactlyOnceWith(exploration.sceneId, 'interaction');
+    expect(advanceQuiz).not.toHaveBeenCalled();
+  });
+});
 
 describe('quiz playback continuation', () => {
   it('advances after confirmation when an older quiz has already exhausted playback', () => {

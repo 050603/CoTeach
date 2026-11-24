@@ -89,6 +89,35 @@ describe("独立实验模式配置页", () => {
     expect(saved.config.experiment.posttest[13].group.referenceNote).toBe(COTEACH_COMMUNITY_REFERENCE);
   });
 
+  it("applies, previews and saves the interaction template with SUS only in the posttest", async () => {
+    render(<Page />);
+    fireEvent.click(await screen.findByRole("button", { name: "应用实验课程3" }));
+    expect(screen.getByRole("tab", { name: "共用题 9" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "后测专属 10" })).toBeInTheDocument();
+    expect(fetcher.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
+    fireEvent.click(screen.getByRole("tab", { name: "学生视角预览" }));
+    const pretest = within(screen.getByLabelText("前测题目预览"));
+    expect(pretest.getAllByRole("group")).toHaveLength(9);
+    expect(pretest.queryByRole("region", { name: /C-SUS/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "后测" }));
+    const posttest = within(screen.getByLabelText("后测题目预览"));
+    expect(posttest.getAllByRole("group")).toHaveLength(19);
+    const sus = within(posttest.getByRole("region", { name: "系统使用体验问卷（C-SUS）" }));
+    expect(sus.getAllByRole("group")).toHaveLength(10);
+    expect(sus.getByText(COTEACH_SYSTEM_REFERENCE)).toBeVisible();
+    expect(posttest.queryByRole("region", { name: /CoI/ })).not.toBeInTheDocument();
+    expect(posttest.queryByText(/正确答案/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "保存实验配置" })[0]);
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/platform/activities/classroom-1/manage", expect.objectContaining({ method: "PATCH" })));
+    const { config } = savedExperiment();
+    expect(config).toMatchObject({ content: "课堂说明", customSetting: { sample: "preserve" } });
+    expect(config.experiment.pretest).toEqual([]);
+    expect(config.experiment.sharedQuestions).toHaveLength(9);
+    expect(config.experiment.posttest.map((question: { id: string }) => question.id)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `S${String(index + 1).padStart(2, "0")}`),
+    );
+  });
+
   it("restores the previous draft after switching templates repeatedly", async () => {
     render(<Page />);
     fireEvent.click(await screen.findByRole("switch", { name: "开启实验模式" }));

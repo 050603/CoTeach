@@ -397,6 +397,29 @@ def backup_session(session):
     return upload_package(session, package, manifest), manifest
 
 
+def pending_work(package, manifest, now):
+    pending_tasks = manifest['pendingTasks']
+    expired_documents = 0
+    if pending_tasks:
+        with (package / 'AiTask.jsonl').open() as rows:
+            for line in rows:
+                task = json.loads(line)
+                if (task.get('taskType') != 'DOCUMENT_COLLABORATION' or task['status'] != 'RUNNING'
+                        or task.get('queueKey') is not None or task.get('leaseUntil') is not None
+                        or not task.get('startedAt')):
+                    continue
+                started = dt.datetime.fromisoformat(task['startedAt'])
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=dt.timezone.utc)
+                # Match the unqueued request leases in request-budget.ts. A
+                # queued task still needs its worker even after lease expiry.
+                task_input = task.get('input')
+                background = isinstance(task_input, dict) and task_input.get('executionMode') == 'background'
+                if started.timestamp() < now - (335 if background else 125):
+                    expired_documents += 1
+    return pending_tasks - expired_documents + manifest['pendingAuditBatches'], expired_documents
+
+
 def retain_partial_snapshot(session, state):
     """Keep a recoverable cutoff copy even when pending work prevents a final seal."""
     try:
@@ -452,10 +475,11 @@ def session_tick(session, now=None):
         return incomplete_cutoff(session, state, now)
     # Stable observations use the exact same content digest as the offsite package.
     package, manifest = export_package(session)
-    pending = manifest['pendingTasks'] + manifest['pendingAuditBatches']
+    pending, expired_documents = pending_work(package, manifest, now)
     same = state.get('observedDigest') == manifest['dataDigest']
     stable_since = max(state.get('stableSince', now), session['sealAfterEpoch']) if same and not pending else now
     state.update(observedDigest=manifest['dataDigest'], stableSince=stable_since, pending=pending,
+                 expiredDocumentTasks=expired_documents,
                  checkedEpoch=now, state='protecting', counts=manifest['counts'])
     due = now - state.get('lastCloudAttemptEpoch', 0) >= 899
     sealing = now >= session['sealAfterEpoch'] and not pending and same and now - stable_since >= 299
@@ -488,10 +512,10 @@ def session_tick(session, now=None):
             state['reason'] = 'Local backup lock busy; final archive will retry'
         else:
             # A late submission during either backup invalidates the final seal.
-            _, after = export_package(session)
+            after_package, after = export_package(session)
             if deadline_reached():
                 return state
-            if after['dataDigest'] != manifest['dataDigest'] or after['pendingTasks'] or after['pendingAuditBatches']:
+            if after['dataDigest'] != manifest['dataDigest'] or pending_work(after_package, after, time.time())[0]:
                 state.update(reason='Late data arrived; final archive will retry', stableSince=time.time())
             else:
                 subprocess.run([sys.executable, str(Path(__file__).with_name('local-backup.py')), 'seal', '--session', session['session'], '--snapshot', checkpoint['snapshot']], check=True, capture_output=True, timeout=120)

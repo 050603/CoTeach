@@ -1,20 +1,29 @@
+import { withClassroomAiUsage } from "@/lib/observability/classroom-ai";
 import { prisma, isDatabaseConfigured } from "@/lib/db/client";
 import { classroomAiCapacitySnapshot, isBackgroundAiCapacityError } from "@/lib/llm/classroom-capacity";
 import { isProactiveReviewCapacityError, proactiveReviewCapacitySnapshot, resolveProactiveReviewConcurrency, withProactiveReviewCapacity } from "@/lib/ai-collaboration/proactive-review-capacity";
-import { CONTENT_MONITOR_EVENT_TYPE, CONTENT_MONITOR_QUEUE, CONTENT_MONITOR_POLICY_VERSION, nonWhitespaceLength, type ContentMonitorEvent } from "./content-monitor-contract";
-import { classifyDocumentPaste } from "./content-monitor-policy";
-import { assertContentMonitorScope, clearedMonitorInput, ContentMonitorScopeClosed, monitorJson, notifyContentMonitorChange,
+import { CONTENT_MONITOR_QUEUE, CONTENT_MONITOR_POLICY_VERSION, hasCompletePasteUndo, nonWhitespaceLength, parseContentMonitorClearReasonCode, type ContentMonitorEvent } from "./content-monitor-contract";
+import { classifyDocumentPaste, type DocumentPasteAssessment } from "./content-monitor-policy";
+import { assertContentMonitorScope, clearedMonitorInput, ContentMonitorScopeClosed, monitorJson,
   readContentMonitorEvidence, type MonitorSnapshot } from "./content-monitor-service";
 
 const LEASE_MS = 75_000;
 const MAX_ATTEMPTS = 2;
 export type ContentMonitorJob = { id: string; input: MonitorSnapshot; startedAt: Date; attemptCount: number };
 type Classify = typeof classifyDocumentPaste;
+const decisionCodes = {
+  exempt: "rule-exempt",
+  clear: "model-clear",
+  flagged: "evidence-flagged",
+  incomplete: "assessment-incomplete",
+} satisfies Record<DocumentPasteAssessment["outcome"], string>;
 
 /** Expired/revoked requests are terminal even when model capacity is saturated. */
 export async function retireContentMonitorJobs() {
   await prisma.$executeRaw`UPDATE "AiTask" task SET status=CASE WHEN task."createdAt" < now()-interval '10 minutes' THEN 'FAILED' ELSE 'CANCELLED' END,
     error='CONTENT_MONITOR_UNAVAILABLE', "completedAt"=clock_timestamp(), "leaseUntil"=NULL,
+    output=jsonb_build_object('policyVersion',${CONTENT_MONITOR_POLICY_VERSION}::text,
+      'decision',CASE WHEN task."createdAt" < now()-interval '10 minutes' THEN 'expired' ELSE 'scope-closed' END),
     input=jsonb_build_object('requestId',input->'requestId','fingerprint',input->'fingerprint','courseId',input->'courseId',
       'studentId',input->'studentId','participationId',input->'participationId','submittedAt',input->'submittedAt'), "updatedAt"=clock_timestamp()
     WHERE task."queueKey"=${CONTENT_MONITOR_QUEUE} AND task.status IN ('PENDING','RUNNING') AND (
@@ -41,6 +50,7 @@ export async function retireContentMonitorJobs() {
       ))`;
   await prisma.$executeRaw`UPDATE "AiTask" SET status='FAILED', error='CONTENT_MONITOR_RETRIES_EXHAUSTED',
     "completedAt"=clock_timestamp(), "leaseUntil"=NULL, "updatedAt"=clock_timestamp(),
+    output=jsonb_build_object('policyVersion',${CONTENT_MONITOR_POLICY_VERSION}::text,'decision','retries-exhausted'),
     input=jsonb_build_object('requestId',input->'requestId','fingerprint',input->'fingerprint','courseId',input->'courseId',
       'studentId',input->'studentId','participationId',input->'participationId','submittedAt',input->'submittedAt')
     WHERE "queueKey"=${CONTENT_MONITOR_QUEUE} AND status='RUNNING' AND "leaseUntil" < now() AND "attemptCount">=${MAX_ATTEMPTS}`;
@@ -68,13 +78,21 @@ export async function runContentMonitorJob(job: ContentMonitorJob, stopSignal: A
       .then(result => { if (!result.count) lease.abort(); }).catch(() => lease.abort()).finally(() => { renewing = undefined; });
   }, 15_000);
   timer.unref?.();
-  let published = false;
   try {
     signal.throwIfAborted();
+    // Queued requests from earlier clients can survive a deployment without an inverse.
+    if (!hasCompletePasteUndo(snapshot.undo, snapshot.fragments.length)) {
+      await prisma.aiTask.updateMany({ where: guard, data: { status: "FAILED", error: "CONTENT_MONITOR_UNDO_UNAVAILABLE",
+        completedAt: new Date(), leaseUntil: null, input: monitorJson(clearedMonitorInput(snapshot)),
+        output: monitorJson({ status: "incomplete", policyVersion: CONTENT_MONITOR_POLICY_VERSION, decision: "undo-unavailable" }) } });
+      return;
+    }
     const evidence = await readContentMonitorEvidence(snapshot);
     signal.throwIfAborted();
     const decision = evidence.sourceCoverageComplete === false ? { outcome: "incomplete" as const }
-      : await withProactiveReviewCapacity(() => classify(evidence, { signal }), `paste-monitor:${job.id}`);
+      : await withProactiveReviewCapacity(() => withClassroomAiUsage({
+        feature: "document-content-monitor", courseId: snapshot.courseId, requestId: job.id,
+      }, () => classify(evidence, { signal })), `paste-monitor:${job.id}`);
     signal.throwIfAborted();
     await prisma.$transaction(async tx => {
       await assertContentMonitorScope(tx, snapshot);
@@ -82,21 +100,23 @@ export async function runContentMonitorJob(job: ContentMonitorJob, stopSignal: A
       const id = `reminder:${job.id}`;
       const incomplete = decision.outcome === "incomplete";
       const flagged = decision.outcome === "flagged";
-      const committed = await tx.aiTask.updateMany({ where: guard, data: { status: incomplete ? "FAILED" : "COMPLETED",
-        completedAt: new Date(), leaseUntil: null, input: monitorJson(clearedMonitorInput(snapshot)),
-        error: incomplete ? "CONTENT_MONITOR_INCOMPLETE" : null, output: monitorJson({ status: flagged ? "flagged" : incomplete ? "incomplete" : "clear", ...(flagged ? { eventId: id } : {}) }) } });
-      if (!committed.count || !flagged) return;
+      const clearReasonCode = decision.outcome === "clear" ? parseContentMonitorClearReasonCode(decision.clearReasonCode) : undefined;
+      const output = { status: flagged ? "flagged" : incomplete ? "incomplete" : "clear",
+        policyVersion: CONTENT_MONITOR_POLICY_VERSION,
+        decision: evidence.sourceCoverageComplete === false ? "source-coverage-incomplete" : decisionCodes[decision.outcome],
+        ...(clearReasonCode ? { clearReasonCode } : {}),
+        ...(flagged ? { eventId: id } : {}) };
       const now = new Date().toISOString();
-      const event: ContentMonitorEvent = { id, studentId: snapshot.studentId, studentName: snapshot.studentName, createdAt: now,
+      const privateEvent: ContentMonitorEvent | undefined = flagged ? {
+        id, studentId: snapshot.studentId, studentName: snapshot.studentName, createdAt: now,
         pastedCharacters: nonWhitespaceLength(evidence.pastedText), excerpt: decision.pasteExcerpt!, requirementQuote: decision.taskRequirement!,
-        reason: decision.reason!, status: "pending", contentState: "unknown", history: [{ at: now, actor: "system", action: "created" }] };
-      await tx.domainEvent.upsert({ where: { idempotencyKey: id }, create: { id, idempotencyKey: id, actorId: snapshot.studentId,
-        offeringId: snapshot.offeringId, classroomInstanceId: snapshot.courseId, participationId: snapshot.participationId,
-        researchKey: snapshot.researchKey, eventType: CONTENT_MONITOR_EVENT_TYPE,
-        payload: monitorJson({ policyVersion: CONTENT_MONITOR_POLICY_VERSION, submittedAt: snapshot.submittedAt, event }) }, update: {} });
-      published = true;
+        reason: decision.reason!, status: "pending", contentState: "unknown", history: [{ at: now, actor: "system", action: "created" }],
+        requiresDecision: true, requestId: snapshot.requestId, ...(snapshot.undo?.length ? { undo: snapshot.undo } : {}),
+      } : undefined;
+      await tx.aiTask.updateMany({ where: guard, data: { status: incomplete ? "FAILED" : "COMPLETED",
+        completedAt: new Date(), leaseUntil: null, input: monitorJson(clearedMonitorInput(snapshot)),
+        error: incomplete ? "CONTENT_MONITOR_INCOMPLETE" : null, output: monitorJson({ ...output, ...(privateEvent ? { privateEvent } : {}) }) } });
     });
-    if (published) await notifyContentMonitorChange(snapshot.courseId, snapshot.studentId);
   } catch (error) {
     const closed = error instanceof ContentMonitorScopeClosed;
     const capacity = isBackgroundAiCapacityError(error) || isProactiveReviewCapacityError(error);
@@ -104,7 +124,9 @@ export async function runContentMonitorJob(job: ContentMonitorJob, stopSignal: A
     const terminal = closed || (!capacity && !stopped && job.attemptCount >= MAX_ATTEMPTS);
     await prisma.aiTask.updateMany({ where: guard, data: { status: closed ? "CANCELLED" : terminal ? "FAILED" : "PENDING", leaseUntil: null,
       error: closed ? "CONTENT_MONITOR_SCOPE_CLOSED" : capacity ? "CONTENT_MONITOR_CAPACITY_BUSY" : stopped ? "CONTENT_MONITOR_WORKER_STOPPED" : "CONTENT_MONITOR_INCOMPLETE",
-      ...(terminal ? { input: monitorJson(clearedMonitorInput(snapshot)), completedAt: new Date() } : { availableAt: new Date(Date.now() + (capacity ? error.retryAfterMs : 2_000)), completedAt: null }),
+      ...(terminal ? { input: monitorJson(clearedMonitorInput(snapshot)), completedAt: new Date(),
+        output: monitorJson({ policyVersion: CONTENT_MONITOR_POLICY_VERSION, decision: closed ? "scope-closed" : "retries-exhausted" }) }
+        : { availableAt: new Date(Date.now() + (capacity ? error.retryAfterMs : 2_000)), completedAt: null }),
       ...(capacity || stopped ? { attemptCount: { decrement: 1 } } : {}),
     } });
   } finally { clearInterval(timer); await renewing; }

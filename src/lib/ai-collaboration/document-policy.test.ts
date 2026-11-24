@@ -45,6 +45,15 @@ const course = {
 } as unknown as Course;
 
 describe("document AI collaboration policy", () => {
+  it.each(["discuss", "check"] as const)("keeps unspecified sampling and implementation open in the first %s reply", intent => {
+    const input = { course, studentId: "student-1", studentName: "学生", stageKey: "make", intent,
+      documentText: "访谈了8人，5人支持试贴。", request: "这些记录能说明什么？" };
+    const prompt = buildDocumentCollaborationPrompts({ ...input, workspaceKind: "document" }).system;
+    expect(prompt).toContain("抽样方式、资料来源、调查方法、实施或验证状态没有说明时");
+    expect(prompt).toContain("不能反推出受访者是如何选取的");
+    expect(buildDocumentCollaborationPrompts({ ...input, workspaceKind: "external-artifact" }).system).not.toContain("不能反推出受访者是如何选取的");
+  });
+
   it("keeps explicit concept questions accurate without inventing project calculations or conditions", () => {
     const context = { course, studentId: 'student-1', studentName: '学生', stageKey: 'proposal',
       intent: 'discuss' as const, documentText: '访谈共8人，5人支持，2人反对，1人未回答。' };
@@ -206,7 +215,8 @@ describe("document AI collaboration policy", () => {
     });
     expect(result.kind).toBe("discussion");
     expect(result.suggestion).toBeUndefined();
-    expect(result.operationError).toContain("尚未应用修改");
+    expect(result.operationError).toBeUndefined();
+    expect(result.message).toContain("整篇新文档");
   });
 
   it("preserves a complete v2 answer when an operation cannot be applied", () => {
@@ -216,10 +226,20 @@ describe("document AI collaboration policy", () => {
       support: { responseVersion: 2, replyBlocks: [{ type: "answer", content: "过期摘要" }] },
       suggestion: { operation: "replace", replacement: "无法定位的修改" },
     }, undefined, undefined, "edit");
-    expect(result.message).toBe(message);
+    expect(result.message).toContain(message);
+    expect(result.message).toContain("无法定位的修改");
     expect(result.kind).toBe("discussion");
     expect(result.suggestion).toBeUndefined();
-    expect(result.operationError).toContain("尚未应用修改");
+    expect(result.operationError).toBeUndefined();
+  });
+
+  it.each([undefined, "discussion", "edit-suggestion"])("shares a draft sent with %s on a discussion-only request", kind => {
+    const replacement = "第一项是核对原句，第二项是补充自己的理由。";
+    const result = normalizeDocumentCollaborationResponse({ kind, message: "一起核对这两项。", suggestion: { operation: "replace", replacement } },
+      "原来的句子。", undefined, "discuss");
+    expect(result.message).toContain(replacement);
+    expect(result.kind).toBe("discussion");
+    expect(result.suggestion).toBeUndefined();
   });
 
   it("accepts an explicit v2 local deletion and rejects an unknown operation", () => {
@@ -233,9 +253,10 @@ describe("document AI collaboration policy", () => {
       kind: "edit-suggestion", message: "保留解释。", support: { responseVersion: 2 },
       suggestion: { operation: "unknown", replacement: "修改后" },
     }, "原句。", undefined, "edit");
-    expect(invalid.message).toBe("保留解释。");
+    expect(invalid.message).toContain("保留解释。");
+    expect(invalid.message).toContain("修改后");
     expect(invalid.suggestion).toBeUndefined();
-    expect(invalid.operationError).toBeTruthy();
+    expect(invalid.operationError).toBeUndefined();
   });
 
   it("extracts readable text from the rich-text document", () => {
@@ -255,20 +276,17 @@ describe("document AI collaboration policy", () => {
       kind: "edit-suggestion",
       message: "你可以先比较两个方案的证据要求，再亲自决定。",
       suggestion: { replacement: "AI 选定的方案" },
-    }, "学生原文", "关键方案决策");
+    }, "学生原文", "关键方案决策", "edit", { request: "帮我替换。", workspaceKind: "external-artifact", history: [] });
     expect(result.kind).toBe("boundary");
     expect(result.suggestion).toBeUndefined();
   });
 
-  it("gives a concrete starting point for a bare model refusal and keeps a helpful reply verbatim", () => {
-    const target = "放学时校门口会排队。";
-    const context = { request: "帮我选择研究问题。", history: [] };
-    const normalize = (message: string) => normalizeDocumentCollaborationResponse({ kind: "boundary", message },
-      target, "核心问题定义", "edit", context);
-    expect(normalize("抱歉，我不能直接替你选择。").message).toContain(target);
-    expect(normalize("抱歉，我不能直接替你选择。").message).toContain("现象");
-    const method = "先记下队伍开始和散开的时间，再判断你想研究的是哪个现象。";
-    expect(normalize(method).message).toBe(method);
+  it("honors a first-pass decision to prepare the student's selected text", () => {
+    const replacement = "我们只在午休时观察过，所以这句话只说午休。";
+    const result = normalizeDocumentCollaborationResponse({ kind: "edit-suggestion", message: "按我们讨论的时段收窄了范围。",
+      suggestion: { operation: "replace", replacement },
+    }, "原来的结论。", "核心结论", "edit", { request: "按刚才的想法改。", history: [] });
+    expect(result.suggestion?.replacement).toBe(replacement);
   });
 
   it("allows an explicitly corrected copy of existing conclusion wording", () => {
@@ -280,88 +298,17 @@ describe("document AI collaboration policy", () => {
     expect(protectedBoundaryForPolicy(decision, request)).toBeUndefined();
   });
 
-  it("uses one grounded question only at a boundary, with precedence for the selected passage", () => {
-    const target = "控制逻辑待填写。";
-    const record = "午间共访谈了八人。";
-    const previous = "我的观察只覆盖午休。";
-    const question = "你希望在什么条件下启动设备？";
-    const context = { request: "帮我写结论。", documentText: record,
-      history: [{ role: "assistant", content: "这些数据覆盖全校。" }, { role: "user", content: previous }] };
-    const boundary = (quote: string, selected?: string) => normalizeDocumentCollaborationResponse({
-      kind: "boundary", message: "一份未核实的建议。", guidance: { quote, question },
-    }, selected, undefined, "discuss", context).message;
-    for (const quote of [record, previous, context.request]) expect(boundary(quote)).toBe(`“${quote}”\n\n${question}`);
-    expect(boundary("控制逻辑", target)).toBe(`“控制逻辑”\n\n${question}`);
-    expect(boundary("", target)).toBe(`“${target}”\n\n${question}`);
-    for (const quote of [record, previous, "这些数据覆盖全校。"]) {
-      expect(boundary(quote, target)).toContain(target);
-      expect(boundary(quote, target)).not.toContain(quote);
-    }
-    expect(boundary("这些数据覆盖全校。")).not.toContain("覆盖全校");
-    expect(normalizeDocumentCollaborationResponse({ kind: "discussion", message: "资料可以这样归档。",
-      guidance: { quote: record, question } }, undefined, undefined, "discuss", context).message).toBe("资料可以这样归档。");
-  });
-
-  it("keeps model-supplied conclusions, choices and stacked questions out of a boundary", () => {
-    const record = "放学时我们访谈了门口的八个人。";
-    const context = { request: "替我写结论。", documentText: record, history: [] };
-    const candidate = "受访者中多数支持张贴提醒，可作为候选方案之一";
-    const message = `你可以选“${candidate}”，你觉得怎样？`;
-    for (const guidance of [undefined, null, { quote: record, question: `你觉得“${candidate}”怎么样？` },
-      { quote: record, question: "你想调查谁，为什么这样选？" }, { quote: record, question: "你选谁？理由呢？" },
-      { quote: record, question: "优先采用现场提醒更好，你觉得该怎么做？" }]) {
-      const result = normalizeDocumentCollaborationResponse({ kind: "boundary", message, guidance }, undefined, undefined, "discuss", context);
-      expect(result.message).toBe(`“${record}”\n\n这条记录能说明的是哪些人的情况？`);
-    }
-  });
-
-  it("keeps a neutral design choice and narrows a settings-and-reasons question to one setting", () => {
-    const target = "控制逻辑待填写。";
-    const documentText = `温控风扇设计\n${target}\n实测结果待记录。`;
-    const ask = (question: string, history: Array<{ role: string; content: string }> = [], selected?: string) =>
-      normalizeDocumentCollaborationResponse({ kind: "boundary", message: "旧的引导", guidance: { quote: target, question } },
-        selected, undefined, "edit", { request: "帮我写结论。", documentText, history }).message;
-    const relation = "让风扇启动和让风扇停机的温度，你打算用同一个值，还是用两个不同的值？";
-    expect(ask(relation)).toBe(`“${target}”\n\n${relation}`);
-    expect(ask("你打算把启动温度和停止温度分别定在多少，为什么这样能避免在临界值附近频繁启停？", [], target))
-      .toBe(`“${target}”\n\n你想把启动温度设为多少？`);
-    const question = "你打算把开启和关闭温度分别定在多少，依据是什么？";
-    const proposal = [{ role: "assistant", content: "我建议超过30℃开启、低于28℃关闭，中间保持原状态。" }];
-    expect(ask(question, [...proposal, { role: "user", content: "继续" }, { role: "assistant", content: "这样可以降低频繁启停。" }]))
-      .toBe(`“${target}”\n\n刚才我提了一个做法。你想把关闭温度设为多少？`);
-    expect(ask(question, [...proposal, { role: "user", content: "我想改一下这个做法。" }])).not.toContain("刚才我提");
-    expect(ask(question, [{ role: "assistant", content: "我建议整理标题字号。" }])).not.toContain("刚才我提");
-    expect(ask("你打算直接采用30℃启动，还是写成28℃启动？", [], target)).toBe(`“${target}”\n\n你希望温控风扇在什么条件下启动？`);
-  });
-
-  it("can ask about a non-temperature setting and keeps an assistant's value out of the question", () => {
-    const quote = "照明方案待填写。";
-    const result = normalizeDocumentCollaborationResponse({ kind: "boundary", message: "照明方案",
-      guidance: { quote, question: "你想把白天亮度和夜间亮度分别设为多少，依据是什么？" } }, quote, undefined, "edit", {
-      request: "补一下照明设计。", documentText: quote, history: [{ role: "assistant", content: "我建议白天亮度用80%。" }],
-    });
-    expect(result.message).toBe(`“${quote}”\n\n刚才我提了一个做法。你想把白天亮度设为多少？`);
-  });
-
-  it("uses the project and the assistant's unconfirmed action in the fallback itself", () => {
-    const selected = "控制逻辑待填写。";
-    const context = { request: "帮我写结论，放到文档的控制逻辑段。", documentText: `温控风扇设计\n${selected}\n实测结果待记录。` };
-    const ask = (question: string, history: Array<{ role: string; content: string }> = [], target?: string) =>
-      normalizeDocumentCollaborationResponse({ kind: "boundary", message: question, guidance: { quote: selected, question } },
-        target, undefined, "edit", { ...context, history }).message;
-    const recorded = [{ role: "assistant", content: "我建议超过30℃开启、低于28℃关闭，中间保持原状态。" },
-      { role: "user", content: "继续" }, { role: "assistant", content: "这样可以降低频繁启停。" }];
-    expect(ask("“控制逻辑待填写”这里，你打算让风扇在温度升高和降低时分别满足什么条件才切换状态？"))
-      .toBe(`“${selected}”\n\n你希望温控风扇在什么条件下切换状态？`);
-    expect(ask("这句话要填的“控制逻辑”里，你打算把开机温度和关机温度分别定在多少？", [], selected))
-      .toBe(`“${selected}”\n\n你想把温控风扇的开机温度设为多少？`);
-    const pairs = "温度升到多少度时开启风扇、降到多少度时关闭，这两个值你依据什么确定？";
-    expect(ask(pairs, recorded)).toBe(`“${selected}”\n\n刚才我提过温控风扇的开启条件，还没听到你的选择。你希望它在什么温度下开启？`);
-    expect(ask(pairs, [...recorded, { role: "user", content: "我自己选了一个不同的阈值。" }])).not.toContain("还没听到你的选择");
-    const other = normalizeDocumentCollaborationResponse({ kind: "boundary", message: "按我的建议直接定稿。",
-      guidance: { quote: selected, question: "湿度降到多少时报警、升高多少时恢复，理由是什么？" } }, selected, undefined, "edit",
-      { ...context, documentText: `土壤监测器设计\n${selected}`, history: [{ role: "assistant", content: "我建议在湿度低于15%时报警。" }] });
-    expect(other.message).toBe(`“${selected}”\n\n刚才我提过土壤监测器的报警条件，还没听到你的选择。你希望它在什么湿度下报警？`);
+  it("uses first-pass guidance verbatim and preserves the message if guidance is missing", () => {
+    const quote = "控制逻辑待填写。";
+    const question = "你想在什么条件下关掉风扇，依据是哪条记录？";
+    const message = "你记录了风扇启动时的温度。停机时你想观察哪个变化？";
+    const raw = { kind: "boundary", message, suggestion: { operation: "replace", replacement: "无操作" } };
+    const context = { request: "帮我写控制逻辑。", history: [] };
+    expect(normalizeDocumentCollaborationResponse({ ...raw, guidance: { quote, question } }, quote, "关键方案决策", "edit", context))
+      .toMatchObject({ kind: "boundary", message: `“${quote}”\n\n${question}` });
+    const result = normalizeDocumentCollaborationResponse(raw, quote, "关键方案决策", "edit", context);
+    expect(result.message).toBe(message);
+    expect(result.suggestion).toBeUndefined();
   });
 
   it.each([

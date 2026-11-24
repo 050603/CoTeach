@@ -553,7 +553,165 @@ export function createAgentDecisionAssessmentTemplate(): ExperimentConfig {
   });
 }
 
+export const AGENT_INTERACTION_ASSESSMENT_TEMPLATE = {
+  id: "agent-interaction-knowledge-sus",
+  title: "实验课程3",
+  description: "智能体交互知识测验。前测 9 道知识题，后测为相同的 9 道知识题和 10 道系统使用体验题（C-SUS）。",
+  settings: "按原文顺序展示题目与选项，C-SUS 采用 1–5 分量表。",
+  answerKeyNote: "知识题按文档答案计分，每题 1 分，共 9 分。C-SUS 作答单独记录。",
+} as const;
+
+// 题干、选项和答案来自《智能体交互知识前后测》。
+const agentInteractionKnowledgeQuestions = [
+  {
+    "id": "interaction-K01",
+    "type": "single-choice",
+    "prompt": "在智能体与用户交流时，交互能力主要承担什么任务？",
+    "options": [
+      "采集环境中的信号，并形成对外部状态的描述",
+      "根据任务目标比较行动方案，并选择执行步骤",
+      "理解用户输入，并以用户能接收的方式作出回应",
+      "根据反馈调整模型或策略，以改善后续表现",
+      "我不知道"
+    ],
+    "correctAnswer": "理解用户输入，并以用户能接收的方式作出回应",
+    "category": "knowledge"
+  },
+  {
+    "id": "interaction-K02",
+    "type": "single-choice",
+    "prompt": "多轮交互中的“历史依赖”主要体现在哪里？",
+    "options": [
+      "智能体结合前几轮的信息与当前输入选择回应",
+      "智能体独立处理每一轮输入，按本轮表达选择回应",
+      "智能体按顺序保存各轮对话，供事后查看与统计",
+      "智能体利用以往收集的语料训练模型，提高识别效果",
+      "我不知道"
+    ],
+    "correctAnswer": "智能体结合前几轮的信息与当前输入选择回应",
+    "category": "knowledge"
+  },
+  {
+    "id": "interaction-K03",
+    "type": "single-choice",
+    "prompt": "哪种方式最能体现智能体自然交互的特点？",
+    "options": [
+      "用户在预设的菜单中选择所需功能",
+      "用户通过触摸或手势直接操作屏幕对象",
+      "用户按照规定的语法输入命令来调用功能",
+      "用户用日常语言说明目标，由系统理解意图并作出回应",
+      "我不知道"
+    ],
+    "correctAnswer": "用户用日常语言说明目标，由系统理解意图并作出回应",
+    "category": "knowledge"
+  },
+  {
+    "id": "interaction-K04",
+    "type": "single-choice",
+    "prompt": "在典型的级联式语音交互中，下列四个环节的先后顺序是什么？",
+    "options": [
+      "语音识别 → 自然语言生成 → 自然语言理解 → 语音合成",
+      "语音识别 → 自然语言理解 → 自然语言生成 → 语音合成",
+      "语音识别 → 自然语言理解 → 语音合成 → 自然语言生成",
+      "语音识别 → 语音合成 → 自然语言理解 → 自然语言生成",
+      "我不知道"
+    ],
+    "correctAnswer": "语音识别 → 自然语言理解 → 自然语言生成 → 语音合成",
+    "category": "knowledge"
+  },
+  {
+    "id": "interaction-K05",
+    "type": "single-choice",
+    "prompt": "语音已正确转写为文字，但系统误判了用户想完成的任务。最直接出错的是哪个环节？",
+    "options": [
+      "语音合成",
+      "自然语言生成",
+      "自然语言理解",
+      "语音识别",
+      "我不知道"
+    ],
+    "correctAnswer": "自然语言理解",
+    "category": "knowledge"
+  },
+  {
+    "id": "interaction-K06",
+    "type": "single-choice",
+    "prompt": "自然语言理解中的“槽位填充”主要完成什么任务？",
+    "options": [
+      "判断用户想完成哪一类任务",
+      "提取时间、地点等任务所需的具体信息",
+      "判断代词指的是前文中的哪个对象",
+      "将句子切分为词语并标注词性",
+      "我不知道"
+    ],
+    "correctAnswer": "提取时间、地点等任务所需的具体信息",
+    "category": "knowledge"
+  },
+  {
+    "id": "interaction-K07",
+    "type": "single-choice",
+    "prompt": "检索式回复与生成式回复的主要区别是什么？",
+    "options": [
+      "检索式选取已有回复，生成式根据上下文构造回复文本",
+      "检索式选取已有回复，生成式在预设句式中填入信息",
+      "检索式填充预设句式，生成式从已有回复中挑选答案",
+      "检索式构造回复文本，生成式对已有回复排序并选取",
+      "我不知道"
+    ],
+    "correctAnswer": "检索式选取已有回复，生成式根据上下文构造回复文本",
+    "category": "knowledge"
+  },
+  {
+    "id": "interaction-K08",
+    "type": "single-choice",
+    "prompt": "面向不同学段教授语音交互时，哪种内容安排符合循序渐进的原则？",
+    "options": [
+      "各学段都讲到同一深度，主要通过更换案例来区分难度",
+      "各学段先统一学习完整的技术原理，再按学段调整操作任务",
+      "将识别、理解和生成分给不同学段，每个学段只学习其中一个环节",
+      "低学段从体验和认识流程入手，高学段逐步深入到原理分析与简单实现",
+      "我不知道"
+    ],
+    "correctAnswer": "低学段从体验和认识流程入手，高学段逐步深入到原理分析与简单实现",
+    "category": "knowledge"
+  },
+  {
+    "id": "interaction-K09",
+    "type": "single-choice",
+    "prompt": "在文本情绪分类的教学活动中，哪种做法最有助于学生理解模型的能力边界？",
+    "options": [
+      "比较各组的总体准确率，按数值高低排出名次",
+      "检查模型判错的文本，归纳容易误判的表达类型",
+      "反复测试已经判对的样本，记录预测结果是否稳定",
+      "记录各组的训练时间，比较哪种设置运行得更快",
+      "我不知道"
+    ],
+    "correctAnswer": "检查模型判错的文本，归纳容易误判的表达类型",
+    "category": "knowledge"
+  }
+] as const;
+
+const agentInteractionKnowledgeGroup: ExperimentQuestionGroup = {
+  id: "agent-interaction-knowledge",
+  title: "智能体交互知识测验（共9题）",
+  instruction: "每题请选择一个最符合题意的选项。确实不知道时，请选择 E. 我不知道。",
+};
+
+export function createAgentInteractionAssessmentTemplate(): ExperimentConfig {
+  return ExperimentConfigSchema.parse({
+    enabled: true,
+    sharedQuestions: agentInteractionKnowledgeQuestions.map((question) => ({ ...question, group: agentInteractionKnowledgeGroup })),
+    pretest: [],
+    posttest: scaleQuestions(usabilityItems, usabilityGroup, ""),
+    pretestIntroduction: "本次前测包含 9 道智能体交互知识题。请根据课前的知识理解独立作答。确实不知道时，请选择 E. 我不知道。",
+    posttestIntroduction: "本次后测先完成 9 道智能体交互知识题，再填写 10 道系统使用体验题（C-SUS）。请根据学习后的知识理解和实际使用感受分别作答。",
+    randomizeQuestionOrder: false,
+    randomizeOptionOrder: false,
+  });
+}
+
 export const EXPERIMENT_ASSESSMENT_TEMPLATES = [
   { ...COTEACH_ASSESSMENT_TEMPLATE, createConfig: createCoTeachAssessmentTemplate },
   { ...AGENT_DECISION_ASSESSMENT_TEMPLATE, createConfig: createAgentDecisionAssessmentTemplate },
+  { ...AGENT_INTERACTION_ASSESSMENT_TEMPLATE, createConfig: createAgentInteractionAssessmentTemplate },
 ] as const;

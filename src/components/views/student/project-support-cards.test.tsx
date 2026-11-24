@@ -56,6 +56,15 @@ describe("project support cards", () => {
     expect(screen.queryByText("本轮关联知识")).not.toBeInTheDocument();
   });
 
+  it("shows the last line of a long chat draft when earlier reply blocks exist", () => {
+    const draft = `正文\n\n${"这是原文材料。".repeat(2200)}\n\n最后一项核对结束。`;
+    const support = { responseVersion: 2 as const, sources: [], knowledgePointIds: [], knowledgePoints: [],
+      retrievalStatus: "not-needed" as const, replyBlocks: [{ type: "answer" as const, content: "旧摘要", sourceIds: [] }] };
+    render(<ProjectReplyContent completeContent content={draft} support={support} />);
+    expect(screen.getByText("最后一项核对结束。")).toBeVisible();
+    expect(screen.queryByText("旧摘要")).not.toBeInTheDocument();
+  });
+
   it("shows an optional action as one plain line and omits it when the body already gives it", () => {
     const support = {
       responseVersion: 2 as const, sources: [], knowledgePointIds: [], knowledgePoints: [], retrievalStatus: "not-needed" as const,

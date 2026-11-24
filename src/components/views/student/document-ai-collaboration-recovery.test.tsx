@@ -72,10 +72,10 @@ vi.mock('@/components/plate-document-editor', async () => {
   return { PlateDocumentEditor: (props: ComponentProps<typeof PlateDocumentEditor>) => {
     state.editor = props;
     useImperativeHandle(props.ref, () => ({
-      getBlockCandidates: () => [], resolveCommentSelection: () => null,
+      getReviewBaseHtml: () => undefined, rebaseDocumentSelection: () => null, rebaseDocumentActions: () => null, getBlockCandidates: () => [], resolveCommentSelection: () => null,
       replaceRange: vi.fn(), insertAtCursor: vi.fn(),
       applyDelegatedWorkPlan: state.apply, previewDelegatedWorkPlan: () => ({ ok: true, presentation: 'blocks' }), focus: vi.fn(),
-      previewAiSuggestion: vi.fn(), resolveAiSuggestion: vi.fn(),
+      previewAiSuggestion: vi.fn(), resolveAiSuggestion: vi.fn(() => ({ ok: true })),
     }));
     return <>
       <div data-testid="document">{props.value}</div>
@@ -91,7 +91,7 @@ function discussion(requestId: string, message = '我可以帮你检查已有记
 function delivery(requestId: string, title: string, content: string) {
   return Response.json({ requestId, status: 'completed', conversationId: 'legacy', result: {
     kind: 'work-delivery', message: `${title}已完成。`, focus: title, deliverable: {
-      title, summary: '保留原始记录', content, documentActions: [{ operation: 'none' }], sources: [], researchMode: 'model',
+      title, summary: '保留原始记录', content, documentActions: [{ operation: 'append', content, targetText: '', description: '附上记录' }], sources: [], researchMode: 'model',
     },
   } });
 }
@@ -254,9 +254,10 @@ it('blocks adoption after the document changes while a delivery waits for confir
   const newer = '<p>学生新增了周三记录，不能被旧交付覆盖。</p>';
   act(() => state.editor.onChange(newer));
   fireEvent.click(screen.getByRole('button', { name: '确认交付' })); await tick();
-  expect(state.workspace.pendingDelivery?.error).toContain('文稿已更新');
+  expect(state.workspace.pendingDelivery).toBeNull();
+  expect(state.workspace.messages.at(-1)?.content).toContain('周二 | 8 升');
   expect(state.apply).not.toHaveBeenCalled();
-  expect(state.confirm).not.toHaveBeenCalled();
+  expect(state.confirm).toHaveBeenCalledWith('course-1', expect.any(String), 'rejected');
   expect(state.decision).not.toHaveBeenCalled();
   expect(screen.getByTestId('document')).toHaveTextContent(newer);
 });
@@ -265,7 +266,7 @@ it('resubmits a returned delivery through boundary assessment with the original 
   const content = '| 周一 | 3.5 升 |';
   state.post.mockImplementationOnce(async body => Response.json({ requestId: body.requestId, status: 'completed', conversationId: 'legacy', result: {
     kind: 'work-delivery', message: '记录表已整理。', focus: '原始记录', deliverable: {
-      title: '记录表', summary: '保留数据', content, documentActions: [{ operation: 'none' }], sources: [], researchMode: 'none',
+      title: '记录表', summary: '保留数据', content, documentActions: [{ operation: 'append', content, targetText: '', description: '附上记录' }], sources: [], researchMode: 'none',
     },
   } }));
   await submit('请把原始记录排成表格。');

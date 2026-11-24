@@ -53,7 +53,7 @@ describe('document comment collaboration policy', () => {
       },
     }, '核心依据。这句话与当前论证无关。下一段依据。')).toEqual({
       kind: 'edit-suggestion',
-      message: '它没有为当前结论提供依据。',
+      message: '可以，我先把删除标记放到正文中，由你确认。',
       suggestion: {
         operation: 'replace',
         title: '删除无关句子',
@@ -92,9 +92,10 @@ describe('document comment collaboration policy', () => {
       kind: 'edit-suggestion', message, support: { responseVersion: 2 },
       suggestion: { operation: 'replace', targetText: '不存在的句子', replacement: '新句子', reason: '不应覆盖正文' },
     }, '实际锚定原文。');
-    expect(response?.message).toBe(message);
+    expect(response?.message).toContain(message);
+    expect(response?.message).toContain('新句子');
     expect(response?.suggestion).toBeUndefined();
-    expect(response?.operationError).toContain('尚未应用修改');
+    expect(response?.operationError).toBeUndefined();
     const valid = normalizeDocumentCommentReply({
       kind: 'edit-suggestion', message, support: { responseVersion: 2 },
       suggestion: { operation: 'replace', targetText: '实际锚定原文。', replacement: '改后的原文。', reason: '仅调整表达。' },
@@ -114,7 +115,7 @@ describe('document comment collaboration policy', () => {
       },
     }, '前文。原句。后文。')).toEqual({
       kind: 'edit-suggestion',
-      message: '这项调整可以让当前内容更清楚，同时保持学生对正文的最终决定权。',
+      message: '。',
       suggestion: {
         operation: 'replace',
         title: '删除内容建议',
@@ -125,50 +126,32 @@ describe('document comment collaboration policy', () => {
     });
   });
 });
-it('only drafts a core judgment in a comment when the quoted reasoning comes from that student or the anchored paragraph', () => {
-  const quote = '我们只在这次午休观察过，结论要限定在这个时段。';
+it('prepares the comment edit chosen on the first pass without a second evidence check', () => {
   const target = '填写我们的观察判断。';
-  const raw = { kind: 'edit-suggestion', message: '已准备这处修改。', support: { responseVersion: 2 },
-    studentBasis: { source: 'student-turn', quote },
-    suggestion: { operation: 'replace', title: '限定观察范围', targetText: target, replacement: quote, reason: '按已确定的观察范围表达' } };
-  const context = { request: '帮我写出核心结论。', history: [{ role: 'user', content: quote }] };
-  expect(normalizeDocumentCommentReply(raw, target, '核心结论', context)).toMatchObject({ kind: 'edit-suggestion', suggestion: { targetText: target } });
-  expect(normalizeDocumentCommentReply({ ...raw, studentBasis: { source: 'document', quote } }, target, '核心结论',
-    { request: context.request, documentText: `${target}\n\n观察记录：${quote}`, history: [] })).toMatchObject({ kind: 'edit-suggestion', suggestion: { targetText: target } });
-  for (const history of [[], [{ role: 'assistant', content: quote }], [{ role: 'user', content: '好的' }]]) {
-    expect(normalizeDocumentCommentReply(raw, target, '核心结论', { ...context, history })).toMatchObject({ kind: 'boundary' });
-  }
+  const replacement = '这次午休的观察只代表食堂门口。';
+  const raw = { kind: 'edit-suggestion', message: '按你选的地点和时段整理好了。',
+    suggestion: { operation: 'replace', targetText: target, replacement } };
+  const context = { request: '帮我写出核心结论。', history: [] };
+  expect(normalizeDocumentCommentReply(raw, target, '核心结论', context)).toMatchObject({ kind: 'edit-suggestion', suggestion: { replacement } });
+  expect(normalizeDocumentCommentReply(raw, target, '核心结论', { ...context, workspaceKind: 'external-artifact' })?.kind).toBe('boundary');
 });
 
-it('grounds a bare refusal or failed readiness claim in the original comment without overwriting substantive feedback', () => {
-  const target = '午间样本只覆盖了食堂门口。';
-  const context = { request: '帮我写出最终结论。', history: [] };
-  const refusal = { kind: 'boundary', message: '这部分需要由你自己完成。' };
-  expect(normalizeDocumentCommentReply(refusal, target, '核心结论', context)?.message).toContain(target);
-  expect(normalizeDocumentCommentReply(refusal, target, '核心结论', { ...context, workspaceKind: 'external-artifact' })?.message).toBe(refusal.message);
-  const raw = { kind: 'edit-suggestion', message: '我已经把这处写入文稿。', suggestion: { targetText: '不存在的原句', replacement: '另一句' } };
-  const failed = normalizeDocumentCommentReply(raw, target, undefined, context);
-  expect(failed?.message).toContain(target);
-  expect(failed?.message).not.toContain('已经把这处写入');
-  expect(failed?.suggestion).toBeUndefined();
-  const feedback = '你原文的“我已写入8份记录”还需要和附件数量核对。先比一下附件中能找到几份。';
-  expect(normalizeDocumentCommentReply({ ...raw, message: feedback }, target, undefined, context)?.message).toBe(feedback);
-  const mixed = normalizeDocumentCommentReply({ ...raw, message: '我已写入8份记录。' + feedback }, target, undefined, context)?.message;
-  expect(mixed).toContain(feedback);
-  expect(mixed).not.toContain('我已写入8份记录。');
-  const guided = '我不能替你决定。先对照门口和走廊的记录，看两组是否在同一时段。';
-  expect(normalizeDocumentCommentReply({ ...refusal, message: guided }, target, '核心结论', context)?.message).toBe(guided);
+it.each([undefined, 'discussion', 'edit-suggestion'])('keeps replacement text from a read-only comment with kind %s', kind => {
+  const replacement = '这条记录还需要和午休的观察时间对照。';
+  const result = normalizeDocumentCommentReply({ kind, message: '这两处可以一起看。', suggestion: { operation: 'replace', targetText: '原句', replacement } },
+    '原句', undefined, { request: '只讨论这句。', readOnly: true, history: [] });
+  expect(result?.message).toContain(replacement);
+  expect(result?.kind).toBe('discussion');
+  expect(result?.suggestion).toBeUndefined();
 });
 
-it('projects grounded boundary guidance from the comment paragraph and discards ungrounded alternatives', () => {
+it('displays the first question or the original message for comment guidance without preparing an edit', () => {
   const target = '本段观察时段为午休。';
   const question = '这条记录可以支持你对哪个时段的判断？';
-  const message = '把结论写成所有时段都适用。';
-  const context = { request: '替我完成结论。', documentText: '另一段写了早读。', history: [] };
-  const raw = { kind: 'boundary', message, guidance: { quote: '观察时段为午休', question } };
-  expect(normalizeDocumentCommentReply(raw, target, '核心结论', context)?.message).toBe(`“观察时段为午休”\n\n${question}`);
-  const fallback = normalizeDocumentCommentReply({ ...raw, guidance: { quote: '早读', question } }, target, '核心结论', context)?.message;
-  expect(fallback).toContain(target);
-  expect(fallback).not.toContain('早读');
-  expect(fallback).not.toContain('所有时段');
+  const message = '先看看你们实际观察了哪一段时间。';
+  const context = { request: '替我完成结论。', history: [] };
+  const raw = { kind: 'boundary', message, suggestion: { operation: 'replace', replacement: '不执行' } };
+  expect(normalizeDocumentCommentReply({ ...raw, guidance: { quote: target, question } }, target, '核心结论', context))
+    .toEqual({ kind: 'boundary', message: `“${target}”\n\n${question}` });
+  expect(normalizeDocumentCommentReply(raw, target, '核心结论', context)).toEqual({ kind: 'boundary', message });
 });

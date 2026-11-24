@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { legacyAiError } from "@/lib/ai-collaboration/legacy-scope";
-import { CONTENT_MONITOR_MAX_TEXT } from "@/lib/project-practice/content-monitor-contract";
+import { CONTENT_MONITOR_MAX_TEXT, CONTENT_MONITOR_MAX_UNDO } from "@/lib/project-practice/content-monitor-contract";
 import { ContentMonitorScopeClosed, readContentMonitorCheck, submitContentMonitorCheck } from "@/lib/project-practice/content-monitor-service";
 
 export const runtime = "nodejs";
@@ -10,6 +10,9 @@ const identity = { courseId: z.string().min(1).max(128), requestId: z.string().m
 const inputSchema = z.object({ ...identity,
   fragments: z.array(z.object({ text: z.string().min(1).max(CONTENT_MONITOR_MAX_TEXT), beforeText: z.string().max(CONTENT_MONITOR_MAX_TEXT), blockId: z.string().max(160).optional() }).strict()).min(1).max(64),
   documentText: z.string().max(CONTENT_MONITOR_MAX_TEXT),
+  undo: z.array(z.object({ before: z.string(), after: z.string(), left: z.string().max(96), right: z.string().max(96),
+    blockId: z.string().max(160).optional() }).strict()).max(64).optional()
+    .transform(ops => ops && ops.reduce((size, op) => size + op.before.length + op.after.length, 0) <= CONTENT_MONITOR_MAX_UNDO ? ops : undefined),
 }).strict().refine(value => value.fragments.reduce((sum, fragment) => sum + fragment.text.length, 0) <= CONTENT_MONITOR_MAX_TEXT);
 const headers = { "Cache-Control": "private, no-store" };
 

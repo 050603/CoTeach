@@ -108,6 +108,24 @@ const field = (node: PrefixNode | undefined, key: string) => node?.kind === "obj
 const visibleText = (value: string, limit: number) => value
   .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").trim().slice(0, limit);
 
+/** A cut-off envelope can still contain complete student-facing paragraphs.
+ * They can be read in chat, but a partial operation cannot modify a document. */
+export function completedDocumentReplyText(source: string): string {
+  const root = readJsonPrefix(source.trimStart().replace(/^```(?:json)?\s*\n/i, ""));
+  const delivery = field(root, "deliverable");
+  const actions = field(delivery, "documentActions");
+  const fields = [field(root, "message"), field(root, "studentMessage"), field(delivery, "content"),
+    field(field(root, "suggestion"), "replacement"),
+    ...(actions?.kind === "array" ? actions.items.map(action => field(action, "content")) : [])];
+  const parts: string[] = [];
+  for (const node of fields) {
+    if (node?.kind !== "string" || !node.complete) continue;
+    const text = node.value.trim();
+    if (text && !parts.some(part => part.includes(text))) parts.push(text);
+  }
+  return parts.join("\n\n");
+}
+
 /** Only allowlisted student-facing JSON strings can reach the live answer. */
 export function createCollaborationTextProjector(
   publish: (text: string) => void,
@@ -140,8 +158,8 @@ export function createCollaborationTextProjector(
         if (type?.kind !== "string" || !type.complete) return;
         const allowed = options.documentTypeField === "kind"
           ? ["discussion", "edit-suggestion"] : ["accepted", "clarify"];
-        // A boundary reply is projected after the server checks the question
-        // and its source. Raw model prose must not appear in earlier deltas.
+        // A guidance response renders the separate quote and question fields
+        // together in its receipt, so do not stream a different introduction.
         if (!allowed.includes(type.value)) { bodyComplete = true; return; }
       }
       const support = field(root, "support");

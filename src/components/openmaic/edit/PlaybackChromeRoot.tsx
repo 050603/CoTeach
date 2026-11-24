@@ -342,7 +342,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       if (autoAdvanceTimerRef.current !== null) clearTimeout(autoAdvanceTimerRef.current);
     }, []);
 
-    const advanceCompletedScene = useCallback((completedSceneId: string, confirmedQuiz = false) => {
+    const advanceCompletedScene = useCallback((
+      completedSceneId: string,
+      reason: 'automatic' | 'confirmed' | 'exploration' = 'automatic',
+    ) => {
       clearAutoAdvanceTimer();
       const completedScene = useStageStore.getState().scenes.find((scene) => scene.id === completedSceneId);
       if (!completedScene) return;
@@ -350,13 +353,13 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         interruptedLectureAdvanceRef.current = { sceneId: completedSceneId };
         return;
       }
-      setAutoAdvancePending(completedScene.type === 'slide');
-      autoAdvanceTimerRef.current = setTimeout(() => {
+      const advance = () => {
         autoAdvanceTimerRef.current = null;
         setAutoAdvancePending(false);
         if (modalPlaybackBlockedRef.current || !activeRef.current) return;
-        if (!confirmedQuiz && !useSettingsStore.getState().autoPlayLecture) return;
-        if (engineRef.current && engineRef.current.getMode() !== 'idle') return;
+        const autoPlay = useSettingsStore.getState().autoPlayLecture;
+        if (reason === 'automatic' && !autoPlay) return;
+        if (reason !== 'exploration' && engineRef.current && engineRef.current.getMode() !== 'idle') return;
         const stageState = useStageStore.getState();
         if (stageState.currentSceneId !== completedSceneId) return;
         const allScenes = stageState.scenes;
@@ -368,19 +371,21 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           && !completedActivitySceneIdsRef.current.has(scene.id)
         ) return;
 
-        if (index < allScenes.length - 1) {
-          autoStartRef.current = true;
-          stageState.setCurrentSceneId(allScenes[index + 1].id);
-          return;
-        }
         const canShowPendingSlot = stageState.generatingOutlines.length > 0
           || stageState.generationComplete
           || (stageState.outlines.length > 0 && allScenes.length === stageState.outlines.length);
-        if (canShowPendingSlot) {
-          autoStartRef.current = true;
-          stageState.setCurrentSceneId(PENDING_SCENE_ID);
-        }
-      }, sceneAutoAdvanceDelayMs(completedScene));
+        const nextSceneId = allScenes[index + 1]?.id ?? (canShowPendingSlot ? PENDING_SCENE_ID : null);
+        if (!nextSceneId) return;
+        if (reason === 'exploration') engineRef.current?.stop();
+        autoStartRef.current = reason !== 'exploration' || autoPlay;
+        stageState.setCurrentSceneId(nextSceneId);
+      };
+      if (reason === 'exploration') {
+        advance();
+      } else {
+        setAutoAdvancePending(completedScene.type === 'slide');
+        autoAdvanceTimerRef.current = setTimeout(advance, sceneAutoAdvanceDelayMs(completedScene));
+      }
     }, [clearAutoAdvanceTimer]);
 
     useEffect(() => {
@@ -389,6 +394,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         if (!detail?.sceneId) return;
         if (detail.purpose !== 'quiz-submit') completedActivitySceneIdsRef.current.add(detail.sceneId);
         const matchingScene = useStageStore.getState().scenes.find((scene) => scene.id === detail.sceneId);
+        const playerManagedExploration = matchingScene?.content.type === 'interactive'
+          && matchingScene.content.executionPolicy === 'learner-paced-v1'
+          && matchingScene.content.activityLifecycle === 'player-managed-v1';
         const isStagedQuiz = matchingScene?.type === 'quiz' && matchingScene.actions?.some((action) =>
           action.type === 'speech'
           && (action as typeof action & { activityPausePurpose?: string }).activityPausePurpose === 'quiz-submit');
@@ -398,8 +406,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           useStageStore.getState().currentSceneId,
           modalPlaybackBlockedRef.current || !activeRef.current,
           (sceneId) => {
-            if (!isStagedQuiz) advanceCompletedScene(sceneId, true);
+            if (!isStagedQuiz) advanceCompletedScene(sceneId, 'confirmed');
           },
+          playerManagedExploration ? (sceneId) => advanceCompletedScene(sceneId, 'exploration') : undefined,
         );
       };
       const onReset = (event: Event) => {
@@ -897,8 +906,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           if (currentScene) {
             advanceCompletedScene(
               currentScene.id,
-              currentScene.type === 'quiz'
-                && completedActivitySceneIdsRef.current.has(currentScene.id),
+              currentScene.type === 'quiz' && completedActivitySceneIdsRef.current.has(currentScene.id)
+                ? 'confirmed' : 'automatic',
             );
           }
         },
@@ -1199,7 +1208,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       const interrupted = interruptedLectureAdvanceRef.current;
       if (interrupted && interrupted.sceneId === currentScene?.id) {
         interruptedLectureAdvanceRef.current = null;
-        advanceCompletedScene(interrupted.sceneId, true);
+        advanceCompletedScene(interrupted.sceneId, 'confirmed');
         return;
       }
       let engine = engineRef.current;

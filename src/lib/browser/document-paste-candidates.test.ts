@@ -52,6 +52,17 @@ describe('document paste candidates', () => {
     expect(batches[0].map(fragment => fragment.text)).toEqual([newBackground]);
   });
 
+  it('rechecks a withdrawn paste and retains suppression for material still in the draft', () => {
+    const candidates = new DocumentPasteCandidates();
+    const keep = '留'.repeat(350), removed = '撤'.repeat(350);
+    const undo = { before: '', after: removed, left: '<p>', right: '</p>' };
+    candidates.add({ text: keep, beforeText: '' });
+    expect(candidates.add({ text: removed, beforeText: keep, undo })[0][0].undo).toEqual(undo);
+    candidates.forgetRemovedAfterUndo(keep);
+    expect(candidates.add({ text: keep, beforeText: '' })).toEqual([]);
+    expect(candidates.add({ text: removed, beforeText: keep })).toHaveLength(1);
+  });
+
   it('does not split or truncate oversized content into misleading fragments', () => {
     const candidates = new DocumentPasteCandidates();
     expect(candidates.add({ text: '甲'.repeat(CONTENT_MONITOR_MAX_TEXT + 1), beforeText: '' })).toEqual([]);

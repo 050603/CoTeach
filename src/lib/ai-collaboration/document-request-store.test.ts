@@ -129,6 +129,7 @@ import {
   prepareDocumentRequestResponse,
   getDocumentRequest,
   listDocumentRequests,
+  readFailedDocumentStudentTurns,
   projectDocumentTask,
   readDocumentRequestReceipt,
   readDelegatedWorkSummary,
@@ -251,6 +252,20 @@ describe("document collaboration request receipts", () => {
     expect(await getDocumentRequest(input())).not.toHaveProperty('phase');
     expect(await readDocumentRequestReceipt(input())).toMatchObject({ status: 503, body: { status: 'failed', error: 'AI_RESPONSE_INVALID_STRUCTURE' } });
   });
+
+  it("reads only the failed student's own words in the requested conversation, excluding the current attempt", async () => {
+    const at = new Date("2026-11-24T00:00:00Z");
+    mocks.db.$queryRaw.mockResolvedValueOnce([{ id: "prior-task", content: "我只确认这8人的调查结果。", createdAt: at }]);
+    const scope = input();
+    expect(await readFailedDocumentStudentTurns(scope, 12)).toEqual([{ id: "prior-task", role: "student",
+      content: "我只确认这8人的调查结果。", createdAt: at.toISOString(), conversationId: scope.conversationId, visibility: "student-and-teacher" }]);
+    const [query, ...params] = mocks.db.$queryRaw.mock.lastCall!;
+    expect(query.join(" ")).toContain("task.status = 'FAILED'");
+    expect(query.join(" ")).toContain("task.input ->> 'studentInitiated' = 'true'");
+    expect(query.join(" ")).toContain("task.input ->> 'requestId' <>");
+    expect(params).toEqual(expect.arrayContaining([scope.studentId, scope.participationId, scope.stageKey, scope.workspaceKind, scope.conversationId, scope.requestId, 12]));
+  });
+
 
   it.each(['fresh', 'expired'] as const)('cancels a recoverable %s failure without deleting its original evidence', async lease => {
     const claim = await claimDocumentRequest(input()); if (claim.kind !== 'run') throw new Error('Expected run');

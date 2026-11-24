@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthClaims } from "@/lib/auth/session";
-import type { ContentMonitorEvent } from "./content-monitor-contract";
+import { CONTENT_MONITOR_POLICY_VERSION as policyVersion, type ContentMonitorEvent } from "./content-monitor-contract";
 import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
 import { classifyDocumentPaste } from "./content-monitor-policy";
 
@@ -25,7 +25,7 @@ const runtime = { documentPasteMonitoringEnabled: true, currentStageIndex: 2, st
 const live = { runtimeConfig: runtime, snapshot: { design: { stages: [{ key: "launch" }, { key: "ai-learning" }, { key: "make" }], drivingQuestion: "请分析校园浪费问题并根据调查提出解决方案。", content: {} } },
   templateVersionId: "v1", instanceStatus: "TEACHING", offeringStatus: "OPEN", enrollmentStatus: "ACTIVE", archivedAt: null,
   userStatus: "ACTIVE", userRole: "STUDENT", sessionVersion: 3, studentName: "同学", researchKey: "research", offeringId: "offering" };
-const body = { courseId: "course", requestId: "request", fragments: [{ text: "核心内容".repeat(80), beforeText: "不能信任的前文" }], documentText: "当前文稿" };
+const body = { undo: [{ before: "", after: "核心内容".repeat(80), left: "<p>", right: "</p>" }], courseId: "course", requestId: "request", fragments: [{ text: "核心内容".repeat(80), beforeText: "不能信任的前文" }], documentText: "当前文稿" };
 const snapshot: MonitorSnapshot = { ...body, fingerprint: "hash", studentId: "student", participationId: "participation", offeringId: "offering",
   researchKey: "research", sessionVersion: 3, stageVersion: 4, templateVersionId: "v1", studentName: "同学", submittedAt: "2026-10-25T08:00:00.000Z" };
 const event: ContentMonitorEvent = { id: "event", studentId: "student", studentName: "同学", createdAt: "2026-10-25T08:01:00.000Z",
@@ -113,8 +113,15 @@ describe("content monitor scope and durable receipts", () => {
     expect(data.input.fragments[0]).not.toHaveProperty("beforeText");
     expect(mocks.db.domainEvent.create).not.toHaveBeenCalled();
   });
+  it("finishes an eligible but unrecoverable request without queuing or retaining it", async () => {
+    const bad = { ...body, undo: [] };
+    await expect(submitContentMonitorCheck(claims, bad)).resolves.toMatchObject({ status: "incomplete" });
+    expect(mocks.db.aiTask.create.mock.calls[0][0].data).toMatchObject({ status: "FAILED", output: { decision: "undo-unavailable" } });
+    expect(mocks.db.aiTask.count).not.toHaveBeenCalled();
+  });
   it("keeps a below-threshold receipt without retaining clipboard text", async () => {
-    await expect(submitContentMonitorCheck(claims, { ...body, fragments: [{ text: "少量文本", beforeText: "" }] })).resolves.toMatchObject({ status: "clear" });
+    await expect(submitContentMonitorCheck(claims, { ...body, fragments: [{ text: "少量文本", beforeText: "" }] })).resolves.toEqual({ requestId: body.requestId, status: "clear" });
+    expect(mocks.db.aiTask.create.mock.calls[0][0].data.output).toEqual({ status: "clear", policyVersion, decision: "below-threshold" });
     expect(mocks.db.aiTask.create.mock.calls[0][0].data.input).not.toHaveProperty("fragments");
   });
   it("returns the identical receipt on retry and rejects a reused request with other content", async () => {
@@ -134,6 +141,12 @@ describe("content monitor scope and durable receipts", () => {
     mocks.db.aiTask.findFirst.mockResolvedValue(null);
     await expect(readContentMonitorCheck(claims, "course", "request")).rejects.toMatchObject({ code: "CHECK_NOT_FOUND" });
     expect(mocks.db.aiTask.findFirst.mock.calls[0][0].where).toMatchObject({ createdById: "student", queueKey: "document-content-monitor-v1" });
+  });
+  it("projects the same student receipt for legacy and diagnostic task output", async () => {
+    for (const output of [{ status: "clear" }, { status: "clear", policyVersion, decision: "model-clear", clearReasonCode: "reference-material" }]) {
+      mocks.db.aiTask.findFirst.mockResolvedValue({ input: { requestId: "request" }, status: "COMPLETED", output });
+      await expect(readContentMonitorCheck(claims, "course", "request")).resolves.toEqual({ requestId: "request", status: "clear" });
+    }
   });
   it("retains only identity/fingerprint metadata when clearing input", () => {
     const clean = clearedMonitorInput(snapshot);
@@ -204,7 +217,10 @@ describe("source verification and isolated records", () => {
     const result = await listContentMonitorEvents(claims, { courseId: "course" });
     expect(result.events).toHaveLength(1);
     expect(result.studentCounts).toEqual([{ studentId: "student", pendingCount: 1, reviewedCount: 0, dismissedCount: 0 }]);
-    const [sql, ...values] = mocks.db.$queryRaw.mock.calls[0];
+    const [privateSql, ...scope] = mocks.db.$queryRaw.mock.calls[0];
+    expect(privateSql.join(" ")).toContain("(output->'privateEvent') - 'undo'");
+    expect(scope).toEqual(["document-content-monitor-v1", "student", "course", "participation"]);
+    const [sql, ...values] = mocks.db.$queryRaw.mock.calls[1];
     expect(sql.join("?")).toContain('e."classroomInstanceId"=?');
     expect(sql.join("?")).toContain('e."actorId"=?');
     expect(values).toEqual(["document_content_reminder_history", "course", "document_content_reminder", "student", "student"]);

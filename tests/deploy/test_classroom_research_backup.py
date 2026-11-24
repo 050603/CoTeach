@@ -219,9 +219,10 @@ class ClassroomResearchBackupTest(unittest.TestCase):
         self.assertEqual(json.loads(self.state_path("cloud").read_text()), previous)
         self.assertEqual(backup.verify_package(target), manifest)
 
-    def tick(self, now, manifest, after=None, upload_error=None, busy=False):
+    def tick(self, now, manifest, after=None, upload_error=None, busy=False, tasks=()):
         package = backup.ROOT / "packages/observed"
         package.mkdir(parents=True, exist_ok=True)
+        (package / "AiTask.jsonl").write_text("".join(backup.canonical(row) + "\n" for row in tasks))
 
         def local_command(command, **_kwargs):
             if command[2] == "backup":
@@ -278,6 +279,35 @@ class ClassroomResearchBackupTest(unittest.TestCase):
         state, _, commands = self.tick(2300, empty)
         self.assertIn("No formal classroom", state["reason"])
         commands.assert_not_called()
+
+    def test_interrupted_unqueued_document_task_does_not_block_final_seal(self):
+        _, manifest = self.package(pending=1)
+        task = {"id": "interrupted-document", "taskType": "DOCUMENT_COLLABORATION", "status": "RUNNING",
+                "startedAt": "1970-01-01T00:25:00", "queueKey": None, "leaseUntil": None,
+                "input": {"executionMode": "background"}}
+        first, _, commands = self.tick(2000, manifest, tasks=[task])
+        self.assertEqual(first["pending"], 0)
+        self.assertEqual(first["expiredDocumentTasks"], 1)
+        commands.assert_not_called()
+        state, _, commands = self.tick(2300, manifest, tasks=[task])
+        self.assertEqual(state["state"], "sealed")
+        self.assertEqual(commands.call_count, 2)
+        retained = json.loads((backup.ROOT / "packages/observed/AiTask.jsonl").read_text())
+        self.assertEqual(retained, task)
+
+    def test_current_or_queued_document_tasks_still_block_final_seal(self):
+        _, manifest = self.package(pending=1)
+        task = {"id": "document", "taskType": "DOCUMENT_COLLABORATION", "status": "RUNNING",
+                "startedAt": "1970-01-01T00:32:50", "queueKey": None, "leaseUntil": None,
+                "input": {"executionMode": "background"}}
+        for running in (task, {**task, "startedAt": "1970-01-01T00:10:00", "queueKey": "document-review"}):
+            with self.subTest(task=running):
+                self.tick(2000, manifest, tasks=[running])
+                state, _, commands = self.tick(2300, manifest, tasks=[running])
+                self.assertEqual(state["pending"], 1)
+                self.assertEqual(state["expiredDocumentTasks"], 0)
+                self.assertEqual(state["state"], "protecting")
+                commands.assert_not_called()
 
     def test_late_data_invalidates_local_finalization_and_restarts_stability_wait(self):
         _, manifest = self.package()

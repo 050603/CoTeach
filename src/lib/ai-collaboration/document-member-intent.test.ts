@@ -49,3 +49,13 @@ it.each(['我选择只讨论这次样本，因为另一个班还没测。', '更
 it.each(['我选择保留范围，因为另一个班还没测，把我的判断写成一段。', '按刚才的理由落稿吧。', '按我之前选定的温控阈值和中间状态规则，把控制逻辑和理由写进文档。'])('carries an explicit drafting instruction alongside the student decision: %s', request => {
   expect(inferDocumentMemberIntent(request)).toBe('delegate');
 });
+
+it.each(['看看这段有没有把猜测写成事实。', '帮我看看这段是否有材料支持。'])('keeps a request to read a passage in chat: %s', request => {
+  expect(inferDocumentMemberIntent(request)).toBe('check');
+});
+it.each(['把审阅清单插入“观察结果”段落后。', '把逐句清单放到附录。', '在“证据记录”段落后插入审阅清单。'])('routes a located checklist to the document: %s', request => {
+  expect(inferDocumentMemberIntent(request)).toBe('delegate');
+});
+it.each(['只在聊天里审阅，不用插入报告。', '我应该如何把审阅清单放到附录？'])('preserves feedback-only and how-to requests: %s', request => {
+  expect(['check', 'discuss']).toContain(inferDocumentMemberIntent(request));
+});

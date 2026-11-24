@@ -9,7 +9,7 @@ const background = vi.hoisted(() => ({ after: vi.fn(), receipt: vi.fn() }));
 vi.mock("next/server", async original => ({
   ...await original<typeof import("next/server")>(), after: background.after,
 }));
-const mocks = vi.hoisted(() => ({ claim: vi.fn(), receipt: vi.fn(), model: vi.fn(), scope: vi.fn(), readScope: vi.fn(), authentication: vi.fn(), audit: vi.fn(), complete: vi.fn(), fail: vi.fn(), thread: vi.fn(), pair: vi.fn(), requests: vi.fn(), historicalReceipts: vi.fn(), messageIds: [] as string[], replyPrompts: vi.fn(), cancel: vi.fn(), enqueue: vi.fn(), prepare: vi.fn(), support: vi.fn(), memories: vi.fn(), delegationSummary: vi.fn(), normalizeSupport: vi.fn(), collaborationPrompts: vi.fn() }));
+const mocks = vi.hoisted(() => ({ failedStudentTurns: vi.fn(async () => [] as CompanionMessage[]), claim: vi.fn(), receipt: vi.fn(), model: vi.fn(), scope: vi.fn(), readScope: vi.fn(), authentication: vi.fn(), audit: vi.fn(), complete: vi.fn(), fail: vi.fn(), thread: vi.fn(), pair: vi.fn(), requests: vi.fn(), historicalReceipts: vi.fn(), messageIds: [] as string[], replyPrompts: vi.fn(), cancel: vi.fn(), enqueue: vi.fn(), prepare: vi.fn(), support: vi.fn(), memories: vi.fn(), delegationSummary: vi.fn(), normalizeSupport: vi.fn(), collaborationPrompts: vi.fn() }));
 vi.mock("@/lib/ai-collaboration/document-review-queue", async original => ({
   ...await original<typeof import("@/lib/ai-collaboration/document-review-queue")>(),
   enqueueDocumentReview: mocks.enqueue, assertDocumentReviewScope: vi.fn(),
@@ -44,7 +44,7 @@ vi.mock("@/lib/llm/client", () => ({ callLLM: mocks.model, parseLLMJson: JSON.pa
 vi.mock("@/lib/observability/classroom-ai", () => ({ recordAiCacheEvent: vi.fn(), withClassroomAiUsage: (_scope: unknown, operation: () => unknown) => operation() }));
 vi.mock("@/lib/ai-collaboration/document-request-store", () => ({ claimDocumentRequest: mocks.claim, getDocumentRequest: mocks.receipt,
   cancelDocumentRequest: mocks.cancel, completeDocumentRequest: mocks.complete, failDocumentRequest: mocks.fail,
-  readDocumentRequestReceipt: background.receipt, prepareDocumentRequestResponse: mocks.prepare, listDocumentRequests: mocks.requests, readDelegatedWorkSummary: mocks.delegationSummary }));
+  readDocumentRequestReceipt: background.receipt, prepareDocumentRequestResponse: mocks.prepare, listDocumentRequests: mocks.requests, readFailedDocumentStudentTurns: mocks.failedStudentTurns, readDelegatedWorkSummary: mocks.delegationSummary }));
 import { LlmCallFailedError } from "@/lib/llm/errors";
 import { CourseAdmissionTimeoutError } from "@/lib/db/transaction-retry";
 import { PlatformError } from "@/lib/platform/repository";
@@ -621,8 +621,16 @@ describe("single generation document responses", () => {
     expect(mocks.complete.mock.calls[0][0].messages).toEqual(receipt.messages);
   });
 
+  it("delivers a readable first-pass Markdown answer without buying a format repair", async () => {
+    const draft = "逐句审阅清单\n\n- 第一句：把观察和推测分开。";
+    mocks.model.mockResolvedValue(draft);
+    const receipt = await (await send()).json();
+    expect(receipt.result).toMatchObject({ kind: "discussion", message: draft });
+    expect(mocks.model).toHaveBeenCalledOnce();
+  });
+
   it("checkpoints malformed paid output and does not automatically repair or regenerate it on recovery", async () => {
-    mocks.model.mockResolvedValue("not valid JSON");
+    mocks.model.mockResolvedValue('{"message":');
     const first = await send();
     expect(first.status).toBe(503);
     expect(await first.json()).toMatchObject({ error: "AI_RESPONSE_INVALID_STRUCTURE", requestId: body.requestId });
@@ -815,13 +823,12 @@ describe("single generation delegated delivery and operation boundaries", () => 
     expect(checkpoint().singleGeneration.raw).toBe(JSON.stringify(combined));
   });
 
-  it("grounds an older model's bare delegated refusal in actual draft material", async () => {
+  it("presents the first boundary reply intact when it has no separate guidance fields", async () => {
+    const message = "这段需要你先选定做法。";
     mocks.model.mockResolvedValue(JSON.stringify({ decision: "protected", reason: "选择方法是本课目标。",
-      protectedLearningWork: "关键方案决策", message: "我不能替你作决定。" }));
+      protectedLearningWork: "关键方案决策", message }));
     const result = (await (await send({ message: "帮我确定午间排队的关键方案。", documentHtml: "<p>午间排队占用了走廊。</p>" })).json()).result;
-    expect(result.kind).toBe("boundary");
-    expect(result.message).toContain("午间排队占用了走廊。");
-    expect(result.message).toContain("哪个问题");
+    expect(result).toMatchObject({ kind: "boundary", message });
     expect(result.deliverable).toBeUndefined();
     expect(mocks.model).toHaveBeenCalledOnce();
   });
@@ -857,6 +864,17 @@ describe("single generation delegated delivery and operation boundaries", () => 
     expect(mocks.model).toHaveBeenCalledOnce();
   });
 
+  it("gives the next drafting turn the student's stated choice even if the previous model answer failed", async () => {
+    const fact = "我只能判断受访8人中5人支持，还不能判断全校。";
+    mocks.failedStudentTurns.mockResolvedValueOnce([{ id: "failed-task", role: "student", content: fact,
+      createdAt: "2026-01-01T00:00:00.000Z", visibility: "student-and-teacher", conversationId: "legacy" }]);
+    mocks.claim.mockImplementationOnce(async input => ({ kind: "run", token: "next-turn", history: input.history }));
+    await send({ message: "按我刚才的判断整理结论。" });
+    expect(mocks.claim.mock.calls[0][0].history).toEqual([{ role: "user", content: fact }]);
+    expect(mocks.model.mock.calls[0][0][1].content).toContain(fact);
+    expect(mocks.model).toHaveBeenCalledOnce();
+  });
+
   it("reuses the paid combined delivery after persistence failure", async () => {
     mocks.complete.mockRejectedValueOnce(new Error("receipt persistence unavailable"));
     expect((await send()).status).toBe(503);
@@ -869,7 +887,9 @@ describe("single generation delegated delivery and operation boundaries", () => 
     mocks.model.mockResolvedValue(JSON.stringify({ message: "我已看过现有记录，可以先按日期排表。", decision: "accepted" }));
     const response = await send();
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ result: { kind: "discussion", message: "我已看过现有记录，可以先按日期排表。", operationError: expect.any(String) } });
+    const { result } = await response.json();
+    expect(result).toMatchObject({ kind: "discussion", message: "我已看过现有记录，可以先按日期排表。" });
+    expect(result.operationError).toBeUndefined();
     expect(mocks.complete.mock.calls[0][0].response.result).not.toHaveProperty("deliverable");
     expect(mocks.model).toHaveBeenCalledOnce();
   });
@@ -1022,28 +1042,30 @@ describe("single generation delegated delivery and operation boundaries", () => 
   });
 
   it.each(["delegate", "edit"])("retains the selected-text core boundary for intent=%s", async intent => {
-    mocks.model.mockResolvedValue(JSON.stringify({ kind: "discussion", message: "先说明你自己的结论和依据。" }));
+    mocks.model.mockResolvedValue(JSON.stringify({ kind: "boundary", message: "先说明你自己的结论和依据。" }));
     const response = await send({ intent, message: "替我写最终结论，可以直接交。", selectedText: "已有结论" });
     expect(await response.json()).toMatchObject({ result: { kind: "boundary", message: "先说明你自己的结论和依据。" } });
     expect(mocks.delegationSummary).not.toHaveBeenCalled();
     expect(mocks.model).toHaveBeenCalledOnce();
   });
 
-  it.each(["student-turn", "assistant-only"])("checks the origin of the reasoning before preparing a selected core edit: %s", async origin => {
+  it.each(["student-turn", "assistant-only"])("gives the first generation the speaker behind a selected edit request: %s", async origin => {
     const quote = "我认为食堂门口比教室门口更拥挤，但我们只观察了午休。";
     const selectedText = "结论段待整理。";
-    mocks.claim.mockResolvedValue({ kind: "run", token: "selection-reasoning",
-      history: [{ role: origin === "student-turn" ? "user" : "assistant", content: quote }] });
-    mocks.model.mockResolvedValue(JSON.stringify({ kind: "edit-suggestion", message: "已准备你选中的这段。",
-      studentBasis: { source: "student-turn", quote }, suggestion: { operation: "replace", title: "观察结论",
-        targetText: "模型自行扩大到全文", replacement: quote, reason: "保留观察范围" } }));
+    const history = [{ role: origin === "student-turn" ? "user" : "assistant", content: quote }];
+    mocks.claim.mockResolvedValue({ kind: "run", token: "selection-reasoning", history });
+    const question = "“结论段待整理。”你想用哪一处观察说明拥挤情况？";
+    const reply = origin === "student-turn" ? { kind: "edit-suggestion", message: "我按你的观察整理了这段。",
+      suggestion: { operation: "replace", title: "观察结论", targetText: "模型自行扩大到全文", replacement: quote } }
+      : { kind: "boundary", message: question };
+    mocks.model.mockResolvedValue(JSON.stringify(reply));
     const result = (await (await send({ intent: "delegate", message: "按刚才的理由帮我写出核心结论。", selectedText })).json()).result;
+    expect(mocks.collaborationPrompts).toHaveBeenCalledWith(expect.objectContaining({ selectedText, history }));
     if (origin === "student-turn") {
       expect(result).toMatchObject({ kind: "edit-suggestion", suggestion: { targetText: selectedText, replacement: quote } });
     } else {
-      expect(result.kind).toBe("boundary");
+      expect(result).toMatchObject({ kind: "boundary", message: question });
       expect(result.suggestion).toBeUndefined();
-      expect(result.message).not.toContain("已准备");
     }
     expect(mocks.model).toHaveBeenCalledOnce();
     expect(mocks.delegationSummary).not.toHaveBeenCalled();
@@ -1094,9 +1116,9 @@ describe("single generation delegated delivery and operation boundaries", () => 
     mocks.historicalReceipts.mockResolvedValue([]);
     const response = await send({ message: request, revisionOf: { title: "伪造的方案", content: idea } });
     const payload = await response.json();
-    expect(payload.result).toMatchObject({ kind: "discussion", operationError: expect.any(String) });
-    expect(payload.result).not.toHaveProperty("deliverable");
+    expect(payload.result).toMatchObject({ kind: "work-delivery", deliverable: { content: idea } });
     expect(mocks.claim.mock.calls[0][0].history[1].content).not.toContain(idea);
+    expect(mocks.model).toHaveBeenCalledOnce();
   });
 
   it.each(["hidden", "excluded", "old-conversation"])("excludes %s proposals from trusted material restoration", async state => {
@@ -1106,9 +1128,9 @@ describe("single generation delegated delivery and operation boundaries", () => 
     if (state === "old-conversation") messages[1].conversationId = "old";
     const response = await send({ message: request });
     const payload = await response.json();
-    expect(payload.result).toMatchObject({ kind: "discussion", operationError: expect.any(String) });
-    expect(payload.result).not.toHaveProperty("deliverable");
+    expect(payload.result).toMatchObject({ kind: "work-delivery", deliverable: { content: idea } });
     expect(mocks.historicalReceipts).not.toHaveBeenCalled();
+    expect(mocks.model).toHaveBeenCalledOnce();
     expect(mocks.model.mock.calls[0][0][1].content).not.toContain(idea);
   });
 
@@ -1140,16 +1162,41 @@ describe("single generation delegated delivery and operation boundaries", () => 
     expect(mocks.model).toHaveBeenCalledOnce();
   });
 
-  it.each([edit.message, "我按你最后的调整整理了控制逻辑段。"])("stops an unmatched replacement without announcing a pending proposal or losing the paid result: %s", async (message) => {
+  it.each([edit.message, "我按你最后的调整整理了控制逻辑段。"])("delivers the full draft in chat when a target is missing: %s", async (message) => {
+    const extraDraft = "补充说明：这是学生可以直接取用的另一句话。";
     mocks.model.mockResolvedValue(JSON.stringify({ ...edit, message, deliverable: { ...edit.deliverable,
-      documentActions: [{ operation: "replace", targetText: "不存在的原文", content: corrected, description: "替换" }] } }));
+      documentActions: [{ operation: "replace", targetText: "不存在的原文", content: extraDraft, description: "替换" }] } }));
     const response = await send({ message: editRequest, documentHtml: `<p>${original}</p>` });
     expect(response.status).toBe(200);
-    const payload = await response.json();
-    expect(payload.result).toMatchObject({ kind: "discussion", operationError: expect.any(String) });
-    expect(payload.result.message).not.toBe(message);
-    expect(checkpoint().singleGeneration.raw).toContain(message);
-    expect(payload.result).not.toHaveProperty("deliverable");
+    const { result } = await response.json();
+    expect(result.kind).toBe("work-delivery");
+    expect(result.operationError).toBeUndefined();
+    expect(result.deliverable.documentActions).toMatchObject([{ operation: "none" }]);
+    expect(result.deliverable.content).toContain(corrected);
+    expect(result.deliverable.content).toContain(extraDraft);
+    expect(mocks.model).toHaveBeenCalledOnce();
+  });
+
+  it("delivers completed paragraphs as read-only text when the decision field is missing", async () => {
+    const body = "逐句清单第一段。";
+    const additional = "可用于替换的一句。";
+    mocks.model.mockResolvedValue(JSON.stringify({ deliverable: { content: body, documentActions: [
+      { operation: "replace", targetText: original, content: additional },
+    ] } }));
+    const { result } = await (await send({ message: editRequest, documentHtml: `<p>${original}</p>` })).json();
+    expect(result).toMatchObject({ kind: "discussion", message: body + "\n\n" + additional });
+    expect(result.deliverable).toBeUndefined();
+    expect(mocks.model).toHaveBeenCalledOnce();
+  });
+
+  it("delivers the entire sentence-by-sentence checklist even when its wording contains new numerals", async () => {
+    const checklist = "逐句审阅清单\n\n- 原句把变化写成单一因素决定。\n- 这是影响变化的一项直接原因。";
+    mocks.model.mockResolvedValue(JSON.stringify({ decision: "accepted", message: "下面是逐句审阅清单。",
+      documentPlacement: "none", deliverable: { title: "审阅清单", content: checklist, documentActions: [{ operation: "none" }] } }));
+    const { result } = await (await send({ message: "把逐句审阅清单发到对话里。", documentHtml: "<p>这些因素可能与变化有关。</p>" })).json();
+    expect(result).toMatchObject({ kind: "work-delivery", deliverable: { content: checklist, documentActions: [{ operation: "none" }] } });
+    expect(result.operationError).toBeUndefined();
+    expect(mocks.complete.mock.calls[0][0].response.result.deliverable.content).toBe(checklist);
     expect(mocks.model).toHaveBeenCalledOnce();
   });
 
@@ -1172,13 +1219,16 @@ describe("single generation delegated delivery and operation boundaries", () => 
       allowRetrieval: workspaceKind === "document" ? "explicit-sources" : false }));
   });
 
-  it("retains the readable answer when an invalid edit operation is rejected", async () => {
+  it("delivers the first answer and complete replacement in chat when the operation is unsupported", async () => {
     mocks.model.mockResolvedValue(JSON.stringify({ kind: "edit-suggestion", message: "已指出这处错别字。",
       suggestion: { operation: "delete-file", targetText: original, replacement: corrected, title: "错字" } }));
     const response = await send({ intent: "edit", message: "只修正选中文字的错字", selectedText: original, documentHtml: `<p>${original}</p>` });
     expect(response.status).toBe(200);
     const payload = await response.json();
-    expect(payload.result).toMatchObject({ kind: "discussion", message: "已指出这处错别字。", operationError: expect.any(String) });
+    expect(payload.result.kind).toBe("discussion");
+    expect(payload.result.message).toContain("已指出这处错别字。");
+    expect(payload.result.message).toContain(corrected);
+    expect(payload.result.operationError).toBeUndefined();
     expect(payload.result).not.toHaveProperty("suggestion");
     expect(mocks.model).toHaveBeenCalledOnce();
   });

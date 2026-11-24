@@ -40,7 +40,7 @@ vi.mock('@/lib/browser/ai-event-outbox', () => ({ flushAiInteractionEvents: asyn
 vi.mock('@/components/plate-document-editor', async () => {
   const { useImperativeHandle } = await import('react');
   return { PlateDocumentEditor: (props: ComponentProps<typeof PlateDocumentEditor>) => {
-    useImperativeHandle(props.ref, () => ({ getBlockCandidates: () => [], resolveCommentSelection: () => null, focus: vi.fn(),
+    useImperativeHandle(props.ref, () => ({ getReviewBaseHtml: () => undefined, rebaseDocumentSelection: () => null, rebaseDocumentActions: () => null, getBlockCandidates: () => [], resolveCommentSelection: () => null, focus: vi.fn(),
       replaceRange: vi.fn(), insertAtCursor: vi.fn(), previewDelegatedWorkPlan: vi.fn(), applyDelegatedWorkPlan: vi.fn(), previewAiSuggestion: vi.fn(), resolveAiSuggestion: vi.fn() }));
     return null;
   } };

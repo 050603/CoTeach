@@ -71,6 +71,16 @@ describe('single paid collaboration generation', () => {
     expect(input.generate).toHaveBeenCalledOnce();
   });
 
+  it('keeps Markdown or complete public fields from a broken envelope as a read-only reply', async () => {
+    const input = setup();
+    const body = '[观察记录](#当天)\n\n温度是一项直接记录。';
+    expect(parseSingleGeneration(body, true)).toEqual({ kind: 'discussion', message: body });
+    input.generate.mockResolvedValue('{"message":"这是清单。","reason":"内部推断","deliverable":{"content":"完整清单。","documentActions":[');
+    expect(await singleGeneration({ ...input, allowTextReply: true })).toEqual({ kind: 'discussion', message: '这是清单。\n\n完整清单。' });
+    expect(input.generate).toHaveBeenCalledOnce();
+    expect(() => parseSingleGeneration('{"reason":"内部推断","message":', true)).toThrow();
+  });
+
   it('only fills a missing outer delimiter and never invents incomplete content', () => {
     expect(parseSingleGeneration('{"message":"可读回答","support":{"sourceIds":[]}')).toEqual({ message: '可读回答', support: { sourceIds: [] } });
     expect(() => parseSingleGeneration('{"message":"未完成')).toThrow();

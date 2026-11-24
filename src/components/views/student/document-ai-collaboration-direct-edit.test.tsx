@@ -13,7 +13,7 @@ const state = vi.hoisted(() => ({
   post: vi.fn<(requestId: string) => Promise<Response>>(),
   receipt: vi.fn<(requestId: string) => Promise<Response>>(),
   history: vi.fn<() => Promise<Response>>(),
-  persist: vi.fn(), apply: vi.fn(), preview: vi.fn(), resolve: vi.fn(),
+  persist: vi.fn(), apply: vi.fn(), preview: vi.fn(), resolve: vi.fn(), blocks: vi.fn(), relocate: vi.fn(), commentSelection: vi.fn(), rebase: vi.fn(), reviewBase: vi.fn(),
   confirm: vi.fn(), decision: vi.fn(), audit: vi.fn(),
 }));
 const beforeHtml = '<p>周一记录了 3.5 升，周二记录了 8 升。</p>';
@@ -51,7 +51,7 @@ vi.mock('@/components/plate-document-editor', async () => {
   return { PlateDocumentEditor: (props: ComponentProps<typeof PlateDocumentEditor>) => {
     state.editor = props;
     useImperativeHandle(props.ref, () => ({
-      getBlockCandidates: () => [], resolveCommentSelection: () => null,
+      getBlockCandidates: state.blocks, rebaseDocumentSelection: state.relocate, rebaseDocumentActions: state.rebase, getReviewBaseHtml: state.reviewBase, resolveCommentSelection: state.commentSelection,
       replaceRange: vi.fn(), insertAtCursor: vi.fn(),
       applyDelegatedWorkPlan: state.apply, previewDelegatedWorkPlan: state.preview, previewAiSuggestion: state.preview, resolveAiSuggestion: state.resolve,
       focus: vi.fn(),
@@ -120,6 +120,7 @@ beforeEach(() => {
   vi.useFakeTimers(); localStorage.clear(); sessionStorage.clear();
   state.post.mockReset(); state.receipt.mockReset(); state.history.mockReset();
   state.persist.mockReset(); state.apply.mockReset(); state.preview.mockReset(); state.resolve.mockReset();
+  state.blocks.mockReset().mockReturnValue([]); state.rebase.mockReset().mockReturnValue(null); state.relocate.mockReset().mockReturnValue(null); state.commentSelection.mockReset(); state.reviewBase.mockReset();
   state.confirm.mockReset(); state.decision.mockReset(); state.audit.mockReset();
   state.course = { ...createPblTemplateCourse('course-1'), name: '观察课堂', status: 'teaching', version: 1,
     stages: [{ key: 'make', label: '项目实践', view: 'project-making', description: '' }], currentStageIndex: 0, groups: [],
@@ -217,12 +218,12 @@ it.each(['先给我建议，不要应用。', '先审阅，不要直接写入文
   },
 );
 
-it('keeps a failed operation for review and explicitly reports that the document was not changed', async () => {
+it('shows the complete draft in chat when a document operation cannot be located', async () => {
   state.preview.mockReturnValue({ ok: false, reason: '文档中存在多个相同的目标段落。' });
   await mount(); await submit();
-  expect(state.member.pendingDelivery?.error).toContain('尚未修改文档');
-  expect(state.member.pendingDelivery?.error).toContain('多个相同');
-  expect(state.member.messages.at(-1)?.change?.status).toBe('pending');
+  expect(state.member.pendingDelivery).toBeNull();
+  expect(state.member.messages.at(-1)?.content).toContain('| 周二 | 8 升 |');
+  expect(state.member.messages.at(-1)?.change?.status).toBe('reference');
   expect(screen.getByTestId('document')).toHaveTextContent(beforeHtml);
   expect(state.persist).not.toHaveBeenCalled(); expect(state.confirm).not.toHaveBeenCalled();
   expect(state.decision).not.toHaveBeenCalled();
@@ -234,18 +235,20 @@ it('does not accept a recovered selected-text edit when its original selection i
   state.preview.mockReturnValue({ ok: false, reason: '原选区已经失效。' });
   await recoverSelectionSuggestion();
   expect(state.resolve).not.toHaveBeenCalled();
-  expect(state.member.pendingChange?.error).toContain('尚未修改文档');
+  expect(state.member.pendingChange).toBeNull();
+  expect(state.member.messages.at(-1)?.content).toContain('星期一');
   expect(state.persist).not.toHaveBeenCalled();
 });
 
-it('allows dismissing a failed selection confirmation after the editor has restored its original content', async () => {
+it('closes a failed confirmation and retains the draft without recording a student rejection', async () => {
   state.post.mockImplementation(async requestId => suggestion(requestId));
   state.resolve.mockReturnValue({ ok: false, reason: '修改确认失败，已恢复生成建议前的文档。' });
   await recoverSelectionSuggestion();
   act(() => state.member.onAcceptChange()); await tick();
-  expect(state.member.pendingChange?.error).toContain('尚未修改文档');
+  expect(state.member.pendingChange).toBeNull();
+  expect(state.member.messages.at(-1)?.content).toContain('星期一');
   expect(state.persist).not.toHaveBeenCalled();
-  act(() => state.member.onRejectChange()); await tick();
+  expect(state.decision).not.toHaveBeenCalled();
   expect(state.resolve).toHaveBeenCalledOnce();
   expect(state.member.pendingChange).toBeNull();
   expect(state.confirm).toHaveBeenCalledWith('course-1', 'confirmation-1', 'rejected');
@@ -262,6 +265,100 @@ it('preserves student edits made while the AI response is in flight', async () =
   expect(screen.getByTestId('document')).toHaveTextContent(newerHtml);
   expect(state.member.messages.at(-1)?.content).toContain('文稿或对话已更新');
   expect(state.member.messages.at(-1)?.change?.status).toBe('reference');
+});
+
+it('uses the current selection coordinates when another paragraph changes during generation', async () => {
+  const original = { text: '周一', anchor: { path: [0, 0], offset: 0 }, focus: { path: [0, 0], offset: 2 } };
+  const relocated = { text: '周一午休', anchor: { path: [1, 0], offset: 0 }, focus: { path: [1, 0], offset: 4 } };
+  state.relocate.mockReturnValue(relocated);
+  const pending = Promise.withResolvers<Response>();
+  state.post.mockReturnValue(pending.promise);
+  await mount();
+  act(() => state.editor.onDiscussSelection?.(original));
+  await submit('把这处改为星期一。');
+  act(() => state.editor.onChange('<p>增加一段旁注。</p>' + beforeHtml));
+  await act(async () => pending.resolve(suggestion('request-1'))); await tick();
+  expect(state.relocate).toHaveBeenCalledWith(original, []);
+  expect(state.preview).toHaveBeenCalledWith(expect.objectContaining({ ...relocated, replacement: '星期一' }));
+  expect(state.persist).not.toHaveBeenCalled();
+  act(() => state.member.onAcceptChange()); await tick();
+  expect(state.audit).toHaveBeenCalledWith(scope, expect.objectContaining({ payload: expect.objectContaining({
+    documentActions: [{ operation: 'replace', targetText: relocated.text, content: '星期一', description: '保留原意。' }],
+  }) }));
+});
+
+it('previews a comment reply when its own anchor still resolves after an unrelated edit', async () => {
+  const anchor = { text: '周一', anchor: { path: [0, 0], offset: 0 }, focus: { path: [0, 0], offset: 2 } };
+  const thread = { id: 'thread-1', targetText: '周一', blockIndex: 0, comments: [] };
+  state.history.mockResolvedValue(Response.json({ conversationId: 'legacy', messages: [], requests: [], commentThreads: [thread] }));
+  state.commentSelection.mockReturnValue(anchor);
+  const pending = Promise.withResolvers<Response>();
+  state.post.mockReturnValue(pending.promise);
+  await mount();
+  const details = screen.getByText('已有批注（1）').closest('details')!;
+  act(() => { details.open = true; fireEvent(details, new Event('toggle')); });
+  expect(state.editor.onAiCommentReply).toBeDefined();
+  let request: Promise<void> | undefined;
+  act(() => { request = state.editor.onAiCommentReply?.({ threadId: thread.id, message: '把这里改为星期一。' }); });
+  act(() => state.editor.onChange(beforeHtml + '<p>我新增了下一段。</p>'));
+  const { result } = await suggestion('unused').json();
+  await act(async () => {
+    pending.resolve(Response.json({ status: 'completed', result, commentThread: { ...thread, comments: [{ id: 'reply', role: 'assistant', content: '文稿草稿。' }] } }));
+    await request;
+  });
+  expect(state.editor.pendingAiCommentSuggestion?.replacement).toBe('星期一');
+  expect(state.preview).toHaveBeenCalledWith(expect.objectContaining({ ...anchor, replacement: '星期一' }));
+  expect(state.persist).not.toHaveBeenCalled();
+});
+
+it('reviews a uniquely relocated live delivery against the new text and keeps unrelated edits on adoption', async () => {
+  let finish!: (value: Response) => void;
+  state.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const newTarget = '周一记录了 3.5 升，周二记录了 8 升。午休核对。';
+  const updated = `<p>${newTarget}</p><p>学生新增旁注。</p>`;
+  const currentAction = { operation: 'replace', targetText: newTarget, content: '保留已有记录的表格', description: '把记录排成表格' };
+  const blocks = [{ blockId: 'observation', blockIndex: 0, type: 'p', text: '原来的观察' }];
+  state.blocks.mockReturnValue(blocks);
+  state.rebase.mockReturnValue([currentAction]);
+  state.preview.mockReturnValue({ ok: true, presentation: 'blocks', beforeHtml: updated });
+  state.reviewBase.mockReturnValue(updated);
+  state.resolve.mockReturnValue({ ok: true, beforeHtml: updated, afterHtml: '<p>保留已有记录的表格</p><p>学生新增旁注。</p>' });
+  await mount(); await submit();
+  act(() => state.editor.onChange(updated));
+  await act(async () => { finish(delivery('request-1')); }); await tick();
+  expect(state.rebase).toHaveBeenCalledWith(expect.any(Array), blocks);
+  expect(state.member.pendingDelivery?.documentActions).toEqual([currentAction]);
+  expect(state.member.pendingDelivery?.reviewNotice).toContain('当前原文');
+  expect(state.persist).not.toHaveBeenCalled();
+  act(() => state.member.onAdoptDelivery()); await tick();
+  expect(screen.getByTestId('document')).toHaveTextContent('学生新增旁注');
+  expect(state.resolve).toHaveBeenCalledWith('accepted');
+  fireEvent.click(screen.getByRole('button', { name: '撤销 AI 修改' })); await tick();
+  expect(state.persist).toHaveBeenLastCalledWith(expect.objectContaining({ content: updated }));
+});
+
+it.each([true, false])('requires another approval only if the reviewed target changed: %s', async targetChanged => {
+  const originalTarget = '周一记录了 3.5 升，周二记录了 8 升。';
+  const nextTarget = targetChanged ? originalTarget + '只记录午休。' : originalTarget;
+  const updated = `<p>${nextTarget}</p><p>学生新加的其他内容。</p>`;
+  const saved = '<p>按原数值整理的表格。</p><p>学生新加的其他内容。</p>';
+  const updatedAction = { operation: 'replace', targetText: nextTarget, content: '按原数值整理的表格。', description: '排表' };
+  state.preview.mockReturnValueOnce({ ok: true, beforeHtml }).mockReturnValue({ ok: true, beforeHtml: updated });
+  state.rebase.mockReturnValue([updatedAction]);
+  state.resolve.mockImplementation(decision => decision === 'rejected' ? { ok: true, afterHtml: updated } : { ok: true, beforeHtml: updated, afterHtml: saved });
+  await mount(); await submit();
+  state.reviewBase.mockReturnValue(updated);
+  act(() => state.member.onAdoptDelivery()); await tick();
+  if (targetChanged) {
+    expect(state.member.pendingDelivery?.documentActions?.[0].targetText).toBe(nextTarget);
+    expect(state.member.pendingDelivery?.reviewNotice).toContain('再确认一次');
+    expect(state.resolve).not.toHaveBeenCalledWith('accepted');
+    expect(state.persist).not.toHaveBeenCalled();
+    act(() => state.member.onAdoptDelivery()); await tick();
+  }
+  expect(state.resolve).toHaveBeenCalledWith('accepted');
+  expect(state.member.pendingDelivery).toBeNull();
+  expect(state.persist).toHaveBeenCalledWith(expect.objectContaining({ content: saved }));
 });
 
 it('recovers an explicit request after refresh as a reviewable result without automatically writing again', async () => {
@@ -309,7 +406,8 @@ it('does not claim a document edit when the returned delivery contains no docume
   state.post.mockImplementation(async requestId => delivery(requestId, false));
   await mount(); await submit();
   expect(state.apply).not.toHaveBeenCalled(); expect(state.confirm).not.toHaveBeenCalled();
-  expect(state.member.pendingDelivery?.title).toBe('整理观察记录');
+  expect(state.member.pendingDelivery).toBeNull();
+  expect(state.member.messages.at(-1)?.content).toContain('周一：3.5 升；周二：8 升。');
   expect(state.member.messages.at(-1)?.content).not.toContain('已按你的要求修改文档');
 });
 

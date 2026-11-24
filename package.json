@@ -1,6 +1,6 @@
 {
   "name": "coteach-app",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "license": "Apache-2.0",
   "author": {
@@ -82,6 +82,7 @@
     "@langchain/core": "1.2.3",
     "@langchain/langgraph": "1.4.8",
     "@monaco-editor/react": "4.7.0",
+    "@noble/hashes": "1.8.0",
     "@node-rs/argon2": "2.0.2",
     "@openmaic/dsl": "workspace:*",
     "@openmaic/generation": "workspace:*",

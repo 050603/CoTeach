@@ -32,7 +32,7 @@ function MonitorLauncher({ course }: { course: Course }) {
 function EmbeddedMonitor({ current = course, active = true, studentId, onStudentChange }: {
   current?: Course; active?: boolean; studentId?: string; onStudentChange?: (id: string) => void;
 }) {
-  const state = useTeacherContentMonitor(current, active);
+  const state = useTeacherContentMonitor(current, active, studentId);
   return <TeacherContentMonitorPanel course={current} state={state} studentId={studentId} onStudentChange={onStudentChange} />;
 }
 
@@ -122,9 +122,26 @@ describe("teacher content monitoring", () => {
     const view = render(<EmbeddedMonitor studentId="student-2" onStudentChange={onStudentChange} />);
     await screen.findByText("当前筛选下暂无提醒记录。");
     fireEvent.change(screen.getByRole("combobox", { name: "学生" }), { target: { value: "" } });
+    expect(fetch.mock.calls[0][0]).toContain("studentId=student-2");
     expect(onStudentChange).toHaveBeenCalledWith("");
     view.rerender(<EmbeddedMonitor studentId="" onStudentChange={onStudentChange} />);
-    expect(screen.getByRole("heading", { name: "小明 · 待核实" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "小明 · 待核实" })).toBeTruthy();
+  });
+
+  it("queries the selected student directly even when their records are beyond the first class page", async () => {
+    const student = { id: "later-student", name: "小红", joinedAt: event.createdAt, stageProgress: {} };
+    const scopedCourse = { ...course, students: [student] };
+    fetch.mockImplementation(async (url: string) => url.includes("studentId=later-student")
+      ? response([{ ...event, id: "late-record", studentId: student.id, studentName: student.name,
+        history: [{ at: event.createdAt, actor: "admin", action: "reviewed", note: "已核对原稿" }] }])
+      : response([event], { nextCursor: "class-next" }));
+    const view = render(<EmbeddedMonitor current={scopedCourse} />);
+    await screen.findByRole("heading", { name: "小明 · 待核实" });
+    view.rerender(<EmbeddedMonitor current={scopedCourse} studentId={student.id} />);
+    await screen.findByRole("heading", { name: "小红 · 待核实" });
+    expect(screen.getByText(/已核对原稿/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "加载更多记录" })).toBeNull();
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe("/api/project-practice/content-monitor/events?courseId=instance&studentId=later-student");
   });
 
   it("keeps previously loaded evidence when refreshing fails and recovers on retry", async () => {

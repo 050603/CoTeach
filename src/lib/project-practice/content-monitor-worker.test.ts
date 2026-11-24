@@ -16,12 +16,13 @@ vi.mock("@/lib/ai-collaboration/proactive-review-capacity", () => ({
 }));
 vi.mock("@/lib/llm/classroom-capacity", () => ({ isBackgroundAiCapacityError: () => false, classroomAiCapacitySnapshot: () => ({ active: 0, pending: 0, limit: 40 }) }));
 import { ContentMonitorScopeClosed } from "./content-monitor-service";
+import { CONTENT_MONITOR_POLICY_VERSION as policyVersion } from "./content-monitor-contract";
 import { claimContentMonitorJob, retireContentMonitorJobs, runContentMonitorJob, type ContentMonitorJob } from "./content-monitor-worker";
 
 const job: ContentMonitorJob = { id: "task", startedAt: new Date("2026-10-25T08:00:00.000Z"), attemptCount: 1,
   input: { requestId: "request", fingerprint: "hash", courseId: "course", studentId: "student", participationId: "participation", offeringId: "offering",
     researchKey: "research", sessionVersion: 3, stageVersion: 4, templateVersionId: "v1", studentName: "同学", submittedAt: "2026-10-25T08:00:00.000Z",
-    fragments: [{ text: "核心答案正文".repeat(80) }], documentText: "周围文稿" } };
+    undo: [{ before: "", after: "核心答案正文".repeat(80), left: "<p>", right: "</p>" }], fragments: [{ text: "核心答案正文".repeat(80) }], documentText: "周围文稿" } };
 const evidence = { pastedText: job.input.fragments[0].text, taskRequirements: "独立分析校园问题并提出可核验的方案", nearbyText: "文稿", knownSources: [] };
 const flagged = { outcome: "flagged" as const, reason: "已给出完整的具体方案", pasteExcerpt: "核心答案正文".repeat(5), taskRequirement: evidence.taskRequirements };
 
@@ -35,41 +36,65 @@ beforeEach(() => {
 });
 
 describe("content monitor durable worker", () => {
-  it("commits an independent reminder together with the receipt, clearing all input text", async () => {
+  it("keeps a flagged choice private with its grounded excerpt and clears the transient input", async () => {
     await runContentMonitorJob(job, new AbortController().signal);
     expect(mocks.assertScope).toHaveBeenCalledWith(mocks.db, job.input);
     const update = mocks.db.aiTask.updateMany.mock.calls[0][0];
     expect(update.where).toEqual({ id: "task", status: "RUNNING", startedAt: job.startedAt });
-    expect(update.data).toMatchObject({ status: "COMPLETED", output: { status: "flagged", eventId: "reminder:task" }, input: { requestId: "request", fingerprint: "hash" } });
+    expect(update.data).toMatchObject({ status: "COMPLETED", input: { requestId: "request", fingerprint: "hash" } });
+    expect(update.data.output).toMatchObject({ status: "flagged", eventId: "reminder:task", policyVersion, decision: "evidence-flagged",
+      privateEvent: { status: "pending", excerpt: flagged.pasteExcerpt, requestId: "request", requiresDecision: true } });
     expect(update.data.input).not.toHaveProperty("fragments");
-    const stored = mocks.db.domainEvent.upsert.mock.calls[0][0].create;
-    expect(stored).toMatchObject({ eventType: "document_content_reminder", actorId: "student", classroomInstanceId: "course", participationId: "participation" });
-    expect(stored.payload.event).toMatchObject({ status: "pending", excerpt: flagged.pasteExcerpt, contentState: "unknown" });
-    expect(mocks.notify).toHaveBeenCalledWith("course", "student");
+    expect(mocks.db.domainEvent.upsert).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
   });
-  it.each(["clear", "exempt"])("does not retain text or create a behavior record for %s", async outcome => {
+  it.each([["clear", "model-clear"], ["exempt", "rule-exempt"]])("records only a private decision code for %s", async (outcome, decision) => {
     mocks.classify.mockResolvedValue({ outcome });
     await runContentMonitorJob(job, new AbortController().signal);
     expect(mocks.db.domainEvent.upsert).not.toHaveBeenCalled(); expect(mocks.notify).not.toHaveBeenCalled();
-    expect(mocks.db.aiTask.updateMany.mock.calls[0][0].data).toMatchObject({ status: "COMPLETED", output: { status: "clear" }, input: { requestId: "request", fingerprint: "hash" } });
+    const { data } = mocks.db.aiTask.updateMany.mock.calls[0][0];
+    expect(data).toMatchObject({ status: "COMPLETED", input: { requestId: "request", fingerprint: "hash" } });
+    expect(data.output).toEqual({ status: "clear", policyVersion, decision });
   });
   it("records unverifiable model output as incomplete without publishing an allegation", async () => {
-    mocks.classify.mockResolvedValue({ outcome: "incomplete" });
+    mocks.classify.mockResolvedValue({ outcome: "incomplete", reason: "不得留存的正文" });
     await runContentMonitorJob(job, new AbortController().signal);
-    expect(mocks.db.aiTask.updateMany.mock.calls[0][0].data.status).toBe("FAILED");
+    const { data } = mocks.db.aiTask.updateMany.mock.calls[0][0];
+    expect(data.status).toBe("FAILED");
+    expect(data.output).toEqual({ status: "incomplete", policyVersion, decision: "assessment-incomplete" });
+    expect(mocks.db.domainEvent.upsert).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["clear", "reference-material", "reference-material"],
+    ["clear", "学生正文", undefined],
+    ["exempt", "reference-material", undefined],
+  ])("keeps only a model clear reason from the fixed code list for %s", async (outcome, supplied, expected) => {
+    mocks.classify.mockResolvedValue({ outcome, clearReasonCode: supplied, reason: "模型自由文字" });
+    await runContentMonitorJob(job, new AbortController().signal);
+    expect(mocks.db.aiTask.updateMany.mock.calls[0][0].data.output).toEqual({
+      status: "clear", policyVersion, decision: outcome === "clear" ? "model-clear" : "rule-exempt",
+      ...(expected ? { clearReasonCode: expected } : {}),
+    });
+    expect(mocks.db.domainEvent.upsert).not.toHaveBeenCalled();
+  });
+  it("retires pre-upgrade queued jobs without an inverse before source lookup or paid classification", async () => {
+    await runContentMonitorJob({ ...job, input: { ...job.input, undo: undefined } }, new AbortController().signal);
+    expect(mocks.evidence).not.toHaveBeenCalled();
+    expect(mocks.classify).not.toHaveBeenCalled();
+    expect(mocks.db.aiTask.updateMany.mock.calls[0][0].data).toMatchObject({ status: "FAILED", output: { decision: "undo-unavailable" } });
     expect(mocks.db.domainEvent.upsert).not.toHaveBeenCalled();
   });
   it("does not classify when the bounded server-source lookup could omit an older AI reply", async () => {
     mocks.evidence.mockResolvedValue({ ...evidence, sourceCoverageComplete: false });
     await runContentMonitorJob(job, new AbortController().signal);
     expect(mocks.classify).not.toHaveBeenCalled(); expect(mocks.db.domainEvent.upsert).not.toHaveBeenCalled();
-    expect(mocks.db.aiTask.updateMany.mock.calls[0][0].data.status).toBe("FAILED");
+    expect(mocks.db.aiTask.updateMany.mock.calls[0][0].data).toMatchObject({ status: "FAILED", output: { decision: "source-coverage-incomplete" } });
   });
   it("rechecks the live switch/stage/session after model completion and cancels a revoked result", async () => {
     mocks.assertScope.mockRejectedValue(new ContentMonitorScopeClosed());
     await runContentMonitorJob(job, new AbortController().signal);
     expect(mocks.classify).toHaveBeenCalledOnce();
-    expect(mocks.db.aiTask.updateMany.mock.calls[0][0].data).toMatchObject({ status: "CANCELLED", input: { requestId: "request", fingerprint: "hash" } });
+    expect(mocks.db.aiTask.updateMany.mock.calls[0][0].data).toMatchObject({ status: "CANCELLED", input: { requestId: "request", fingerprint: "hash" }, output: { policyVersion, decision: "scope-closed" } });
     expect(mocks.db.domainEvent.upsert).not.toHaveBeenCalled();
   });
   it("cannot publish after another worker replaces its lease", async () => {
@@ -83,8 +108,10 @@ describe("content monitor durable worker", () => {
     expect(mocks.classify).toHaveBeenCalledTimes(1);
     expect(mocks.db.aiTask.updateMany.mock.calls[0][0].data).toMatchObject({ status: "PENDING", error: "CONTENT_MONITOR_INCOMPLETE" });
     expect(mocks.db.aiTask.updateMany.mock.calls[0][0].data).not.toHaveProperty("input");
+    expect(mocks.db.aiTask.updateMany.mock.calls[0][0].data).not.toHaveProperty("output");
     await runContentMonitorJob({ ...job, attemptCount: 2 }, new AbortController().signal);
     expect(mocks.db.aiTask.updateMany.mock.calls[1][0].data).toMatchObject({ status: "FAILED", input: { requestId: "request", fingerprint: "hash" } });
+    expect(mocks.db.aiTask.updateMany.mock.calls[1][0].data.output).toEqual({ policyVersion, decision: "retries-exhausted" });
     expect(mocks.db.domainEvent.upsert).not.toHaveBeenCalled();
   });
   it("returns capacity deferrals to the queue without spending a technical retry", async () => {

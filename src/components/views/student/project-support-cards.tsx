@@ -148,16 +148,17 @@ export function projectReplyBlocksForDisplay(content: string, support?: ProjectS
   return blocks.length ? blocks : undefined;
 }
 
-export function ProjectReplyContent({ content, support, citationScope = "reply", formatDocumentReply = false, active = false }: {
+export function ProjectReplyContent({ content, support, citationScope = "reply", formatDocumentReply = false, completeContent = false, active = false }: {
   content: string;
   support?: ProjectSupportDetails;
   citationScope?: string;
   formatDocumentReply?: boolean;
+  completeContent?: boolean;
   active?: boolean;
 }) {
   const display = formatDocumentReply ? formatDocumentReplyForDisplay : (value: string) => value;
-  const displayContent = display(support?.responseVersion === 2 ? cleanProjectReplyText(content) : content);
-  const blocks = projectReplyBlocksForDisplay(displayContent, support);
+  const displayContent = display(support?.responseVersion === 2 ? cleanProjectReplyText(content, { maxLength: content.length }) : content);
+  const blocks = completeContent ? undefined : projectReplyBlocksForDisplay(displayContent, support);
   const sources = support?.sources ?? [];
   if (!blocks?.length) return <>
     <ProjectCitedMarkdown active={active} citationScope={citationScope} content={displayContent} sources={sources} />

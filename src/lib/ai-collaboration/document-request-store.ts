@@ -37,6 +37,7 @@ export type DocumentRequestIdentity = {
 };
 
 export type DocumentRequestInput = DocumentRequestIdentity & {
+  studentInitiated?: boolean;
   executionMode?: "background";
   threadStageKey: string;
   fingerprint: string;
@@ -302,6 +303,27 @@ export async function listDocumentRequests(input: Omit<DocumentRequestIdentity, 
   }).map(projectDocumentTask);
 }
 
+/** Failed work has a durable student request but no assistant message. Keep
+ * those student words available to the next turn in the same conversation. */
+export async function readFailedDocumentStudentTurns(input: DocumentRequestIdentity & { threadStageKey: string }, limit: number): Promise<CompanionMessage[]> {
+  const rows = await prisma.$queryRaw<Array<{ id: string; content: string; createdAt: Date }>>`
+    SELECT task.id, task.input ->> 'message' AS content, task."createdAt"
+    FROM "AiTask" task JOIN "AiConversation" thread ON thread.id = task."conversationId"
+    WHERE task."taskType" = ${TASK_TYPE} AND task.status = 'FAILED'
+      AND thread.id = ${companionThreadId(input.courseId, input.studentId, input.threadStageKey)}
+      AND task."createdById" = ${input.studentId} AND thread."participationId" = ${input.participationId}
+      AND task.input ->> 'stageKey' = ${input.stageKey} AND task.input ->> 'workspaceKind' = ${input.workspaceKind}
+      AND task.input ->> 'conversationId' = ${input.conversationId} AND task.input ->> 'requestId' <> ${input.requestId}
+      AND (task.input ->> 'studentInitiated' = 'true'
+        OR (NOT (task.input ? 'studentInitiated') AND task.input ->> 'intent' = 'discuss' AND EXISTS (
+          SELECT 1 FROM "AiInteractionEvent" event WHERE event."participationId" = thread."participationId"
+            AND event."requestId" = task.input ->> 'requestId' AND event."userId" = task."createdById"
+            AND event.actor = 'student' AND event."eventType" = 'request' AND event.content = task.input ->> 'message')))
+    ORDER BY task."createdAt" DESC, task.id DESC LIMIT ${limit}`;
+  return rows.map(row => ({ id: row.id, role: 'student', content: row.content,
+    createdAt: row.createdAt.toISOString(), conversationId: input.conversationId, visibility: 'student-and-teacher' }));
+}
+
 export type ClaimResult =
   | { kind: "run"; token: string; createdAt: string; history: DocumentRequestInput["history"]; preparedResponse?: Record<string, unknown> }
   | { kind: "existing"; state: DocumentRequestState }
@@ -373,6 +395,7 @@ export async function claimDocumentRequest(input: DocumentRequestInput): Promise
       message: input.message,
       intent: input.intent,
       ...(input.executionMode ? { executionMode: input.executionMode } : {}),
+      ...(input.studentInitiated !== undefined ? { studentInitiated: input.studentInitiated } : {}),
       history,
       token,
     } satisfies Prisma.InputJsonObject;

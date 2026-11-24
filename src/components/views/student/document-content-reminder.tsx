@@ -1,63 +1,126 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown, ClipboardList, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { useBodyScrollLock } from '@/hooks/use-body-scroll-lock';
 import type { ContentMonitorEvent, ContentMonitorSource } from '@/lib/project-practice/content-monitor-contract';
 
-export function DocumentContentReminder({ event, onDismiss, onExplain }: {
+export function DocumentContentReminder({ event, onUndo, onExplain }: {
   event: ContentMonitorEvent;
-  onDismiss: () => void;
+  onUndo: () => Promise<void>;
   onExplain: (source: ContentMonitorSource, explanation: string) => Promise<void>;
 }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
   const [source, setSource] = useState<ContentMonitorSource | ''>('');
   const [explanation, setExplanation] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<'undo' | 'explain' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  async function saveExplanation() {
-    if (!source) return;
-    setBusy(true); setError(null);
-    try { await onExplain(source, explanation.trim()); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : '来源说明暂未保存，请重试。'); }
-    finally { setBusy(false); }
+
+  useBodyScrollLock(true);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const previousFocus = document.activeElement;
+    const workspace = dialog.closest('main');
+    // The native modal and its backdrop stay above sticky editor tools and portal layers.
+    dialog.showModal();
+    headingRef.current?.focus({ preventScroll: true });
+    return () => {
+      dialog.close();
+      if (document.activeElement === document.body || dialog.contains(document.activeElement)) {
+        const target = previousFocus instanceof HTMLElement && previousFocus !== document.body && previousFocus.isConnected
+          ? previousFocus : workspace?.querySelector<HTMLElement>('[data-slate-editor="true"][contenteditable="true"]');
+        target?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
+  const canExplain = Boolean(source) && (source !== 'other' || Boolean(explanation.trim()));
+  const busy = action !== null;
+  async function resolve(nextAction: 'undo' | 'explain') {
+    if (busy) return;
+    setAction(nextAction);
+    setError(null);
+    try {
+      if (nextAction === 'undo') await onUndo();
+      else if (source && canExplain) await onExplain(source, explanation.trim());
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '操作尚未完成，请重试。');
+    } finally {
+      setAction(null);
+    }
   }
+
   return (
-    <Dialog open onOpenChange={open => { if (!open) onDismiss(); }}>
-      <DialogContent className="pbl-classroom-light z-[80] sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>请规范使用外部内容和 AI</DialogTitle>
-          <DialogDescription>疑似核心内容直接粘贴，来源待核实。这是一条提醒，不代表认定违规，也不会自动扣分。</DialogDescription>
-        </DialogHeader>
-        <p className="text-sm leading-6">{event.reason}</p>
-        <p className="text-sm leading-6 text-muted-foreground">请用自己的分析完成核心任务，核对外部资料并说明来源。你可以继续编辑、保存或提交；教师会结合实际情况核实这条记录。</p>
-        <details className="rounded-md border p-3 text-sm">
-          <summary className="cursor-pointer font-medium">查看任务依据与相关内容</summary>
-          <p className="mt-3 font-medium">任务要求</p>
-          <blockquote className="mt-1 whitespace-pre-wrap border-l-2 pl-3 leading-6">{event.requirementQuote}</blockquote>
-          <p className="mt-3 font-medium">粘贴片段</p>
-          <blockquote className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words border-l-2 pl-3 leading-6">{event.excerpt}</blockquote>
-        </details>
-        <label className="grid gap-2 text-sm">
-          来源说明（可选）
-          <select className="h-10 rounded-md border bg-background px-3" value={source} onChange={change => setSource(change.target.value as ContentMonitorSource | '')}>
-            <option value="">暂不补充</option>
-            <option value="own-draft">自己的草稿</option>
-            <option value="template">模板</option>
-            <option value="quotation">引用资料</option>
-            <option value="ai-assisted">AI 辅助</option>
-            <option value="other">其他来源</option>
-          </select>
-        </label>
-        {source && <label className="grid gap-2 text-sm">
-          补充说明（可选）
-          <textarea className="min-h-20 rounded-md border p-3" maxLength={2000} placeholder="例如资料出处、模板中自己修改的内容，或 AI 的具体用途。" value={explanation} onChange={change => setExplanation(change.target.value)} />
-        </label>}
-        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-        <DialogFooter>
-          <Button variant="outline" onClick={onDismiss}>继续编辑</Button>
-          {source && <Button disabled={busy} onClick={() => void saveExplanation()}>{busy ? '保存说明…' : '保存说明并继续'}</Button>}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      className="pbl-classroom-light fixed inset-0 m-auto w-[min(28rem,calc(100%-2rem))] max-w-none overflow-hidden rounded-2xl border border-stone-200 bg-white p-0 text-stone-900 shadow-xl backdrop:bg-stone-950/45"
+      onCancel={cancel => cancel.preventDefault()}
+    >
+      <div className="flex max-h-[calc(100dvh-2rem)] flex-col">
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-5 pt-5 pb-4 sm:px-6 sm:pt-6">
+          <header className="flex items-center gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[var(--pbl-student-soft)] text-[var(--pbl-student)]">
+              <ClipboardList aria-hidden="true" size={20} />
+            </span>
+            <h2 id={titleId} ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 text-xl leading-snug font-semibold outline-none">核对粘贴来源</h2>
+          </header>
+          <p id={descriptionId} className="mt-3 text-sm leading-6 text-stone-600">撤销粘贴会撤回这条提醒。要保留正文，请说明来源供教师核实。此提醒不自动扣分。</p>
+          <details className="group mt-4 rounded-lg bg-stone-50 text-sm">
+            <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-lg px-3 font-medium text-stone-700 focus-visible:outline-2 focus-visible:outline-[var(--pbl-student)]">
+              查看粘贴片段与任务要求
+              <ChevronDown aria-hidden="true" size={16} className="shrink-0 group-open:rotate-180" />
+            </summary>
+            <div className="space-y-3 border-t border-stone-200 px-3 py-3 leading-6 [overflow-wrap:anywhere]">
+              <div>
+                <h3 className="font-semibold">粘贴片段</h3>
+                <blockquote className="mt-1 whitespace-pre-wrap border-l-2 border-[var(--pbl-student-border)] pl-3 text-stone-700">{event.excerpt}</blockquote>
+              </div>
+              <div>
+                <h3 className="font-semibold">任务要求</h3>
+                <blockquote className="mt-1 whitespace-pre-wrap border-l-2 border-stone-300 pl-3 text-stone-700">{event.requirementQuote}</blockquote>
+              </div>
+              <div>
+                <h3 className="font-semibold">提醒原因</h3>
+                <p className="text-stone-700">{event.reason}</p>
+              </div>
+            </div>
+          </details>
+          <label className="mt-4 grid gap-1.5 text-sm">
+            <span className="font-medium">内容来源</span>
+            <select className="h-11 w-full rounded-lg border border-stone-300 bg-white px-3" value={source} disabled={busy} onChange={change => setSource(change.target.value as ContentMonitorSource | '')}>
+              <option value="">请选择来源</option>
+              <option value="own-draft">自己的草稿</option>
+              <option value="template">模板</option>
+              <option value="quotation">引用资料</option>
+              <option value="ai-assisted">AI 辅助</option>
+              <option value="other">其他来源</option>
+            </select>
+          </label>
+          {source && <label className="mt-3 grid gap-1.5 text-sm">
+            <span className="font-medium">{source === 'other' ? '补充说明' : '补充说明（可选）'}</span>
+            <textarea className="min-h-20 w-full resize-y rounded-lg border border-stone-300 bg-white px-3 py-2" maxLength={2000} required={source === 'other'} placeholder="例如资料出处或 AI 的用途" value={explanation} disabled={busy} onChange={change => setExplanation(change.target.value)} />
+          </label>}
+          {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
+        </div>
+        <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-stone-200 px-5 py-3 sm:px-6">
+          <Button type="button" variant="outline" className="min-h-11" disabled={busy} loading={action === 'undo'} onClick={() => void resolve('undo')}>
+            {action === 'undo' ? '撤销中…' : <><Undo2 aria-hidden="true" />撤销本次粘贴</>}
+          </Button>
+          <Button
+            type="button" className="min-h-11 bg-[var(--pbl-student)] text-white hover:bg-[var(--pbl-student-hover)]"
+            disabled={busy || !canExplain} loading={action === 'explain'} onClick={() => void resolve('explain')}
+          >
+            {action === 'explain' ? '保存中…' : '保存说明并继续'}
+          </Button>
+        </footer>
+      </div>
+    </dialog>
   );
 }

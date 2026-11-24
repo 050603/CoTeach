@@ -43,6 +43,31 @@ describe('production-ID document comment reload', () => {
     expect(nodes.find(node => node.id === 'image')).toMatchObject({ type: 'img', url: '/api/uploads/synthetic-image' });
     expect(nodes.find(node => node.id === 'code')).toMatchObject({ type: 'code_block', lang: 'python' });
   });
+  it('previews against the current owned paragraph after a move and preserves edits and a duplicate on approval', async () => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    const old = '<p data-openpbl-block-id="target">审阅清单待填写。</p><p data-openpbl-block-id="note">说明。</p>';
+    const view = render(<PlateDocumentEditor value={old} onChange={() => undefined} ref={ref} />);
+    await act(async () => {});
+    const snapshot = ref.current!.getBlockCandidates();
+    const latest = '<p data-openpbl-block-id="note">学生新写的说明。</p><p data-openpbl-block-id="copy">审阅清单待填写。</p>'
+      + '<p data-openpbl-block-id="target">我先补充了一项依据。</p>';
+    view.rerender(<PlateDocumentEditor value={latest} onChange={() => undefined} ref={ref} />);
+    await act(async () => {});
+    const relocated = ref.current!.rebaseDocumentSelection({ anchor: { path: [0, 0], offset: 0 },
+      focus: { path: [0, 0], offset: '审阅清单待填写。'.length }, text: '审阅清单待填写。' }, snapshot);
+    expect(relocated).toMatchObject({ anchor: { path: [2, 0], offset: 0 }, text: '我先补充了一项依据。' });
+    const actions = ref.current!.rebaseDocumentActions([{ operation: 'replace', targetText: '审阅清单待填写。', content: '完整审阅清单。', description: '附录清单' }], snapshot);
+    expect(actions?.[0]).toMatchObject({ anchorBlockId: 'target', targetText: '我先补充了一项依据。' });
+    await act(async () => { expect(ref.current!.previewDelegatedWorkPlan(actions!).ok).toBe(true); });
+    const base = new DOMParser().parseFromString(ref.current!.getReviewBaseHtml()!, 'text/html');
+    expect(base.body.textContent).toBe('学生新写的说明。审阅清单待填写。我先补充了一项依据。');
+    await act(async () => {
+      const receipt = ref.current!.resolveAiSuggestion('accepted');
+      expect(receipt.ok).toBe(true);
+      const approved = new DOMParser().parseFromString(receipt.afterHtml!, 'text/html');
+      expect(approved.body.textContent).toBe('学生新写的说明。审阅清单待填写。完整审阅清单。');
+    });
+  });
   it('restores a persisted v1 anchor and reply UI after a new editor mounts, without emitting an edit', async () => {
     const value = `<p data-openpbl-block-id="saved-block">${text}</p>`;
     const thread = { ...legacy, blockId: 'saved-block', anchorVersion: 1 as const };

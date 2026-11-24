@@ -214,7 +214,7 @@ export default function TeacherClassroomExperimentPage() {
           <div className="rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-4"><small className="text-[var(--pbl-text-muted)]">后测题数</small><strong className="mt-1 block text-lg">{totalPost}</strong></div>
         </div>
         <section aria-label="前后测模板" className="rounded-xl border border-[var(--pbl-teacher)] bg-[var(--pbl-teacher-soft)] p-4 md:p-6">
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             {EXPERIMENT_ASSESSMENT_TEMPLATES.map((template) => <div key={template.id} className="flex min-w-0 flex-col items-start rounded-lg border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-4">
               <h2 className="text-lg font-semibold">{template.title}</h2>
               <p className="mt-2 text-sm leading-6">{template.description}</p>

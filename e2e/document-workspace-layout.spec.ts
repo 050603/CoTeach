@@ -1059,6 +1059,118 @@ test('students can reopen a saved document comment and ask about its original pa
   expect(audit.unexpected).toEqual([]);
 });
 
+for (const width of [1440, 390]) {
+  test(`unlocatable document draft stays readable in chat and history (${width}px)`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 900 });
+    const original = '<p>观察时段为午休。</p>';
+    const audit = await fixture(page, { documentHtml: original });
+    const body = '第一项：核对午休的观察时长。\n\n第二项：对照原始计数。';
+    const message = '我把需要逐句核对的地方整理好了。';
+    const edit = { operation: 'replace' as const, targetText: '这里不存在。', content: body, description: '补充审阅清单' };
+    const messages: { id: string; role: string; content: string; createdAt: string; change?: DocumentChangeRecord }[] = [];
+    await page.route(/\/api\/ai-collaboration\/document(?:\?.*)?$/, async route => {
+      if (route.request().method() === 'GET') return route.fulfill({ json: { conversationId: 'legacy', messages, requests: [] } });
+      if (route.request().method() !== 'POST') return route.fallback();
+      const request = route.request().postDataJSON();
+      const deliverable = { title: '逐句审阅清单', summary: '核对观察记录', content: '这份清单有两项。', documentActions: [edit], sources: [], researchMode: 'model' };
+      const createdAt = new Date().toISOString();
+      messages.push({ id: 'missing-location-student', role: 'student', content: request.message, createdAt },
+        { id: 'missing-location-agent', role: 'agent', content: message, createdAt, change: {
+          title: deliverable.title, content: deliverable.content, actions: [edit], status: 'pending', contributionId: request.contributionId,
+        } });
+      return route.fulfill({ json: { requestId: request.requestId, status: 'completed', conversationId: 'legacy',
+        result: { kind: 'work-delivery', message, deliverable }, messages } });
+    });
+    const member = await openMember(page);
+    await member.getByRole('textbox').fill('请把逐句审阅清单补充进文稿。');
+    await member.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
+    const verify = async () => {
+      await expect(member.getByText('第一项：核对午休的观察时长。', { exact: true })).toBeVisible();
+      const lastItem = member.getByText('第二项：对照原始计数。', { exact: true });
+      await expect(lastItem).toBeVisible();
+      await lastItem.click();
+      await expect.poll(() => lastItem.evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const selection = window.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const text = selection.toString();
+        selection.removeAllRanges();
+        return text;
+      })).toBe('第二项：对照原始计数。');
+      await expect(page.getByRole('region', { name: '待审阅的 AI 组员交付物' })).toHaveCount(0);
+      expect(audit.submissionWrites).toEqual([]);
+      expect(audit.course.submissions![0].content).toBe(original);
+    };
+    await verify();
+    await page.screenshot({ path: info.outputPath(`chat-draft-${width}.png`), animations: 'disabled' });
+    await page.reload();
+    await openMember(page);
+    await verify();
+    expect(audit.errors).toEqual([]);
+    expect(audit.unexpected).toEqual([]);
+  });
+}
+
+test('a live sidebar draft follows the edited paragraph and asks again if its reviewed text changes', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const target = '观察时间为午休。';
+  const first = '本组观察时间为午休。';
+  const second = '说明：本组观察时间为午休。';
+  const proposal = '本次记录仅覆盖午休时段。';
+  const audit = await fixture(page, { documentHtml: `<p>${target}</p><p>旁注。</p>` });
+  const release = Promise.withResolvers<void>();
+  const requested = Promise.withResolvers<void>();
+  await page.route(/\/api\/ai-collaboration\/document(?:\?.*)?$/, async route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { conversationId: 'legacy', messages: [], requests: [] } });
+    if (route.request().method() !== 'POST') return route.fallback();
+    const request = route.request().postDataJSON();
+    requested.resolve();
+    await release.promise;
+    return route.fulfill({ json: { requestId: request.requestId, status: 'completed', conversationId: 'legacy', messages: [],
+      result: { kind: 'work-delivery', message: '按午休这个范围拟好了一段。', deliverable: {
+        title: '说明观察范围', summary: '只讨论已观察的时段', content: proposal,
+        documentActions: [{ operation: 'replace', targetText: target, content: proposal, description: '明确观察的时段' }], sources: [], researchMode: 'model',
+      } } } });
+  });
+  const member = await openMember(page);
+  await member.getByRole('textbox').fill('请把讨论好的观察范围写进文稿。');
+  await member.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
+  const editor = page.locator('[data-slate-editor="true"][contenteditable="true"]').first();
+  const prepend = async (paragraph: string, addition: string) => {
+    await editor.getByText(paragraph, { exact: true }).first().click();
+    await page.keyboard.press('Home');
+    await page.keyboard.insertText(addition);
+  };
+  try {
+    await requested.promise;
+    await prepend(target, '本组');
+    await prepend('旁注。', '这是学生的');
+    await expect(editor).toContainText('这是学生的旁注。');
+  } finally {
+    release.resolve();
+  }
+  const pending = member.getByRole('region', { name: '待审阅的 AI 组员交付物' });
+  await expect(pending).toContainText(`当前原文：${first}`);
+  await expect(pending).toContainText(`拟写入：${proposal}`);
+  await prepend(first, '说明：');
+  await pending.getByRole('button', { name: '确认并应用到文档' }).click();
+  await expect(pending).toContainText(`当前原文：${second}`);
+  await expect(pending).toContainText('再确认一次');
+  expect(audit.submissionWrites.every(write => !write.content.includes(proposal))).toBe(true);
+  await page.screenshot({ path: info.outputPath('review-updated-paragraph.png'), animations: 'disabled' });
+  await pending.getByRole('button', { name: '确认并应用到文档' }).click();
+  await expect(pending).toHaveCount(0);
+  await expect.poll(() => audit.course.submissions![0].content).toContain(proposal);
+  const saved = audit.course.submissions![0].content;
+  expect(saved).toContain('这是学生的旁注。');
+  expect(saved).not.toContain('suggestionTransient');
+  expect(saved).not.toContain(second);
+  expect(audit.errors).toEqual([]);
+  expect(audit.unexpected).toEqual([]);
+});
+
 test('sidebar document delegation ignores an active selection and applies only the located teacher paragraph', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const paragraphs = [

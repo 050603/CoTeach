@@ -7,15 +7,20 @@ interface ActivityEngine {
   resume: () => void;
 }
 
-/** Release the quiz gate, or advance an older quiz whose playback already ended. */
+/** Honor explicit exploration navigation and release the gates on narrated activities. */
 export function continueAfterActivityConfirmation(
   engine: ActivityEngine | null,
   detail: PlaybackActivityEventDetail,
   currentSceneId: string | null,
   modalBlocked: boolean,
   advanceCompletedQuiz: (sceneId: string) => void,
+  continueExploration?: (sceneId: string) => void,
 ): void {
   if (detail.sceneId !== currentSceneId) return;
+  if (detail.purpose === 'interaction' && continueExploration) {
+    if (!modalBlocked) continueExploration(detail.sceneId);
+    return;
+  }
   const released = engine?.completeActivity(detail.sceneId, detail.purpose) ?? false;
   if (detail.purpose !== 'quiz' && detail.purpose !== 'quiz-submit') return;
   if (modalBlocked) return;

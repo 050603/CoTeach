@@ -35,7 +35,7 @@ import type {
   DocumentCollaborationSuggestion,
 } from "@/lib/ai-collaboration/document-policy";
 import type { AiContribution } from "@/lib/learning-evidence/types";
-import type { DocumentAiCommentThread, DocumentAiCommentReplyResult } from "@/lib/ai-collaboration/document-comment-types";
+import type { DocumentAiCommentThread, DocumentAiCommentReplyResult, DocumentBlockCandidate } from "@/lib/ai-collaboration/document-comment-types";
 import { useCourse, useHydrated, useSession } from "@/lib/session/store";
 import { cn } from "@/lib/utils";
 import { collaborationBackHref, inferStageCollectionMode } from "@/lib/system-mode";
@@ -60,6 +60,7 @@ import { buildDocumentDraftExport, documentDraftKey, readDocumentDrafts, writeDo
 import collaborationStyles from "./collaboration-responsive.module.css";
 import { useWorkspaceToolbarOffset } from "./use-workspace-toolbar-offset";
 import { DocumentWorkspaceLayout, useDocumentWorkspaceLayout } from "./document-workspace-layout";
+import { applyDocumentPasteUndo, captureDocumentPasteUndo } from '@/lib/browser/document-paste-undo';
 import { useDocumentContentMonitor } from "./use-document-content-monitor";
 import { DocumentContentReminder } from "./document-content-reminder";
 import { DocumentContentMonitorStatus } from "./document-workspace-header-tools";
@@ -67,13 +68,17 @@ import { buildDocumentChangeRecord, type DocumentChangeRecord } from '@/lib/ai-c
 
 type CollaborationMessage = AiMemberWorkspaceMessage;
 
-function readOnlyResultMessage(result: DocumentCollaborationResponse, notice: string): string {
-  return [
-    result.message,
-    result.deliverable?.content,
-    result.suggestion ? `建议内容（仅供阅读）：\n\n${result.suggestion.replacement}` : "",
-    notice,
-  ].filter(Boolean).join("\n\n");
+function draftInChat(message: string, change: DocumentChangeRecord | undefined, notice = "") {
+  let content = message;
+  const drafts = [change?.content, ...(change?.actions.map(action => action.content) ?? [])];
+  for (const draft of drafts) {
+    if (draft && !content.includes(draft)) content += `\n\n${draft}`;
+  }
+  return notice ? `${content}\n\n${notice}` : content;
+}
+
+function readOnlyResultMessage(result: DocumentCollaborationResponse, notice: string) {
+  return draftInChat(result.message, buildDocumentChangeRecord(result, "", "reference"), notice);
 }
 
 // A receipt owns this captured record, not a key another tab may have updated.
@@ -128,6 +133,9 @@ type PendingDelivery = {
   confirmationId: string;
   contribution: AiContribution;
   deliverable: DelegatedWorkDeliverable;
+  reviewBlocks?: DocumentBlockCandidate[];
+  reviewBaseHtml?: string;
+  reviewNotice?: string;
   documentHtml: string;
   conversationId: string;
   previewReady: boolean;
@@ -505,10 +513,14 @@ export function DocumentAiCollaboration({
       const loadedMessages: CollaborationMessage[] = (payload.messages ?? []).map((message) => ({
         id: message.id,
         role: message.role === "student" ? "user" : "assistant",
-        content: message.content,
+        content: workspaceKind === "document" && (message.change?.status === "pending" || message.change?.status === "reference")
+          ? draftInChat(message.content, message.change)
+          : message.content,
         createdAt: message.createdAt,
         support: message.projectSupport,
-        change: message.change,
+        change: workspaceKind === "document" && message.change?.status === "pending"
+          ? { ...message.change, status: "reference" }
+          : message.change,
       }));
       const snapshots = readPendingRequestSnapshots(`${resolvedCourseId}:${studentId}:${stageKey}:${workspaceKind}`);
       requestSnapshotsRef.current = new Map(snapshots.map((snapshot) => [snapshot.requestId, snapshot]));
@@ -690,6 +702,49 @@ export function DocumentAiCollaboration({
     if (undoableEdit && html !== undoableEdit.afterHtml) setUndoableEdit(null);
   }
 
+  async function withdrawMonitoredPaste() {
+    const scope = loadedScopeRef.current;
+    await contentMonitor.undo(async () => {
+      const original = currentDocumentRef.current;
+      if (!await persistDocument(original, "manual") || loadedScopeRef.current !== scope
+        || currentDocumentRef.current !== original || savedContentRef.current !== original || !submissionIdRef.current) {
+        throw new Error("当前草稿尚未确认保存，请核对保存状态后重试。");
+      }
+      return { submissionId: submissionIdRef.current, version: submissionVersionRef.current, content: original };
+    }, (receipt, before) => {
+      const original = before.content;
+      if (loadedScopeRef.current !== scope || submissionVersionRef.current > receipt.version) return;
+      const current = currentDocumentRef.current;
+      let next = receipt.content;
+      if (current !== original && current !== next) {
+        const inverse = captureDocumentPasteUndo(next, original);
+        const merged = inverse ? applyDocumentPasteUndo(current, [inverse]) : current;
+        if (merged === null) {
+          // Retain the concurrent draft at its old version so it can never
+          // silently overwrite the withdrawal confirmed by the server.
+          if (!keepLocalDraft(current)) { setSaveStatus("error"); return; }
+          draftKeyRef.current = documentDraftKey(scope);
+          setLocalDraftError("粘贴已撤销。撤销期间发生的其他改动已另存为本机草稿，可下载核对。");
+        } else {
+          next = merged;
+        }
+      }
+      const pending = pendingDraftRef.current;
+      if (pending?.content === original || pending?.content === receipt.content) {
+        try { acknowledgeExactDocumentDraft(pending); } catch { /* Keep local recovery data. */ }
+      }
+      submissionIdRef.current = receipt.submissionId;
+      submissionVersionRef.current = receipt.version;
+      savedContentRef.current = receipt.content;
+      pendingDraftRef.current = null;
+      currentDocumentRef.current = next;
+      setDocumentHtml(next);
+      setUndoableEdit(null);
+      if (next === receipt.content) setSaveStatus("saved");
+      else setSaveStatus(keepLocalDraft(next) ? "unsaved" : "error");
+    });
+  }
+
   useEffect(() => {
     if (!studentId || !supportedStage) return;
     let active = true;
@@ -737,6 +792,24 @@ export function DocumentAiCollaboration({
     }
   }
 
+  function keepDraftInChat(
+    contribution: AiContribution, notice: string,
+    comment?: { threadId: string; assistantCommentId?: string; replacement: string },
+  ) {
+    session.upsertAiContribution({ ...contribution, status: "decided" });
+    if (comment) {
+      setCommentThreads(current => current.map(thread => thread.id !== comment.threadId ? thread : {
+        ...thread, comments: thread.comments.map(item => item.id !== comment.assistantCommentId ? item : {
+          ...item, content: [item.content, !item.content.includes(comment.replacement) && comment.replacement, notice].filter(Boolean).join("\n\n"),
+        }),
+      }));
+    } else {
+      setMessages(current => current.map(item => item.change?.contributionId !== contribution.id ? item : {
+        ...item, content: draftInChat(item.content, item.change, notice), change: { ...item.change, status: "reference" },
+      }));
+    }
+  }
+
   function previewSuggestion(
     suggestion: DocumentCollaborationSuggestion, selectionSnapshot: PlateDocumentSelection | null,
     contribution: AiContribution, comment?: { threadId: string; assistantCommentId?: string },
@@ -749,6 +822,10 @@ export function DocumentAiCollaboration({
       operation: "insert",
       replacement: suggestion.replacement,
     });
+    if (workspaceKind === "document" && !preview?.ok) {
+      keepDraftInChat(contribution, "这段原文现在无法定位，草稿可以直接复制。", comment && { ...comment, replacement: suggestion.replacement });
+      return false;
+    }
     const confirmation = session.upsertCompanionConfirmation({
       courseId,
       studentId,
@@ -785,6 +862,7 @@ export function DocumentAiCollaboration({
     };
     setPendingSuggestion(candidate);
     setSuggestionError(preview?.ok ? null : `尚未修改${workspaceNoun}。${preview?.reason ?? "未能在正文中生成修改标记，请重新选择目标内容后再试。"}`);
+    return true;
   }
 
   async function sendRequest(
@@ -837,6 +915,10 @@ export function DocumentAiCollaboration({
       selection: selectionSnapshot,
       revisionOf: requestedIntent === "delegate" ? deliveryRevision : undefined,
     };
+    // A fresh sidebar request owns these live editor anchors only until its reply.
+    const requestBlocks = workspaceKind === "document" && (requestedIntent === "delegate" || selectionSnapshot) && !retrySnapshot && !statusOnly
+      ? editorRef.current?.getBlockCandidates()
+      : undefined;
     requestSnapshotsRef.current.set(requestId, snapshot);
     writePendingRequestSnapshots(requestScope, [...requestSnapshotsRef.current.values()]);
     setMessages((current) => {
@@ -882,15 +964,26 @@ export function DocumentAiCollaboration({
       if (activeRequestRef.current?.id !== requestId) return null;
       const { response, payload } = current;
       if (snapshot.conversationId !== currentConversationRef.current) return null;
-      const currentVersion = payload.documentVersion
-        ? await documentVersionDigest(currentDocumentRef.current).catch(() => null)
+      const requestVersion = payload.documentVersion
+        ? await documentVersionDigest(snapshot.documentHtml).catch(() => null)
         : null;
       if (controller.signal.aborted || activeRequestRef.current?.id !== requestId
         || loadedScopeRef.current !== requestScope || snapshot.conversationId !== currentConversationRef.current) return null;
-      const matchesCurrentWorkspace = snapshot.documentHtml === currentDocumentRef.current
-        && snapshot.conversationId === currentConversationRef.current
-        && (!payload.documentVersion || currentVersion === null || currentVersion === payload.documentVersion);
-      const canReview = matchesCurrentWorkspace && !pendingReviewRef.current;
+      const matchesRequest = !payload.documentVersion || requestVersion === null || requestVersion === payload.documentVersion;
+      const matchesCurrentWorkspace = matchesRequest && snapshot.documentHtml === currentDocumentRef.current;
+      const freshDelivery = payload.result?.deliverable;
+      const liveAnchors = !matchesCurrentWorkspace && matchesRequest && !pendingReviewRef.current ? requestBlocks : undefined;
+      const rebased = liveAnchors && freshDelivery?.documentActions.some(action => action.operation !== "none")
+        ? editorRef.current?.rebaseDocumentActions(freshDelivery.documentActions, liveAnchors) : null;
+      const movedSelection = liveAnchors && selectionSnapshot && payload.result?.suggestion?.operation === "replace"
+        ? editorRef.current?.rebaseDocumentSelection(selectionSnapshot, liveAnchors) : null;
+      const reviewSelection = movedSelection ?? selectionSnapshot;
+      if (freshDelivery && rebased && payload.result) {
+        payload.result = { ...payload.result, deliverable: { ...freshDelivery, documentActions: rebased } };
+      } else if (movedSelection && payload.result?.suggestion) {
+        payload.result = { ...payload.result, suggestion: { ...payload.result.suggestion, targetText: movedSelection.text } };
+      }
+      const canReview = (matchesCurrentWorkspace || Boolean(rebased || movedSelection)) && !pendingReviewRef.current;
       if (payload.conversationId) {
         currentConversationRef.current = payload.conversationId;
         setConversationId(payload.conversationId);
@@ -910,14 +1003,14 @@ export function DocumentAiCollaboration({
           ? payload.result.message
           : readOnlyResultMessage(payload.result, matchesCurrentWorkspace
             ? "已有另一项修改待审阅，这次恢复的完整结果仅供阅读。请先处理待审阅内容，再基于当前文稿提出修改请求。"
-            : "文稿或对话已更新，这次结果仅供参考。若要应用，请基于当前内容重新提出请求。"),
+            : "文稿或对话已更新，这份草稿仅供参考，可以复制到合适的位置。"),
         createdAt: new Date().toISOString(),
         kind: payload.result.kind,
         support: payload.result.support,
         change: buildDocumentChangeRecord({
           ...payload.result,
-          suggestion: payload.result.suggestion && selectionSnapshot
-            ? { ...payload.result.suggestion, operation: 'replace', targetText: selectionSnapshot.text }
+          suggestion: payload.result.suggestion && reviewSelection
+            ? { ...payload.result.suggestion, operation: 'replace', targetText: reviewSelection.text }
             : payload.result.suggestion,
         }, contributionId, canReview ? 'pending' : 'reference'),
       };
@@ -952,7 +1045,7 @@ export function DocumentAiCollaboration({
           .slice(-8)
           .map((item) => item.id),
         proposedChange: payload.result.deliverable?.title ?? payload.result.suggestion?.title,
-        status: payload.result.suggestion || payload.result.deliverable ? "pending-decision" : "decided",
+        status: canReview && (payload.result.suggestion || payload.result.deliverable) ? "pending-decision" : "decided",
         createdAt: new Date().toISOString(),
       };
       session.upsertAiContribution(contribution);
@@ -970,10 +1063,20 @@ export function DocumentAiCollaboration({
         companionId: contribution.companionId,
       });
       const suggestion = payload.result.suggestion;
-      if (canReview && suggestion && (selectionSnapshot || suggestion.operation === "insert")) {
-        previewSuggestion(suggestion, selectionSnapshot, contribution);
+      if (canReview && suggestion && (reviewSelection || suggestion.operation === "insert")) {
+        previewSuggestion(suggestion, reviewSelection, contribution);
       } else if (canReview && payload.result.deliverable) {
         const deliverable = payload.result.deliverable;
+        const changesDocument = deliverable.documentActions.some((action) => action.operation !== "none");
+        const reviewBlocks = requestBlocks && changesDocument ? editorRef.current?.getBlockCandidates() : undefined;
+        const preview = changesDocument
+          ? editorRef.current?.previewDelegatedWorkPlan(deliverable.documentActions)
+          : null;
+        if (workspaceKind === "document" && (!changesDocument || !preview?.ok)) {
+          keepDraftInChat(contribution, changesDocument ? "我把草稿放在对话里了，你可以复制到合适的位置。" : "");
+          setDeliveryRevision(null);
+          return assistantMessage;
+        }
         const confirmation = session.upsertCompanionConfirmation({
           courseId: course.id,
           studentId,
@@ -991,16 +1094,15 @@ export function DocumentAiCollaboration({
           },
           status: "pending",
         });
-        const changesDocument = deliverable.documentActions.some((action) => action.operation !== "none");
-        const preview = changesDocument
-          ? editorRef.current?.previewDelegatedWorkPlan(deliverable.documentActions)
-          : null;
         const candidate: PendingDelivery = {
           id: nowId("delivery"),
           confirmationId: confirmation.id,
           contribution,
           deliverable,
-          documentHtml: snapshot.documentHtml,
+          documentHtml: currentDocumentRef.current,
+          reviewBlocks,
+          reviewBaseHtml: preview?.beforeHtml,
+          reviewNotice: rebased ? "文稿更新了，请核对当前原文和拟写入的内容。" : undefined,
           conversationId: currentConversationRef.current,
           previewReady: preview?.ok === true,
           error: changesDocument && !preview?.ok
@@ -1218,10 +1320,10 @@ export function DocumentAiCollaboration({
       blockId: thread.blockId, anchorVersion: thread.anchorVersion, blockIndex: thread.blockIndex,
       expectedBlockText: thread.blockText ?? thread.targetText, targetText: suggestion.targetText,
     });
-    if (!target || pendingReviewRef.current || activeRequestRef.current || snapshot.documentHtml !== currentDocumentRef.current) {
+    if (!target || pendingReviewRef.current || activeRequestRef.current || previous) {
       const lastId = updated.comments.findLast(comment => comment.role === 'assistant')?.id;
       setCommentThreads(current => current.map(item => item.id !== threadId ? item : { ...item, comments: item.comments.map(
-        comment => comment.id === lastId ? { ...comment, content: `${comment.content}\n\n${suggestion.replacement}\n\n原文或待审阅内容已变化，本次建议仅供参考。` } : comment,
+        comment => comment.id === lastId ? { ...comment, content: [comment.content, !comment.content.includes(suggestion.replacement) && suggestion.replacement, "原文或待审阅内容已变化，草稿可以直接复制。"].filter(Boolean).join("\n\n") } : comment,
       ) }));
       return;
     }
@@ -1231,10 +1333,9 @@ export function DocumentAiCollaboration({
       sourceEvidenceIds: [], createdAt: new Date().toISOString(),
     };
     session.upsertAiContribution(contribution);
-    previewSuggestion(suggestion, target, contribution, {
+    pendingReviewRef.current = previewSuggestion(suggestion, target, contribution, {
       threadId, assistantCommentId: updated.comments.findLast(comment => comment.role === 'assistant')?.id,
     });
-    pendingReviewRef.current = true;
   }
 
   async function startNewConversation() {
@@ -1373,6 +1474,14 @@ export function DocumentAiCollaboration({
     }
     const result = editorRef.current?.resolveAiSuggestion("accepted");
     if (!result?.ok || typeof result.beforeHtml !== "string" || typeof result.afterHtml !== "string") {
+      if (workspaceKind === "document") {
+        session.resolveCompanionConfirmation(course.id, candidate.confirmationId, "rejected");
+        keepDraftInChat(candidate.contribution, "这次未写入文稿，你可以直接复制草稿。",
+          candidate.comment && { ...candidate.comment, replacement: candidate.suggestion.replacement });
+        setPendingSuggestion(null);
+        setSuggestionError(null);
+        return false;
+      }
       setPendingSuggestion({ ...candidate, previewReady: false });
       setSuggestionError(`尚未修改${workspaceNoun}。${result?.reason ?? "修改未能确认，请重新选择目标内容并生成建议。"}`);
       return false;
@@ -1407,7 +1516,13 @@ export function DocumentAiCollaboration({
       source: candidate.comment ? "proactive-comment" : candidate.selection ? "selection" : "sidebar",
       eventType: "decision",
       content: `学生确认应用 AI 修改：${candidate.suggestion.title}`,
-      payload: { decision: "adopted", contributionId: candidate.contribution.id, confirmationId: candidate.confirmationId, authorization: "reviewed" },
+      payload: {
+        decision: "adopted", contributionId: candidate.contribution.id, confirmationId: candidate.confirmationId, authorization: "reviewed",
+        documentActions: [{
+          operation: candidate.suggestion.operation, targetText: candidate.suggestion.targetText,
+          content: candidate.suggestion.replacement, description: candidate.suggestion.reason,
+        }],
+      },
     });
     aiRevisionSources.current.set(result.afterHtml, { before: result.beforeHtml, contributionId: candidate.contribution.id, action: "adopted" });
     handleDocumentChange(result.afterHtml);
@@ -1491,11 +1606,45 @@ export function DocumentAiCollaboration({
       return true;
     }
 
-    const documentActions = deliverable.documentActions
-      .filter((action) => action.operation !== "none");
-    if (documentActions.length && currentDocumentRef.current !== candidate.documentHtml) {
-      setPendingDelivery({ ...candidate, error: "尚未修改文稿。文稿已更新，不能应用基于旧版本的交付。请退回修改，基于当前文稿重新安排。" });
-      return false;
+    let reviewedActions = deliverable.documentActions;
+    let documentActions = reviewedActions.filter(action => action.operation !== "none");
+    const editor = editorRef.current;
+    const latestReviewBase = workspaceKind === "document" && candidate.reviewBaseHtml !== undefined
+      ? editor?.getReviewBaseHtml()
+      : undefined;
+    const changedSincePreview = currentDocumentRef.current !== candidate.documentHtml
+      || (latestReviewBase !== undefined && latestReviewBase !== candidate.reviewBaseHtml);
+    if (documentActions.length && changedSincePreview) {
+      if (workspaceKind !== "document") {
+        setPendingDelivery({ ...candidate, error: "尚未修改文稿。文稿已更新，不能应用基于旧版本的交付。请退回修改，基于当前文稿重新安排。" });
+        return false;
+      }
+      const cleared = candidate.previewReady ? editor?.resolveAiSuggestion("rejected") : undefined;
+      const actions = cleared?.ok && candidate.reviewBlocks
+        ? editor?.rebaseDocumentActions(deliverable.documentActions, candidate.reviewBlocks)
+        : null;
+      const reviewBlocks = actions && editor?.getBlockCandidates();
+      const preview = actions && editor?.previewDelegatedWorkPlan(actions);
+      if (!preview?.ok || !actions || !reviewBlocks) {
+        session.resolveCompanionConfirmation(course.id, candidate.confirmationId, "rejected");
+        keepDraftInChat(contribution, "原文已经更新，草稿留在这里供你复制。");
+        setPendingDelivery(null);
+        return false;
+      }
+      const targetChanged = actions.some((action, index) => action.targetText !== deliverable.documentActions[index]?.targetText);
+      reviewedActions = actions;
+      documentActions = actions.filter(action => action.operation !== "none");
+      setMessages(current => current.map(item => item.change?.contributionId !== contribution.id ? item : {
+        ...item, change: { ...item.change, actions },
+      }));
+      if (targetChanged) {
+        setPendingDelivery({
+          ...candidate, documentHtml: currentDocumentRef.current, reviewBaseHtml: preview.beforeHtml, reviewBlocks,
+          deliverable: { ...deliverable, documentActions: actions },
+          reviewNotice: "你刚改了这段原文。请对照新原文和拟写入的内容，再确认一次。",
+        });
+        return false;
+      }
     }
     if (documentActions.length && !candidate.previewReady) {
       setPendingDelivery({ ...candidate, error: candidate.error ?? "正文中没有可确认的修改标记，请退回交付后重新规划。" });
@@ -1505,6 +1654,12 @@ export function DocumentAiCollaboration({
       ? editorRef.current?.resolveAiSuggestion("accepted")
       : null;
     if (documentActions.length && (!result?.ok || typeof result.beforeHtml !== "string" || typeof result.afterHtml !== "string")) {
+      if (workspaceKind === "document") {
+        session.resolveCompanionConfirmation(course.id, candidate.confirmationId, "rejected");
+        keepDraftInChat(contribution, "这次未写入文稿，你可以直接复制草稿。");
+        setPendingDelivery(null);
+        return false;
+      }
       setPendingDelivery({
         ...candidate,
         previewReady: false,
@@ -1544,7 +1699,7 @@ export function DocumentAiCollaboration({
       source: "sidebar",
       eventType: "decision",
       content: `学生确认审阅 AI 组员交付：${deliverable.title}`,
-      payload: { decision: "adopted", contributionId: contribution.id, confirmationId: candidate.confirmationId, appliedToDocument: documentActions.length > 0, authorization: "reviewed" },
+      payload: { decision: "adopted", contributionId: contribution.id, confirmationId: candidate.confirmationId, appliedToDocument: documentActions.length > 0, ...(candidate.reviewNotice || changedSincePreview ? { documentActions: reviewedActions } : {}), authorization: "reviewed" },
     });
     if (result?.ok && typeof result.beforeHtml === "string" && typeof result.afterHtml === "string") {
       aiRevisionSources.current.set(result.afterHtml, { before: result.beforeHtml, contributionId: contribution.id, action: "adopted" });
@@ -1713,7 +1868,7 @@ export function DocumentAiCollaboration({
 
   return (
     <main className="flex min-h-dvh flex-col bg-white pt-16 text-[var(--pbl-text)]">
-      {contentMonitor.event && <DocumentContentReminder key={contentMonitor.event.id} event={contentMonitor.event} onDismiss={contentMonitor.dismiss} onExplain={contentMonitor.explain} />}
+      {contentMonitor.event && <DocumentContentReminder key={contentMonitor.event.id} event={contentMonitor.event} onUndo={withdrawMonitoredPaste} onExplain={contentMonitor.explain} />}
       <DashboardTopBar
         currentCourse={{ id: course.id, name: course.name, status: course.status }}
         currentStage={{ index: course.currentStageIndex, total: course.stages.length, label: earlyPractice ? "提前项目实践" : stage?.label ?? "项目实践" }}
@@ -1939,6 +2094,7 @@ export function DocumentAiCollaboration({
             pendingDelivery={pendingDelivery ? {
               ...pendingDelivery.deliverable,
               previewReady: pendingDelivery.previewReady,
+              reviewNotice: pendingDelivery.reviewNotice,
               error: pendingDelivery.error,
             } : null}
             projectTitle={projectTitle}
