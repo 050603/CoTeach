@@ -531,6 +531,7 @@ export function LectureSubtitleDock({
                   <button
                     aria-label={`从此处重新播放：${line.text}`}
                     className={cn(
+                      responsiveStyles.subtitleLine,
                       'flex min-h-20 w-full snap-center items-center px-1 py-3 text-left text-[15px] leading-6 transition-[color,opacity,transform] duration-300',
                       active
                         ? 'translate-x-0.5 font-semibold text-slate-900 opacity-100 dark:text-slate-50'
@@ -541,6 +542,7 @@ export function LectureSubtitleDock({
                           : 'pointer-events-none text-slate-400 opacity-0 dark:text-slate-500',
                     )}
                     data-active-line={active ? 'true' : undefined}
+                    data-pbl-control-feedback="local"
                     key={`${line.actionIndex}-${index}`}
                     onClick={() => {
                       if (didDragRef.current) return;
