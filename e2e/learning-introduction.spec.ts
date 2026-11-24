@@ -84,6 +84,7 @@ async function fixture(page: Page, seen = false) {
     if (path === `/api/courses/${courseId}/projection`) return json({ courseId, courseVersion: course.version, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
     if (path === `/api/courses/${courseId}/actions`) return json({ success: true, courseVersion: course.version });
     if (path === '/api/openmaic/classroom') return json({ success: true, classroom: { stage: { id: classroomId, name: course.name, createdAt: at, updatedAt: at }, scenes } });
+    if (path === '/api/openmaic/classroom-preparation' && method === 'GET') return json({ success: false }, 404);
     if (path === `/api/openmaic/classroom-media/${classroomId}/audio/narration.wav`) return route.fulfill({ contentType: 'audio/wav', body: audio });
     if (path === '/api/openmaic/progress') return json({ data: { progress: {} } });
     if (path === '/api/knowledge-lecture/settings') return json({ settings: {} });
@@ -236,6 +237,49 @@ test('remembers dismissal per account and offers it to a different student', asy
   await expect(question(page)).toBeVisible();
   state.assertClean();
 });
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  const hasTouch = viewport.width < 600;
+  test.describe(`lecture subtitle ${viewport.width}px`, () => {
+    test.use({ viewport, hasTouch, ...(hasTouch && process.env.PRELAUNCH_E2E_BROWSER !== 'firefox' ? { isMobile: true } : {}) });
+
+    test('keeps the subtitle flat when replaying its cue', async ({ page }) => {
+      const state = await fixture(page, true);
+      await page.goto(state.path);
+      if (hasTouch) await page.getByRole('button', { name: '关闭提醒，继续学习' }).tap();
+      const subtitle = page.getByRole('button', { name: '从此处重新播放：观察时，记录日期、地点和数量，并保持相同观察时长。', exact: true });
+      const pause = page.getByRole('button', { name: '暂停讲解', exact: true });
+      await expect(subtitle).toHaveAttribute('data-active-line', 'true');
+      const restingTranslate = await subtitle.evaluate(element => getComputedStyle(element).translate);
+
+      if (hasTouch) {
+        await subtitle.tap();
+      } else {
+        await subtitle.hover();
+        await expect(subtitle).toHaveCSS('box-shadow', 'none');
+        await expect(subtitle).toHaveCSS('translate', restingTranslate);
+        await subtitle.click();
+      }
+      await expect(pause).toBeVisible();
+      await expect(subtitle).toHaveCSS('box-shadow', 'none');
+      await expect(subtitle).toHaveCSS('translate', restingTranslate);
+
+      if (!hasTouch) {
+        await pause.hover();
+        await expect(pause).not.toHaveCSS('box-shadow', 'none');
+        await pause.click();
+        await page.keyboard.press('Tab');
+        await subtitle.focus();
+        await expect(subtitle).toHaveCSS('text-decoration-line', 'underline');
+        await expect(subtitle).toHaveCSS('box-shadow', 'none');
+        await expect(subtitle).toHaveCSS('translate', restingTranslate);
+        await subtitle.press('Enter');
+        await expect(pause).toBeVisible();
+      }
+      state.assertClean();
+    });
+  });
+}
 
 test('touch gestures switch pages horizontally while vertical gestures keep the current page', async ({ browser }) => {
   const context = await browser.newContext({ baseURL, viewport: { width: 1180, height: 820 }, hasTouch: true, reducedMotion: 'reduce', serviceWorkers: 'block' });

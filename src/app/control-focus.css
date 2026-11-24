@@ -22,7 +22,7 @@
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
     :where(button, input, textarea, select, summary, [data-slot="button"], [data-slot="tabs-trigger"],
       .pbl-choice, .pbl-teacher-segmented > a, .pbl-teacher-search, [data-pbl-focus-surface],
-      .pbl-student-code-cell) {
+      .pbl-student-code-cell):not(:where([data-pbl-control-feedback="local"])) {
       /* Controls with their own translate utilities keep their original positioning. */
       translate: var(--pbl-control-translate, revert-layer);
       transition: var(--pbl-control-translate-transition), box-shadow 180ms ease-out;
@@ -33,7 +33,8 @@
 @media (hover: hover) {
   :where(button:not([role="tab"]), [data-slot="button"],
     .pbl-choice:is(a, button, label), label[data-pbl-focus-surface]:has(> input[type="file"])):hover:not(:where(
-    :disabled, [aria-disabled="true"], [data-disabled], [data-variant="link"], label:has(> input:disabled)
+    :disabled, [aria-disabled="true"], [data-disabled], [data-variant="link"], [data-pbl-control-feedback="local"],
+    label:has(> input:disabled)
   )) {
     box-shadow: var(--pbl-control-shadow);
     --pbl-control-translate: 0 -1px;
@@ -46,7 +47,7 @@
 ),
 .pbl-student-code-group:focus-within .pbl-student-code-cell[data-active="true"],
 :where(:focus-visible, input:focus, textarea:focus, select:focus):not(:where(
-  :disabled, [aria-disabled="true"], .sr-only, [type="hidden"],
+  :disabled, [aria-disabled="true"], .sr-only, [type="hidden"], [data-pbl-control-feedback="local"],
   input[type="checkbox"]:not(:focus-visible), input[type="radio"]:not(:focus-visible),
   [role="dialog"], [role="alertdialog"], [contenteditable="true"],
   [data-slate-editor], .pbl-document-editor, .prosemirror-editor,
