@@ -266,7 +266,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
       if (!hasTouch) {
         await pause.hover();
-        await expect(pause).not.toHaveCSS('box-shadow', 'none');
+        await expect(pause).toHaveCSS('box-shadow', 'none');
+        await expect(pause).toHaveCSS('translate', 'none');
         await pause.click();
         await page.keyboard.press('Tab');
         await subtitle.focus();

@@ -9,7 +9,7 @@
   background-color: color-mix(in srgb, var(--pbl-choice-color) 9%, var(--pbl-surface));
   border-color: var(--pbl-choice-border, var(--pbl-border));
   color: var(--pbl-choice-color);
-  box-shadow: var(--pbl-control-shadow);
+  box-shadow: var(--pbl-choice-shadow, var(--pbl-control-shadow));
   --pbl-control-translate: 0 -1px;
 }
 

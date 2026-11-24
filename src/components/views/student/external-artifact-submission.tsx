@@ -130,7 +130,7 @@ export function ExternalArtifactSubmission({ course, studentId }: { course: Cour
       light
       title="提交本地成果"
       trigger={
-        <button className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-teacher)] px-3.5 text-[13px] font-semibold text-white transition hover:bg-[var(--pbl-teacher-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]" type="button">
+        <button data-pbl-control-feedback="action" className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-teacher)] px-3.5 text-[13px] font-semibold text-white transition hover:bg-[var(--pbl-teacher-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]" type="button">
           {busy ? <LoaderCircle aria-hidden="true" className="animate-spin" size={14} /> : <UploadCloud aria-hidden="true" size={14} />}
           提交本地成果
         </button>
@@ -141,7 +141,7 @@ export function ExternalArtifactSubmission({ course, studentId }: { course: Cour
           <p className="text-sm leading-6 text-[var(--pbl-text-muted)]">PPT、视频、代码、设计稿等成果可继续在本机制作，完成一个阶段就上传一个独立版本，已上传的版本会保留。</p>
           <p className="mt-2 text-xs leading-6 text-[var(--pbl-text-muted)]">支持 PDF、Word、PPTX、表格、图片、音视频、压缩包、代码和文本文件；单个文件不超过 100 MiB。</p>
         </div>
-        <label data-pbl-focus-surface className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-student)] px-4 text-sm font-semibold text-white transition hover:bg-[var(--pbl-student-hover)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">
+        <label data-pbl-control-feedback="action" data-pbl-focus-surface className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-student)] px-4 text-sm font-semibold text-white transition hover:bg-[var(--pbl-student-hover)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">
           {busy ? <LoaderCircle className="animate-spin" size={16} /> : <FileUp size={16} />}
           {busy ? "上传中…" : "选择文件上传"}
           <input accept={ACCEPT} className="sr-only" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void submit(file); }} type="file" />

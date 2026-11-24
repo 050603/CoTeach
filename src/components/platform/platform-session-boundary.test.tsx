@@ -28,6 +28,12 @@ describe("platform session boundary", () => {
     render(<PlatformSessionBoundary>课程主页</PlatformSessionBoundary>);
     expect(screen.queryByTestId("classroom-session")).not.toBeInTheDocument();
   });
+  it("keeps the regular action feedback on the activity page before classroom entry", () => {
+    route.pathname = "/student/activities/detail";
+    const { container } = render(<PlatformSessionBoundary>进入课堂</PlatformSessionBoundary>);
+    expect(screen.getByTestId("learning-display-guard")).toBeInTheDocument();
+    expect(container.querySelector('[data-pbl-control-feedback="classroom"]')).not.toBeInTheDocument();
+  });
   it("themes settings while retaining its identity session", () => {
     route.pathname = "/teacher/settings";
     const { container } = render(<PlatformSessionBoundary>设置</PlatformSessionBoundary>);
@@ -56,6 +62,7 @@ describe("platform session boundary", () => {
     route.pathname = "/teacher/teach/demo/classroom";
     const { container } = render(<PlatformSessionBoundary>授课</PlatformSessionBoundary>);
     expect(container.querySelector(".pbl-platform-theme")).not.toBeInTheDocument();
+    expect(container.querySelector('[data-pbl-control-feedback="classroom"]')).toBeInTheDocument();
   });
   it("preserves the session provider for classroom implementation", () => {
     route.pathname = "/teacher/prepare/demo/verify";
@@ -68,8 +75,12 @@ describe("platform session boundary", () => {
     const view = render(<PlatformSessionBoundary>播放器</PlatformSessionBoundary>);
     expect(screen.getByTestId("classroom-session")).toHaveAttribute("data-session-search", "courseId=course-1");
     expect(screen.getByTestId("learning-display-guard")).toBeInTheDocument();
+    expect(view.container.querySelector('[data-pbl-control-feedback="classroom"]')).toBeInTheDocument();
     route.search = "courseId=course-2";
     view.rerender(<PlatformSessionBoundary>播放器</PlatformSessionBoundary>);
     expect(screen.getByTestId("classroom-session")).toHaveAttribute("data-session-search", "courseId=course-2");
+    route.pathname = "/student/courses/demo";
+    view.rerender(<PlatformSessionBoundary>课程详情</PlatformSessionBoundary>);
+    expect(view.container.querySelector('[data-pbl-control-feedback="classroom"]')).not.toBeInTheDocument();
   });
 });

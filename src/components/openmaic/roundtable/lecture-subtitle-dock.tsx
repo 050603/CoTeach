@@ -452,6 +452,7 @@ export function LectureSubtitleDock({
   return (
     <aside
       aria-label="AI 授课字幕与播放控制"
+      data-pbl-control-feedback="local"
       className={cn(responsiveStyles.dock, "relative z-10 flex min-h-0 w-full shrink-0 overflow-hidden border-t border-slate-200/80 bg-white dark:border-white/10 dark:bg-slate-950 xl:h-full xl:w-[19rem] xl:border-l xl:border-t-0")}
     >
       <LectureChat activeActionIndex={activeActionIndex} mediaTimeMs={mediaTimeMs} engineMode={engineMode}
@@ -542,7 +543,6 @@ export function LectureSubtitleDock({
                           : 'pointer-events-none text-slate-400 opacity-0 dark:text-slate-500',
                     )}
                     data-active-line={active ? 'true' : undefined}
-                    data-pbl-control-feedback="local"
                     key={`${line.actionIndex}-${index}`}
                     onClick={() => {
                       if (didDragRef.current) return;

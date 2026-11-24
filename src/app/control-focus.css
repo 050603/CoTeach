@@ -18,11 +18,34 @@
   inherits: false;
 }
 
+:where(html:has([data-pbl-control-feedback="classroom"]), [data-pbl-control-feedback="local"]) {
+  --pbl-choice-shadow: none;
+}
+
+:where([data-pbl-control-feedback="action"]) {
+  --pbl-choice-shadow: initial;
+}
+
 @layer base {
+  :where(
+    html:has([data-pbl-control-feedback="classroom"]) *,
+    [data-pbl-control-feedback="local"], [data-pbl-control-feedback="local"] *
+  ):where(:focus-visible):not(:where(
+    [data-pbl-control-feedback="action"], [role="dialog"], [role="alertdialog"],
+    [contenteditable="true"], .sr-only, .pbl-student-code-input,
+    .monaco-editor textarea.inputarea, .monaco-editor .native-edit-context
+  )) {
+    outline: var(--pbl-control-focus-outline, 2px solid currentColor);
+    outline-offset: var(--pbl-control-outline-offset, -2px);
+  }
+
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
     :where(button, input, textarea, select, summary, [data-slot="button"], [data-slot="tabs-trigger"],
       .pbl-choice, .pbl-teacher-segmented > a, .pbl-teacher-search, [data-pbl-focus-surface],
-      .pbl-student-code-cell):not(:where([data-pbl-control-feedback="local"])) {
+      .pbl-student-code-cell):where([data-pbl-control-feedback="action"], :not(
+        html:has([data-pbl-control-feedback="classroom"]) *,
+        [data-pbl-control-feedback="local"], [data-pbl-control-feedback="local"] *
+      )) {
       /* Controls with their own translate utilities keep their original positioning. */
       translate: var(--pbl-control-translate, revert-layer);
       transition: var(--pbl-control-translate-transition), box-shadow 180ms ease-out;
@@ -30,53 +53,59 @@
   }
 }
 
-@media (hover: hover) {
-  :where(button:not([role="tab"]), [data-slot="button"],
-    .pbl-choice:is(a, button, label), label[data-pbl-focus-surface]:has(> input[type="file"])):hover:not(:where(
-    :disabled, [aria-disabled="true"], [data-disabled], [data-variant="link"], [data-pbl-control-feedback="local"],
-    label:has(> input:disabled)
-  )) {
-    box-shadow: var(--pbl-control-shadow);
-    --pbl-control-translate: 0 -1px;
+/* Classroom interfaces own their feedback. Explicit save and submission actions
+   may opt in to the shared feedback, including inside portaled dialogs. */
+:where([data-pbl-control-feedback="action"], :not(
+  html:has([data-pbl-control-feedback="classroom"]) *,
+  [data-pbl-control-feedback="local"], [data-pbl-control-feedback="local"] *
+)) {
+  @media (hover: hover) {
+    &:where(button:not([role="tab"]), [data-slot="button"],
+      .pbl-choice:is(a, button, label), label[data-pbl-focus-surface]:has(> input[type="file"])):hover:not(:where(
+      :disabled, [aria-disabled="true"], [data-disabled], [data-variant="link"], label:has(> input:disabled)
+    )) {
+      box-shadow: var(--pbl-control-shadow);
+      --pbl-control-translate: 0 -1px;
+    }
   }
-}
 
-:is([data-pbl-focus-surface], .pbl-teacher-search):has(
-  :where(input:not([type="checkbox"], [type="radio"], [type="file"]):focus, textarea:focus, select:focus,
-    input:is([type="checkbox"], [type="radio"], [type="file"]):focus-visible)
-),
-.pbl-student-code-group:focus-within .pbl-student-code-cell[data-active="true"],
-:where(:focus-visible, input:focus, textarea:focus, select:focus):not(:where(
-  :disabled, [aria-disabled="true"], .sr-only, [type="hidden"], [data-pbl-control-feedback="local"],
-  input[type="checkbox"]:not(:focus-visible), input[type="radio"]:not(:focus-visible),
-  [role="dialog"], [role="alertdialog"], [contenteditable="true"],
-  [data-slate-editor], .pbl-document-editor, .prosemirror-editor,
-  .monaco-editor textarea.inputarea, .monaco-editor .native-edit-context,
-  .pbl-student-code-input,
-  :is([data-pbl-focus-surface], .pbl-teacher-search) :is(input, textarea, select)
-)) {
-  /* Override legacy page-level focus rings and Tailwind utilities. */
-  outline: var(--pbl-control-focus-outline, none) !important;
-  outline-offset: var(--pbl-control-outline-offset, 2px) !important;
-  box-shadow: var(--pbl-control-focus-shadow), 0 0 6px var(--pbl-control-focus-halo) !important;
-  --pbl-control-translate: 0 -2px !important;
-}
+  &:is([data-pbl-focus-surface], .pbl-teacher-search):has(
+    :where(input:not([type="checkbox"], [type="radio"], [type="file"]):focus, textarea:focus, select:focus,
+      input:is([type="checkbox"], [type="radio"], [type="file"]):focus-visible)
+  ),
+  .pbl-student-code-group:focus-within &.pbl-student-code-cell[data-active="true"],
+  &:where(:focus-visible, input:focus, textarea:focus, select:focus):not(:where(
+    :disabled, [aria-disabled="true"], .sr-only, [type="hidden"],
+    input[type="checkbox"]:not(:focus-visible), input[type="radio"]:not(:focus-visible),
+    [role="dialog"], [role="alertdialog"], [contenteditable="true"],
+    [data-slate-editor], .pbl-document-editor, .prosemirror-editor,
+    .monaco-editor textarea.inputarea, .monaco-editor .native-edit-context,
+    .pbl-student-code-input,
+    :is([data-pbl-focus-surface], .pbl-teacher-search) :is(input, textarea, select)
+  )) {
+    /* Override legacy page-level focus rings and Tailwind utilities. */
+    outline: var(--pbl-control-focus-outline, none) !important;
+    outline-offset: var(--pbl-control-outline-offset, 2px) !important;
+    box-shadow: var(--pbl-control-focus-shadow), 0 0 6px var(--pbl-control-focus-halo) !important;
+    --pbl-control-translate: 0 -2px !important;
+  }
 
-/* Only the visible container carries focus feedback for composite fields. */
-:is([data-pbl-focus-surface], .pbl-teacher-search) :is(input, textarea, select):focus {
-  outline: none !important;
-  box-shadow: none !important;
-}
+  /* Only the visible container carries focus feedback for composite fields. */
+  &:is([data-pbl-focus-surface], .pbl-teacher-search) :is(input, textarea, select):focus {
+    outline: none !important;
+    box-shadow: none !important;
+  }
 
-:where(
-  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"],
-    [type="file"], .pbl-student-code-input, .monaco-editor textarea.inputarea):focus,
-  textarea:not(.monaco-editor textarea.inputarea):focus,
-  select:focus, [role="combobox"]:focus-visible
-):not(:where([aria-invalid="true"],
-  :is([data-pbl-focus-surface], .pbl-teacher-search) :is(input, textarea, select)
-)) {
-  border-color: var(--pbl-control-focus-border, var(--pbl-border-strong)) !important;
+  &:where(
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"],
+      [type="file"], .pbl-student-code-input, .monaco-editor textarea.inputarea):focus,
+    textarea:not(.monaco-editor textarea.inputarea):focus,
+    select:focus, [role="combobox"]:focus-visible
+  ):not(:where([aria-invalid="true"],
+    :is([data-pbl-focus-surface], .pbl-teacher-search) :is(input, textarea, select)
+  )) {
+    border-color: var(--pbl-control-focus-border, var(--pbl-border-strong)) !important;
+  }
 }
 
 :where([aria-invalid="true"], [data-pbl-focus-surface]:has(:focus[aria-invalid="true"])) {
