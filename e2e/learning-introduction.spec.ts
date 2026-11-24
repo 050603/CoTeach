@@ -84,6 +84,7 @@ async function fixture(page: Page, seen = false) {
     if (path === `/api/courses/${courseId}/projection`) return json({ courseId, courseVersion: course.version, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
     if (path === `/api/courses/${courseId}/actions`) return json({ success: true, courseVersion: course.version });
     if (path === '/api/openmaic/classroom') return json({ success: true, classroom: { stage: { id: classroomId, name: course.name, createdAt: at, updatedAt: at }, scenes } });
+    if (path === '/api/openmaic/classroom-preparation' && method === 'GET') return json({ success: false }, 404);
     if (path === `/api/openmaic/classroom-media/${classroomId}/audio/narration.wav`) return route.fulfill({ contentType: 'audio/wav', body: audio });
     if (path === '/api/openmaic/progress') return json({ data: { progress: {} } });
     if (path === '/api/knowledge-lecture/settings') return json({ settings: {} });
@@ -245,6 +246,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     test('keeps the subtitle flat when replaying its cue', async ({ page }) => {
       const state = await fixture(page, true);
       await page.goto(state.path);
+      if (hasTouch) await page.getByRole('button', { name: '关闭提醒，继续学习' }).tap();
       const subtitle = page.getByRole('button', { name: '从此处重新播放：观察时，记录日期、地点和数量，并保持相同观察时长。', exact: true });
       const pause = page.getByRole('button', { name: '暂停讲解', exact: true });
       await expect(subtitle).toHaveAttribute('data-active-line', 'true');
