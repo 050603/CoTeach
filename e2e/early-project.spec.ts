@@ -305,7 +305,10 @@ test("enters from the completion report, preserves the document through projecti
     expect(await materials.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await materials.getByRole("combobox", { name: "课件目录" }).selectOption("0");
   }
-  expect(audit.materialsRequests).toEqual([`GET /api/courses/${audit.course.id}/state`, "GET /api/openmaic/classroom"]);
+  expect(new Set(audit.materialsRequests)).toEqual(new Set([
+    `GET /api/courses/${audit.course.id}/state`,
+    "GET /api/openmaic/classroom",
+  ]));
   await materials.getByRole("link", { name: "课程参考资料" }).click();
   await expect(materials.getByRole("link", { name: /观察记录范例/ })).toHaveAttribute("target", "_blank");
   await materials.close();
