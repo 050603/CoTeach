@@ -1340,7 +1340,7 @@ describe("StudentStageHost reporting modes", () => {
     });
 
     if (blocker) act(() => dispatchPlaybackModalBlock({ blocked: true, source: blocker }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_999); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_499); });
     expect(stageMock.state.currentSceneId).toBe("adaptive:run-after-quiz:resource-1");
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     if (blocker) {
