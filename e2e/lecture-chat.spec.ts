@@ -150,7 +150,13 @@ async function mountLecture(page: Page, stream = false, courseMindMap?: CourseMi
     if (pathname.endsWith('/presence')) return json({ members: [] });
     if (pathname.endsWith('/projection')) return json({ courseId, courseVersion: 1, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
     if (pathname === '/api/openmaic/classroom') return json({ success: true, classroom: { stage: { id: classroomId, name: course.name, createdAt: 1, updatedAt: 1 }, scenes } });
-    if (pathname === '/api/openmaic/progress') return json({ data: { progress: {} } });
+    if (pathname === '/api/openmaic/classroom-preparation' && request.method() === 'GET') return json({ success: false }, 404);
+    if (pathname === '/api/openmaic/progress') {
+      if (request.method() === 'POST') {
+        return json({ success: true, data: { progress: request.postDataJSON() } });
+      }
+      return json({ success: true, data: { progress: {} } });
+    }
     if (pathname === '/api/learning-events' && request.method() === 'POST') {
       const receipt = browserLearningEventReceipt(request.postData(), Date.now());
       return json(receipt.body, receipt.status);
@@ -751,7 +757,7 @@ test('typing cancels an already queued auto advance until explicit continue; qui
   await page.getByRole('button', { name: '继续讲解', exact: true }).click();
   await expect(page.getByText('即将播放下一页')).toBeVisible();
   await page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true }).fill('等一下');
-  await page.waitForTimeout(2300); // The original 2s advance deadline must expire without switching.
+  await page.waitForTimeout(1800); // The 1.5s advance deadline must expire without switching.
   await expect(page.locator('[data-stage-host-mode="student"]')).toHaveAttribute('data-active-scene-id', 'page-1');
   await expect(page.getByText(/^关于：/)).toHaveCount(0);
   await expect(page.getByRole('button', { name: '继续学习', exact: true })).toHaveCount(0);
