@@ -126,8 +126,9 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
       ...(teacherPreview ? { teacherPreview: true } : {}),
       ...(references?.length ? { references } : {}) };
     const guard = (newQuestion: boolean) => async (tx: Prisma.TransactionClient) => {
-      const fresh = teacherPreview ? await loadTeacherPreviewLectureChatContext(courseId, auth.claims, input, stored.position, tx)
-        : await loadLectureChatContext(courseId, stored.studentId, input, stored.position, tx);
+      const page = { classroomId: input.classroomId, sceneId: input.sceneId, teacherPreviewQuestionId: input.teacherPreviewQuestionId };
+      const fresh = teacherPreview ? await loadTeacherPreviewLectureChatContext(courseId, auth.claims, page, stored.position, tx)
+        : await loadLectureChatContext(courseId, stored.studentId, page, stored.position, tx);
       assertCurrent(fresh, context);
       if (newQuestion) assertWritable(fresh);
     };
@@ -218,7 +219,7 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
               ...(!teacherPreview ? { studentId: stored.studentId } : {}), requestId: input.requestId },
               () => withClassroomAiCapacity(async () => {
                 const result = streamLLM({ model: model.model,
-                  system: lectureChatSystemPrompt(context, evidence, activeReferences),
+                  system: lectureChatSystemPrompt(context, evidence, activeReferences, input.message),
                   messages: [...messages, { role: 'user', content: visualReferences ? currentContent : currentQuestion }], abortSignal: signal, maxRetries: 0 }, 'lecture-chat', model.thinkingConfig);
                 let finished = false;
                 for await (const part of result.fullStream) {

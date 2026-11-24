@@ -66,7 +66,7 @@ import {
   type PlaybackActivityEventDetail,
   type PlaybackModalBlockDetail,
 } from '@openmaic/lib/playback/activity-events';
-import { continueAfterActivityConfirmation } from '@openmaic/lib/playback/activity-continuation';
+import { continueAfterActivityConfirmation, isPlayerManagedExploration } from '@openmaic/lib/playback/activity-continuation';
 import { applyPlaybackModalBlock, createPlaybackModalGateState } from '@openmaic/lib/playback/modal-gate';
 import { sceneAutoAdvanceDelayMs } from '@openmaic/lib/playback/scene-completion';
 import { useStudentCourseReview } from '@/components/openmaic-bridge/student-course-review-context';
@@ -95,6 +95,7 @@ interface PlaybackChromeRootProps {
   readonly autoplaySceneId?: string;
   readonly playbackState?: PlaybackSyncState;
   readonly onPlaybackStateChange?: (state: Omit<PlaybackSyncState, 'version'>) => void;
+  readonly onLearningSceneComplete?: (sceneId: string) => void;
   /**
    * Teacher-side interaction state for projected-readonly experience.
    * When this changes, the root posts `apply-state` into the active
@@ -126,6 +127,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     autoplaySceneId,
     playbackState,
     onPlaybackStateChange,
+    onLearningSceneComplete,
     interactionState,
     allowSceneDirectory = false,
     onCourseReviewStart,
@@ -159,9 +161,11 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const isTeacherResource = capabilities.showMinimalControls;
     const isProjectedReadonly = capabilities.readOnly;
     const onPlaybackStateChangeRef = useRef(onPlaybackStateChange);
+    const onLearningSceneCompleteRef = useRef(onLearningSceneComplete);
     useEffect(() => {
       onPlaybackStateChangeRef.current = onPlaybackStateChange;
-    }, [onPlaybackStateChange]);
+      onLearningSceneCompleteRef.current = onLearningSceneComplete;
+    }, [onPlaybackStateChange, onLearningSceneComplete]);
 
     // Layout state from settings store (persisted via localStorage)
     const persistedSidebarCollapsed = useSettingsStore((s) => s.sidebarCollapsed);
@@ -393,17 +397,22 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         const detail = (event as CustomEvent<PlaybackActivityEventDetail>).detail;
         if (!detail?.sceneId) return;
         if (detail.purpose !== 'quiz-submit') completedActivitySceneIdsRef.current.add(detail.sceneId);
-        const matchingScene = useStageStore.getState().scenes.find((scene) => scene.id === detail.sceneId);
-        const playerManagedExploration = matchingScene?.content.type === 'interactive'
-          && matchingScene.content.executionPolicy === 'learner-paced-v1'
-          && matchingScene.content.activityLifecycle === 'player-managed-v1';
+        const { scenes: currentScenes, currentSceneId: visibleSceneId } = useStageStore.getState();
+        const matchingScene = currentScenes.find((scene) => scene.id === detail.sceneId);
+        const playerManagedExploration = isPlayerManagedExploration(matchingScene);
         const isStagedQuiz = matchingScene?.type === 'quiz' && matchingScene.actions?.some((action) =>
           action.type === 'speech'
           && (action as typeof action & { activityPausePurpose?: string }).activityPausePurpose === 'quiz-submit');
+        if (detail.sceneId === visibleSceneId && (
+          (detail.purpose === 'interaction' && playerManagedExploration)
+          || (detail.purpose === 'quiz' && matchingScene?.type === 'quiz' && !isStagedQuiz)
+        )) {
+          onLearningSceneCompleteRef.current?.(detail.sceneId);
+        }
         continueAfterActivityConfirmation(
           engineRef.current,
           detail,
-          useStageStore.getState().currentSceneId,
+          visibleSceneId,
           modalPlaybackBlockedRef.current || !activeRef.current,
           (sceneId) => {
             if (!isStagedQuiz) advanceCompletedScene(sceneId, 'confirmed');
@@ -873,8 +882,13 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           }
           // If all actions are exhausted (discussion was the last action), mark
           // playback as completed so the bubble shows reset instead of play.
-          if (engineRef.current?.isExhausted()) {
+          if (engineRef.current === engine && engine.isExhausted()) {
             setPlaybackCompleted(true);
+            if (engine.getSnapshot().actionIndex > 0
+              && useStageStore.getState().currentSceneId === currentScene.id
+              && !isPlayerManagedExploration(currentScene)) {
+              onLearningSceneCompleteRef.current?.(currentScene.id);
+            }
           }
         },
         onUserInterrupt: (text) => {
@@ -893,6 +907,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           });
         },
         onComplete: () => {
+          if (engineRef.current !== engine || useStageStore.getState().currentSceneId !== currentScene.id) return;
+          // Persist while this scene still owns the player. A stopped engine
+          // can also be idle with its cursor at the last (unfinished) action.
+          if (!isPlayerManagedExploration(currentScene)) onLearningSceneCompleteRef.current?.(currentScene.id);
           // lectureSpeech intentionally NOT cleared — last sentence stays visible
           // until scene transition (auto-play) or user restarts. Scene change
           // effect handles the reset.

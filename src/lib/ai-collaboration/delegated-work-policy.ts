@@ -152,7 +152,7 @@ function boundedHistory(history: DelegatedWorkHistoryMessage[] | undefined, draf
   if (draftRequest && lastStudent?.role === "user" && messages.at(-1)?.role === "assistant"
     && discussionOnlyInstruction.test(lastStudent.content)
     && requestedDraftPlacement(draftRequest, true)
-    && !/(?:按|照|沿用|采用|采纳|同意|赞同|参考|结合|对照|用你|你(?:说|提|刚)|刚才的|刚刚的|上面|上述|建议|第.{1,3}(?:个|项|条)|补充意见)/u.test(draftRequest)
+    && !/(?:这些|这个|这版|上表|接入|按|照|沿用|采用|采纳|同意|赞同|参考|结合|对照|用你|你(?:说|提|刚)|刚才的|刚刚的|上面|上述|建议|第.{1,3}(?:个|项|条)|补充意见)/u.test(draftRequest)
     && !isBareDocumentConfirmation(draftRequest)) {
     messages = messages.slice(0, -1);
   }
@@ -337,7 +337,7 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
     cleanText(input.request, 1_200),
     input.workspaceKind === "document" && requestedDraftPlacement(input.auxiliaryRequest ?? input.request,
       input.history?.some(turn => turn.role === "user" && discussionOnlyInstruction.test(turn.content))) && !explicitlyKeepsDeliveryInConversation(input.request)
-      ? "【本轮交付位置】学生明确要求将已定部分写入当前文稿。采用本轮指定的交付位置；历史中的‘先只讨论’只描述当时那一轮。能定位时提供与真实段落对应的待审操作；若无法唯一定位则交付同一份完整正文供学生复制。表达学生判断时只采用学生已确认的思路；审阅清单可直接列出材料中的原句与具体问题。"
+      ? "【本轮交付位置】学生明确要求将已定部分写入当前文稿。采用本轮指定的交付位置；历史中的‘先只讨论’只描述当时那一轮。能定位时提供与真实段落对应的待审操作；从本轮原文找出对应标题、占位句或表格行作锚点。接入正文、放入教案、接上表等要求应给出可预览操作。若指定文字已经在该处，直接指出所在位置。仅在目标缺失或有多个可能位置时交付草稿，并指明需要区分的目标。表达学生判断时只采用学生已确认的思路；审阅清单可直接列出材料中的原句与具体问题。"
       : "",
     input.auxiliaryRequest ? `【本轮仅可评估的辅助范围】\n${cleanText(input.auxiliaryRequest, 1_200)}` : "",
   ].filter(Boolean).join("\n");
@@ -348,6 +348,7 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
       "本轮在一次生成中判断能力、材料和学习边界并完成允许的辅助工作。message 直接完整回应学生；accepted 时在同一 JSON 加入 focus、deliverable 并完成实际任务，protected/clarify 时不生成 deliverable。判定字段不能因生成了内容而倒推为 accepted。",
       delegatedWorkExecutionSystem(input.request, true),
       "合并输出保留接单所需的全部字段；交付必须严格遵守同一对象中的 proposedScope、materialQuotes 和 documentPlacement。不要只承诺接下来会做、要求学生再确认接单或把可执行编辑写成步骤建议。模型仅准备操作，界面实际应用成功后才会报告已修改。",
+      ...(input.workspaceKind === "document" ? ["先选当前文稿中能唯一匹配的最小锚点。只在此处相邻的文字才可合成一个 targetText，其他章节及对话里的同句不能拼进来。接续表格时，优先定位原表最后一行，用 insert-after；新增多行用与原表列名、列数一致的 Markdown 表格，表外的问题另选段落定位。替换现有占位段落可直接用 replace。若操作的 content 已完整给出草稿，deliverable.content 留空即可，正文只输出一次。"] : []),
       projectSupportJsonInstruction("concise-document", input.workspaceKind === "document" ? "decision" : undefined),
       input.workspaceKind === "document"
         ? "只返回严格 JSON。先写 decision，随即给出本轮的 message。protected/clarify 只需 message、decision、reasonCode、reason、taskTitle、protectedLearningWork、studentResponsibility 和 support；protected 另含 guidance。任务名和教学说明用短语。accepted 按下列完整结构交付，message 简述待审阅的改动，段落正文放在交付物中。"
@@ -373,6 +374,7 @@ export function explicitlyKeepsDeliveryInConversation(request: string): boolean 
   if (/(?:只|仅)(?:给我|供我)?(?:在)?(?:对话|聊天)|留在(?:对话|聊天)|(?:不要|不|无需|别|禁止)(?:再)?入文|(?:不要|不|无需|别)建议插入/u.test(request)) return true;
   const reviewGate = /(?:可审阅|可审核|待确认).{0,8}(?:段落替换|替换方案|修改计划)/u.test(request)
     && /(?:确认前|确认后|未经.{0,4}确认|待.{0,4}确认)/u.test(request);
+  if (/(?:不要|不用|无需|别|禁止|先不|暂不)(?:再|直接)?(?:把|将)?[^，,。；;！？!?]{0,16}(?:放入|放进|应用到|接入|写进|并入)(?:正文|教案|文稿|文档|报告)/u.test(request) && !reviewGate) return true;
   const constraints = request.split(/[，,。；;！？!?]/u).filter(clause => !(reviewGate
     && /^(?:请)?(?:确认前|未经.{0,4}确认|先)(?:请|先)?(?:不要|别|不得|不能|禁止)(?:直接|立即|擅自)?(?:写入|插入|修改|改动|更改|修正|改)(?:到)?(?:当前|现有)?(?:文稿|文档|报告)/u.test(clause.trim()))).join("，");
   return /(?:不要|不|无需|别|禁止)(?:再)?(?:写入|插入)(?:到)?(?:当前|现有)?(?:文稿|文档|报告)/u.test(constraints)
@@ -1073,10 +1075,16 @@ export function normalizeDelegatedWorkDelivery(input: {
   const rawDelivery = input.raw.deliverable;
   const rawActions = rawDelivery?.documentActions;
   const requestedWrite = Array.isArray(rawActions) && rawActions.some(item => item?.operation && item.operation !== "none");
-  const conversationOnly = input.documentRequest !== undefined && explicitlyKeepsDeliveryInConversation(input.documentRequest);
+  const request = input.documentRequest ?? "";
+  const requestedPlacement = document && requestsLocatedDocumentDelivery(request);
+  const conversationOnly = document && explicitlyKeepsDeliveryInConversation(request);
   const canWrite = !conversationOnly && (input.assessment.documentPlacement === "document"
-    || (document && input.raw.documentPlacement === undefined && requestedWrite));
-  const documentActions = canWrite ? normalizeDocumentActions(rawActions, input.documentText) : [];
+    || (document && requestedWrite && (input.raw.documentPlacement === undefined
+      || requestedPlacement)));
+  const misplacedAppend = requestedPlacement && input.documentText?.trim()
+    && !/(?:文末|末尾|最后面|最后一段后)/u.test(request)
+    && Array.isArray(rawActions) && rawActions.some(action => action?.operation === "append");
+  const documentActions = canWrite && !misplacedAppend ? normalizeDocumentActions(rawActions, input.documentText) : [];
   const changesDocument = documentActions.length > 0;
   const body = cleanText(rawDelivery?.content, document ? Number.MAX_SAFE_INTEGER : 8_000);
   const content = document && (!changesDocument || !body) ? readableDeliveryContent(body, rawActions) : body;
@@ -1101,13 +1109,17 @@ export function normalizeDelegatedWorkDelivery(input: {
     ? [...new Set(rawDelivery.sourceIds.filter((id): id is string => typeof id === "string" && allowedSources.has(id)))].slice(0, 5)
     : [];
   const usedSources = usedSourceIds.flatMap((id) => allowedSources.get(id) ?? []);
-  const chatFallback = document && !changesDocument && (requestedWrite || input.assessment.documentPlacement === "document");
-  const chatStatus = "完整内容已留在对话中，文稿尚未修改。";
+  const chatFallback = document && !conversationOnly && !changesDocument
+    && (requestedPlacement || requestedWrite || input.assessment.documentPlacement === "document");
+  const chatStatus = requestedWrite
+    ? "修改计划未能对应当前文稿的唯一位置。草稿已保留，可选中目标原文后继续修改。"
+    : "草稿已保留。要写入文稿，请指出要接在哪个标题或段落。";
   const handoff = message || (chatFallback ? chatStatus : changesDocument ? `我已经完成“${title}”，具体改动已准备好。`
       : `我已经完成“${title}”。这次交付只作为参考资料，不会改动当前文档。`);
   return {
     kind: "work-delivery",
     message: handoff,
+    ...(chatFallback ? { operationError: chatStatus } : {}),
     focus: cleanText(input.raw.focus, 160) || input.assessment.taskTitle,
     delegation: {
       decision: "accepted",

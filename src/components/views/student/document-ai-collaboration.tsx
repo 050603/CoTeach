@@ -1,5 +1,6 @@
 "use client";
 
+import { ProjectLearningMaterialsLink } from "@/components/classroom/project-learning-materials-link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { uploadMultipartWithReceipt } from '@/lib/browser/upload-request';
@@ -543,10 +544,11 @@ export function DocumentAiCollaboration({
           requestId,
           requestStatus: request?.status === "failed" ? "failed" : request?.status === "cancelled" ? "cancelled" : "recovering",
           requestError: request?.status === "failed" ? requestFailureMessage(request.error, request.failureMessage, content) : undefined,
+          canAskAgain: request?.status === "failed" && request.error === "AI_RESPONSE_EMPTY" && Boolean(snapshot && !snapshot.selection && !snapshot.revisionOf),
           retryable: Boolean(snapshot) && request?.retryable !== false,
         });
       }
-      setMessages(loadedMessages);
+      setMessages(loadedMessages.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)));
       for (const requestId of requestIds) {
         const status = pendingById.get(requestId)?.status;
         if (status !== "failed" && status !== "cancelled") {
@@ -902,6 +904,7 @@ export function DocumentAiCollaboration({
       createdAt: retrySnapshot?.createdAt ?? new Date().toISOString(),
       requestId,
       requestStatus: statusOnly || retrySnapshot ? "recovering" : "sending",
+      delegated: (retrySnapshot?.intent ?? requestedIntent) === "delegate",
     };
     const snapshot: DocumentRequestSnapshot = retrySnapshot ?? {
       requestId,
@@ -936,6 +939,7 @@ export function DocumentAiCollaboration({
     const controller = new AbortController();
     activeRequestRef.current = { id: requestId, controller };
     let retryable = true;
+    let canAskAgain = false;
     try {
       const query = new URLSearchParams({ courseId: course.id, studentId, stageKey, workspaceKind, requestId, conversationId: snapshot.conversationId });
       const current = await sendOrRecoverDocumentRequest<DocumentRequestPayload>({
@@ -990,6 +994,7 @@ export function DocumentAiCollaboration({
       }
       if (!response.ok || payload.status === "failed" || payload.status === "cancelled" || !payload.result) {
         retryable = payload.retryable !== false && response.status !== 409 && payload.status !== "cancelled";
+        canAskAgain = payload.status === "failed" && payload.error === "AI_RESPONSE_EMPTY" && !snapshot.selection && !snapshot.revisionOf;
         throw new Error(requestFailureMessage(payload.error, payload.failureMessage ?? payload.message, snapshot.message));
       }
       requestSnapshotsRef.current.delete(requestId);
@@ -1073,7 +1078,8 @@ export function DocumentAiCollaboration({
           ? editorRef.current?.previewDelegatedWorkPlan(deliverable.documentActions)
           : null;
         if (workspaceKind === "document" && (!changesDocument || !preview?.ok)) {
-          keepDraftInChat(contribution, changesDocument ? "我把草稿放在对话里了，你可以复制到合适的位置。" : "");
+          keepDraftInChat(contribution, changesDocument
+            ? `未生成正文预览。${preview?.reason ?? "编辑器暂时无法定位这项修改。"}草稿已留在对话中。` : "");
           setDeliveryRevision(null);
           return assistantMessage;
         }
@@ -1127,6 +1133,7 @@ export function DocumentAiCollaboration({
             requestStatus: requestError instanceof DocumentRequestUnconfirmedError ? "unconfirmed" : "failed",
             requestError: requestError instanceof Error ? requestError.message : "这次回答没能完成，你的消息已保留。可以重新尝试。",
             retryable: !(requestError instanceof DocumentRequestUnconfirmedError) && retryable,
+            canAskAgain,
           }
         : message));
       return null;
@@ -1207,6 +1214,12 @@ export function DocumentAiCollaboration({
       return;
     }
     recoveredRequestIdsRef.current.delete(requestId);
+    if (messages.some(message => message.requestId === requestId && message.canAskAgain)) {
+      if (!draft && !quotedSelection && messages.at(-1)?.requestId === requestId && snapshot.conversationId === currentConversationRef.current) {
+        void sendRequest(snapshot.intent, snapshot.message);
+      }
+      return;
+    }
     const unconfirmed = messages.some((message) => message.requestId === requestId && message.requestStatus === "unconfirmed");
     void sendRequest(snapshot.intent, snapshot.message, snapshot.selection, snapshot, unconfirmed);
   }
@@ -1874,9 +1887,9 @@ export function DocumentAiCollaboration({
         currentStage={{ index: course.currentStageIndex, total: course.stages.length, label: earlyPractice ? "提前项目实践" : stage?.label ?? "项目实践" }}
         currentTask={stage?.description}
         studentClassroomCourse={stage && !earlyPractice ? course : undefined}
-        headerSlot={earlyPractice ? <div className="flex min-w-0 items-center gap-2">
-          <span className="hidden text-sm font-semibold text-[var(--pbl-student)] sm:inline" title="额外实践时间，正式项目计时尚未开始">提前项目实践</span>
-          <PrimaryButton className="min-h-9 px-2 text-xs" onClick={() => router.push(`/student/classroom/${course.id}#knowledge-review`)} type="button" variant="outline">返回知识讲授</PrimaryButton>
+        headerSlot={stageKey === "make" ? <div className="flex min-w-0 items-center gap-2">
+          {earlyPractice && <span className="hidden truncate text-sm font-semibold text-[var(--pbl-student)] sm:inline" title="额外实践时间，正式项目计时尚未开始">提前项目实践</span>}
+          <ProjectLearningMaterialsLink course={course} />
         </div> : undefined}
         headerEndSlot={pasteMonitoringEnabled ? <DocumentContentMonitorStatus notice={contentMonitor.notice} /> : undefined}
         saveStatus={{

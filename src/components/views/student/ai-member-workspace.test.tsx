@@ -62,6 +62,16 @@ describe("document AI member workspace", () => {
     expect(screen.getByRole('article', { name: 'AI 组员正在回答' })).toHaveTextContent('先核对现有记录。');
   });
 
+  it('keeps elapsed time visible while an accepted draft is still streaming', () => {
+    const props = workspaceProps({ busy: true, messages: [{
+      id: 'pending-draft', role: 'user', content: '把表格接入正文', createdAt: new Date().toISOString(),
+      requestId: 'draft', requestStatus: 'processing', delegated: true,
+    }] });
+    const view = render(<AiMemberWorkspace {...props} streamingText="我在按你确定的环节整理表格。" />);
+    expect(screen.getByText(/正在准备完整交付，已等待/)).toBeVisible();
+    expect(view.container.querySelector('[data-ai-thinking-status]')).toBeNull();
+  });
+
   it('retains each change at its original message after the review controls close', () => {
     const first: AiMemberWorkspaceMessage = {
       id: 'first', role: 'assistant', content: '具体改动已准备好。', createdAt: '2026-10-29T01:00:00Z',

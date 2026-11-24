@@ -9,6 +9,8 @@ export function documentRequestFailureDetails(error?: string): { failureMessage:
       return { failureMessage: "AI 服务当前请求较多，你的消息已保留。请稍后重新尝试。", retryable: true };
     case "AI_RESPONSE_INVALID_STRUCTURE":
       return { failureMessage: "AI 回答格式不完整，你的消息已保留。请将问题作为新消息重新发送。", retryable: false };
+    case "AI_RESPONSE_EMPTY":
+      return { failureMessage: "AI 这次没有返回可用内容。原问题已保留，可以重新提问。", retryable: false };
     case "AI_DELEGATED_DELIVERY_INCOMPLETE":
       return { failureMessage: "这次辅助交付在可用修复后仍未通过内容与范围检查，没有修改文稿。你的消息已保留，请调整问题后重新发送。", retryable: false };
     case "AI_DISCUSSION_REVIEW_FAILED":

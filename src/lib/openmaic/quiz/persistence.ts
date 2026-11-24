@@ -18,6 +18,8 @@ import type { QuestionResult } from '@openmaic/lib/quiz/grading';
 export const DRAFT_KEY_PREFIX = 'quizDraft:';
 export const ANSWERS_KEY_PREFIX = 'quizAnswers:';
 export const RESULTS_KEY_PREFIX = 'quizResults:';
+export const QUIZ_SUBMITTED_EVENT = 'openpbl:knowledge-lecture-quiz-submitted';
+export const QUIZ_ATTEMPT_SAVED_EVENT = 'openpbl:knowledge-lecture-attempt-saved';
 
 /** Build the draft cache key for a scene. Use this everywhere that needs the
  *  in-progress quiz answers (e.g. `useDraftCache`) so the prefix stays in
@@ -25,6 +27,7 @@ export const RESULTS_KEY_PREFIX = 'quizResults:';
 export const draftKey = (sceneId: string): string => DRAFT_KEY_PREFIX + sceneId;
 
 export type QuizAnswers = Record<string, string | string[]>;
+export type QuizSubmittedDetail = { sceneId: string; answers: QuizAnswers };
 
 export type SubmittedState =
   | { kind: 'reviewing'; answers: QuizAnswers; results: QuestionResult[] }

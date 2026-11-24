@@ -20,6 +20,9 @@ function StandaloneLearningSession({ children }: { children: ReactNode }) {
  * implementation routes retain their existing session provider. */
 export function PlatformSessionBoundary({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  if (/^\/student\/classroom\/[^/]+\/materials\/?$/u.test(pathname)) {
+    return <StudentClassroomThemeProvider>{children}</StudentClassroomThemeProvider>;
+  }
   const content = <SessionBoundaryContent pathname={pathname}>{children}</SessionBoundaryContent>;
   const studentLearning = isStudentLearningPath(pathname);
   const activityDetail = /^\/student\/activities\/[^/]+\/?$/u.test(pathname);

@@ -81,6 +81,7 @@ const renderedStage = vi.hoisted(() => ({
     onCourseReviewStart?: () => void;
     sidebarCollapsed?: boolean;
     onSidebarCollapsedChange?: (collapsed: boolean) => void;
+    onLearningSceneComplete?: (sceneId: string) => void;
     onPlaybackStateChange?: (state: {
       engineMode: "idle" | "playing" | "paused" | "live";
       snapshot: { sceneIndex: number; actionIndex: number; consumedDiscussions: string[]; sceneId?: string };
@@ -899,6 +900,7 @@ describe("StudentStageHost reporting modes", () => {
       stageMock.setState({ scenes: [...stageMock.state.scenes, { id: 'new-page', title: '第二页', actions: [] }] });
       stageMock.setState({ currentSceneId: 'new-page' });
       renderedStage.props?.onPlaybackStateChange?.({ engineMode: 'idle', snapshot: { sceneIndex: 0, actionIndex: 0, consumedDiscussions: [] } });
+      renderedStage.props?.onLearningSceneComplete?.('new-page');
       renderedStage.props?.onCourseReviewStart?.();
       window.dispatchEvent(new Event('focus'));
       window.dispatchEvent(new Event('pagehide'));
@@ -1328,15 +1330,7 @@ describe("StudentStageHost reporting modes", () => {
 
     vi.useFakeTimers();
     await act(async () => {
-      renderedStage.props?.onPlaybackStateChange?.({
-        engineMode: "idle",
-        snapshot: {
-          sceneIndex: 1,
-          actionIndex: 1,
-          consumedDiscussions: [],
-          sceneId: "adaptive:run-after-quiz:resource-1",
-        },
-      });
+      renderedStage.props?.onLearningSceneComplete?.("adaptive:run-after-quiz:resource-1");
     });
 
     if (blocker) act(() => dispatchPlaybackModalBlock({ blocked: true, source: blocker }));
@@ -1429,7 +1423,7 @@ describe("StudentStageHost reporting modes", () => {
     const view = render(<StudentStageHost {...props} />);
     await waitFor(() => expect(renderedStage.props?.onPlaybackStateChange).toBeTypeOf('function'));
     await act(async () => {
-      renderedStage.props?.onPlaybackStateChange?.({ engineMode: 'idle', snapshot: { sceneIndex: 0, actionIndex: 1, consumedDiscussions: [], sceneId: 'scene-1' } });
+      renderedStage.props?.onLearningSceneComplete?.('scene-1');
     });
     expect(readLearningWrites('progress:course-1:student-1:classroom-1')).toMatchObject([{ value: { completedScenes: ['scene-1'] } }]);
     view.unmount();
@@ -1438,6 +1432,28 @@ describe("StudentStageHost reporting modes", () => {
     await waitFor(() => expect(readLearningWrites('progress:course-1:student-1:classroom-1')).toEqual([]));
     expect(sent.at(-1)).toMatchObject({ completedScenes: ['scene-1'], studentId: 'student-1', requestId: expect.any(String) });
     expect(sent.at(-1)).toEqual(sent[0]);
+  });
+
+  it("saves recovered exploration evidence through the usual progress receipt", async () => {
+    const save = vi.fn();
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes('/api/openmaic/classroom')) return classroomResponse();
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        save(body);
+        return Response.json({ success: true, data: { progress: body } });
+      }
+      return Response.json({ data: {
+        progress: { 'student-1': { classroomId: 'classroom-1', currentSceneIndex: 0, totalScenes: 1,
+          completedScenes: [], completionModelVersion: 2 } },
+        recoveredCompletedScenes: ['scene-1', 'stale-page'],
+      } });
+    });
+    render(<StudentStageHost backHref="/student" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      classroomId: 'classroom-1', studentId: 'student-1', completedScenes: ['scene-1'], requestId: expect.any(String),
+    })));
+    await waitFor(() => expect(readLearningWrites('progress:course-1:student-1:classroom-1')).toHaveLength(0));
   });
 
   it.each(['accepted-only', 'missing-body', 'foreign-student', 'foreign-classroom', 'broken-json'])(
@@ -1492,7 +1508,7 @@ describe("StudentStageHost reporting modes", () => {
     expect(sent[0]).toEqual({ ...body, requestId: 'old-entry-id' });
   });
 
-  it("reports completion only after the playback cursor exhausts the scene", async () => {
+  it("reports completion from the active scene's completion signal, even when the idle cursor already points past its last action", async () => {
     render(
       <StudentStageHost
         backHref="/student"
@@ -1506,8 +1522,9 @@ describe("StudentStageHost reporting modes", () => {
     await act(async () => {
       renderedStage.props?.onPlaybackStateChange?.({
         engineMode: "idle",
-        snapshot: { sceneIndex: 0, actionIndex: 0, consumedDiscussions: [], sceneId: "scene-1" },
+        snapshot: { sceneIndex: 0, actionIndex: 1, consumedDiscussions: [], sceneId: "scene-1" },
       });
+      renderedStage.props?.onLearningSceneComplete?.("previous-scene");
     });
     const progressPostsBeforeCompletion = (fetch as ReturnType<typeof vi.fn>).mock.calls.filter(
       ([url, init]) => String(url).includes("/api/openmaic/progress") && (init as RequestInit | undefined)?.method === "POST",
@@ -1515,10 +1532,7 @@ describe("StudentStageHost reporting modes", () => {
     expect(progressPostsBeforeCompletion).toHaveLength(0);
 
     await act(async () => {
-      renderedStage.props?.onPlaybackStateChange?.({
-        engineMode: "idle",
-        snapshot: { sceneIndex: 0, actionIndex: 1, consumedDiscussions: [], sceneId: "scene-1" },
-      });
+      renderedStage.props?.onLearningSceneComplete?.("scene-1");
     });
 
     await waitFor(() => {
@@ -1547,16 +1561,11 @@ describe("StudentStageHost reporting modes", () => {
     act(() => stageMock.setState({
       scenes: [{ ...stageMock.state.scenes[0], type: "quiz" }],
     }));
-    const exhausted = {
-      engineMode: "idle" as const,
-      snapshot: { sceneIndex: 0, actionIndex: 1, consumedDiscussions: [], sceneId: "scene-1" },
-    };
-
-    act(() => renderedStage.props?.onPlaybackStateChange?.(exhausted));
+    act(() => renderedStage.props?.onLearningSceneComplete?.("scene-1"));
     expect(onSceneComplete).not.toHaveBeenCalled();
 
     dispatchPlaybackActivityComplete({ sceneId: "scene-1", purpose: "quiz" });
-    act(() => renderedStage.props?.onPlaybackStateChange?.(exhausted));
+    act(() => renderedStage.props?.onLearningSceneComplete?.("scene-1"));
     await waitFor(() => expect(onSceneComplete).toHaveBeenCalledOnce());
     dispatchPlaybackActivityReset({ sceneId: "scene-1", purpose: "quiz" });
   });

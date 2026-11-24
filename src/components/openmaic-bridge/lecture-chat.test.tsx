@@ -783,11 +783,31 @@ describe('lecture questions in the teaching rail', () => {
     expect(screen.getByText('为什么这样分类？')).toBeInTheDocument();
   });
 
+  it('restores history after a short restart without posting a question or losing a draft', async () => {
+    vi.useFakeTimers();
+    try {
+      const reads = vi.fn().mockResolvedValueOnce(new Response(null, { status: 502 }))
+        .mockRejectedValueOnce(new TypeError('network error'))
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValueOnce(new Response(null, { status: 502 }))
+        .mockResolvedValueOnce(history(completedThread({ ...page, message: '历史问题', requestId: 'old', actionIndex: 0 })));
+      vi.stubGlobal('fetch', reads);
+      render(view());
+      fireEvent.change(screen.getByRole('textbox', { name: '向这页 PPT 提问' }), { target: { value: '还在写的问题' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(reads).toHaveBeenCalledTimes(5);
+      expect(reads.mock.calls.every(([, init]) => !init.method)).toBe(true);
+      expect(screen.getByRole('textbox')).toHaveValue('还在写的问题');
+      fireEvent.click(screen.getByRole('button', { name: '查看本页问答记录' }));
+      expect(screen.getByText('历史问题')).toBeInTheDocument();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('allows retrying a history failure and explains read-only history', async () => {
     let reads = 0;
     vi.stubGlobal('fetch', vi.fn(async () => {
       reads += 1;
-      return reads === 1 ? Response.json({ message: '读取问答暂时失败。' }, { status: 503 })
+      return reads === 1 ? Response.json({ message: '读取问答暂时失败。' }, { status: 409 })
         : Response.json({ thread: completedThread({ ...page, message: '旧问题', requestId: 'old-request', actionIndex: 0 }),
           requests: [], writable: false });
     }));

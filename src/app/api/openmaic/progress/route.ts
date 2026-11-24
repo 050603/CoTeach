@@ -22,6 +22,7 @@ import { persistStudentAiProgress } from '@/lib/courses/ai-progress-service';
 import { coalesceProgressWrite, progressBodyFingerprint } from '@/lib/courses/progress-inflight';
 import { readClassroom } from '@openmaic/lib/server/classroom-storage';
 import { selectStudentLearningScenes } from '@openmaic/lib/pbl/scene-routing';
+import { isPlayerManagedExploration } from '@openmaic/lib/playback/activity-continuation';
 import { normalizeProgressUpdate } from '@openmaic/lib/progress/normalize-progress';
 import {
   AI_PROGRESS_COMPLETION_MODEL_VERSION,
@@ -77,6 +78,25 @@ function computeMasteryLevel(
   return 'in-progress';
 }
 
+/** Recover only an explicit completion already recorded by the classroom iframe. */
+async function recoverExplorationProgress(courseId: string, entry: StudentAiProgress) {
+  const facts = await prisma.$queryRaw<{ sceneId: string }[]>`
+    SELECT DISTINCT metadata #>> '{legacy,sceneId}' AS "sceneId"
+    FROM "LearningEvent"
+    WHERE "classroomInstanceId" = ${courseId} AND "userId" = ${entry.studentId}
+      AND "participationId" IS NOT NULL AND "eventType" = 'interaction-result'
+      AND metadata #>> '{legacy,stageKey}' = 'ai-learning'
+      AND metadata #>> '{legacy,metadata,action}' = 'complete'
+      AND metadata #>> '{legacy,metadata,source}' = 'iframe-runtime'
+      AND NOT ((metadata #>> '{legacy,sceneId}') = ANY(${entry.completedScenes}::text[]))`;
+  if (!facts.length) return [];
+  const classroom = await readClassroom(entry.classroomId);
+  const recordedIds = new Set(facts.map(fact => fact.sceneId));
+  return selectStudentLearningScenes(classroom?.scenes ?? [])
+    .filter(scene => recordedIds.has(scene.id) && isPlayerManagedExploration(scene))
+    .map(scene => scene.id);
+}
+
 async function getProgress(request: NextRequest) {
   try {
     const auth = isAuthConfigured() ? await timeProgress("progress-auth", () => authenticateRequest(request)) : null;
@@ -110,11 +130,23 @@ async function getProgress(request: NextRequest) {
     }
 
     const progress = course.aiLearningProgress ?? {};
+    const entry = studentId ? progress[studentId] : undefined;
+    const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
+    const recoveredCompletedScenes = request.nextUrl.searchParams.get('recoverExploration') === '1'
+      && auth?.claims.role === 'student' && entry && entry.studentId === auth.claims.sub
+      && classroomId === entry.classroomId && isReliableAiProgress(entry)
+      && entry.completedScenes.length < entry.totalScenes && isDatabaseConfigured()
+      ? await recoverExplorationProgress(courseId, entry).catch(error => {
+          log.warn('Could not restore recorded exploration completion', error);
+          return [];
+        })
+      : [];
     return apiSuccess({
       data: {
         progress: studentId
           ? { ...(progress[studentId] ? { [studentId]: progress[studentId] } : {}) }
           : progress,
+        ...(recoveredCompletedScenes.length ? { recoveredCompletedScenes } : {}),
       },
     });
   } catch (error) {

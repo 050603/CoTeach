@@ -610,6 +610,36 @@ async function closeMember(page: Page) {
   await expect(page.getByRole('button', { name: '唤醒 AI 组员', exact: true })).toBeFocused();
 }
 
+test('a student can ask the original sidebar question again after an empty model receipt', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const audit = await fixture(page);
+  const member = await openMember(page);
+  const requests: Array<{ message: string; requestId: string }> = [];
+  const failure = { status: 'failed', error: 'AI_RESPONSE_EMPTY', retryable: false };
+  await page.route('**/api/ai-collaboration/document?**', route => {
+    const requestId = new URL(route.request().url()).searchParams.get('requestId');
+    return requestId ? route.fulfill({ json: { ...failure, requestId } }) : route.fallback();
+  });
+  await page.route('**/api/ai-collaboration/document', route => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    return requests.length === 1 ? route.fulfill({ status: 503, json: failure })
+      : route.fulfill({ json: { requestId: body.requestId, status: 'completed',
+        result: { kind: 'discussion', message: '可以同时保留人工计时。' } } });
+  });
+  const question = '改用文字记录以后，还能保留计时吗？';
+  await member.getByRole('textbox', { name: '发给 AI 组员的消息' }).fill(question);
+  await member.getByRole('button', { name: '发送给 AI 组员' }).click();
+  const askAgain = member.getByRole('button', { name: '用原问题再问一次' });
+  await expect(askAgain).toBeVisible();
+  expect(requests).toHaveLength(1);
+  await askAgain.click();
+  await expect(member.getByText('可以同时保留人工计时。', { exact: true })).toBeVisible();
+  expect(requests.map(request => request.message)).toEqual([question, question]);
+  expect(requests[1].requestId).not.toBe(requests[0].requestId);
+  expect(audit.submissionWrites).toEqual([]);
+});
+
 test('long teammate messages can resize and use full-screen editing without losing the draft', async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const audit = await fixture(page);

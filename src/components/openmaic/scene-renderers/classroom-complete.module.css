@@ -44,6 +44,7 @@
 .copy h2 { margin: 0; color: var(--pbl-text-strong); font-size: clamp(32px, 4.2cqw, 50px); font-weight: 700; letter-spacing: -.04em; line-height: 1.4; text-wrap: balance; }
 .courseTitle { max-width: 640px; margin: 12px auto 0; color: var(--pbl-text-muted); font-size: 18px; line-height: 1.7; overflow-wrap: anywhere; text-wrap: pretty; }
 .emptyDescription { margin: 16px 0 0; color: var(--pbl-text-muted); font-size: 18px; line-height: 1.7; }
+.followUp { width: 100%; max-width: 600px; margin-top: 20px; padding: 12px; text-align: left; border: 1px solid var(--pbl-border); border-radius: var(--radius-md); background: var(--pbl-surface); }
 .recap { width: 100%; max-width: 600px; margin-top: 28px; }
 .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding-block: 20px; border-block: 1px solid var(--pbl-border); }
 .stats > div { min-width: 0; padding-inline: 12px; }
@@ -97,6 +98,7 @@
   .actions { grid-column: 2; grid-row: 3; justify-content: flex-start; margin: 0; }
   .completionSlot { grid-column: 2; grid-row: 3; margin: 0; }
   .content:has(.completionSlot:not(:empty)) .actions { grid-row: 4; }
+  .content[data-learning-incomplete] { display: flex; align-items: center; text-align: center; }
   .primaryAction, .secondaryAction { padding: 10px 16px; font-size: 14px; }
 }
 

@@ -612,6 +612,20 @@ describe("single generation document responses", () => {
     expect(mocks.complete).toHaveBeenCalledOnce();
   });
 
+  it("delivers the answer inside a single envelope and records a contentless array as a terminal failure", async () => {
+    mocks.model.mockResolvedValueOnce(JSON.stringify([good])).mockResolvedValueOnce("[1]");
+    const recovered = await (await send()).json();
+    expect(recovered).toMatchObject({ status: "completed", result: good });
+    const failed = await (await send({ requestId: "request-empty-001" })).json();
+    expect(failed).toMatchObject({ status: "failed", error: "AI_RESPONSE_EMPTY", retryable: false });
+    expect(mocks.complete).toHaveBeenCalledOnce();
+    expect(mocks.model).toHaveBeenCalledTimes(2);
+    expect(checkpoint().singleGeneration.raw).toBe("[1]");
+    expect(mocks.audit.mock.calls.flatMap(([events]) => events)).toContainEqual(expect.objectContaining({
+      content: "[1]", payload: expect.objectContaining({ validation: "invalid-schema" }),
+    }));
+  });
+
   it("dates the student's visible message at durable admission, including a resumed generation", async () => {
     const admittedAt = "2026-01-01T08:10:00.000Z";
     mocks.claim.mockResolvedValue({ kind: "run", token: "resumed", createdAt: admittedAt, history: [] });
@@ -821,6 +835,18 @@ describe("single generation delegated delivery and operation boundaries", () => 
     expect(mocks.model).toHaveBeenCalledOnce();
     expect(mocks.delegationSummary).toHaveBeenCalledOnce();
     expect(checkpoint().singleGeneration.raw).toBe(JSON.stringify(combined));
+  });
+
+  it("honors a sidebar instruction to place agreed content even from a client labelling it discussion", async () => {
+    const section = "第二课时流程待补。";
+    const change = { operation: "replace", targetText: section, content: delivery.deliverable.content };
+    mocks.model.mockResolvedValue(JSON.stringify({ ...combined,
+      documentPlacement: "none", deliverable: { title: "第二课时流程表", documentActions: [change] } }));
+    const response = await send({ intent: "discuss", message: "把这个表格接入正文", documentHtml: `<p>${section}</p>` });
+    expect(await response.json()).toMatchObject({ result: { kind: "work-delivery",
+      deliverable: { content: change.content, documentActions: [expect.objectContaining(change)] } } });
+    expect(mocks.model).toHaveBeenCalledOnce();
+    expect(mocks.delegationSummary).toHaveBeenCalledOnce();
   });
 
   it("presents the first boundary reply intact when it has no separate guidance fields", async () => {
@@ -1170,7 +1196,7 @@ describe("single generation delegated delivery and operation boundaries", () => 
     expect(response.status).toBe(200);
     const { result } = await response.json();
     expect(result.kind).toBe("work-delivery");
-    expect(result.operationError).toBeUndefined();
+    expect(result.operationError).toContain("唯一位置");
     expect(result.deliverable.documentActions).toMatchObject([{ operation: "none" }]);
     expect(result.deliverable.content).toContain(corrected);
     expect(result.deliverable.content).toContain(extraDraft);

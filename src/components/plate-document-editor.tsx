@@ -445,27 +445,60 @@ function planDelegatedDocumentValue(
     if (container?.type === 'tr') {
       const row = getNode(container.path);
       if (action.operation === 'delete') { splice(container.path, 1, []); continue; }
-      let replacements: TElement['children'][] = [];
-      const markdownTable = nodes.length === 1 && (nodes[0] as TElement).type === 'table' ? nodes[0] as TElement : null;
-      if (markdownTable?.children.length === 1) {
-        replacements = (markdownTable.children[0] as TElement).children.map(cell => (cell as TElement).children);
+      const inserting = action.operation !== 'replace';
+      const markdownTable = nodes.length === 1 && nodes[0].type === 'table' ? nodes[0] : undefined;
+      let rows: TElement['children'][][] = [];
+      if (markdownTable) {
+        const table = getNode(container.path.slice(0, -1));
+        const header = table.children[0] as TElement;
+        let sourceRows = markdownTable.children as TElement[];
+        if (sourceRows.length > 1) {
+          if (!inserting || sourceRows[0].children.length !== header.children.length
+            || !header.children.every((cell, index) => equalText(NodeApi.string(cell), NodeApi.string(sourceRows[0].children[index])))) {
+            throw new Error('续接表格时，需要沿用原表的列名和列数。');
+          }
+          sourceRows = sourceRows.slice(1);
+        }
+        rows = sourceRows.map(item => item.children.map(cell => (cell as TElement).children));
       } else {
         const lines = action.content.trim().split(/\r?\n/);
-        if (lines.length === row.children.length) replacements = lines.map(line => deserializeMd(editor, line));
+        if (lines.length === row.children.length) rows = [lines.map(line => deserializeMd(editor, line))];
       }
-      if (replacements.length !== row.children.length || replacements.some(children => !children.length)) {
+      if (!rows.length || rows.some(cells => cells.length !== row.children.length || cells.some(children => !children.length))) {
         throw new Error('表格行的修改需要与原有单元格一一对应，请按单元格提供内容。');
       }
-      const replacementRow: TElement = { ...row, children: row.children.map((cell, index) => {
-        const element = cell as TElement;
-        const children = replacements[index];
-        return action.operation === 'replace' && equalText(NodeApi.string(cell), children.map(child => NodeApi.string(child)).join('\n'))
-          ? cell : { ...element, children };
-      }) };
+      const replacementRows: TElement[] = rows.map(cells => ({
+        ...(inserting ? { type: 'tr' } : row),
+        children: row.children.map((cell, index) => {
+          if (inserting) return { type: 'td', children: cells[index] };
+          return equalText(NodeApi.string(cell), cells[index].map(child => NodeApi.string(child)).join('\n'))
+            ? cell : { ...cell, children: cells[index] };
+        }),
+      }));
       const path = [...container.path];
       if (action.operation === 'insert-after') path[path.length - 1]++;
-      splice(path, action.operation === 'replace' ? 1 : 0, [replacementRow]);
+      splice(path, inserting ? 0 : 1, replacementRows);
       continue;
+    }
+    // A paragraph followed by a template table can be one complete replacement.
+    // Only whole adjacent text-based blocks qualify; a partial cell or an
+    // unquoted embedded image must never disappear with the template.
+    const firstTop = selected[0]?.path[0], lastTop = selected.at(-1)?.path[0];
+    if (firstTop !== undefined && lastTop !== undefined && !container
+      && selected.some(block => block.path.length > 1) && (firstTop !== lastTop || beforeValue[firstTop].type === 'table')) {
+      const topLevelBlocks = blocks.filter(block => block.path[0] >= firstTop && block.path[0] <= lastTop);
+      const plainStructure = (node: TElement['children'][number]): boolean => TextApi.isText(node)
+        || (/^(?:p|h[1-6]|table|tr|td|th)$/.test(String(node.type)) && node.children.every(plainStructure));
+      if (topLevelBlocks.every(block => !block.text.slice(0, Math.max(0, plan.from - block.from)).trim()
+        && !block.text.slice(Math.max(0, plan.to - block.from)).trim())
+        && beforeValue.slice(firstTop, lastTop + 1).every(plainStructure)) {
+        if (action.operation === 'replace' || action.operation === 'delete') {
+          splice([firstTop], lastTop - firstTop + 1, nodes);
+        } else {
+          splice([action.operation === 'insert-after' ? lastTop + 1 : firstTop], 0, nodes);
+        }
+        continue;
+      }
     }
     if (container && selected.length > 1 && (action.operation === 'replace' || action.operation === 'delete')) {
       const cell = getNode(container.path);

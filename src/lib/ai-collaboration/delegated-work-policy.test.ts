@@ -458,7 +458,7 @@ describe("delegated work policy", () => {
       } });
     expect(result).toMatchObject({ kind: "work-delivery", message: "下面是逐句审阅清单。",
       deliverable: { content: [body, first, last].join("\n\n"), documentActions: [{ operation: "none" }] } });
-    expect(result.operationError).toBeUndefined();
+    expect(result.operationError).toContain("唯一位置");
   });
 
   it("keeps action-only and long document drafts intact when the task asks for chat", () => {

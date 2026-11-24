@@ -161,6 +161,25 @@ describe('lecture chat authored context and access', () => {
     expect(previousSpeech.currentSpeech).toBe('现在解释惯性的含义。');
   });
 
+  it('grounds compound timeline questions in the first matching teaching page and the current playback position', async () => {
+    const original = mainScenes[0];
+    mainScenes = [
+      lectureScene({ id: 'teacher-only', audience: 'teacher', title: '教师备忘 HCI' }),
+      lectureScene({ id: 'intro', title: '系统概览', actions: [{ type: 'speech', text: '这里提到 CHCI 计划。' }] }),
+      { ...mainScenes[1], title: '测验题：HCI' },
+      { ...original, actions: [{ id: 'first', type: 'speech', text: '现在首次介绍 HCI。' }, { id: 'later', type: 'speech', text: '稍后讨论界面。' }] },
+      lectureScene({ id: 'later', title: '下一页的 HCl' }),
+    ];
+    const context = await loadLectureChatContext('course', 'student', { ...page, message: 'HCI 是什么，你之前介绍过吗？我只知道 HCl。' }, { actionIndex: 1 });
+    expect(context.pageLocation).toMatchObject({ pageNumber: 3,
+      firstMentions: expect.arrayContaining([expect.objectContaining({ term: 'HCI', pageNumber: 3, excerpt: expect.stringContaining('首次介绍 HCI') })]),
+      noExactMention: expect.arrayContaining(['HCl']), earlierSpeechOnThisPage: '现在首次介绍 HCI。' });
+    const prompt = lectureChatSystemPrompt(context, { citations: [], prompt: '' });
+    expect(prompt).toContain('首次介绍 HCI');
+    for (const text of ['教师备忘', '测验题', '下一页的']) expect(prompt).not.toContain(text);
+    expect((await loadLectureChatContext('course', 'student', page, position)).pageLocation).toEqual({ pageNumber: 3 });
+  });
+
   it.each([
     ['userStatus', 'DISABLED'], ['userRole', 'TEACHER'], ['enrollmentStatus', 'WITHDRAWN'],
   ])('rejects an ineligible account or enrollment (%s)', async (key, value) => {
@@ -370,6 +389,15 @@ describe('lecture chat original textbook evidence', () => {
       completeSourceBlocks: [{ sourceBlockId: 'adopted-block', content: original, source: source() }] })];
     const result = await resolveLectureChatEvidence(await load(), '条件是什么');
     expect(result.citations[0].quote).toBe(original);
+  });
+
+  it('retains the original source identity and only readable figure labels for a cited SVG', async () => {
+    const original = '前文。<svg aria-label="图四"><defs><text>隐藏</text></defs><g><text>输<tspan>入</tspan></text><text>输出 &amp; 反馈</text></g></svg>后文。';
+    content.courseEvidence!.items = [evidence({ completeSourceBlocks: [{ sourceBlockId: 'adopted-block', content: original, source: source() }] })];
+    const result = await resolveLectureChatEvidence(await load(), '图里讲了什么');
+    expect(result.citations[0]).toMatchObject({ sourceBlockId: 'adopted-block', quote: '前文。\n教材插图文字：图四 · 输入 · 输出 & 反馈\n后文。' });
+    expect(result.prompt).not.toMatch(/<svg|<defs|隐藏/);
+    expect(content.courseEvidence!.items[0].completeSourceBlocks![0].content).toBe(original);
   });
 
   it('uses only page-related evidence instead of all knowledge point evidence in the course', async () => {

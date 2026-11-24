@@ -97,6 +97,49 @@ describe("course-scoped project support", () => {
     expect(plan.completeRubric).toBe(true);
   });
 
+  it("finds an example request inside a pasted plan without using the introductory paragraphs as the topic", async () => {
+    const message = "活动开始时先检查材料。".repeat(65)
+      + "\n候选判断可能混淆两种边界；请给一个能区分二者的反例。\n最后展示成果。";
+    await resolveProjectSupportContext({ ...input(), workspace: "document", message });
+    const plan = mocks.courseContext.mock.lastCall![0];
+    expect(plan.query).toContain("能区分二者的反例");
+    expect(plan.query).not.toContain("先检查材料");
+    expect(plan.evidenceKinds).toEqual({ lecture: true, textbook: true, rubric: false });
+  });
+
+  it("distinguishes illustrative examples from local facts the available material cannot verify", async () => {
+    const result = await resolveProjectSupportContext({ ...input(false), workspace: "document",
+      message: "北京导航会混淆哪些近音地名？给一个例子。" });
+    expect(result.sources).toEqual([]);
+    expect(result.promptContext).toContain("列出两个不同对象");
+    expect(result.promptContext).toContain("真实范围待核");
+  });
+
+  it("provides the published concept descriptions for a course map without attributing them to a textbook", async () => {
+    const request = { ...input(), workspace: "document" as const, message: "本节课中的智能体交互知识点的思维导图" };
+    const published = { knowledgePoints: [{ id: "cascade", name: "语音交互流程",
+      description: "从语音识别、自然语言理解、对话管理、自然语言生成到语音合成。" }] };
+    mocks.courseContext.mockResolvedValue({ content: published, sources: [], lectureNotes: "" });
+    const outline = await resolveProjectSupportContext(request);
+    expect(outline.promptContext).toContain(published.knowledgePoints[0].description);
+    expect(outline.promptContext).not.toContain("边界值分析");
+    expect(outline.sources).toEqual([]);
+    const local = await resolveProjectSupportContext({ ...request, message: "帮我检查标点。" });
+    expect(local.promptContext).not.toContain(published.knowledgePoints[0].description);
+  });
+
+  it("keeps the published map's branch and sibling order for course outlines", async () => {
+    mocks.courseContext.mockResolvedValue({ content: { courseMindMap: { rootId: "course", nodes: [
+      { id: "course", label: "交互" }, { id: "voice", parentId: "course", label: "语音交互" },
+      { id: "chain", parentId: "voice", label: "级联链路" },
+      { id: "tts", parentId: "chain", label: "语音合成", order: 3 },
+      { id: "asr", parentId: "chain", label: "语音识别", order: 1 },
+      { id: "nlu", parentId: "chain", label: "语言理解", order: 2 },
+    ] } }, sources: [], lectureNotes: "" });
+    const result = await resolveProjectSupportContext({ ...input(), workspace: "document", message: "整理本节课的思维导图" });
+    expect(result.promptContext).toContain("语音交互\n  级联链路：语音识别、语言理解、语音合成");
+  });
+
   it("looks past weak adopted passages and gives the hydrated requested topic room in the prompt", async () => {
     const weak = [0, 1, 2].map(index => ({ ...adopted, id: `generic-${index}`, title: "边界值分析教材",
       excerpt: "其他方法。".repeat(120) }));

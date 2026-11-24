@@ -59,3 +59,18 @@ it.each(['把审阅清单插入“观察结果”段落后。', '把逐句清单
 it.each(['只在聊天里审阅，不用插入报告。', '我应该如何把审阅清单放到附录？'])('preserves feedback-only and how-to requests: %s', request => {
   expect(['check', 'discuss']).toContain(inferDocumentMemberIntent(request));
 });
+
+it.each([
+  '这个思路非常好，加以强调后直接放入教案，不需要我再次核对',
+  '你动手放入教案，请不要再一直提出新问题',
+  '把这些应用进去',
+  '替换为下面这版，删去数据层的问题',
+  '采集为文字记录，按照这个条目改',
+  '接上表继续写第二课时，再在流程后列出三个问题，其余不动，直接改文件。学生问：“你怎么知道是这一步？”',
+  '把这个表格接入正文',
+])('recognizes permission to prepare a change after classroom discussion: %s', request => {
+  expect(inferDocumentMemberIntent(request)).toBe('delegate');
+});
+it.each(['把这个表格接入正文合适吗？', '我已经把修改放入教案。', '先讨论怎么把表格接入正文。', '不要把这版放入教案。'])('keeps questions, reports and prohibitions out of document changes: %s', request => {
+  expect(inferDocumentMemberIntent(request)).toBe('discuss');
+});

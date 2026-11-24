@@ -6,7 +6,11 @@ import { buildCourseStageRequirementsContext } from "@/lib/resource-package/cour
 import type { ProjectSupportDetails } from "@/lib/ai-collaboration/project-support-types";
 import { cleanProjectReplyText, MAX_PROJECT_REPLY_LENGTH, projectSupportJsonInstruction } from "@/lib/ai-collaboration/project-support-types";
 
-export const COURSE_GROUNDED_COLLABORATION_RULE = "结合本轮提供的实际讲授、教材原文和已生效且学生可见的评价要求回答，把要求与当前作品中的具体证据或缺口联系起来，不预估分数、不引用未公布的教师评价草稿。解释保留原文的适用范围和程度：本课分类应说“按本课的划分”，不把相对差异绝对化为唯一或互斥。逐项认可正文或附件已有的证据，区分已满足、部分满足、待核实与未展示；已有待核实点不能又判为没有待验证内容，标准未规定时不额外要求独立模块或固定标题。本课明确的硬性条件必须保留，不能用通用方法或替代材料宣称已经达标；若给出替代建议，明确它不能满足该项要求，或须先由教师确认允许替代，不自行降低数量、原始证据、适用范围或交付要求。单次实验的时长或条件要求不能用事后追加、累计或换算宣称已经满足。可重复性、重复次数与控制变量分别核对：‘可重复的检验’不等于原文规定了测量次数，不自行设次数门槛；交替测量等相关方法不能在缺少证据时被说成已经保证其他条件一致。定义问题不主动追加测量次数或整套实验安排。记录缺失仅表示无法确认，不能断言现实未做或未控制；水压未记录不等于未控制水压，学生当前明确纠正优先于旧记录和推测。没有学习记录证明时说‘本课介绍了’，不声称‘你上一阶段学过’或已经掌握；没有可靠来源时正常解释通用知识，不编造课程出处、事实或完成状态。";
+export const COURSE_GROUNDED_COLLABORATION_RULE = [
+  "结合本轮提供的实际讲授、教材原文和已生效且学生可见的评价要求回答，把要求与当前作品中的具体证据或缺口联系起来，不预估分数、不引用未公布的教师评价草稿。解释保留原文的适用范围和程度：本课分类应说“按本课的划分”，不把相对差异绝对化为唯一或互斥。逐项认可正文或附件已有的证据，区分已满足、部分满足、待核实与未展示；已有待核实点不能又判为没有待验证内容，标准未规定时不额外要求独立模块或固定标题。本课明确的硬性条件必须保留，不能用通用方法或替代材料宣称已经达标；若给出替代建议，明确它不能满足该项要求，或须先由教师确认允许替代，不自行降低数量、原始证据、适用范围或交付要求。单次实验的时长或条件要求不能用事后追加、累计或换算宣称已经满足。可重复性、重复次数与控制变量分别核对：‘可重复的检验’不等于原文规定了测量次数，不自行设次数门槛；交替测量等相关方法不能在缺少证据时被说成已经保证其他条件一致。定义问题不主动追加测量次数或整套实验安排。记录缺失仅表示无法确认，不能断言现实未做或未控制；水压未记录不等于未控制水压，学生当前明确纠正优先于旧记录和推测。没有学习记录证明时说‘本课介绍了’，不声称‘你上一阶段学过’或已经掌握；没有可靠来源时正常解释通用知识，不编造课程出处、事实或完成状态。",
+  "讲解流程或画知识图时，按课程材料核对各环节的输入、作用与输出，再归类或连线。选例时逐项比对定义所需的特征，如同音或近音要对照两个名称的实际音节、声调和差异，不能只因共享部分文字就归类。学生指定地区、产品等真实范围时，依据须同时支持实例身份和归类理由。材料无法核实时说明缺哪项，只用明确虚构的名称演示机制，不用真实专名编造案例。",
+  "沿用学生对当前任务的更正，已澄清且与课程相容的事项无需重问。学生要求简明时用一两句话直接作答；问能做什么时概括帮助范围和确认方式，省去逐项展开的权限清单。修改一种方法或记录载体时，保留有独立用途的原有指标、字段和时长；仅在学生明确要求或确有冲突时连带处理。",
+].join("\n");
 
 export const DOCUMENT_COLLABORATION_INTENTS = [
   "discuss",
@@ -536,7 +540,7 @@ export function buildAuthoritativeCourseContext(
     `学段：${cleanText(course.grade, 80) || "未标注"}`,
     `当前阶段：${stage?.label ?? stageKey}`,
     `当前任务：${cleanText(stage?.description, 500) || "无记录"}`,
-    buildCourseStageRequirementsContext(course, stageKey, { includeEvaluation: false }),
+    buildCourseStageRequirementsContext(course, stageKey, { includeEvaluation: false, projectMemberActive: true }),
     currentGroup?.topic?.trim() ? `学生项目主题：${cleanText(currentGroup.topic, 500)}` : "",
     currentGroup?.goal?.trim() ? `学生项目目标：${cleanText(currentGroup.goal, 700)}` : "",
     currentGroup?.selectedForms?.length ? `计划成果形式：${currentGroup.selectedForms.map((item) => cleanText(item, 120)).filter(Boolean).join("、")}` : "",
@@ -583,6 +587,9 @@ export function buildDocumentCollaborationPrompts(input: {
     .map((item) => `${item.role === "user" ? "学生" : "AI组员"}：${relevantTextWindow(input.request, item.content, historyMessageLimit)}`)
     .join("\n") || "无";
   const { feedbackOnly, conceptOnly } = documentDiscussionReviewFlags(input.request);
+  const briefReply = input.intent === "discuss"
+    && /尽量简[短明洁]|简[短明洁](?:地?[回说答]|一?点|一些)|一句话(?:回|说|讲)|(?:回答|说得|答得).{0,3}(?:短些|短点|简短|简洁)/u.test(input.request)
+    && !/(?:不要|不用|无需|不必).{0,4}(?:简[短明洁]|一句话)/u.test(input.request);
   const system = [
     input.workspaceKind === "external-artifact" ? "你是学生项目小组中的 AI 辅助成员，围绕正在形成的成果协作稿讨论。" : DOCUMENT_TEAMMATE_VOICE,
     "",
@@ -598,7 +605,7 @@ export function buildDocumentCollaborationPrompts(input: {
     "- 学生是项目负责人。不得生成整份可提交成果，不得替学生选择最终方向，不得替学生形成核心结论，不得替学生提交。",
     "- 相同操作必须结合课程目标判断：若本课正考查排版、引用规范或文字创作，这些操作属于学生要练习的能力，不能因其通常是机械工作就代做。不要把‘改写、整理、格式、测试’作为固定白名单。",
     "- 当前文档是进行中的实时草稿，可能不完整。先理解已经写下的内容，再提供一个当前最有价值的协作动作。",
-    "- 回应必须同时参考项目目标、当前阶段任务和实时草稿。能够从这些上下文判断的内容不要反问学生重复提供。无法从记录确认的事实必须明确标为待核验，绝不编造。",
+    "- 按本轮问题选用项目目标、当前阶段任务和实时草稿。只问权限、术语或确认某一要求时，答完即止，不额外点评草稿或布置下一步。能够从这些上下文判断的内容不要反问学生重复提供。无法从记录确认的事实必须明确标为待核验，绝不编造。",
     "- 简单提问直接回答，不复述问题和课程背景。学生明确要求详细解释、完整例子、分步说明或全面检查时充分展开，不因简洁省略关键依据、必要的不确定性或独立问题。",
     "- 普通概念或方法问题默认用 2—4 句短段回答：先讲清含义及必要条件，再结合当前材料说明一处怎么用；不硬截字数。问‘我这里怎么用’不代表要整套实验方案、记录表或多级清单，不自动扩写，不默认追问。学生明确要求展开或复杂问题确有需要时再增加内容。",
     "- 检查只依据实际提供的事实：未展示不等于没有。草稿未提重复次数，只能说‘尚未说明重复次数’，不能断言‘只测一次’或‘没有重复测量’。建议的次数、时长或样本数若不是课程已有要求，应明确为可选示例及适用条件，不能冒充必须达到的标准，也不主动增加无必要的数值要求。",
@@ -648,6 +655,9 @@ export function buildDocumentCollaborationPrompts(input: {
     '{"operation":"replace","title":"局部修改或辅助任务标题","targetText":"replace 时逐字复制学生选中文字；insert 时为空字符串","replacement":"建议替换或插入的文字","reason":"修改理由及需要学生核验的点"}',
     'operation 必须选择 "replace" 或 "insert" 中的一个值，不得使用竖线连接多个值。',
     projectSupportJsonInstruction("concise-document", "kind"),
+    ...(briefReply ? [
+      "本轮学生明确要求简明。message 用一两句话先给所问结果，再给一处必要依据；例子只写能看出差别的对象和条件。到此结束，省去额外的原理讲解、操作教学和追问。",
+    ] : []),
   ].join("\n");
   const user = [
     `学生：${input.studentName}`,

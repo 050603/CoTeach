@@ -45,6 +45,16 @@ const course = {
 } as unknown as Course;
 
 describe("document AI collaboration policy", () => {
+  it("honors an explicit brief discussion without shortening a requested explanation or document edit", () => {
+    const input = { course, studentId: "student-1", studentName: "学生", stageKey: "make", documentText: "" };
+    const prompt = (request: string, intent: "discuss" | "edit" = "discuss") =>
+      buildDocumentCollaborationPrompts({ ...input, request, intent }).system;
+    expect(prompt("你能为我做什么？尽量简短。")).toContain("message 用一两句话");
+    expect(prompt("给我一个例子，简明一点。")).toContain("message 用一两句话");
+    expect(prompt("不用简短回答，请详细解释这个例子。")).not.toContain("message 用一两句话");
+    expect(prompt("请把选中的句子写得简洁一点。", "edit")).not.toContain("message 用一两句话");
+  });
+
   it.each(["discuss", "check"] as const)("keeps unspecified sampling and implementation open in the first %s reply", intent => {
     const input = { course, studentId: "student-1", studentName: "学生", stageKey: "make", intent,
       documentText: "访谈了8人，5人支持试贴。", request: "这些记录能说明什么？" };

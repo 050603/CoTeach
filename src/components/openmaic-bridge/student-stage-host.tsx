@@ -46,7 +46,7 @@ import type {
 import { TeachingKnowledgeGraphProvider } from '@/components/openmaic-bridge/knowledge-graph-context';
 import { LectureChatProvider } from '@/components/openmaic-bridge/lecture-chat-context';
 import { TeacherPreviewLearningProvider } from '@/components/openmaic-bridge/teacher-preview-learning';
-import { StudentCourseReviewContext } from '@/components/openmaic-bridge/student-course-review-context';
+import { StudentCourseReviewContext, StudentLearningCompletionContext, type StudentLearningCompletion } from '@/components/openmaic-bridge/student-course-review-context';
 import { LearningActionContext, LearningActionScopeContext, type LearningActionRecorder } from './learning-action-context';
 import { PLAYBACK_MODAL_BLOCK_EVENT, readPlaybackModalBlock, type PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
 import {
@@ -57,7 +57,7 @@ import { cn } from '@/lib/utils';
 import { selectStudentLearningScenes } from '@openmaic/lib/pbl/scene-routing';
 import { estimateSpeechDurationSec } from '@openmaic/lib/audio/tts-timing';
 import type { PlaybackSyncState } from '@openmaic/components/stage-experience';
-import { isScenePlaybackExhausted, sceneAutoAdvanceDelayMs } from '@openmaic/lib/playback/scene-completion';
+import { sceneAutoAdvanceDelayMs } from '@openmaic/lib/playback/scene-completion';
 import { isPlaybackActivityComplete } from '@openmaic/lib/playback/activity-events';
 import { readSubmittedState } from '@openmaic/lib/quiz/persistence';
 import { calculateQuizScore } from '@openmaic/lib/quiz/grading';
@@ -232,6 +232,7 @@ interface ProgressEntry {
 interface ProgressResponse {
   data?: {
     progress?: Record<string, ProgressEntry>;
+    recoveredCompletedScenes?: string[];
   };
 }
 
@@ -499,8 +500,8 @@ export function StudentStageHost({
 
   // 已完成的场景 ID 集合（在内存中维护，避免重复上报）
   const completedRef = useRef<Set<string>>(new Set());
-  // 上一次上报的 sceneId，避免相同 scene 重复 POST
-  const lastReportedSceneRef = useRef<string | null>(null);
+  const [learningCompletion, setLearningCompletion] = useState<(StudentLearningCompletion & { scope: string })>();
+  const lastMainSceneIdRef = useRef<string | null>(null);
   // 已上报"全部完成"标记
   const completionReportedRef = useRef<boolean>(false);
   // Scene changes can happen faster than a network round-trip. Keep progress
@@ -537,6 +538,14 @@ export function StudentStageHost({
   }, [mode, readOnly, reviewKey, reviewScope]);
   const trackingEnabled = !readOnly && !standalone && shouldTrackStudentLearning(mode) && Boolean(courseId && studentId);
   const progressScope = `progress:${courseId}:${studentId}:${classroomId}`;
+  const enqueueProgress = useCallback((currentSceneIndex: number, totalScenes: number, completedScenes: string[], quizScore?: number) => {
+    const requestId = browserRandomUUID();
+    enqueueLearningWrite(progressScope, {
+      requestId, courseId, studentId, studentName, classroomId, currentSceneIndex, totalScenes, completedScenes,
+      completionModelVersion: AI_PROGRESS_COMPLETION_MODEL_VERSION,
+      ...(quizScore !== undefined ? { quizScore } : {}),
+    }, requestId);
+  }, [courseId, studentId, studentName, classroomId, progressScope]);
   const flushProgress = useCallback(async () => {
     if (!trackingEnabled) return;
     await drainLearningWrites<Record<string, unknown>>(progressScope, async (body, entryId) => {
@@ -553,9 +562,19 @@ export function StudentStageHost({
       const receipt = await response.json().catch(() => null);
       const saved = receipt?.data?.progress;
       if (response.status !== 200 || receipt?.success !== true
-        || saved?.studentId !== body.studentId || saved?.classroomId !== body.classroomId) {
+        || saved?.studentId !== body.studentId || saved?.classroomId !== body.classroomId
+        || !Array.isArray(saved?.completedScenes)) {
         throw Object.assign(new Error('学习进度尚未收到有效保存回执，将自动重试。'), { retryable: true });
       }
+      const acknowledged = saved.completedScenes as string[];
+      setLearningCompletion(current => {
+        if (current?.scope !== progressScope || acknowledged.every(id => current.savedSceneIds.has(id))) return current;
+        return {
+          ...current,
+          savedSceneIds: new Set([...current.savedSceneIds, ...acknowledged]),
+          completedSceneIds: new Set([...current.completedSceneIds, ...acknowledged]),
+        };
+      });
       window.dispatchEvent(new CustomEvent('openpbl:learning-progress-saved', { detail: { courseId, studentId } }));
     });
   }, [courseId, progressScope, studentId, trackingEnabled]);
@@ -782,7 +801,7 @@ export function StudentStageHost({
       })();
       const progressRead = !standalone && mode === 'student' && courseId && studentId
         ? readClassroomResource(
-          `/api/openmaic/progress?courseId=${encodeURIComponent(courseId)}&studentId=${encodeURIComponent(studentId)}`,
+          `/api/openmaic/progress?courseId=${encodeURIComponent(courseId)}&studentId=${encodeURIComponent(studentId)}${trackingEnabled ? '&recoverExploration=1' : ''}`,
           { cache: 'no-store', signal: loadController.signal, headers: { 'X-OpenPBL-Role': 'student' } },
         ).then((response) => ({ response }), (error: unknown) => ({ error }))
         : undefined;
@@ -832,6 +851,8 @@ export function StudentStageHost({
       // 2. 拉取已有进度（用于恢复 currentSceneIndex）
       let restoredIndex = 0;
       let restoredCompleted: string[] = [];
+      let recoveredCompleted: string[] = [];
+      let serverCompletedIds = new Set<string>();
       let serverCompleted = false;
       const previewCursor = teacherPreviewCursorRef.current;
       if (mode === 'teacher-preview' && courseId && previewCursor?.courseId === courseId) {
@@ -859,9 +880,9 @@ export function StudentStageHost({
               Math.max(0, studentScenes.length - 1),
             );
             restoredCompleted = entry.completedScenes ?? [];
-            const completedIds = new Set(restoredCompleted);
-            serverCompleted = entry.classroomId === classroomId
-              && studentScenes.every((scene) => completedIds.has(scene.id));
+            serverCompletedIds = new Set(restoredCompleted);
+            serverCompleted = studentScenes.every(scene => serverCompletedIds.has(scene.id));
+            recoveredCompleted = progJson.data?.recoveredCompletedScenes ?? [];
           }
         } catch (error) {
           if (
@@ -873,18 +894,31 @@ export function StudentStageHost({
           throw error instanceof Error ? error : new Error('学习进度恢复失败');
         }
       }
+      if (loadController.signal.aborted) return;
       if (trackingEnabled) {
         const pending = readLearningWrites<{ currentSceneIndex: number; completedScenes: string[] }>(progressScope);
         for (const { value } of pending) {
           restoredCompleted = [...new Set([...restoredCompleted, ...value.completedScenes])];
           restoredIndex = Math.min(Math.max(0, value.currentSceneIndex), studentScenes.length - 1);
         }
+        const recoveredIds = new Set(recoveredCompleted);
+        const missing = studentScenes.filter(scene => recoveredIds.has(scene.id) && !restoredCompleted.includes(scene.id));
+        if (missing.length) {
+          restoredCompleted = [...restoredCompleted, ...missing.map(scene => scene.id)];
+          try {
+            enqueueProgress(restoredIndex, studentScenes.length, restoredCompleted);
+          } catch {
+            toast.error('浏览器无法暂存学习进度', { description: '请保持本页面打开。再次翻页时会重新保存。' });
+          }
+        }
       }
       completedRef.current = new Set(restoredCompleted);
-      if (loadController.signal.aborted) return;
-      lastReportedSceneRef.current = studentScenes[restoredIndex]?.id ?? null;
-      // Only completion of every current page can suppress a new completion report.
-      completionReportedRef.current = studentScenes.every(scene => completedRef.current.has(scene.id));
+      setLearningCompletion(trackingEnabled ? {
+        scope: progressScope, mainScenes: studentScenes,
+        completedSceneIds: new Set(restoredCompleted), savedSceneIds: serverCompletedIds,
+      } : undefined);
+      lastMainSceneIdRef.current = studentScenes[restoredIndex]?.id ?? null;
+      completionReportedRef.current = serverCompleted;
 
       // 3. hydrate useStageStore（与 OpenMAIC classroom page 一致）
       const migrated = studentScenes.map(migrateScene);
@@ -984,7 +1018,7 @@ export function StudentStageHost({
         classroomLoadControllerRef.current = null;
       }
     }
-  }, [classroomId, courseId, flushTelemetry, mode, onActiveSceneChange, preparedReadScope, queueTelemetry, readOnly, requirePreparedAudio, standalone, studentId, trackingEnabled, progressScope, reviewKey, reviewScope]);
+  }, [classroomId, courseId, enqueueProgress, flushTelemetry, mode, onActiveSceneChange, preparedReadScope, queueTelemetry, readOnly, requirePreparedAudio, standalone, studentId, trackingEnabled, progressScope, reviewKey, reviewScope]);
 
   const refreshGenerationPreview = useCallback(async (beforePlaybackSceneId?: string) => {
     const epoch = previewEpochRef.current;
@@ -1221,17 +1255,10 @@ export function StudentStageHost({
       );
       if (scenes.length === 0) return;
 
-      const directIndex = nextSceneId
-        ? scenes.findIndex((scene) => scene.id === nextSceneId)
-        : -1;
-      const currentIdx = directIndex >= 0
-        ? directIndex
-        : Math.min(
-            scenes.length - 1,
-            Array.from(completedRef.current).filter((id) =>
-              mainSceneIdsRef.current.has(id),
-            ).length,
-          );
+      const directIndex = scenes.findIndex(scene => scene.id === nextSceneId);
+      if (directIndex >= 0) lastMainSceneIdRef.current = nextSceneId;
+      const currentIdx = directIndex >= 0 ? directIndex
+        : Math.max(0, scenes.findIndex(scene => scene.id === lastMainSceneIdRef.current));
       const completedScenes = Array.from(completedRef.current).filter((id) =>
         mainSceneIdsRef.current.has(id),
       );
@@ -1241,16 +1268,7 @@ export function StudentStageHost({
       if (isAllComplete && completionReportedRef.current) return;
 
       try {
-        const requestId = browserRandomUUID();
-        enqueueLearningWrite(progressScope, {
-          requestId,
-          courseId, studentId, studentName, classroomId,
-          currentSceneIndex: currentIdx,
-          totalScenes: scenes.length,
-          completedScenes,
-          completionModelVersion: AI_PROGRESS_COMPLETION_MODEL_VERSION,
-          ...(quizScore !== undefined ? { quizScore } : {}),
-        }, requestId);
+        enqueueProgress(currentIdx, scenes.length, completedScenes, quizScore);
         await flushProgress();
         if (isAllComplete) completionReportedRef.current = true;
       } catch (error) {
@@ -1261,7 +1279,7 @@ export function StudentStageHost({
         });
       }
     },
-    [courseId, studentId, studentName, classroomId, trackingEnabled, progressScope, flushProgress],
+    [courseId, studentId, classroomId, trackingEnabled, enqueueProgress, flushProgress],
   );
 
   const settleScene = useCallback(
@@ -1275,6 +1293,12 @@ export function StudentStageHost({
       if (options.requireSubmittedAssessment && quizScore === undefined) return false;
 
       completedRef.current.add(scene.id);
+      if (mainSceneIdsRef.current.has(scene.id)) {
+        setLearningCompletion(current => current ? {
+          ...current, completedSceneIds: new Set([...current.completedSceneIds, scene.id]),
+        } : current);
+      }
+      void reportProgress(scene.id, quizScore);
       queueTelemetry('scene-complete', scene.id, { progressMarker: 'completed' });
       const completedMainSceneCount = Array.from(completedRef.current).filter((id) =>
         mainSceneIdsRef.current.has(id),
@@ -1289,7 +1313,6 @@ export function StudentStageHost({
         completedSceneCount: completedRef.current.size,
         totalSceneCount: storeScenes.length,
       });
-      void reportProgress(scene.id, quizScore);
       return true;
     },
     [flushTelemetry, onSceneComplete, queueTelemetry, readOnly, reportProgress],
@@ -1302,10 +1325,17 @@ export function StudentStageHost({
         clearTimeout(adaptiveReturnTimerRef.current);
         adaptiveReturnTimerRef.current = null;
       }
-      if (mode !== 'student' || readOnly) return;
+    },
+    [],
+  );
+
+  const handleLearningSceneComplete = useCallback(
+    (sceneId: string) => {
+      if (mode !== 'student' || readOnly || !hydratedRef.current) return;
       const storeState = useStageStore.getState();
-      const scene = storeState.scenes.find((item) => item.id === storeState.currentSceneId);
-      if (!scene || !isScenePlaybackExhausted(scene, playbackState)) return;
+      if (storeState.currentSceneId !== sceneId) return;
+      const scene = storeState.scenes.find(item => item.id === sceneId);
+      if (!scene) return;
       if (scene.type === 'quiz' && !isPlaybackActivityComplete({ sceneId: scene.id, purpose: 'quiz' })) return;
       if (!settleScene(scene, storeState.scenes)) return;
       const adaptiveScene = scene as AdaptiveScene;
@@ -1404,7 +1434,6 @@ export function StudentStageHost({
         queueTelemetry('scene-enter', current.currentSceneId);
         flushPageTelemetry();
       }
-      lastReportedSceneRef.current = current.currentSceneId;
       void reportProgress(current.currentSceneId);
     });
     return () => {
@@ -1448,7 +1477,7 @@ export function StudentStageHost({
   }, [flushScheduledTelemetry, flushTelemetry, queueTelemetry, state, trackingEnabled]);
 
   useEffect(() => {
-    if (!trackingEnabled) return;
+    if (!trackingEnabled || state !== 'ready') return;
     const replay = (event?: Event) => {
       if (event?.type === 'pagehide') void flushTelemetry();
       else void flushScheduledTelemetry();
@@ -1467,7 +1496,7 @@ export function StudentStageHost({
       window.removeEventListener('focus', replay);
       window.removeEventListener('pagehide', replay);
     };
-  }, [flushProgress, flushScheduledTelemetry, flushTelemetry, trackingEnabled]);
+  }, [flushProgress, flushScheduledTelemetry, flushTelemetry, state, trackingEnabled]);
 
   // 初次加载
   useEffect(() => {
@@ -1588,6 +1617,7 @@ export function StudentStageHost({
                   <TeacherPreviewLearningProvider enabled={mode === 'teacher-preview'} courseId={courseId} classroomId={classroomId}
                     teacherId={previewTeacherId ?? previewStorageId}>
                   <StudentCourseReviewContext.Provider value={readOnly}>
+                  <StudentLearningCompletionContext.Provider value={learningCompletion?.scope === progressScope && trackingEnabled ? learningCompletion : undefined}>
                   <LectureChatProvider scope={mode === 'teacher-preview' && courseId && previewTeacherId
                     ? { courseId, classroomId, studentId: `teacher-preview:${previewTeacherId}`, teacherPreview: true }
                     : mode === 'student' && !standalone && courseId && studentId ? { courseId, classroomId, studentId, readOnly } : null}>
@@ -1602,6 +1632,7 @@ export function StudentStageHost({
                     onCourseReviewStart={beginCourseReview}
                     completionSlot={mode === 'student' && !readOnly && !standalone ? completionSlot : undefined}
                     onPlaybackStateChange={handlePlaybackStateChange}
+                    onLearningSceneComplete={handleLearningSceneComplete}
                     sidebarCollapsed={mode === 'student' ? reviewSidebarCollapsed : sidebarCollapsed}
                     onSidebarCollapsedChange={mode === 'student' ? setReviewSidebarCollapsed : onSidebarCollapsedChange}
                   />
@@ -1609,6 +1640,7 @@ export function StudentStageHost({
                   </LearningActionScopeContext.Provider>
                   </PlaybackPreparationContext.Provider>
                   </LectureChatProvider>
+                  </StudentLearningCompletionContext.Provider>
                   </StudentCourseReviewContext.Provider>
                   </TeacherPreviewLearningProvider>
                 </TeachingKnowledgeGraphProvider>

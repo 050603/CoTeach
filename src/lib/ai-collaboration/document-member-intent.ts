@@ -2,12 +2,14 @@ import type { DocumentCollaborationIntent } from './document-policy';
 
 /** An explicit destination can turn feedback or a checklist into an edit. */
 export function requestsLocatedDocumentDelivery(request: string): boolean {
-  return request.split(/[，。；！？,:;!?]/u).some(part => {
+  return request.split(/[，。；！？,:;!?\n]/u).some(part => {
     const clause = part.replace(/\s+/g, '');
-    if (/(?:怎么|怎样|如何|要不要|该不该|是否应该|可不可以放|可以吗|不要|无需|不需要|不用|别|禁止|先不|暂不|不必|我(?:们)?自己)/u.test(clause)) return false;
-    if (/(?:已经|刚刚)(?:插入|放到|放入|添加到|加到|写到|写入)/u.test(clause)) return false;
-    return /(?:把|将|请|帮我|帮我们|直接|^)(?:.{0,60}?)(?:插入|插到|插在|放到|放入|放进|放在|添加到|加到|写到|写入|追加到)(?:.{0,50}?)(?:附录|正文|报告|文稿|文档|段落|这段|原段|第.{1,4}段|段.{0,2}[前后]|[节章标题].{0,8}[前后]|原文.{0,16}[前后]|[”」』].{0,3}[前后])/u.test(clause)
-      || /(?:在|紧接|跟在).{0,40}(?:段落|标题|段|节|章|文末|附录|[”」』]).{0,8}(?:插入|加入|加上|添加|追加|放上|写上)/u.test(clause);
+    if (/(?:怎么|怎样|如何|为什么|是否|要不要|该不该|可不可以|能不能|能否|可以吗|合适吗|吗$|不要|无需|不需要|不用|别|禁止|先不|暂不|不必|我(?:们)?自己)/u.test(clause)) return false;
+    if (/(?:已经|刚刚|我(?:们)?(?:刚|会|准备|打算)|如果|假如)/u.test(clause)) return false;
+    return /(?:插入|插到|插在|接入|接到|并入|放到|放入|放进|放在|添加到|加到|写到|写进|写入|追加到).{0,50}?(?:附录|正文|报告|文稿|文档|教案|讲稿|草稿|方案中|表格|表中|段落|这段|原段|第.{1,4}段|段.{0,2}[前后]|[节章标题].{0,8}[前后]|原文.{0,16}[前后]|[”」』].{0,3}[前后])/u.test(clause)
+      || /(?:在|紧接|跟在).{0,40}(?:段落|标题|段|节|章|文末|附录|[”」』]).{0,8}(?:插入|加入|加上|添加|追加|放上|写上)/u.test(clause)
+      || /(?:把|将).{1,30}(?:应用|用|加|放|补|填|接)(?:进去|上去|上)(?:吧)?$|(?:接上|接着|续接)(?:上|原|现有|这[张个]?)表.{0,16}(?:继续写|续写|续填)|(?:直接|帮我|动手)(?:改|修改)(?:文件|正文|文稿|文档|教案|报告)/u.test(clause)
+      || /^(?:(?:请|麻烦)?(?:你|帮我)?(?:直接|先|再)?)?(?:替换(?:为|成|掉)|删去|删掉|删除|按(?:照)?(?:这个|刚才的|上述)(?:条目|要求|方案|思路)?(?:来)?(?:修改|改)(?:吧|一下)?$)/u.test(clause);
   });
 }
 
@@ -17,7 +19,8 @@ export function inferDocumentMemberIntent(request: string, selectedText?: string
   // A student reporting their choice or correcting an earlier result is part
   // of the dialogue. A separate instruction can still authorize drafting.
   const clauses = value.split(/[，。；！？,:;!?]/u).filter(Boolean);
-  if (requestsLocatedDocumentDelivery(value)) return 'delegate';
+  if (requestsLocatedDocumentDelivery(request)) return selectedText ? 'edit' : 'delegate';
+  if (clauses.length && clauses.every(clause => /^(?:我(?:们)?(?:已经|刚刚|刚才)|已(?:经)?(?:把|将))/u.test(clause))) return 'discuss';
   const feedbackQuestion = /(?:看看|看下|看一下|检查|审阅|核对).{0,28}(?:有没有|是否|会不会|哪里)/u;
   const draftInstruction = /(?:请|帮我|帮我们|按(?:照)?(?:这个|刚才|上面|我们)|把|将|直接).{0,32}(?:写进|写入|落稿|成稿|起草|写成|形成初稿|整理成)|^(?:落稿|成稿|起草|写进|写入|整理成)(?:吧|文稿|一段|初稿|草稿)/u;
   const prohibitsDraft = /(?:不要|不用|无需|不必|别|先不|暂不).{0,6}(?:写|改|落稿|成稿|起草|整理)/u;

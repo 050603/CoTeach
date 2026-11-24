@@ -1,6 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdaptiveBranchOutline, Course, StudentAdaptiveLearningState } from "@/lib/session/types";
+import type { Scene } from "@openmaic/lib/types/stage";
+import { QUIZ_SUBMITTED_EVENT } from "@openmaic/lib/quiz/persistence";
+import { clearLearningWriteRetry, readLearningWrites } from "@/lib/browser/learning-outbox";
+
+const stage = vi.hoisted(() => ({ change: undefined as ((scene: Scene) => void) | undefined }));
 
 vi.mock("@/components/openmaic-bridge/student-stage-host", () => ({
   prefetchAdaptiveClassroom: vi.fn(async () => ({
@@ -9,12 +14,14 @@ vi.mock("@/components/openmaic-bridge/student-stage-host", () => ({
   })),
   StudentStageHost: ({
     classroomId,
+    onActiveSceneChange,
     onSceneComplete,
     adaptiveInsertions = [],
     readOnly,
     prefetchClassroomIds = [],
   }: {
     classroomId: string;
+    onActiveSceneChange?: (scene: Scene) => void;
     readOnly?: boolean;
     prefetchClassroomIds?: string[];
     adaptiveInsertions?: Array<{ id: string; classroomId: string; anchorSceneId?: string }>;
@@ -30,7 +37,9 @@ vi.mock("@/components/openmaic-bridge/student-stage-host", () => ({
       completedSceneCount: number;
       totalSceneCount: number;
     }) => void;
-  }) => (
+  }) => {
+    stage.change = onActiveSceneChange;
+    return (
     <button
       data-insertions={adaptiveInsertions.length}
       data-insertion-anchor={adaptiveInsertions[0]?.anchorSceneId}
@@ -60,10 +69,12 @@ vi.mock("@/components/openmaic-bridge/student-stage-host", () => ({
     >
       {classroomId}
     </button>
-  ),
+    );
+  },
 }));
 
-vi.mock("@openmaic/lib/quiz/persistence", () => ({
+vi.mock("@openmaic/lib/quiz/persistence", async importOriginal => ({
+  ...await importOriginal<typeof import("@openmaic/lib/quiz/persistence")>(),
   readSubmittedState: () => ({
     kind: "reviewing",
     results: [{ questionId: "question-1", correct: true }],
@@ -160,9 +171,49 @@ const course = {
 describe("AdaptiveAiLearningRuntime seamless sequencing", () => {
   beforeEach(() => { vi.mocked(prefetchAdaptiveClassroom).mockClear(); });
   afterEach(() => {
+    clearLearningWriteRetry("lecture-attempt:course-1:student-1:main-classroom");
+    localStorage.clear();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps the exact submitted answers across a failed save and a player remount", async () => {
+    const current = structuredClone(course);
+    current.content.knowledgeLectureSections = [{ id: "section", title: "强化学习", quizOutlineId: "quiz-1",
+      order: 0, sceneOutlineIds: [], estimatedMinutes: 5, knowledgePointIds: [] }];
+    const answers = { "question-1": "A" };
+    const sent: unknown[] = [];
+    let online = false;
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)));
+      if (!online) return Response.json({ error: "COURSE_BUSY" }, { status: 503 });
+      return Response.json({ attempt: { gradingSource: "server", gradingStatus: "graded", sectionId: "section",
+        quizOutlineId: "quiz-1", runtimeSceneId: "runtime-quiz", submittedAt: "2026-07-26T00:00:00.000Z", questions: [] } });
+    }));
+    const player = <AdaptiveAiLearningRuntime backHref="/student" classroomId="main-classroom" course={current} studentId="student-1" studentName="张三" />;
+    const view = render(player);
+    const scope = "lecture-attempt:course-1:student-1:main-classroom";
+    await act(async () => {
+      stage.change?.({
+        id: "runtime-quiz",
+        stageId: "main-classroom",
+        title: "强化学习小测",
+        order: 0,
+        outlineId: "quiz-1",
+        type: "quiz",
+        content: { type: "quiz", questions: [] },
+      });
+      window.dispatchEvent(new CustomEvent(QUIZ_SUBMITTED_EVENT, { detail: { sceneId: "runtime-quiz", answers } }));
+    });
+    expect(readLearningWrites(scope)).toMatchObject([{ value: { action: "record-attempt", saveOnly: true, answers } }]);
+    expect(sent).toHaveLength(1);
+    view.unmount();
+    online = true;
+    render(player);
+    await waitFor(() => expect(readLearningWrites(scope)).toEqual([]));
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
   });
 
   it('does not preload unselected plan branches before a learner has an authorized run', async () => {

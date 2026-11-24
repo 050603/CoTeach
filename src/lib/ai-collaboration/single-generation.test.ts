@@ -52,6 +52,18 @@ describe('single paid collaboration generation', () => {
     expect(input.checkpoint).not.toHaveBeenCalled();
   });
 
+  it('recovers one complete answer envelope from the original checkpoint without a second call', async () => {
+    const input = setup();
+    const wrapped = JSON.stringify([JSON.parse(raw)]);
+    expect(await singleGeneration({ ...input, allowTextReply: true, prepared: { singleGeneration: { fingerprint: 'current-input', raw: wrapped } } })).toEqual(JSON.parse(raw));
+    expect(input.record).toHaveBeenCalledWith(expect.objectContaining({ raw: wrapped, validation: 'valid' }));
+    expect(input.generate).not.toHaveBeenCalled();
+    for (const invalid of [`[${raw},${raw}]`, `[[${raw}]]`, `[${raw}`, '[1]', '[]']) {
+      expect(() => parseSingleGeneration(invalid, true)).toThrow();
+    }
+    expect(() => parseSingleGeneration(wrapped)).toThrow();
+  });
+
   it('does not generate or commit after a request has already been cancelled', async () => {
     const input = setup();
     const controller = new AbortController();

@@ -15,6 +15,7 @@ import type { Scene } from '@openmaic/lib/types/stage';
 import { knowledgeTutorEvidence } from './knowledge-tutor-evidence';
 import type { LectureChatCitation, LectureChatPage, LectureChatPosition, LectureChatReference } from './lecture-chat-types';
 import { lectureReferenceElement, MAX_LECTURE_REFERENCES } from './lecture-chat-references';
+import { readableLectureQuote } from './lecture-chat-quote';
 
 export type LectureChatContext = {
   courseId: string;
@@ -27,6 +28,7 @@ export type LectureChatContext = {
   classroomId: string;
   sceneId: string;
   pageTitle: string;
+  pageLocation?: ReturnType<typeof lectureChatPageLocation>;
   position: LectureChatPosition;
   sceneFingerprint: string;
   writable: boolean;
@@ -98,11 +100,46 @@ export function lectureChatPageText(scene: Scene): string {
   return [...new Set(lines)].join('\n');
 }
 
+const lectureWords = new Intl.Segmenter('zh-CN', { granularity: 'word' });
+
+/** Search the authored student path only when the question asks where a topic appeared. */
+export function lectureChatPageLocation(scenes: readonly Scene[], scene: Scene, position: LectureChatPosition, question = '') {
+  const pageIndex = scenes.indexOf(scene);
+  const pageNumber = pageIndex + 1;
+  if (!/(?:刚才|刚刚|之前|前面|上[一节页]|前几页|第几页|哪[一页]|首次|第一次|(?:讲|学|提|说|介绍|出现|解释)过|earlier|previous|already|first mention)/iu.test(question)) return { pageNumber };
+  const terms = [...new Set(Array.from(lectureWords.segment(question.normalize('NFKC')), word => word.segment)
+    .filter(word => /^[\p{L}\d][\p{L}\d+-]+$/u.test(word)
+      && !/^(?:什么|怎么|为什么|之前|刚才|已经|介绍|这里|这个|前面|东西|知道|出现|解释|第一次)$/u.test(word)))].slice(0, 24);
+  const firstMentions: Array<{ term: string; pageNumber: number; title: string; excerpt: string }> = [];
+  const missing = new Set(terms);
+  const previousTitles: string[] = [];
+  for (const [index, item] of scenes.slice(0, pageIndex + 1).entries()) {
+    if (item.content.type !== 'slide' && item.content.type !== 'interactive') continue;
+    if (index < pageIndex) previousTitles.push(`第${index + 1}页 ${item.title}`);
+    const speeches = (item.actions ?? []).flatMap(action => action.type === 'speech' ? [action.text] : []);
+    const text = [item.title, lectureChatPageText(item), ...speeches].join('\n').normalize('NFKC');
+    const lower = text.toLowerCase();
+    for (const term of missing) {
+      const offset = /^[a-z\d]+$/iu.test(term)
+        ? lower.search(new RegExp(`(?<![a-z0-9])${term}(?![a-z0-9])`, 'i'))
+        : lower.indexOf(term.toLowerCase());
+      if (offset < 0) continue;
+      firstMentions.push({ term, pageNumber: index + 1, title: item.title,
+        excerpt: text.slice(Math.max(0, offset - 35), offset + term.length + 65) });
+      missing.delete(term);
+    }
+  }
+  const priorSpeech = (scene.actions ?? []).slice(0, position.actionIndex)
+    .flatMap(action => action.type === 'speech' ? [action.text] : []).join('\n');
+  return { pageNumber, previousTitles: previousTitles.slice(-3), firstMentions, noExactMention: [...missing],
+    earlierSpeechOnThisPage: priorSpeech.slice(-1_000) };
+}
+
 /** The optional db keeps admission/finalization checks under the caller's course lock. */
 export async function loadLectureChatContext(
   courseId: string,
   studentId: string,
-  page: LectureChatPage,
+  page: LectureChatPage & { message?: string },
   position: LectureChatPosition,
   db: ContextDb = prisma,
 ): Promise<LectureChatContext> {
@@ -179,6 +216,7 @@ export async function loadLectureChatContext(
     courseId, studentId, participationId: row.participationId, offeringId: row.offeringId,
     templateVersionId: row.templateVersionId, sessionVersion: row.sessionVersion,
     classroomId: page.classroomId, sceneId: scene.id, pageTitle: scene.title,
+    pageLocation: lectureChatPageLocation(scenes, scene, position, page.message),
     position: { ...position }, sceneFingerprint: createHash('sha256').update(JSON.stringify({
       templateVersionId: row.templateVersionId, classroomId: page.classroomId, scene,
     })).digest('hex'),
@@ -206,7 +244,7 @@ function citation(source: Pick<CourseEvidenceSource, 'textbookTitle' | 'revision
   return {
     id: `source-${createHash('sha256').update(JSON.stringify([source.revisionId, source.sourceBlockId ?? quote])).digest('hex').slice(0, 16)}`,
     textbookTitle: source.textbookTitle, revisionId: source.revisionId, sectionPath: source.sectionPath,
-    quote, ...(source.sourceBlockId ? { sourceBlockId: source.sourceBlockId } : {}),
+    quote: readableLectureQuote(quote), ...(source.sourceBlockId ? { sourceBlockId: source.sourceBlockId } : {}),
   };
 }
 
@@ -333,7 +371,7 @@ async function resolveEvidence(context: EvidenceContext, message: string,
     ...(scope.updated ? ['教师已为本课单独更新问答教材：本次提供的新版原文是当前回答依据。课件、讲稿、试题和历史回答保留原版；若其表述与新版原文冲突，说明修订后的理解，不把旧内容冒充新版原文。'] : []),
     `主教材版本：${primaryRevisionId ?? '未绑定'}。`,
     `本课绑定的检索范围：${JSON.stringify(selections.map(item => ({ revisionId: item.revisionId, sectionIds: item.sectionIds, primary: item.primary })))}`,
-    'adoptedForPage 表示本页实际采用的原文；其余为检索候选，相关性及是否支持具体论断需结合问题核对。',
+    'adoptedForPage 表示本页实际采用的原文；其余为检索候选，相关性及是否支持具体论断需结合问题核对。教材插图文字只提供图中标签；图形连线、方向和结论须另有图像或文字依据。',
     citations.length ? '本次可用的教材原文：' : '本次没有取得可引用的教材原文。',
     ...citations.map(item => JSON.stringify({ ...item, adoptedForPage: adoptedIds.has(item.id) })),
     retrievalFailed ? '检索状态：本次查询发生故障；以上已取得的原文仍可用，未取得的部分无法核实。'

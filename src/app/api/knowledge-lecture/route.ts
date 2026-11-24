@@ -49,6 +49,7 @@ type KnowledgeLectureRequest = {
   quizOutlineId?: string;
   runtimeSceneId?: string;
   answers?: Record<string, unknown>;
+  saveOnly?: boolean;
   attemptId?: string;
   questionId?: string;
   options?: KnowledgeLectureQuestionReview["options"];
@@ -494,6 +495,7 @@ async function handlePost(request: NextRequest) {
       }
       return legacyAiError(error);
     }
+    if (body.saveOnly === true) return Response.json({ attempt: savedAttempt });
     try { return Response.json({ attempt: await finishGrading(request, body, courseId, studentId, savedAttempt, classroomId) }); }
     catch (error) { return legacyAiError(error); }
   }

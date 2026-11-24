@@ -13,10 +13,13 @@ async function studentThemeColors(page: Page) {
     const probe = document.createElement('span');
     element.append(probe);
     const resolve = (token: string) => {
-      probe.style.color = `var(${token})`;
+      probe.style.color = token;
       return getComputedStyle(probe).color;
     };
-    const colors = { accent: resolve('--pbl-student'), soft: resolve('--pbl-student-soft') };
+    const colors = {
+      accent: resolve('var(--pbl-student)'),
+      selected: resolve('color-mix(in srgb, var(--pbl-student) 9%, var(--pbl-surface))'),
+    };
     probe.remove();
     return colors;
   });
@@ -84,8 +87,9 @@ async function openReview(page: Page, baseURL: string, mode: 'graded' | 'pending
   await page.addInitScript(id => {
     localStorage.setItem('locale', 'zh-CN');
     localStorage.setItem(`openpbl.learning-introduction.v1:${id}`, 'seen');
+    sessionStorage.setItem('openpbl.learning-display.dismissed.v1', JSON.stringify(['phone', 'zoom']));
   }, studentId);
-  await page.routeWebSocket('**/*', socket => socket.close());
+  await page.routeWebSocket(url => !url.pathname.startsWith('/_next/'), socket => socket.close());
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/api/**', async route => {
     const request = route.request();
@@ -101,7 +105,10 @@ async function openReview(page: Page, baseURL: string, mode: 'graded' | 'pending
     if (pathname.endsWith('/presence')) return json({ members: [] });
     if (pathname.endsWith('/projection')) return json({ courseId, courseVersion: 1, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
     if (pathname === '/api/openmaic/classroom') return json({ success: true, classroom: { stage: { id: classroomId, name: course.name, createdAt: 1, updatedAt: 1 }, scenes } });
-    if (pathname === '/api/openmaic/progress') return json({ data: { progress: {} } });
+    if (pathname === '/api/openmaic/classroom-preparation' && request.method() === 'GET') return json({ success: false }, 404);
+    if (pathname === '/api/openmaic/progress') return request.method() === 'POST'
+      ? json({ success: true, data: { progress: request.postDataJSON() } })
+      : json({ data: { progress: {} } });
     if (pathname === '/api/knowledge-lecture/settings') return json({ settings: {} });
     if (pathname.endsWith('/lecture-chat')) return json({ thread: { id: 'review-thread', messages: [] }, requests: [], writable: true });
     if (pathname === '/api/learning-events' && request.method() === 'POST') {
@@ -115,7 +122,9 @@ async function openReview(page: Page, baseURL: string, mode: 'graded' | 'pending
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
   });
   await page.goto(`${baseURL}/student/classroom/${courseId}`);
-  await expect(page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true })).toBeVisible({ timeout: 15_000 }).catch(error => {
+    throw new Error(`Player bootstrap at ${page.url()}: ${errors.join(' | ')}`, { cause: error });
+  });
   await expect(page.getByRole('button', { name: '展开页面目录', exact: true })).toHaveCount(0);
   for (let index = 0; index < scenes.length; index += 1) {
     await page.getByRole('button', { name: '下一页', exact: true }).click();
@@ -125,7 +134,7 @@ async function openReview(page: Page, baseURL: string, mode: 'graded' | 'pending
       await expect(page.locator('[data-stage-host-mode="student"]')).toHaveAttribute('data-active-scene-id', scenes[index + 1].id);
     }
   }
-  const review = page.getByRole('region', { name: '本课学习完成' });
+  const review = page.getByRole('region', { name: '学习回顾' });
   await expect(review).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'AI 授课字幕与播放控制' })).toHaveCount(0);
   await expect.poll(() => review.evaluate(element => element.getAnimations({ subtree: true })
@@ -159,10 +168,11 @@ for (const viewport of [
       await expect(review.getByText('2 题', { exact: true })).toBeVisible();
       await expect(review.getByText(/别忘了回看错题与解析/)).toBeVisible();
       await expect(review.getByRole('heading')).toHaveCount(1);
-      await expect(review.getByRole('button')).toHaveCount(2);
+      await expect(review.locator('nav').getByRole('button')).toHaveCount(2);
       await expect(review.getByRole('group', { name: '小测回顾' })).toHaveCount(1);
       await expect(review.getByText(/^(本课内容|知识讲授)$|题数|道题可以继续巩固/)).toHaveCount(0);
-      await expect(review.locator('svg[viewBox="0 0 200 200"]')).toBeVisible();
+      await expect(review.getByRole('list', { name: '待完成页面' })).toBeVisible();
+      await expect(review.locator('svg[viewBox="0 0 200 200"]')).toHaveCount(0);
       const layout = await review.evaluate(element => ({
         horizontalOverflow: element.scrollWidth > element.clientWidth + 1,
         pageOverflow: document.documentElement.scrollWidth > innerWidth + 1,
@@ -197,7 +207,7 @@ for (const viewport of [
       const activePage = panel.getByRole('button', { name: '第 1 页：观察与记录', exact: true });
       const colors = await studentThemeColors(page);
       await expect(activePage).toHaveAttribute('aria-current', 'page');
-      await expect(activePage).toHaveCSS('background-color', colors.soft);
+      await expect(activePage).toHaveCSS('background-color', colors.selected);
       await expect(activePage.getByTestId('scene-title')).toHaveCSS('color', colors.accent);
       await expect(activePage.getByText('1', { exact: true })).toHaveCSS('background-color', colors.accent);
       expect(await panel.evaluate(element => {
@@ -343,9 +353,9 @@ test.describe('减少动态效果', () => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
     const { review, errors } = await openReview(page, baseURL!, 'none');
-    await expect(review.getByRole('heading', { name: '本课学习完成' })).toBeVisible();
+    await expect(review.getByRole('heading', { name: '学习回顾' })).toBeVisible();
     await expect(review.getByRole('group', { name: '小测回顾' })).toHaveCount(0);
-    await expect(review.getByRole('button')).toHaveCount(1);
+    await expect(review.locator('nav').getByRole('button')).toHaveCount(1);
     expect(await review.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0);
     const button = review.getByRole('button', { name: '回顾本课内容' });
     await button.focus();

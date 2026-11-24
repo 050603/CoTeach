@@ -28,13 +28,35 @@ describe("resource-package classroom requirements", () => {
 
   it("feeds document and code shared context without raw package files or teacher private actions", () => {
     const context = buildAuthoritativeCourseContext(resourceCourse(), "student-1", "make");
-    expect(context).toContain("计划时长：60 分钟");
+    expect(context).toContain("本班课堂阶段时间预算：60 分钟");
     expect(context).toContain("课程驱动问题：如何设计课程？");
     expect(context).toContain("交付要求：个人教案和理由说明");
     expect(context).not.toContain("课程评价标准：用理论解释设计选择");
     expect(context).not.toContain("教师私有资料原文");
     expect(context).not.toContain("教师私人提醒");
     expect(context).not.toContain("哪次修改让教学设计更适切");
+  });
+
+  it("keeps the practice budget, authored work duration and active member role distinct", () => {
+    const course = resourceCourse();
+    const plan = course.content.stagePlan!;
+    const practice = plan.stages.find(stage => stage.key === "make")!;
+    practice.durationMin = 30;
+    practice.aiActions = "AI不参与本阶段。";
+    practice.outputs = "提交适合所选学段的一份活动设计。";
+    const active = () => buildAuthoritativeCourseContext(course, "student-1", "make");
+    expect(active()).toContain("本班课堂阶段时间预算：30 分钟");
+    expect(active()).toContain("未规定时尊重学生的安排");
+    expect(active()).toContain("当前工作区已开放 AI 组员");
+    expect(active()).not.toContain("AI不参与本阶段");
+    expect(getCourseStageRequirements(course, "make")?.aiActions).toBe("AI不参与本阶段。");
+    practice.outputs = "提交适合所选学段的 12 分钟活动设计。";
+    practice.aiActions = "学生独立完成问题设计，AI 只可核对表述。";
+    expect(active()).toContain("交付要求：提交适合所选学段的 12 分钟活动设计。");
+    expect(active()).toContain(practice.aiActions);
+    practice.durationMin = null;
+    expect(active()).not.toContain("null 分钟");
+    expect(buildCourseStageRequirementsContext(course, "reflection")).not.toContain("当前工作区已开放 AI 组员");
   });
 
   it("includes lesson-plan reflection prompts only for reflection and preserves old course behavior", () => {

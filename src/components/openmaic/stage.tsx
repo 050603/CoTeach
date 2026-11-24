@@ -37,6 +37,7 @@ export function Stage({
   autoplaySceneId,
   playbackState,
   onPlaybackStateChange,
+  onLearningSceneComplete,
   interactionState,
   allowSceneDirectory = false,
   onCourseReviewStart,
@@ -52,6 +53,7 @@ export function Stage({
   autoplaySceneId?: string;
   playbackState?: PlaybackSyncState;
   onPlaybackStateChange?: (state: Omit<PlaybackSyncState, 'version'>) => void;
+  onLearningSceneComplete?: (sceneId: string) => void;
   /**
    * Teacher-side interaction state to apply to the student's interactive
    * iframe (projected-readonly experience only). PlaybackChromeRoot watches
@@ -199,6 +201,7 @@ export function Stage({
               autoplaySceneId={autoplaySceneId}
               playbackState={playbackState}
               onPlaybackStateChange={onPlaybackStateChange}
+              onLearningSceneComplete={onLearningSceneComplete}
               interactionState={interactionState}
               allowSceneDirectory={allowSceneDirectory}
               onCourseReviewStart={onCourseReviewStart}

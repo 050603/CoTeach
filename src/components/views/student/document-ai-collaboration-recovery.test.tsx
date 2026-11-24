@@ -186,6 +186,23 @@ it('recovers a committed reply after POST 503 without executing another POST', a
   expect(state.workspace.messages.some(message => message.requestStatus === 'failed')).toBe(false);
 });
 
+it('asks again only on student action after a confirmed empty answer, with a fresh request ID', async () => {
+  const failure = { status: 'failed', error: 'AI_RESPONSE_EMPTY', retryable: false };
+  state.post.mockResolvedValueOnce(Response.json(failure, { status: 503 }))
+    .mockImplementationOnce(async body => discussion(body.requestId));
+  state.receipt.mockResolvedValueOnce(Response.json(failure));
+  await submit();
+  const first = state.workspace.messages.at(-1)!;
+  expect(first).toMatchObject({ requestStatus: 'failed', canAskAgain: true, retryable: false });
+  expect(state.post).toHaveBeenCalledOnce();
+  act(() => state.workspace.onRetryMessage(first.requestId!));
+  await tick();
+  expect(state.post).toHaveBeenCalledTimes(2);
+  expect(state.post.mock.calls[1][0].requestId).not.toBe(first.requestId);
+  expect(state.post.mock.calls[1][0].message).toBe(first.content);
+  expect(state.workspace.messages.at(-1)?.role).toBe('assistant');
+});
+
 it('admits only one POST when submit is invoked twice before React renders the busy state', async () => {
   const pending = deferredResponse(); state.post.mockReturnValue(pending.promise);
   await openWorkspace();

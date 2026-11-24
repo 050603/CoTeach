@@ -5,6 +5,7 @@ import { lockProjectedCourse } from '@/lib/db/session-repository';
 import { runMutationTransaction } from '@/lib/db/transaction-retry';
 import { PlatformError } from '@/lib/platform/repository';
 import { TUTOR_LEASE_MS } from './knowledge-tutor-payload';
+import { readableLectureQuote } from './lecture-chat-quote';
 import type {
   LectureChatCitation, LectureChatHistory, LectureChatMessage,
   LectureChatPosition, LectureChatReference, LectureChatRequestState, LectureChatThread,
@@ -89,7 +90,9 @@ function publicMessage(row: AiMessage): LectureChatMessage {
     createdAt: row.createdAt.toISOString(), requestId: String(metadata.requestId ?? ''),
     position: position(metadata.position),
     ...(Array.isArray(metadata.references) ? { references: metadata.references as LectureChatReference[] } : {}),
-    ...(Array.isArray(metadata.citations) ? { citations: metadata.citations as LectureChatCitation[] } : {}) };
+    ...(Array.isArray(metadata.citations) ? { citations: (metadata.citations as LectureChatCitation[]).map(source => ({
+      ...source, quote: typeof source?.quote === 'string' ? readableLectureQuote(source.quote) : '',
+    })) } : {}) };
 }
 function emptyThread(scope: LectureChatStoreScope): LectureChatThread {
   return { id: lectureChatConversationId(scope), page: { classroomId: scope.classroomId, sceneId: scope.sceneId },

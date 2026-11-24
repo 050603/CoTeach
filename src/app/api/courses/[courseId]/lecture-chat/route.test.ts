@@ -53,6 +53,16 @@ function answerStream(parts = ['教材解释[S', '1]。'], reason = 'stop', fini
   })(), finishReason: Promise.resolve(reason) };
 }
 
+it.each([
+  ['第二代是啥', '本轮只问一个名称或指代'],
+  ['这个概念是什么，之前讲过了吗？', '用一小段先答完问题'],
+  ['详细讲一下自回归解码', '按学生点名的内容展开'],
+])('uses the current question to set the scope of the model answer for %s', async (message, guidance) => {
+  const response = await POST(request({ ...input, message }), route);
+  expect((await events(response)).at(-1)?.type).toBe('done');
+  expect(mocks.stream.mock.calls[0][0].system).toContain(guidance);
+});
+
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.auth.mockResolvedValue({ claims: { sub: 'authenticated-student', role: 'student', sv: 2 } });

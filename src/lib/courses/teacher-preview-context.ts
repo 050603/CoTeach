@@ -9,7 +9,7 @@ import { findCourseGenerationPreviewCourseId, loadCourseGenerationPreviewClassro
 import { isValidClassroomId, readClassroom } from '@openmaic/lib/server/classroom-storage';
 import { selectStudentLearningScenes } from '@openmaic/lib/pbl/scene-routing';
 import type { QuizQuestion, Scene } from '@openmaic/lib/types/stage';
-import { lectureChatPageText, type LectureChatContext } from './lecture-chat-context';
+import { lectureChatPageLocation, lectureChatPageText, type LectureChatContext } from './lecture-chat-context';
 import type { LectureChatPage, LectureChatPosition } from './lecture-chat-types';
 import { knowledgeTutorEvidence } from './knowledge-tutor-evidence';
 
@@ -44,9 +44,10 @@ export async function loadTeacherPreviewPage(courseId: string, claims: AuthClaim
   }
   const classroom = generationCourseId === courseId
     ? await loadCourseGenerationPreviewClassroom(page.classroomId) : await readClassroom(page.classroomId);
-  const scene = classroom && selectStudentLearningScenes(classroom.scenes).find(item => item.id === page.sceneId);
+  const scenes = classroom ? selectStudentLearningScenes(classroom.scenes) : [];
+  const scene = scenes.find(item => item.id === page.sceneId);
   if (!scene) throw new PlatformError('SCENE_NOT_FOUND', '该页面不属于当前课程', 404);
-  return { content, scene, templateVersionId: version.id, sessionVersion: user.sessionVersion, teacherId: user.id };
+  return { content, scene, scenes, templateVersionId: version.id, sessionVersion: user.sessionVersion, teacherId: user.id };
 }
 
 function previewPageText(scene: Scene, selectedQuestion?: QuizQuestion): string {
@@ -58,8 +59,8 @@ function previewPageText(scene: Scene, selectedQuestion?: QuizQuestion): string 
 }
 
 export async function loadTeacherPreviewLectureChatContext(courseId: string, claims: AuthClaims,
-  page: LectureChatPage & { teacherPreviewQuestionId?: string }, position: LectureChatPosition, db: PlatformDb = prisma): Promise<LectureChatContext> {
-  const { content, scene, templateVersionId, sessionVersion, teacherId } = await loadTeacherPreviewPage(courseId, claims, page, db);
+  page: LectureChatPage & { teacherPreviewQuestionId?: string; message?: string }, position: LectureChatPosition, db: PlatformDb = prisma): Promise<LectureChatContext> {
+  const { content, scene, scenes, templateVersionId, sessionVersion, teacherId } = await loadTeacherPreviewPage(courseId, claims, page, db);
   const actions = scene.actions ?? [];
   if (!Number.isSafeInteger(position.actionIndex) || position.actionIndex < 0 || position.actionIndex > actions.length
     || (position.mediaTimeMs !== undefined && (!Number.isSafeInteger(position.mediaTimeMs) || position.mediaTimeMs < 0))) {
@@ -86,6 +87,7 @@ export async function loadTeacherPreviewLectureChatContext(courseId: string, cla
     ?? [...speeches].reverse().find(item => item.index < position.actionIndex);
   return { courseId, studentId: teacherId, participationId: null, offeringId: null, templateVersionId, sessionVersion,
     teacherPreview: true, classroomId: page.classroomId, sceneId: scene.id, pageTitle: scene.title, position: { ...position },
+    pageLocation: lectureChatPageLocation(scenes, scene, position, page.message),
     sceneFingerprint: createHash('sha256').update(JSON.stringify({ templateVersionId, classroomId: page.classroomId, scene, sourceScope,
       ...(question ? { teacherPreviewQuestionId: question.id } : {}) })).digest('hex'),
     writable: true, blockedByQuiz: false, knowledgePointIds, teachingUnitIds,

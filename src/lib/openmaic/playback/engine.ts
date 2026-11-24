@@ -689,12 +689,11 @@ export class PlaybackEngine {
     // Close whiteboard if it was open during the discussion
     useCanvasStore.getState().setWhiteboardOpen(false);
 
-    this.callbacks.onDiscussionEnd?.();
-
     // Restore lecture state
     this.restoreSavedLectureState();
 
     this.setMode('idle');
+    this.callbacks.onDiscussionEnd?.();
   }
 
   /**

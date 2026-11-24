@@ -22,7 +22,7 @@ import type {
   KnowledgeLectureAttempt,
   StudentAdaptiveLearningState,
 } from "@/lib/session/types";
-import { readSubmittedState, writeSubmittedResults } from "@openmaic/lib/quiz/persistence";
+import { QUIZ_ATTEMPT_SAVED_EVENT, QUIZ_SUBMITTED_EVENT, readSubmittedState, writeSubmittedResults, type QuizAnswers, type QuizSubmittedDetail } from "@openmaic/lib/quiz/persistence";
 import { calculateQuizScore } from "@openmaic/lib/quiz/grading";
 import { deriveClassroomTimingSnapshot } from "@/lib/classroom/timing";
 import { KnowledgeLectureBoard } from "@/components/views/student/knowledge-lecture-board";
@@ -30,12 +30,42 @@ import { toast } from "@/components/ui";
 import { KnowledgeLectureQuizLockProvider } from "@/components/openmaic-bridge/knowledge-lecture-quiz-lock";
 import { firstKnowledgeLectureAttempts } from "@/lib/knowledge-lecture";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
+import { drainLearningWrites, enqueueLearningWrite, readLearningWrites } from "@/lib/browser/learning-outbox";
 import { LearningIntroduction } from "@/components/classroom/learning-introduction";
 import { StudentEarlyProjectEntry } from "@/components/classroom/student-early-project-entry";
 import { getEarlyProjectAccess, isEarlyProjectWindow } from "@/lib/classroom/early-project-access";
 
 const QUIZ_REVIEWED_EVENT = "openpbl:knowledge-lecture-quiz-reviewed";
 const EXPLAIN_QUESTION_EVENT = "openpbl:knowledge-lecture-explain-question";
+
+type LectureAttemptWrite = {
+  action: "record-attempt";
+  saveOnly: true;
+  courseId: string;
+  studentId: string;
+  sectionId: string;
+  quizOutlineId: string;
+  runtimeSceneId: string;
+  answers: QuizAnswers;
+};
+
+function publishLectureGrades(sceneId: string, attempt: KnowledgeLectureAttempt) {
+  if (attempt.gradingStatus === "failed") {
+    toast.error("小测已提交，批阅待重试", { description: "作答已保存，稍后可重试批阅。" });
+  }
+  const results = attempt.questions.map(question => ({
+    questionId: question.questionId,
+    correct: question.gradingStatus === "graded" ? question.correct : null,
+    status: question.gradingStatus !== "graded"
+      ? "pending" as const
+      : question.correct === null ? "graded" as const : question.correct ? "correct" as const : "incorrect" as const,
+    earned: question.gradingStatus === "graded" ? question.earned : 0,
+    points: question.points,
+    aiComment: question.feedback,
+  }));
+  writeSubmittedResults(sceneId, results);
+  window.dispatchEvent(new CustomEvent("openpbl:knowledge-lecture-server-graded", { detail: { sceneId, results } }));
+}
 
 type QueuedResource = {
   branch: AdaptiveBranchOutline;
@@ -116,7 +146,10 @@ function AdaptiveAiLearningContent({
     questionId?: string;
   }>();
   const activeSceneRef = useRef<Scene | undefined>(undefined);
-  const lectureAttemptRequestsRef = useRef(new Map<string, Promise<KnowledgeLectureAttempt | undefined>>());
+  const lectureGradingRequestsRef = useRef(new Map<string, Promise<KnowledgeLectureAttempt | undefined>>());
+  const confirmedAttemptsRef = useRef(new Map<string, KnowledgeLectureAttempt>());
+  const lectureAttemptScope = `lecture-attempt:${course.id}:${studentId}:${classroomId}`;
+  const liveAttemptScope = useRef<string | null>(null);
   const restoredPreparationStartedRef = useRef(false);
   const switchingRef = useRef(false);
   // A timed-out write may already have committed. Reuse its run identity until
@@ -350,64 +383,87 @@ function AdaptiveAiLearningContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function recordLectureAttempt(scene: Scene): Promise<KnowledgeLectureAttempt | undefined> {
+  const flushLectureAttempts = useCallback(() => drainLearningWrites<LectureAttemptWrite>(lectureAttemptScope, async body => {
+    const response = await boundedFetch("/api/knowledge-lecture", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok && response.status !== 409) {
+      throw Object.assign(new Error("小测作答尚未保存"), { status: response.status });
+    }
+    const payload = await response.json().catch(() => null) as { attempt?: KnowledgeLectureAttempt } | null;
+    const attempt = payload?.attempt;
+    if (attempt?.gradingSource !== "server" || attempt.sectionId !== body.sectionId
+      || attempt.quizOutlineId !== body.quizOutlineId || attempt.runtimeSceneId !== body.runtimeSceneId
+      || !Number.isFinite(Date.parse(attempt.submittedAt))) {
+      throw Object.assign(new Error("未收到小测保存回执"), { status: response.status, retryable: response.ok });
+    }
+    confirmedAttemptsRef.current.set(`${lectureAttemptScope}:${body.quizOutlineId}`, attempt);
+    window.dispatchEvent(new Event(QUIZ_ATTEMPT_SAVED_EVENT));
+    if (liveAttemptScope.current !== lectureAttemptScope) return;
+    if (attempt.gradingStatus === "graded") publishLectureGrades(body.runtimeSceneId, attempt);
+  }), [lectureAttemptScope]);
+
+  useEffect(() => {
+    if (readOnly) return;
+    liveAttemptScope.current = lectureAttemptScope;
+    const retry = () => { void flushLectureAttempts().catch(() => undefined); };
+    retry();
+    window.addEventListener("online", retry);
+    window.addEventListener("focus", retry);
+    return () => {
+      liveAttemptScope.current = null;
+      window.removeEventListener("online", retry);
+      window.removeEventListener("focus", retry);
+    };
+  }, [flushLectureAttempts, lectureAttemptScope, readOnly]);
+
+  async function recordLectureAttempt(scene: Scene, originalAnswers?: QuizAnswers): Promise<KnowledgeLectureAttempt | undefined> {
     const quizOutlineId = scene.outlineId?.trim() || scene.id;
-    const existing = firstKnowledgeLectureAttempts(lectureProgress).find(
+    const key = `${lectureAttemptScope}:${quizOutlineId}`;
+    const stored = firstKnowledgeLectureAttempts(lectureProgress).find(
       (attempt) => attempt.quizOutlineId === quizOutlineId,
     );
-    if (readOnly) return Promise.resolve(existing);
-    if (existing?.gradingSource === "server" && existing.gradingStatus === "graded") return Promise.resolve(existing);
-    const pending = lectureAttemptRequestsRef.current.get(scene.id);
-    if (pending) return pending;
-
-    const request = (async () => {
-      if (scene.content?.type !== "quiz") return undefined;
-      const section = lectureSections.find((item) => item.quizOutlineId === quizOutlineId);
-      const submitted = readSubmittedState(scene.id);
-      if (section && (submitted || existing?.gradingSource === "server")) {
-        const response = await fetch("/api/knowledge-lecture", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
-          body: JSON.stringify({
-            action: existing?.gradingSource === "server" ? "retry-grading" : "record-attempt",
-            courseId: course.id,
-            studentId,
-            sectionId: section.id,
-            quizOutlineId,
-            runtimeSceneId: scene.id,
-            ...(submitted ? { answers: submitted.answers } : {}),
-          }),
-        }).catch(() => undefined);
-        if (response?.ok || response?.status === 409) {
-          const payload = await response.json() as { attempt?: KnowledgeLectureAttempt; error?: string };
-          if (payload.attempt?.gradingStatus === "failed") {
-            toast.error("小测已提交，批阅待重试", { description: "作答已保存，稍后可重试批阅，不会重复提交。" });
-          }
-          if (payload.attempt?.gradingSource === "server") {
-            const authoritativeResults = payload.attempt.questions.map((question) => ({
-              questionId: question.questionId,
-              correct: question.gradingStatus === "graded" ? question.correct : null,
-              status: question.gradingStatus !== "graded"
-                ? "pending" as const
-                : question.correct === null ? "graded" as const
-                  : question.correct ? "correct" as const : "incorrect" as const,
-              earned: question.gradingStatus === "graded" ? question.earned : 0,
-              points: question.points,
-              aiComment: question.feedback,
-            }));
-            writeSubmittedResults(scene.id, authoritativeResults);
-            window.dispatchEvent(new CustomEvent("openpbl:knowledge-lecture-server-graded", {
-              detail: { sceneId: scene.id, results: authoritativeResults },
-            }));
-          }
-          return payload.attempt;
-        } else {
-          toast.error("小测结果同步失败", { description: "批阅结果仍显示在当前页面，请稍后重新进入讲解。" });
+    if (readOnly || scene.content?.type !== "quiz" || stored?.gradingSource === "server" && stored.gradingStatus === "graded") return stored;
+    const section = lectureSections.find(item => item.quizOutlineId === quizOutlineId);
+    if (!section) return;
+    let attempt = confirmedAttemptsRef.current.get(key) ?? stored;
+    if (attempt?.gradingSource !== "server") {
+      const answers = originalAnswers ?? readSubmittedState(scene.id)?.answers;
+      if (!answers) return;
+      let queued = false;
+      try {
+        if (!readLearningWrites<LectureAttemptWrite>(lectureAttemptScope).some(record => record.value.quizOutlineId === quizOutlineId)) {
+          enqueueLearningWrite<LectureAttemptWrite>(lectureAttemptScope, {
+            action: "record-attempt", saveOnly: true, courseId: course.id, studentId,
+            sectionId: section.id, quizOutlineId, runtimeSceneId: scene.id, answers,
+          });
         }
+        queued = true;
+        await flushLectureAttempts();
+      } catch {
+        toast.error(queued ? "小测作答待同步" : "浏览器无法暂存小测作答", { id: `quiz-save-${scene.id}`,
+          description: queued ? "请保持页面打开，连接恢复后会自动重试。" : "请保持页面打开，稍后从学习回顾返回本页重试。" });
       }
-      return undefined;
-    })().finally(() => lectureAttemptRequestsRef.current.delete(scene.id));
-    lectureAttemptRequestsRef.current.set(scene.id, request);
+      attempt = confirmedAttemptsRef.current.get(key);
+    }
+    if (originalAnswers || attempt?.gradingSource !== "server" || attempt.gradingStatus === "graded") return attempt;
+
+    const pending = lectureGradingRequestsRef.current.get(key);
+    if (pending) return pending;
+    const request = fetch("/api/knowledge-lecture", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
+      body: JSON.stringify({ action: "retry-grading", courseId: course.id, studentId, sectionId: section.id, quizOutlineId, runtimeSceneId: scene.id }),
+    }).then(async response => {
+      const payload = response.ok ? await response.json() as { attempt?: KnowledgeLectureAttempt } : null;
+      if (payload?.attempt?.gradingSource !== "server") return attempt;
+      confirmedAttemptsRef.current.set(key, payload.attempt);
+      if (liveAttemptScope.current === lectureAttemptScope) publishLectureGrades(scene.id, payload.attempt);
+      return payload.attempt;
+    }).catch(() => attempt).finally(() => lectureGradingRequestsRef.current.delete(key));
+    lectureGradingRequestsRef.current.set(key, request);
     return request;
   }
 
@@ -415,6 +471,11 @@ function AdaptiveAiLearningContent({
     function sceneForEvent(sceneId: string): Scene | undefined {
       return activeSceneRef.current?.id === sceneId ? activeSceneRef.current : undefined;
     }
+    const submitted = (event: Event) => {
+      const detail = (event as CustomEvent<QuizSubmittedDetail>).detail;
+      const scene = detail && sceneForEvent(detail.sceneId);
+      if (scene && !readOnly) void recordLectureAttempt(scene, detail.answers);
+    };
     const reviewed = (event: Event) => {
       if (readOnly) return;
       const sceneId = (event as CustomEvent<{ sceneId?: string }>).detail?.sceneId;
@@ -465,9 +526,11 @@ function AdaptiveAiLearningContent({
         });
       });
     };
+    window.addEventListener(QUIZ_SUBMITTED_EVENT, submitted);
     window.addEventListener(QUIZ_REVIEWED_EVENT, reviewed);
     window.addEventListener(EXPLAIN_QUESTION_EVENT, explain);
     return () => {
+      window.removeEventListener(QUIZ_SUBMITTED_EVENT, submitted);
       window.removeEventListener(QUIZ_REVIEWED_EVENT, reviewed);
       window.removeEventListener(EXPLAIN_QUESTION_EVENT, explain);
     };

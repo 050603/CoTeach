@@ -124,7 +124,7 @@ async function responseFailure(response: Response): Promise<{ message: string; c
   return { message: response.status === 403 ? '当前课堂暂不可提问。' : '暂时无法读取答疑，请重试。' };
 }
 
-async function pollDelay(signal: AbortSignal): Promise<void> {
+async function pollDelay(signal: AbortSignal, delayMs = 1500): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const abort = () => {
       clearTimeout(timer);
@@ -133,7 +133,7 @@ async function pollDelay(signal: AbortSignal): Promise<void> {
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', abort);
       resolve();
-    }, 1500);
+    }, delayMs);
     if (signal.aborted) abort();
     else signal.addEventListener('abort', abort, { once: true });
   });
@@ -253,14 +253,28 @@ function PageLectureChat({
   }, []);
 
   const readHistory = useCallback(async (signal: AbortSignal): Promise<LectureChatHistory> => {
-    const response = await fetch(historyUrl, { signal, cache: 'no-store', ...(teacherPreview ? { headers: { 'X-OpenPBL-Role': 'teacher' } } : {}) });
-    if (!response.ok) throw new Error((await responseFailure(response)).message);
-    const history = await response.json() as LectureChatHistory;
-    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    setThread(history.thread);
-    setPageFingerprint(history.pageFingerprint);
-    setWritable(!readOnly && history.writable);
-    return history;
+    for (let attempt = 0; ; attempt++) {
+      let response: Response | undefined;
+      try {
+        response = await fetch(historyUrl, { signal, cache: 'no-store', ...(teacherPreview ? { headers: { 'X-OpenPBL-Role': 'teacher' } } : {}) });
+      } catch (error) {
+        if (!(error instanceof TypeError) || signal.aborted) throw error;
+      }
+      if (response?.ok) {
+        const history = await response.json() as LectureChatHistory;
+        signal.throwIfAborted();
+        setThread(history.thread);
+        setPageFingerprint(history.pageFingerprint);
+        setWritable(!readOnly && history.writable);
+        return history;
+      }
+      // Only retry history GETs across a brief gateway restart. Sending the
+      // question has separate request-id and recovery semantics.
+      if (attempt >= 4 || (response && ![502, 503, 504].includes(response.status))) {
+        throw new Error(response ? (await responseFailure(response)).message : '暂时无法读取答疑，请重试。');
+      }
+      await pollDelay(signal, 1000 * 2 ** attempt);
+    }
   }, [historyUrl, readOnly, teacherPreview]);
 
   const reconcile = useCallback((history: LectureChatHistory, question: PendingQuestion) => {

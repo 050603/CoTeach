@@ -131,6 +131,18 @@ describe('durable private lecture questions', () => {
     expect([...mocks.tasks.values()][0].output).toMatchObject({ raw: `${answer}[S1]`, citations });
   });
 
+  it('makes previously saved SVG quotations readable on history and replay without changing the receipt', async () => {
+    const original = '<svg><title>流程示意</title><path d="M10 10" /></svg>';
+    const oldSources = [{ ...citations[0], quote: original }, { ...citations[0], id: 'unlabelled', quote: '<svg><circle r="5"/></svg>' }];
+    const claim = await claimLectureChatRequest(request, guard);
+    if (!claim.run) throw new Error('not claimed');
+    await finishLectureChatRequest(request, claim.token, '参见插图。', oldSources, '参见插图。[S1]', guard);
+    const thread = (await readLectureChatHistory(request, true)).thread;
+    expect(thread.messages[1].citations?.map(source => source.quote)).toEqual(['教材插图文字：流程示意', '教材插图（图中无文字标注）']);
+    expect(await claimLectureChatRequest(request, guard)).toMatchObject({ status: 'COMPLETED', thread });
+    expect(mocks.messages[1].metadata).toMatchObject({ citations: oldSources });
+  });
+
   it('reads thirty completed private histories without joining the classroom mutation queue', async () => {
     const claim = await claimLectureChatRequest(request, guard);
     if (!claim.run) throw new Error('not claimed');

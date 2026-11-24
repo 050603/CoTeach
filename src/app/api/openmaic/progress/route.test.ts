@@ -6,14 +6,15 @@ const courseStore = vi.hoisted(() => ({
   persistStudentAiProgress: vi.fn(),
 }));
 const classroomStore = vi.hoisted(() => ({
-  classroom: null as null | { scenes: Array<{ id: string; outlineId?: string; stageKey?: string; audience?: string; generationPurpose?: string }> },
+  classroom: null as null | { scenes: Array<{ id: string; outlineId?: string; stageKey?: string; audience?: string; generationPurpose?: string; content?: unknown }> },
+  completedExplorations: vi.fn(),
 }));
 const auth = vi.hoisted(() => ({
   authenticateRequest: vi.fn(),
   requireSameOrigin: vi.fn(),
   scope: vi.fn(),
 }));
-vi.mock('@/lib/db/client', () => ({ isDatabaseConfigured: () => true, prisma: {} }));
+vi.mock('@/lib/db/client', () => ({ isDatabaseConfigured: () => true, prisma: { $queryRaw: classroomStore.completedExplorations } }));
 vi.mock('@/lib/courses/student-state-scope', () => ({ resolveStudentStateScope: auth.scope }));
 
 vi.mock('@/lib/auth/request-guards', () => ({
@@ -59,6 +60,7 @@ describe('progress route integrity', () => {
   beforeEach(() => {
     vi.mocked(loadAiProgressContext).mockClear();
     courseStore.persistStudentAiProgress.mockReset();
+    classroomStore.completedExplorations.mockReset();
     courseStore.persistStudentAiProgress.mockImplementation(async (_courseId, _studentId, progress) => progress);
     courseStore.course = {
       id: 'course-1',
@@ -66,7 +68,7 @@ describe('progress route integrity', () => {
       content: {},
       students: [{ id: 'student-1' }],
       aiLearningProgress: {
-        'student-1': { classroomId: 'classroom-1', completedScenes: ['s1'], completionModelVersion: 2 },
+        'student-1': { classroomId: 'classroom-1', studentId: 'student-1', totalScenes: 2, completedScenes: ['s1'], completionModelVersion: 2 },
       },
     };
     classroomStore.classroom = {
@@ -106,6 +108,23 @@ describe('progress route integrity', () => {
     expect(Object.keys((await response.json()).data.progress)).toEqual(['student-1']);
     expect(auth.scope).toHaveBeenCalledWith(expect.anything(), 'course-1', 'student-1');
     expect(canAccessLegacyCourse).not.toHaveBeenCalled();
+  });
+
+  it('returns previously recorded completion only for missing learner-paced pages of the linked classroom', async () => {
+    const exploration = { type: 'interactive', executionPolicy: 'learner-paced-v1', activityLifecycle: 'player-managed-v1' };
+    classroomStore.classroom!.scenes = [
+      { id: 's1', audience: 'student', stageKey: 'ai-learning', generationPurpose: 'knowledge-teaching' },
+      { id: 's2', audience: 'student', stageKey: 'ai-learning', generationPurpose: 'knowledge-teaching', content: exploration },
+      { id: 'teacher-page', audience: 'teacher', stageKey: 'ai-learning', generationPurpose: 'teacher-resource', content: exploration },
+    ];
+    classroomStore.completedExplorations.mockResolvedValue([{ sceneId: 's2' }, { sceneId: 'teacher-page' }, { sceneId: 'unrelated-room' }]);
+    const response = await GET(new NextRequest('http://localhost/api/openmaic/progress?courseId=course-1&studentId=student-1&recoverExploration=1'));
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toMatchObject({
+      recoveredCompletedScenes: ['s2'], progress: { 'student-1': { completedScenes: ['s1'] } },
+    });
+    expect(classroomStore.completedExplorations).toHaveBeenCalledWith(expect.anything(), 'course-1', 'student-1', ['s1']);
+    expect(courseStore.persistStudentAiProgress).not.toHaveBeenCalled();
   });
 
   it('does not override a denied instance scope, but preserves namespace fallback for null', async () => {

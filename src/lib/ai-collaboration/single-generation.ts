@@ -7,7 +7,7 @@ import type { StructuredModelAttempt } from './recorded-structured-response';
 
 export const SINGLE_GENERATION_VERSION = 'course-member-single-v2';
 
-/** Repair only a complete JSON value's missing outer delimiter, never its content. */
+/** Keep the original paid bytes and recover only unambiguous student-facing content. */
 export function parseSingleGeneration(raw: string, allowTextReply = false): Record<string, unknown> {
   const parse = (text: string): Record<string, unknown> | undefined => {
     try {
@@ -17,6 +17,27 @@ export function parseSingleGeneration(raw: string, allowTextReply = false): Reco
     } catch { return undefined; }
   };
   const text = raw.trim();
+  const unfenced = text.replace(/^```(?:json)?\s*\n/iu, '').replace(/\n?```$/u, '').trim();
+  if (allowTextReply && !unfenced) {
+    throw new DocumentModelStructureError(1, 'EMPTY_MESSAGE');
+  }
+  // Parse the entire envelope here. Fragment extraction could turn one object
+  // inside a broken or ambiguous array into an apparently valid edit proposal.
+  if (/^\[\s*(?:[[{"\]\d-]|null\b|true\b|false\b)/u.test(unfenced)) {
+    let items: unknown;
+    try { items = JSON.parse(unfenced); }
+    catch { throw new DocumentModelStructureError(1, 'INVALID_JSON'); }
+    if (allowTextReply && Array.isArray(items)) {
+      const item: unknown = items[0];
+      if (items.length === 1 && item && typeof item === 'object' && !Array.isArray(item)) {
+        return item as Record<string, unknown>;
+      }
+      if (items.length === 0 || items.every(value => value === null || ['boolean', 'number'].includes(typeof value))) {
+        throw new DocumentModelStructureError(1, 'EMPTY_MESSAGE');
+      }
+    }
+    throw new DocumentModelStructureError(1, 'EXPECTED_OBJECT');
+  }
   if (allowTextReply && text && !/^[{"]|^\[\s*(?:[[{"\]\d-]|null\b|true\b|false\b)|^```(?:json)?\s*[\r\n]+\s*[\[{]/iu.test(text)
     && !/"(?:kind|decision|message|deliverable|support)"\s*:/u.test(text)) {
     return { kind: 'discussion', message: text };
@@ -60,7 +81,8 @@ export async function singleGeneration(input: {
   let parsed: Record<string, unknown>;
   try { parsed = parseSingleGeneration(raw, input.allowTextReply); }
   catch (error) {
-    await input.record({ ...attempt, validation: 'invalid-json' });
+    const invalidSchema = error instanceof DocumentModelStructureError && error.reason !== 'INVALID_JSON';
+    await input.record({ ...attempt, validation: invalidSchema ? 'invalid-schema' : 'invalid-json' });
     throw error;
   }
   await input.record({ ...attempt, validation: 'valid' });

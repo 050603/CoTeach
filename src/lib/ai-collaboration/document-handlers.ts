@@ -32,6 +32,7 @@ import {
 import { appendDurableAiInteractionEvents } from "@/lib/ai-collaboration/audit-outbox";
 import { DocumentModelStructureError, type DocumentModelMessage } from "@/lib/ai-collaboration/document-model-response";
 import { type StructuredModelAttempt } from "@/lib/ai-collaboration/recorded-structured-response";
+import { requestsLocatedDocumentDelivery } from "./document-member-intent";
 import { readDocumentRequestHtml, readDocumentRequestMessage } from "@/lib/ai-collaboration/document-request-input";
 import {
   buildDocumentCommentReplyPrompts,
@@ -559,11 +560,10 @@ function collaborationFailureResponse(
     return Response.json({ error: error.code, message: error.message }, { status: error.status });
   }
   if (error instanceof DocumentModelStructureError || (error instanceof Error && error.message === "AI_RESPONSE_INVALID_STRUCTURE")) {
-    return Response.json({
-      error: "AI_RESPONSE_INVALID_STRUCTURE",
-      message: "AI 回答格式不完整，你的消息已保留。请将问题作为新消息重新发送。",
-      retryable: false,
-    }, { status: 503 });
+    const code = error instanceof DocumentModelStructureError && error.reason === "EMPTY_MESSAGE"
+      ? "AI_RESPONSE_EMPTY" : "AI_RESPONSE_INVALID_STRUCTURE";
+    const details = documentRequestFailureDetails(code);
+    return Response.json({ error: code, message: details.failureMessage, retryable: details.retryable }, { status: 503 });
   }
   if (error instanceof Error && error.message === "AI_DELEGATED_DELIVERY_INCOMPLETE") {
     const details = documentRequestFailureDetails("AI_DELEGATED_DELIVERY_INCOMPLETE");
@@ -1502,7 +1502,9 @@ export async function POST(request: NextRequest) {
   // Use the history frozen with this request. A later exchange on reconnect
   // cannot turn the same acknowledgement into a different paid operation.
   const acceptedOffer = entryIntent === "discuss" && !proactive && confirmsDocumentDraftOffer(message, requestHistory);
-  const effectiveIntent: DocumentCollaborationIntent = acceptedOffer ? (selectedText ? "edit" : "delegate") : entryIntent;
+  const sidebarWrite = workspaceKind === "document" && entryIntent === "discuss" && !selectedText && !proactive
+    && !explicitlyKeepsDeliveryInConversation(message) && requestsLocatedDocumentDelivery(message);
+  const effectiveIntent: DocumentCollaborationIntent = acceptedOffer || sidebarWrite ? (selectedText ? "edit" : "delegate") : entryIntent;
   const policyDecision: AiWorkPolicyDecision = evaluateAiWorkPolicy({
     intent: effectiveIntent, request: message, scope: selectedText ? "selection" : "document",
     hasStudentArtifact: Boolean(documentText), selectedText, proactive,
@@ -1768,7 +1770,7 @@ export async function POST(request: NextRequest) {
       actorRole: "system",
       content: failure instanceof Error ? failure.message : "AI 组员请求失败",
       payload: { intent, effectiveIntent, requestAttemptId: claim.token,
-        ...(failure instanceof DocumentModelStructureError ? { code: failure.code, reason: failure.reason, modelAttempts: failure.attempts } : {}) },
+        ...(failure instanceof DocumentModelStructureError ? { code: failureBody.error, reason: failure.reason, modelAttempts: failure.attempts } : {}) },
       requestId,
     }], workspaceKind);
     return Response.json({

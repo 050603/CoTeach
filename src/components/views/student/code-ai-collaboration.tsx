@@ -1,5 +1,6 @@
 "use client";
 
+import { ProjectLearningMaterialsLink } from "@/components/classroom/project-learning-materials-link";
 import { queueAiInteractionEvent, flushAiInteractionEvents } from "@/lib/browser/ai-event-outbox";
 import { createAiRevisionSource } from "@/lib/browser/ai-revision-source";
 import { SubmissionSaveConflictPanel } from "./submission-save-conflict";
@@ -1141,9 +1142,9 @@ export function CodeAiCollaboration({
         currentStage={{ index: course.currentStageIndex, total: course.stages.length, label: earlyPractice ? "提前项目实践" : stage?.label ?? "项目实践" }}
         currentTask={stage?.description}
         studentClassroomCourse={stage && !earlyPractice ? course : undefined}
-        headerSlot={earlyPractice ? <div className="flex min-w-0 items-center gap-2">
-          <span className="hidden text-sm font-semibold text-[var(--pbl-student)] sm:inline" title="额外实践时间，正式项目计时尚未开始">提前项目实践</span>
-          <PrimaryButton className="min-h-9 px-2 text-xs" onClick={() => router.push(`/student/classroom/${course.id}#knowledge-review`)} type="button" variant="outline">返回知识讲授</PrimaryButton>
+        headerSlot={stageKey === "make" ? <div className="flex min-w-0 items-center gap-2">
+          {earlyPractice && <span className="hidden truncate text-sm font-semibold text-[var(--pbl-student)] sm:inline" title="额外实践时间，正式项目计时尚未开始">提前项目实践</span>}
+          <ProjectLearningMaterialsLink course={course} />
         </div> : undefined}
         saveStatus={{
           state: session.saveState === "error" ? "error"

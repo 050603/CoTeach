@@ -43,6 +43,8 @@ export type AiMemberWorkspaceMessage = {
   requestStatus?: "sending" | "processing" | "recovering" | "unconfirmed" | "failed" | "cancelled";
   requestPhase?: "queued" | "running";
   requestError?: string;
+  canAskAgain?: boolean;
+  delegated?: boolean;
   retryable?: boolean;
   animate?: boolean;
   change?: DocumentChangeRecord;
@@ -125,7 +127,8 @@ function formatMessageTime(value: string): string {
   }).format(time);
 }
 
-function AiMemberRequestProgress({ message, workspaceLabel }: {
+function AiMemberRequestProgress({ message, workspaceLabel, streaming }: {
+  streaming: boolean;
   message: AiMemberWorkspaceMessage;
   workspaceLabel: string;
 }) {
@@ -156,9 +159,9 @@ function AiMemberRequestProgress({ message, workspaceLabel }: {
     : `${Math.floor(elapsedSeconds / 60)} 分 ${elapsedSeconds % 60} 秒`;
 
   return <>
-    <AiMemberProcessingBubble recovering={message.requestStatus === "recovering"} phase={message.requestPhase ?? (message.requestStatus === "sending" ? "sending" : undefined)} />
+    {!streaming && <AiMemberProcessingBubble recovering={message.requestStatus === "recovering"} phase={message.requestPhase ?? (message.requestStatus === "sending" ? "sending" : undefined)} />}
     <p aria-live="off" className="mt-1 px-2 text-[11px] leading-5 text-[var(--pbl-text-muted)]">
-      已等待 {elapsed}，你可以继续编辑{workspaceLabel}。
+      {streaming ? "正在准备完整交付，" : ""}已等待 {elapsed}，你可以继续编辑{workspaceLabel}。
     </p>
   </>;
 }
@@ -356,6 +359,8 @@ export function AiMemberWorkspace({
                               <button className="min-h-11 rounded-md border border-white/40 px-2 py-1 font-medium text-white hover:bg-white/15" onClick={() => onCancelMessage(message.requestId!)} type="button">取消这次请求</button>
                             </> : null}
                             {message.retryable && message.requestId ? <button className="rounded-md border border-white/40 px-2 py-1 font-medium text-white hover:bg-white/15" onClick={() => onRetryMessage(message.requestId!)} type="button">重新尝试</button> : null}
+                            {message.requestStatus === "failed" && message.canAskAgain && message.requestId && message === messages.at(-1) && !draft && !quotedText
+                              ? <button disabled={busy} className="min-h-11 rounded-md border border-white/40 px-2 py-1 font-medium text-white hover:bg-white/15" onClick={() => onRetryMessage(message.requestId!)} type="button">用原问题再问一次</button> : null}
                             {message.requestStatus === "failed" ? <button className="rounded-md border border-white/40 px-2 py-1 font-medium text-white hover:bg-white/15" onClick={() => onEditMessage(message.id)} type="button">编辑后发送</button> : null}
                           </div>
                         </>
@@ -366,7 +371,7 @@ export function AiMemberWorkspace({
               )}
             </article>
             {message.role === "user" && (message.requestStatus === "sending" || message.requestStatus === "processing" || message.requestStatus === "recovering") ? <div>
-              {!hasStreamingAnswer ? <AiMemberRequestProgress message={message} workspaceLabel={workspaceLabel} /> : null}
+              {!hasStreamingAnswer || message.delegated ? <AiMemberRequestProgress message={message} workspaceLabel={workspaceLabel} streaming={hasStreamingAnswer} /> : null}
               {message.requestId ? <button className="mt-1 min-h-8 rounded-md px-2 text-[11px] font-medium text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] hover:text-[var(--pbl-text-strong)]" onClick={() => onCancelMessage(message.requestId!)} type="button">取消这次请求</button> : null}
             </div> : null}
             </Fragment>

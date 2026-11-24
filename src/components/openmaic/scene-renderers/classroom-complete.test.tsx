@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Scene } from "@openmaic/lib/types/stage";
 import type { KnowledgeLectureAttempt } from "@/lib/session/types";
 import { KnowledgeLectureQuizLockProvider } from "@/components/openmaic-bridge/knowledge-lecture-quiz-lock";
-import { StudentCourseReviewContext } from "@/components/openmaic-bridge/student-course-review-context";
+import { StudentCourseReviewContext, StudentLearningCompletionContext } from "@/components/openmaic-bridge/student-course-review-context";
 import { I18nProvider } from "@openmaic/lib/hooks/use-i18n";
 import { useStageStore } from "@openmaic/lib/store";
 import i18n from "@openmaic/lib/i18n/config";
@@ -52,6 +52,24 @@ afterEach(() => {
 });
 
 describe("classroom completion review", () => {
+  it("locates the quiz with a missing submission receipt even when every page is complete", () => {
+    saveQuiz();
+    const onReviewScene = vi.fn();
+    const intro = { id: "intro", type: "slide", title: "观察方法" } as Scene;
+    const quiz = { ...scene, title: "观察小测" };
+    const pages = [intro, quiz];
+    const completed = new Set(pages.map(page => page.id));
+    render(<I18nProvider locale="zh-CN"><StudentLearningCompletionContext.Provider value={{
+      mainScenes: pages, completedSceneIds: completed, savedSceneIds: completed,
+    }}>
+      <ClassroomCompletePage scenes={pages} title="课程" onReviewScene={onReviewScene} unsavedQuizIds={new Set([quiz.id])} />
+    </StudentLearningCompletionContext.Provider></I18nProvider>);
+    const review = screen.getByRole("region", { name: "学习回顾" });
+    expect(review).toHaveTextContent("已完成 2 / 2 页");
+    fireEvent.click(screen.getByRole("button", { name: /第 2 页\s*观察小测\s*小测待保存/ }));
+    expect(onReviewScene).toHaveBeenCalledExactlyOnceWith(quiz.id);
+  });
+
   it("places the next activity below the saved quiz recap and hides it in read-only review", () => {
     saveQuiz();
     const view = render(<I18nProvider locale="zh-CN"><ClassroomCompletePage scenes={[scene]} title="课程" completionSlot={<button>提前开始项目</button>} /></I18nProvider>);

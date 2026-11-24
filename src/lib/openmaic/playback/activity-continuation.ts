@@ -1,5 +1,12 @@
 import type { PlaybackActivityEventDetail } from './activity-events';
 import type { EngineMode } from './types';
+import type { Scene } from '@openmaic/lib/types/stage';
+
+export function isPlayerManagedExploration(scene: Pick<Scene, 'content'> | undefined): boolean {
+  return scene?.content?.type === 'interactive'
+    && scene.content.executionPolicy === 'learner-paced-v1'
+    && scene.content.activityLifecycle === 'player-managed-v1';
+}
 
 interface ActivityEngine {
   completeActivity: (sceneId: string, purpose: PlaybackActivityEventDetail['purpose']) => boolean;

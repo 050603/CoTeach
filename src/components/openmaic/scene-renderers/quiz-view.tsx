@@ -26,9 +26,11 @@ import { calculateQuizScore, gradeChoiceQuestions, isShortAnswer, type QuestionR
 import { renderQuizMathText } from '@openmaic/lib/quiz/math-text';
 import {
   draftKey,
+  QUIZ_SUBMITTED_EVENT,
   readSubmittedState,
   writeSubmittedAnswers,
   writeSubmittedResults,
+  type QuizSubmittedDetail,
   type SubmittedState,
 } from '@openmaic/lib/quiz/persistence';
 import { dispatchPlaybackActivityComplete } from '@openmaic/lib/playback/activity-events';
@@ -1109,6 +1111,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
     setPhase('grading');
     clearAnswersCache();
     writeSubmittedAnswers(storageSceneId, answers);
+    window.dispatchEvent(new CustomEvent<QuizSubmittedDetail>(QUIZ_SUBMITTED_EVENT, { detail: { sceneId, answers } }));
     if (stagedPlayback) dispatchPlaybackActivityComplete({ sceneId, purpose: 'quiz-submit' });
   }, [clearAnswersCache, answers, questions, readOnly, recordQuizEvidence, sceneId, stagedPlayback, storageSceneId]);
 

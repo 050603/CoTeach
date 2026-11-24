@@ -181,6 +181,18 @@ describe("knowledge lecture server-authoritative grading", () => {
     expect(store.persistAttempt).toHaveBeenCalledWith(expect.objectContaining({ courseId: "course-1", studentId: "student-1", classroomId: "classroom-1", attempt: expect.objectContaining({ gradingSource: "server", id: "lecture-attempt-student-1-quiz-1" }) }));
     const { updateCourse } = await import("@/lib/session/server-store"); expect(updateCourse).not.toHaveBeenCalled();
   });
+
+  it("acknowledges saved answers before short-answer grading and reuses the same submission", async () => {
+    const answers = { "choice-1": "A", "short-1": "原始作答" };
+    const first = await POST(request(answers, { saveOnly: true }));
+    expect(first.status).toBe(200);
+    const saved = await first.json();
+    expect(saved.attempt).toMatchObject({ gradingSource: "server", gradingStatus: "pending" });
+    const replay = await POST(request(answers, { saveOnly: true }));
+    expect(await replay.json()).toEqual(saved);
+    expect(attempts()).toHaveLength(1);
+    expect(callLLM).not.toHaveBeenCalled();
+  });
   it("does not acknowledge a grade if raw/terminal retention fails after model completion", async () => {
     const { appendDurableAiInteractionEvents } = await import("@/lib/ai-collaboration/audit-outbox");
     store.durable = true;

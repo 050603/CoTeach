@@ -190,6 +190,50 @@ describe("PlateDocumentEditor collaboration edits", () => {
     });
   });
 
+  it('can replace a complete adjacent placeholder and table, but preserves a partially quoted table', async () => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    const original = '<p>第二课时流程待补。</p><table><tbody><tr><td><p>环节</p></td><td><p>时长</p></td></tr><tr><td><p>情境引入</p></td><td><p></p></td></tr></tbody></table><p>评价证据待补。</p>';
+    render(<PlateDocumentEditor ref={ref} value={original} onChange={() => undefined} />);
+    await act(async () => {});
+    const action = { operation: 'replace' as const, targetText: '第二课时流程待补。\n环节\n时长', content: '| 环节 | 时长 |\n| --- | --- |\n| 观察 | 8分钟 |', description: '填写第二课时流程' };
+    await act(async () => {
+      expect(ref.current?.previewDelegatedWorkPlan([action])).toMatchObject({ ok: false });
+      expect(ref.current?.previewDelegatedWorkPlan([{ operation: 'delete', targetText: '环节\n时长\n情境引入', content: '', description: '移除完整空表' }])).toMatchObject({ ok: true });
+      expect(ref.current?.resolveAiSuggestion('rejected')).toMatchObject({ ok: true });
+      expect(ref.current?.previewDelegatedWorkPlan([{ ...action, targetText: action.targetText + '\n情境引入' }])).toMatchObject({ ok: true });
+    });
+    await act(async () => {
+      const result = ref.current?.resolveAiSuggestion('accepted');
+      expect(result?.ok).toBe(true);
+      const doc = new DOMParser().parseFromString(result!.afterHtml!, 'text/html');
+      expect(doc.querySelectorAll('table')).toHaveLength(1);
+      expect(doc.querySelectorAll('tr')[1].textContent).toBe('观察8分钟');
+      expect(doc.body.textContent).toBe('环节时长观察8分钟评价证据待补。');
+    });
+  });
+
+  it.each(['accepted', 'rejected'] as const)('continues an existing table with multiple rows after review: %s', async decision => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    const original = '<table><tbody><tr><th><p>环节</p></th><th><p>学生活动</p></th></tr><tr><td><p>引入</p></td><td><p><strong>比较样本</strong></p></td></tr></tbody></table><p>保留课后反思。</p>';
+    render(<PlateDocumentEditor ref={ref} value={original} onChange={() => undefined} />);
+    await act(async () => {});
+    await act(async () => {
+      expect(ref.current?.previewDelegatedWorkPlan([{ operation: 'insert-after', targetText: '引入\n比较样本',
+        content: '| 环节 | 学生活动 |\n| --- | --- |\n| 讨论 | 解释证据 |\n| 互测 | 复核记录 |', description: '接上表填写活动' }])).toMatchObject({ ok: true });
+    });
+    await act(async () => {
+      const result = ref.current?.resolveAiSuggestion(decision);
+      expect(result?.ok).toBe(true);
+      const doc = new DOMParser().parseFromString(result!.afterHtml!, 'text/html');
+      expect(doc.querySelectorAll('table')).toHaveLength(1);
+      expect([...doc.querySelectorAll('tr')].map(row => row.textContent)).toEqual([
+        '环节学生活动', '引入比较样本', ...(decision === 'accepted' ? ['讨论解释证据', '互测复核记录'] : []),
+      ]);
+      expect(doc.querySelector('strong')?.textContent).toBe('比较样本');
+      expect(doc.body.textContent).toContain('保留课后反思。');
+    });
+  });
+
   it.each(['accepted', 'rejected'] as const)('previews deletion of a complete table row and resolves as %s without changing another row', async decision => {
     const ref = createRef<PlateDocumentEditorHandle>();
     const view = render(<PlateDocumentEditor ref={ref} value='<table><tbody><tr><td><p>删除步骤</p></td><td><p>重复话术</p></td></tr><tr><td><p><strong>学生答案甲</strong></p></td><td><p>学生理由乙</p></td></tr></tbody></table>' onChange={() => undefined} />);

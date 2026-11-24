@@ -2,6 +2,7 @@ import { browserLearningEventReceipt } from '../scripts/lib/classroom-acceptance
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { SignJWT } from 'jose';
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from '../src/lib/auth/deployment';
 import type { LectureChatInput, LectureChatMessage, LectureChatThread } from '../src/lib/courses/lecture-chat-types';
 import type { CourseMindMap } from '../src/lib/course-mind-map/types';
 
@@ -87,9 +88,10 @@ async function mountLecture(page: Page, stream = false, courseMindMap?: CourseMi
   };
   const secret = (await readFile(process.env.OPENPBL_E2E_JWT_SECRET_FILE || process.env.LAYOUT_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8')).trim();
   const token = await new SignJWT({ role: 'student', sv: 1, userId: 'lecture-chat-student', studentName: '答疑验收', displayName: '答疑验收', username: 'lecture-chat-student' })
-    .setProtectedHeader({ alg: 'HS256' }).setSubject('lecture-chat-student').setIssuer('openpbl').setAudience('openpbl-app')
+    .setProtectedHeader({ alg: 'HS256' }).setSubject('lecture-chat-student').setIssuer('openpbl').setAudience(authTokenAudience())
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
-  await page.context().addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
+  await page.context().addCookies([{ name: authCookieName('student'), value: token, domain: new URL(baseURL).hostname,
+    path: '/', secure: isSecureCookieDeployment(), httpOnly: true, sameSite: 'Lax' }]);
   await page.routeWebSocket(url => !url.pathname.startsWith('/_next/'), socket => socket.close());
   page.on('pageerror', error => errors.push(error.message));
   page.on('requestfailed', request => {
@@ -640,6 +642,28 @@ test('shows supplementary knowledge without invented textbook sources and still 
   await expect(page.locator('.katex').first()).toBeVisible();
   expect(fixture.posts).toHaveLength(2);
   await expect.poll(() => fixture.errors, { message: fixture.failedReads.join('\n') }).toEqual([]);
+});
+
+test('the player reads history again after a gateway interruption while keeping the typed question', async ({ page }) => {
+  const fixture = await mountLecture(page);
+  let reads = 0;
+  await page.route('**/api/courses/*/lecture-chat?**', async route => {
+    if (++reads < 3) return route.fulfill({ status: 502, body: 'Bad Gateway' });
+    const sceneId = new URL(route.request().url()).searchParams.get('sceneId')!;
+    return route.fulfill({ json: { thread: { id: 'archived', page: { sceneId, classroomId }, pageTitle: '科学观察',
+      messages: [{ id: 'asked', requestId: 'completed', role: 'student', content: '先前的问题', createdAt: now, position: { actionIndex: 0 } },
+        { id: 'previous', requestId: 'completed', role: 'assistant', content: '原来保存的回答。', createdAt: now, position: { actionIndex: 0 } }] },
+      requests: [{ requestId: 'completed', status: 'COMPLETED' }], writable: true, pageFingerprint: 'fixture' } });
+  });
+  await page.reload();
+  const draft = page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true });
+  await draft.fill('正在写的追问');
+  const history = page.getByRole('button', { name: '查看本页问答记录', exact: true });
+  await expect(history).toBeVisible({ timeout: 12_000 });
+  await expect(draft).toHaveValue('正在写的追问');
+  await history.click();
+  await expect(page.getByText('原来保存的回答。', { exact: true })).toBeVisible();
+  expect(fixture.posts).toHaveLength(0);
 });
 
 test('textbook icons preview on hover, pin for reading and close with Escape in the actual player', async ({ page }) => {
