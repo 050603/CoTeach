@@ -58,7 +58,7 @@ export interface CanvasToolbarProps {
 /* Compact control button */
 const ctrlBtn = cn(
   'relative w-7 h-7 rounded-md flex items-center justify-center',
-  'transition-all duration-150 outline-none cursor-pointer',
+  'transition-all duration-150 cursor-pointer',
   'hover:bg-gray-500/[0.08] dark:hover:bg-gray-400/[0.08] active:scale-90',
 );
 
@@ -269,7 +269,7 @@ export function CanvasToolbar({
                     onClick={onCycleSpeed}
                     className={cn(
                       'w-8 h-5 rounded flex items-center justify-center',
-                      'transition-all duration-150 outline-none cursor-pointer',
+                      'transition-all duration-150 cursor-pointer',
                       'text-[11px] font-semibold tabular-nums leading-none',
                       'active:scale-90',
                       playbackSpeed !== 1

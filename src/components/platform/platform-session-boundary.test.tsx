@@ -56,6 +56,7 @@ describe("platform session boundary", () => {
     route.pathname = "/teacher/teach/demo/classroom";
     const { container } = render(<PlatformSessionBoundary>授课</PlatformSessionBoundary>);
     expect(container.querySelector(".pbl-platform-theme")).not.toBeInTheDocument();
+    expect(container.querySelector('[data-pbl-control-feedback="classroom"]')).toBeInTheDocument();
   });
   it("preserves the session provider for classroom implementation", () => {
     route.pathname = "/teacher/prepare/demo/verify";
@@ -68,8 +69,12 @@ describe("platform session boundary", () => {
     const view = render(<PlatformSessionBoundary>播放器</PlatformSessionBoundary>);
     expect(screen.getByTestId("classroom-session")).toHaveAttribute("data-session-search", "courseId=course-1");
     expect(screen.getByTestId("learning-display-guard")).toBeInTheDocument();
+    expect(view.container.querySelector('[data-pbl-control-feedback="classroom"]')).toBeInTheDocument();
     route.search = "courseId=course-2";
     view.rerender(<PlatformSessionBoundary>播放器</PlatformSessionBoundary>);
     expect(screen.getByTestId("classroom-session")).toHaveAttribute("data-session-search", "courseId=course-2");
+    route.pathname = "/student/courses/demo";
+    view.rerender(<PlatformSessionBoundary>课程详情</PlatformSessionBoundary>);
+    expect(view.container.querySelector('[data-pbl-control-feedback="classroom"]')).not.toBeInTheDocument();
   });
 });

@@ -377,10 +377,26 @@ test('maximizes the second-stage lesson without clipping slides or playback cont
     await expect(page.getByRole('button', { name: /下一页/ })).toBeInViewport({ ratio: 1 });
     await page.getByRole('button', { name: /下一页/ }).click({ trial: true });
   }
-  await page.getByRole('button', { name: /下一页/ }).click();
+  const next = page.getByRole('button', { name: '下一页', exact: true });
+  await next.hover();
+  await expect(next).toHaveCSS('box-shadow', 'none');
+  await expect(next).toHaveCSS('translate', 'none');
+  await next.click();
   await expect(slide.locator('[data-slide-element-id="title"]')).toHaveText('科学观察第2页');
-  await page.getByRole('button', { name: /上一页/ }).click();
+  const previous = page.getByRole('button', { name: '上一页', exact: true });
+  await page.keyboard.press('Tab');
+  await previous.focus();
+  await expect(previous).toHaveCSS('outline-style', 'solid');
+  await expect(previous).toHaveCSS('box-shadow', 'none');
+  await expect(previous).toHaveCSS('translate', 'none');
+  await previous.press('Enter');
   await expect(slide.locator('[data-slide-element-id="title"]')).toHaveText('科学观察第1页');
+  const auto = page.getByRole('button', { name: '自动', exact: true });
+  const pressed = await auto.getAttribute('aria-pressed');
+  await auto.click();
+  await expect(auto).toHaveAttribute('aria-pressed', pressed === 'true' ? 'false' : 'true');
+  await expect(auto).toHaveCSS('box-shadow', 'none');
+  await expect(auto).toHaveCSS('translate', 'none');
   expect(fixture.errors).toEqual([]);
 });
 

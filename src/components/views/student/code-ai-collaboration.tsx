@@ -1174,10 +1174,10 @@ export function CodeAiCollaboration({
             {session.saveState === "error" && session.saveError && <span role="alert" className="text-xs text-rose-700">{session.saveError}</span>}
             {interactionSyncError && <span role="alert" className="text-xs text-amber-700">{interactionSyncError}</span>}
             {codeDraft.error && <span role="alert" className="max-w-md text-xs text-red-700">{codeDraft.error}<button type="button" onClick={codeDraft.download} className="ml-2 min-h-11 underline">下载本机代码草稿</button></span>}
-            <PrimaryButton disabled={saveStatus === "saving" || submitting} onClick={() => { void persistArtifact(serializedArtifact); }} size="sm" tone="slate" variant="outline"><Save size={14} />保存</PrimaryButton>
+            <PrimaryButton controlFeedback="action" disabled={saveStatus === "saving" || submitting} onClick={() => { void persistArtifact(serializedArtifact); }} size="sm" tone="slate" variant="outline"><Save size={14} />保存</PrimaryButton>
             {stageKey === "make" && <>
               <details className="relative text-xs"><summary className="cursor-pointer">提交修改说明（可选）</summary><label className="absolute right-0 top-7 z-20 block w-72 rounded border bg-white p-3 shadow">本次改了什么，为什么这样改？<textarea aria-label="提交修改说明" className="mt-2 min-h-20 w-full rounded border p-2" value={revisionNote} maxLength={2000} onChange={event => setRevisionNote(event.target.value)} /></label></details>
-              <PrimaryButton size="sm" disabled={submitting || saveStatus === "saving" || Boolean(pendingChangeSet) || Boolean(saveConflict)} onClick={() => { void submitFinalCode(); }}>{submitting ? "正在提交…" : "正式提交代码"}</PrimaryButton>
+              <PrimaryButton controlFeedback="action" size="sm" disabled={submitting || saveStatus === "saving" || Boolean(pendingChangeSet) || Boolean(saveConflict)} onClick={() => { void submitFinalCode(); }}>{submitting ? "正在提交…" : "正式提交代码"}</PrimaryButton>
               {submittedSequence && <span role="status" className="text-xs text-emerald-700">第 {submittedSequence} 版已提交</span>}
             </>}
           </div>

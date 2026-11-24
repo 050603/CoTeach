@@ -14,10 +14,9 @@ if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(baseURL).hostname)) {
 test.use({ baseURL, serviceWorkers: 'block', reducedMotion: 'reduce' });
 test.setTimeout(60_000);
 
-async function expectFloatingFocus(control: Locator) {
-  await expect(control).toHaveCSS('outline-style', 'none');
-  await expect(control).toHaveCSS('box-shadow', /, (?:rgba?|color)\(/);
-  await expect(control).not.toHaveCSS('box-shadow', /inset/);
+async function expectStationaryFocus(control: Locator) {
+  await expect(control).toHaveCSS('box-shadow', 'none');
+  await expect(control).toHaveCSS('translate', 'none');
 }
 
 /** Exercise shipped UI while keeping every business request in this fixture. */
@@ -245,19 +244,20 @@ test('project document and message inputs keep their own focus surfaces', async 
   await expect(input).toBeFocused();
   await expect(input).toHaveCSS('outline-style', 'none');
   await expect(input).toHaveCSS('box-shadow', 'none');
-  await expectFloatingFocus(input.locator('..'));
+  await expectStationaryFocus(input.locator('..'));
   await page.screenshot({ path: test.info().outputPath('document-input-focus.png') });
 
   await input.press('Tab');
   await expect(expand).toBeFocused();
   await expect(expand).toHaveCSS('border-radius', radius);
-  await expectFloatingFocus(expand);
+  await expectStationaryFocus(expand);
+  await expect(expand).toHaveCSS('outline-style', 'solid');
   await expand.press('Enter');
   const dialogInput = page.getByRole('dialog', { name: '给 AI 组员发消息' }).getByRole('textbox');
   await expect(dialogInput).toBeFocused();
   await expect(dialogInput).toHaveCSS('outline-style', 'none');
   await expect(dialogInput).toHaveCSS('box-shadow', 'none');
-  await expectFloatingFocus(dialogInput.locator('..'));
+  await expectStationaryFocus(dialogInput.locator('..'));
   expect(audit.errors).toEqual([]);
   expect(audit.unexpected).toEqual([]);
 });
@@ -285,7 +285,7 @@ for (const codeMode of [false, true]) {
         await expect(field).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
         await expect(field).toHaveCSS('box-shadow', 'none');
         await expect(frame).toHaveCSS('border-width', '1px');
-        await expectFloatingFocus(frame);
+        await expectStationaryFocus(frame);
         const frameBox = await frame.boundingBox();
         const fieldBox = await field.boundingBox();
         const sendBox = await frame.getByRole('button', { name: '发送给 AI 组员' }).boundingBox();
@@ -358,7 +358,7 @@ test('project code input avoids a frame around the internal typing target', asyn
   await stdin.click();
   await expect(stdin).toBeFocused();
   await expect(stdin).toHaveCSS('border-radius', radius);
-  await expectFloatingFocus(stdin);
+  await expectStationaryFocus(stdin);
   expect(audit.errors).toEqual([]);
   expect(audit.unexpected).toEqual([]);
 });

@@ -147,7 +147,16 @@ for (const { mode, viewport } of cases) {
     await expect(page.getByText("服务器已保存", { exact: true })).toHaveCount(0);
     await expect(page.getByText("已就绪", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("dialog")).toHaveCount(0);
+    await detailsTrigger.hover();
+    await expect(detailsTrigger).toHaveCSS("box-shadow", "none");
+    await expect(detailsTrigger).toHaveCSS("translate", "none");
+    const save = page.getByRole("button", { name: "保存", exact: true });
+    await save.hover();
+    await expect(save).not.toHaveCSS("box-shadow", "none");
+    await expect(save).toHaveCSS("translate", "0px -1px");
+    await page.keyboard.press("Tab");
     await detailsTrigger.focus();
+    await expect(detailsTrigger).toHaveCSS("box-shadow", "none");
     await page.keyboard.press("Enter");
     const details = page.getByRole("dialog", { name: "选题方向与要求", exact: true });
     await expect(details.getByText(topic, { exact: true })).toHaveText(topic);

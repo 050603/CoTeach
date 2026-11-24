@@ -21,7 +21,12 @@ function StandaloneLearningSession({ children }: { children: ReactNode }) {
 export function PlatformSessionBoundary({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const content = <SessionBoundaryContent pathname={pathname}>{children}</SessionBoundaryContent>;
-  return isStudentLearningPath(pathname) ? <LearningDisplayGuard>{content}</LearningDisplayGuard> : content;
+  const studentLearning = isStudentLearningPath(pathname);
+  const teacherClassroom = /^\/teacher\/(?:teach\/[^/]+\/classroom|participations\/[^/]+)(?:\/|$)/u.test(pathname);
+  if (!studentLearning && !teacherClassroom) return content;
+  return <div className="contents" data-pbl-control-feedback="classroom">
+    {studentLearning ? <LearningDisplayGuard>{content}</LearningDisplayGuard> : content}
+  </div>;
 }
 
 function SessionBoundaryContent({ children, pathname }: { children: ReactNode; pathname: string }) {

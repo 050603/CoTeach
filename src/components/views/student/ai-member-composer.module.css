@@ -8,6 +8,8 @@
   background: var(--pbl-surface);
 }
 
+.composer:focus-within { border-color: var(--pbl-text-muted); }
+
 .input,
 .fullscreenInput {
   display: block;
@@ -26,8 +28,7 @@
   color: var(--pbl-text-muted);
 }
 
-/* The textarea and action row are one surface. Transparent, square inner
-   fields leave the enclosing border and inset focus ring visible end to end. */
+/* The textarea and action row share the composer's border. */
 .composer > :is(.input, .fullscreenInput) {
   border: 0;
   border-radius: 0;

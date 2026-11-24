@@ -45,6 +45,7 @@ export function CourseKnowledgeGraphButton({ showLabel = false, ...playbackPosit
     <Dialog onOpenChange={setOpen} open={open}>
       <DialogContent
         className={styles.graphDialog}
+        data-pbl-control-feedback="local"
         portalContainer={typeof document === 'undefined' ? undefined : document.fullscreenElement as HTMLElement | null}
         onCloseAutoFocus={event => { event.preventDefault(); triggerRef.current?.focus(); }}
         onEscapeKeyDown={event => {

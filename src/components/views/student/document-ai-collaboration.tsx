@@ -1805,6 +1805,7 @@ export function DocumentAiCollaboration({
               <FinalArtifactSubmission course={course} />
             ) : null}
             <PrimaryButton
+              controlFeedback="action"
               disabled={saveStatus === "saving" || submitting}
               onClick={() => void persistDocument(documentHtml, "manual")}
               size="sm"
@@ -1815,6 +1816,7 @@ export function DocumentAiCollaboration({
             </PrimaryButton>
             {canSubmitFinal ? (
               <PrimaryButton
+                controlFeedback="action"
                 disabled={submissionBlocked}
                 onClick={() => { void submitFinalDocument(); }}
                 size="sm"

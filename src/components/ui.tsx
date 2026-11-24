@@ -131,6 +131,7 @@ export function PrimaryButton({
   variant = "solid",
   tone = "blue",
   className,
+  controlFeedback,
   type = "button",
   disabled,
   onClick,
@@ -140,6 +141,7 @@ export function PrimaryButton({
   variant?: "solid" | "outline" | "ghost";
   tone?: ButtonTone;
   className?: string;
+  controlFeedback?: "action";
   type?: "button" | "submit" | "reset";
   disabled?: boolean;
   onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
@@ -179,6 +181,7 @@ export function PrimaryButton({
         sizes[size],
         className,
       )}
+      data-pbl-control-feedback={controlFeedback}
       disabled={disabled}
       onClick={onClick}
       type={type}
