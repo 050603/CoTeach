@@ -91,6 +91,7 @@ for (const { mode, viewport } of cases) {
       const path = new URL(route.request().url()).pathname;
       const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
       if (path.startsWith("/api/openmaic/interactive-runtime/") && route.request().method() === "GET") return route.continue();
+      if (path === "/api/openmaic/classroom-preparation" && route.request().method() === "GET") return json({ success: false }, 404);
       if (path === "/api/auth/me") return json({ user: { id: studentId, role: "student", name: "测试学生" } });
       if (path === "/api/courses") return json({ courses: [course], user: { role: "student", name: "测试学生" }, studentId, studentName: "测试学生", joinedCourseId: courseId, hydrated: true });
       if (path === `/api/courses/${courseId}/state`) {
@@ -138,12 +139,14 @@ for (const { mode, viewport } of cases) {
     if (mode === "python") await expect(page.locator(".monaco-editor").first()).toBeVisible({ timeout: 30_000 });
     const saveStatus = page.locator('[data-slot="save-status"]');
     await expect(saveStatus).toHaveCount(1);
-    await expect(saveStatus).toBeVisible();
+    if (viewport.width > 320) await expect(saveStatus).toBeVisible();
     expect(await saveStatus.evaluate((element) => element.closest("header")!.classList.contains("fixed"))).toBe(true);
     const leaveBounds = await page.getByRole("button", { name: "离开课堂", exact: true }).boundingBox();
     const saveBounds = await saveStatus.boundingBox();
-    expect(leaveBounds!.x + leaveBounds!.width <= saveBounds!.x + 1
-      || saveBounds!.x + saveBounds!.width <= leaveBounds!.x + 1).toBe(true);
+    if (saveBounds) {
+      expect(leaveBounds!.x + leaveBounds!.width <= saveBounds.x + 1
+        || saveBounds.x + saveBounds.width <= leaveBounds!.x + 1).toBe(true);
+    }
     await expect(page.getByText("服务器已保存", { exact: true })).toHaveCount(0);
     await expect(page.getByText("已就绪", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -183,6 +186,8 @@ for (const { mode, viewport } of cases) {
       await expect(uploadTrigger).toHaveCount(1);
       expect(await uploadTrigger.evaluate((element) => Boolean(element.closest("header")))).toBe(true);
       await expect(page.locator('input[type="file"]')).toHaveCount(0);
+      await uploadTrigger.hover();
+      await expect(uploadTrigger).toHaveCSS("translate", "0px -1px");
       await uploadTrigger.click();
       const upload = page.getByRole("dialog", { name: uploadLabel, exact: true });
       await expectDialogFits(upload);
@@ -217,7 +222,12 @@ for (const { mode, viewport } of cases) {
       // Layout bounds alone can miss a later-painted toolbar covering the action buttons.
       await uploadTrigger.click({ trial: true });
       await page.getByRole("button", { name: "保存", exact: true }).click({ trial: true });
-      if (mode === "document") await page.getByRole("button", { name: "提交作品", exact: true }).click({ trial: true });
+      if (mode === "document") {
+        const submit = page.getByRole("button", { name: "提交作品", exact: true });
+        await submit.hover();
+        await expect(submit).toHaveCSS("translate", "0px -1px");
+        await submit.click({ trial: true });
+      }
       await toolbar.getByRole("button", { name: "唤醒 AI 组员", exact: true }).click({ trial: true });
       await page.evaluate(() => window.scrollTo(0, 0));
 

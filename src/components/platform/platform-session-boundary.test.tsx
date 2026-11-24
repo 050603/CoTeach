@@ -28,6 +28,12 @@ describe("platform session boundary", () => {
     render(<PlatformSessionBoundary>课程主页</PlatformSessionBoundary>);
     expect(screen.queryByTestId("classroom-session")).not.toBeInTheDocument();
   });
+  it("keeps the regular action feedback on the activity page before classroom entry", () => {
+    route.pathname = "/student/activities/detail";
+    const { container } = render(<PlatformSessionBoundary>进入课堂</PlatformSessionBoundary>);
+    expect(screen.getByTestId("learning-display-guard")).toBeInTheDocument();
+    expect(container.querySelector('[data-pbl-control-feedback="classroom"]')).not.toBeInTheDocument();
+  });
   it("themes settings while retaining its identity session", () => {
     route.pathname = "/teacher/settings";
     const { container } = render(<PlatformSessionBoundary>设置</PlatformSessionBoundary>);

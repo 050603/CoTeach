@@ -22,11 +22,11 @@ export function PlatformSessionBoundary({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const content = <SessionBoundaryContent pathname={pathname}>{children}</SessionBoundaryContent>;
   const studentLearning = isStudentLearningPath(pathname);
+  const activityDetail = /^\/student\/activities\/[^/]+\/?$/u.test(pathname);
   const teacherClassroom = /^\/teacher\/(?:teach\/[^/]+\/classroom|participations\/[^/]+)(?:\/|$)/u.test(pathname);
-  if (!studentLearning && !teacherClassroom) return content;
-  return <div className="contents" data-pbl-control-feedback="classroom">
-    {studentLearning ? <LearningDisplayGuard>{content}</LearningDisplayGuard> : content}
-  </div>;
+  const guarded = studentLearning ? <LearningDisplayGuard>{content}</LearningDisplayGuard> : content;
+  const classroom = (studentLearning && !activityDetail) || teacherClassroom;
+  return classroom ? <div className="contents" data-pbl-control-feedback="classroom">{guarded}</div> : guarded;
 }
 
 function SessionBoundaryContent({ children, pathname }: { children: ReactNode; pathname: string }) {
