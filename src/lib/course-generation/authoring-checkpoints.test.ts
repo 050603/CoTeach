@@ -24,6 +24,11 @@ describe('raw first-pass responses', () => {
     expect(restoreAuthoringResponse({ outline, stage: 'content', modelFingerprint: 'model', inputFingerprint: 'input',
       checkpoint: { ...checkpoint, text } })).toBe(text);
   });
+  it.each([true, undefined])('reports an empty interrupted receipt with its available transport evidence (%s)', headersTimedOut => {
+    expect(() => restoreAuthoringResponse({ outline, stage: 'content', modelFingerprint: 'model', inputFingerprint: 'input',
+      checkpoint: { ...checkpoint, text: '', complete: false, headersTimedOut: headersTimedOut as true | undefined } }))
+      .toThrow(expect.objectContaining({ code: headersTimedOut ? 'UND_ERR_HEADERS_TIMEOUT' : 'LLM_STREAM_NO_RESPONSE', isRetryable: false }));
+  });
   it('stops on a saved interrupted response even when its JSON is parseable', () => {
     expect(() => restoreAuthoringResponse({
       outline, stage: 'content', modelFingerprint: 'model', inputFingerprint: 'input',

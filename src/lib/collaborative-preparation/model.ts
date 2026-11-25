@@ -68,6 +68,25 @@ const classroomRepairSchema = z.object({
 export type PreparationResponseReceipt = { fingerprint: string; rawResponse: string };
 export class PreparationReplayError extends Error {}
 
+function parsePreparationEnvelope(text: string): unknown {
+  try { return parseLLMJson<unknown>(text); }
+  catch (error) {
+    const draft = text.trim();
+    if (!draft.startsWith("{") || !draft.endsWith("}")) throw error;
+    let candidate: { message?: unknown; question?: unknown; plan?: {
+      stagePlan?: unknown; readyToConfirm?: unknown; fieldOrigins?: unknown; suggestions?: unknown;
+    } };
+    try { candidate = JSON.parse(draft + "}"); }
+    catch { throw error; }
+    // A completed response can put all three terminal fields inside plan and
+    // close only plan. Require that exact shape before restoring the root brace.
+    const plan = candidate.plan;
+    if (typeof candidate.message !== "string" || !Object.hasOwn(candidate, "question") || !plan?.stagePlan
+      || typeof plan.readyToConfirm !== "boolean" || !plan.fieldOrigins || !Array.isArray(plan.suggestions)) throw error;
+    return candidate;
+  }
+}
+
 export async function generatePreparationTurn(input: {
   snapshot: PreparationSessionSnapshot;
   sourceContext: string;
@@ -108,8 +127,9 @@ export async function generatePreparationTurn(input: {
   if (!input.saved) await input.onResponse?.(response, fingerprint);
   let result: PreparationModelResult;
   try {
-    result = normalizePreparationResult(parseLLMJson<unknown>(response), continuesDraft
-      ? { previous: input.snapshot } : { legacyReceipt: true });
+    result = normalizePreparationResult(parsePreparationEnvelope(response), continuesDraft
+      ? { previous: input.snapshot, teacherMessage: input.snapshot.turns.findLast(({ role }) => role === "user")?.content }
+      : { legacyReceipt: true });
   }
   catch (error) {
     if (input.saved) throw new PreparationReplayError("已保存的回答无法解析为课程方案。");

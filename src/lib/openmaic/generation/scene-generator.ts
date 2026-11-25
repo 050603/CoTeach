@@ -525,7 +525,7 @@ export async function generateSceneContent(
       widgetType: outline.widgetType, widgetOutline: outline.widgetOutline, pageId: outline.id,
     }) : undefined;
     const executableOutline = widget ? { ...outline, ...widget } : outline;
-    const activityLifecycle = executableOutline.widgetType === 'simulation'
+    let activityLifecycle = executableOutline.widgetType === 'simulation'
       && outline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY
       ? options.interactiveActivityLifecycle : undefined;
     const interactionPlan = outline.interactionPlan ?? outline.teachingBrief?.interactionPlan;
@@ -568,12 +568,22 @@ export async function generateSceneContent(
       onFailure: options.onFailure,
     });
     if (!generated || !('html' in generated)) return null;
-    const protocolIssues = findInteractiveRuntimeContractIssues(generated.html, {
-      activityLifecycle,
+    const protocolTargets = {
       requireReady: interactionPlan?.version === 'guided-operation-v1' || options.interactiveExecutionPolicy === 'learner-paced-v1',
       requiredTargetIds: interactionPlan ? [...interactionPlan.initialVisibleTargetIds,
         ...interactionPlan.stages.flatMap(stage => stage.targetIds)] : undefined,
-    });
+    };
+    let protocolIssues = findInteractiveRuntimeContractIssues(generated.html, { ...protocolTargets, activityLifecycle });
+    // An exploration may expose working native navigation controls alongside
+    // a standalone JS compatibility shim. The player can own those controls
+    // without interpreting the shim or changing the adopted learning task.
+    if (protocolIssues.length && !activityLifecycle && options.interactiveExecutionPolicy === 'learner-paced-v1'
+      && (executableOutline.widgetType === 'simulation' || executableOutline.widgetType === 'diagram')
+      && outline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY
+      && !findInteractiveRuntimeContractIssues(generated.html, { ...protocolTargets, activityLifecycle: 'player-managed-v1' }).length) {
+      activityLifecycle = 'player-managed-v1';
+      protocolIssues = [];
+    }
     if (protocolIssues.length) {
       log.error(`Interactive "${outline.title}" cannot synchronize player state: ${protocolIssues.join('; ')}`);
       options.onFailure?.({ code: 'invalid-model-output', detail: protocolIssues.join('; ') });

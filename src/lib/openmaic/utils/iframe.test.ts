@@ -161,6 +161,19 @@ describe('patchHtmlForIframe activity bridge', () => {
     expect(post.mock.calls.some(([message]) => message?.kind === 'runtime-error')).toBe(true);
   });
 
+  it.each([false, true])('recognizes a labelled transparent switch unless its label is hidden (%s)', hidden => {
+    const page = runPage('<label for="force">显示力箭头<input id="force" style="opacity:0" type="checkbox"></label>',
+      { initialVisibleTargetIds: ['force'] });
+    const input = page.document.getElementById('force')!;
+    const label = input.parentElement!;
+    label.hidden = hidden;
+    const rect = { x: 5, y: 5, left: 5, top: 5, right: 35, bottom: 25, width: 30, height: 20 } as DOMRect;
+    for (const node of [label, input]) vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(rect);
+    const frame = page.document.defaultView! as unknown as { __maicActivity: { ready: () => void } };
+    frame.__maicActivity.ready();
+    expect(vi.mocked(page.document.defaultView!.parent.postMessage).mock.calls.some(([message]) => message?.kind === 'activity-ready')).toBe(!hidden);
+  });
+
   it('keeps a missing or hidden planned initial target unready', () => {
     const page = runPage('<section id="task" hidden>操作对象</section>', { initialVisibleTargetIds: ['task'] });
     const frameWindow = page.document.defaultView!;

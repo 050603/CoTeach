@@ -113,3 +113,15 @@ describe("course design workspace dependencies", () => {
     ]);
   });
 });
+
+describe('native interactive supplement placement', () => {
+  it('preserves teacher-added pages and continuations when inserting a candidate', async () => {
+    const { insertClassroomSupplement } = await import('./workspace');
+    const pages = ['before', 'anchor', 'anchor--continuation-1', 'manual', 'after'].map(id => ({ id: 'scene-' + id, outlineId: id }));
+    const addition = { id: 'scene-interactive', outlineId: 'interactive' };
+    const result = insertClassroomSupplement(pages, 'anchor', addition)!;
+    expect(result.map(page => page.outlineId)).toEqual(['before', 'anchor', 'anchor--continuation-1', 'interactive', 'manual', 'after']);
+    expect(insertClassroomSupplement(result, 'anchor', addition)).toBeNull();
+    expect(insertClassroomSupplement(pages, 'deleted', addition)).toBeNull();
+  });
+});

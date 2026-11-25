@@ -20,7 +20,7 @@ import { POST as platformTransfer } from "../src/app/api/openmaic/provider-confi
 import { GET as managedSettings, PATCH as saveSpeech } from "../src/app/api/teacher/organization-ai/route";
 import { GET as providerCapabilities } from "../src/app/api/openmaic/server-providers/route";
 import { withTeacherOrganizationAi } from "../src/lib/organizations/ai-context";
-import { resolveOrganizationRegistration } from "../src/lib/organizations/service";
+import { checkOrganizationRegistration, confirmOrganizationRegistration } from "../src/lib/organizations/service";
 import { AiConfigTransferSchema, type AiConfigTransfer } from "../src/lib/teacher/ai-config-transfer";
 import { withOrganizationMediaPermissions } from "../src/lib/organizations/media-policy";
 import { resolveModel } from "../src/lib/openmaic/server/resolve-model";
@@ -156,7 +156,7 @@ async function verifyOrganizations(input: { password: string; confirmPassword: s
 
   const legacyKey = "legacy-random_join-key";
   await prisma.organization.update({ where: { id: one.id }, data: { joinKeyHash: createHash("sha256").update(legacyKey).digest("hex") } });
-  const verify = (key: string) => prisma.$transaction(tx => resolveOrganizationRegistration(tx, one.id, key));
+  const verify = (key: string) => checkOrganizationRegistration(one.id, key).then(Boolean);
   assert.equal(await verify(legacyKey), true);
   assert.deepEqual(await (await checkOrganization(one.id, legacyKey)).json(), { ok: true });
   assert.equal((await saveConfig(one, { action: "join-key", joinKey: "123-45" })).status, 400);
@@ -169,9 +169,12 @@ async function verifyOrganizations(input: { password: string; confirmPassword: s
   assert.deepEqual(await (await checkOrganization(one.id, joinKey)).json(), { ok: true });
   assert.deepEqual(await (await checkOrganization(two.id)).json(), { ok: true });
   await assert.rejects(verify(legacyKey));
+  const previouslyVerified = await checkOrganizationRegistration(one.id, joinKey);
   const rotated = "TeachAlpha";
   await saveVersioned(one, { action: "join-key", joinKey: rotated });
   assert.match((await prisma.organization.findUniqueOrThrow({ where: { id: one.id } })).joinKeyHash!, /^\$argon2id\$/);
+  await assert.rejects(prisma.$transaction(tx => confirmOrganizationRegistration(tx, one.id, previouslyVerified)),
+    { code: "INVALID_ORGANIZATION_KEY" });
   const options = await (await registrationOptions()).json();
   assert.equal(options.organizations.length, 2);
   assert.equal(options.organizations.find((item: { id: string }) => item.id === one.id).acceptsJoinKey, true);
@@ -279,6 +282,15 @@ async function verifyOrganizations(input: { password: string; confirmPassword: s
   assert.equal((await (await managedSettings(request(aiPath, "GET", undefined, teacherOne.token))).json()).settings.organization.id, two.id);
   assert.equal((await change(two, { action: "teacher-status", teacherId: teacherOne.id, status: "DISABLED" })).status, 200);
   assert.equal((await managedSettings(request(aiPath, "GET", undefined, teacherOne.token))).status, 401);
+  const cohort = Array.from({ length: 20 }, (_, i) => `cohort.teacher.${i}`);
+  await Promise.all(cohort.map(async username => {
+    const registered = await application(username, one.id, rotated);
+    assert.equal(registered.status, 201);
+    assert.equal((await registered.json()).application.status, "APPROVED");
+  }));
+  const readers = await Promise.all(cohort.map(resolveTeacher));
+  assert.equal(new Set(readers.map(reader => reader.id)).size, 20);
+  console.log("PASS 20 concurrent teacher registrations and logins from the same client address");
   await saveVersioned(one, { action: "join-key", joinKey: null });
   assert.equal((await (await checkOrganization(one.id, rotated)).json()).code, "ORGANIZATION_KEY_DISABLED");
   assert.deepEqual(await (await checkOrganization(one.id)).json(), { ok: true });

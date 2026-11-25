@@ -7,11 +7,13 @@ export function getAvailableOrganizationTTS() {
 }
 
 export function withOrganizationMediaPermissions<T extends {
-  enableTTS?: boolean; enableImageGeneration?: boolean; enableVideoGeneration?: boolean; enableWebSearch?: boolean;
+  enableInteractiveWhiteboard?: boolean; enableTTS?: boolean; enableImageGeneration?: boolean; enableVideoGeneration?: boolean; enableWebSearch?: boolean;
 }>(input: T): T {
-  if (!getOrganizationAi()) return input;
+  const organization = getOrganizationAi();
+  if (!organization) return input;
   return {
     ...input,
+    ...(organization.settings.whiteboardAllowed === false ? { enableInteractiveWhiteboard: false } : {}),
     ...(!getAvailableOrganizationTTS() ? { enableTTS: false } : {}),
     ...(!getOrganizationProvider("image") ? { enableImageGeneration: false } : {}),
     ...(!getOrganizationProvider("video") ? { enableVideoGeneration: false } : {}),

@@ -1,12 +1,12 @@
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { BookOpen, Clock3 } from "lucide-react";
-import { StudentStageHost } from "@/components/openmaic-bridge/student-stage-host";
 import { PreparationShell } from "@/components/teacher/preparation-shell";
 import { authenticateRequest } from "@/lib/auth/request-guards";
 import { courseDetailHref, sharedCourseHref } from "@/lib/courses/preparation-navigation";
 import { readSharedCourse } from "@/lib/platform/course-library";
 import { SharedCourseActions } from "./shared-course-actions";
+import { SharedCoursePlayer } from "./shared-course-player";
 
 export default async function SharedCoursePage({ params, searchParams }: {
   params: Promise<{ id: string }>;
@@ -64,12 +64,7 @@ export default async function SharedCoursePage({ params, searchParams }: {
           </ol>
         </section> : null}
       </div>
-      {course.classroomId ? <section className="space-y-3" aria-labelledby="shared-course-player">
-        <h2 id="shared-course-player" className="text-lg font-semibold">课堂课件</h2>
-        <div className="overflow-hidden rounded-xl border border-[var(--pbl-border)]">
-          <StudentStageHost backHref={sharedCourseHref(id, scope)} classroomId={course.classroomId} className="h-[clamp(420px,72dvh,760px)]" mode="teacher-preview" variant="embedded" readOnly/>
-        </div>
-      </section> : null}
+      {course.classroomId ? <SharedCoursePlayer classroomId={course.classroomId} backHref={sharedCourseHref(id, scope)}/> : null}
     </main>
   </PreparationShell>;
 }

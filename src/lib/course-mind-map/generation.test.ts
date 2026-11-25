@@ -83,6 +83,17 @@ describe('course mind map source identity', () => {
     changed.content.courseEvidence!.items[0]!.content += '独立学习是特征。';
     expect(computeCourseMindMapSourceFingerprint(changed, original)).not.toBe(computeCourseMindMapSourceFingerprint(course, original));
   });
+  it('retains the teaching source when final images replace their reserved addresses', () => {
+    const prepared = scenes();
+    const page = prepared[0]!;
+    if (page.content.type !== 'slide') throw new Error('Expected a slide');
+    const image = { type: 'image' as const, id: 'illustration', src: 'img_diagram',
+      left: 40, top: 20, width: 300, height: 240, rotate: 0, fixedRatio: true };
+    page.content.canvas.elements.push(image);
+    const expected = computeCourseMindMapSourceFingerprint(course, prepared);
+    image.src = '/api/classrooms/map-room/media/diagram.png';
+    expect(computeCourseMindMapSourceFingerprint(course, prepared)).toBe(expected);
+  });
 });
 
 describe('authentic mind map speech anchors', () => {

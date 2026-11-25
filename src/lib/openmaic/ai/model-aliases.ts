@@ -8,6 +8,13 @@ export function getCanonicalModelId(providerId: string, modelId: string): string
   return MODEL_ID_ALIASES.get(`${providerId}:${modelId}`) ?? modelId;
 }
 
+export function getDeepSeekApiModelId(modelId: string, baseUrl?: string): string {
+  try {
+    if (new URL(baseUrl || 'https://api.deepseek.com').hostname !== 'api.deepseek.com') return modelId;
+  } catch { return modelId; }
+  return modelId === 'deepseek-v4.1-flash-1017' ? 'deepseek-flash' : getCanonicalModelId('deepseek', modelId);
+}
+
 export function modelIdsMatch(providerId: string, left: string, right: string): boolean {
   return getCanonicalModelId(providerId, left) === getCanonicalModelId(providerId, right);
 }

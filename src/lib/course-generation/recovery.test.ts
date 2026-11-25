@@ -45,6 +45,13 @@ describe('teacher-authorized recovery orchestration', () => {
       .rejects.toMatchObject({ code: 'INVALID_RECOVERY_REQUEST', status: 400 });
     expect(mocks.requeue).not.toHaveBeenCalled();
   });
+  it('recompiles the saved diagram draft before considering a new page request', async () => {
+    mocks.job.error = 'Page page content: Invalid diagram component: node label cannot fit without clipping';
+    mocks.saved.authoringResponses = [{ pageKey: 'page', stage: 'content', text: '{"diagram":1}', complete: true }];
+    await continueAuthorizedGenerationRecovery('content', 'course', 'content-job');
+    expect(mocks.requeue).toHaveBeenCalledWith('course', expect.objectContaining({ regenerateFailedStages: false,
+      generationRecovery: expect.objectContaining({ current: expect.objectContaining({ artifactId: 'page', strategy: 'recompile', automatic: true }) }) }));
+  });
   it('automatically changes method for the same failed artifact and stops after its bound', async () => {
     await recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-1', expectedVersion: 8 });
     mocks.job.status = 'failed'; mocks.job.version++;

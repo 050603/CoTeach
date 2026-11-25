@@ -12,6 +12,7 @@ const stoppedMessage = '课程已归档或删除，生成已停止，已保存�
 const writerKey = (kind: JobKind) => `generation-jobs:${kind}`;
 type Json = Prisma.JsonValue;
 export type CourseGenerationJob = {
+  queueTicketId?: number | null;
   id: string; courseId: string; requestedBy: string | null; status: string; step: string; progress: number;
   message: string; scenesGenerated: number; totalScenes: number; estimatedRemainingSeconds: number | null;
   tokenUsage: number; tokenUsageCalls: number;
@@ -44,7 +45,7 @@ function date(value: unknown): Date | null { return typeof value === "string" ? 
 export function projectGenerationJob(row: GenerationJob): CourseGenerationJob {
   const envelope = object(row.trace); const state = object(envelope.state);
   return {
-    id: row.id, courseId: row.targetId, requestedBy: typeof state.requestedBy === "string" ? state.requestedBy : null,
+    queueTicketId: row.queueTicketId, id: row.id, courseId: row.targetId, requestedBy: typeof state.requestedBy === "string" ? state.requestedBy : null,
     status: row.status.toLowerCase(), step: row.step ?? "queued", progress: row.progress, message: String(state.message ?? "等待生成"),
     scenesGenerated: Number(state.scenesGenerated ?? 0), totalScenes: Number(state.totalScenes ?? 0),
     estimatedRemainingSeconds: state.estimatedRemainingSeconds == null ? null : Number(state.estimatedRemainingSeconds),
@@ -142,7 +143,7 @@ function filtersField(where: JobWhere, field: keyof CourseGenerationJob): boolea
     || (where.OR ?? []).some(part => filtersField(part, field))
     || (where.AND ?? []).some(part => filtersField(part, field));
 }
-function updateData(row: CourseGenerationJob, patch: Patch): Prisma.GenerationJobUpdateInput {
+function updateData(row: CourseGenerationJob, patch: Patch): Prisma.GenerationJobUncheckedUpdateInput {
   const values = { ...row } as Record<string, unknown>;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
@@ -156,7 +157,7 @@ function updateData(row: CourseGenerationJob, patch: Patch): Prisma.GenerationJo
   }
   // Heartbeats and progress updates must leave the adopted request and saved
   // output in PostgreSQL: they can contain several megabytes of course input.
-  const data: Prisma.GenerationJobUpdateInput = {};
+  const data: Prisma.GenerationJobUncheckedUpdateInput = {};
   if (patch.status !== undefined) data.status = next.status.toUpperCase();
   if (patch.step !== undefined) data.step = next.step;
   if (patch.progress !== undefined) data.progress = next.progress;
@@ -313,13 +314,35 @@ function storage(kind: JobKind) {
       request: record.request ?? null, result: record.result ?? null, qualityReport: record.qualityReport ?? null,
     })).filter((row) => matches(row, input.where));
   }
-  async function lock(tx: Prisma.TransactionClient) { await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${writerKey(kind)}, 0))`; }
-  async function createIn(tx: Prisma.TransactionClient, data: Patch) {
+  async function lock(tx: Prisma.TransactionClient, id?: unknown) {
+    if (typeof id !== 'string') {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${writerKey(kind)}, 0))`;
+      return;
+    }
+    // Bulk replacement/removal owns the kind exclusively. A targeted writer
+    // only contends with writers for its own row, including the usage ledger.
+    await tx.$executeRaw`
+      WITH writer AS MATERIALIZED (
+        SELECT pg_advisory_xact_lock_shared(hashtextextended(${writerKey(kind)}, 0))
+      )
+      SELECT job.id FROM writer CROSS JOIN "GenerationJob" job
+      WHERE job.id = ${id} AND job."jobType" = ${kind} FOR UPDATE OF job`;
+  }
+  async function allocateTicket(tx: Prisma.TransactionClient, courseId: string, handoff?: { courseId: string }) {
+    if (!['COURSE_CONTENT', 'COURSE_DESIGN', 'COURSE_RESOURCE_REPAIR', 'COURSE_SPEECH_SYNC'].includes(kind)) return undefined;
+    if (handoff) {
+      const design = await tx.generationJob.findFirst({ where: { jobType: 'COURSE_DESIGN', targetType: 'CLASSROOM_TEMPLATE', targetId: courseId },
+        orderBy: { createdAt: 'desc' }, select: { queueTicketId: true } });
+      if (design?.queueTicketId) return design.queueTicketId;
+    }
+    return (await tx.generationQueueTicket.create({ data: {}, select: { id: true } })).id;
+  }
+  async function createIn(tx: Prisma.TransactionClient, data: Patch, handoff?: { courseId: string }) {
     if (typeof data.courseId !== "string") throw new Error("GENERATION_TEMPLATE_REQUIRED");
     await assertJobCanStart(tx, data.courseId);
     const existing = await findIn(tx, { where: { courseId: data.courseId } });
     if (existing[0]) return existing[0];
-    const row = await tx.generationJob.create({ data: { targetType: "CLASSROOM_TEMPLATE", targetId: data.courseId, jobType: kind, status: "QUEUED", request: json(data.request ?? {}) } });
+    const row = await tx.generationJob.create({ data: { queueTicketId: await allocateTicket(tx, data.courseId, handoff), targetType: "CLASSROOM_TEMPLATE", targetId: data.courseId, jobType: kind, status: "QUEUED", request: json(data.request ?? {}) } });
     return projectGenerationJob(await tx.generationJob.update({ where: { id: row.id }, data: updateData(projectGenerationJob(row), data) }));
   }
   return {
@@ -348,15 +371,30 @@ function storage(kind: JobKind) {
           throw new Error('GENERATION_HANDOFF_CONFLICT');
         }
       }
-      return createIn(tx, input.data);
+      return createIn(tx, input.data, input.handoff);
     }); },
     async update(input: { where: JobWhere; data: Patch }) {
       return runMutationTransaction(async (tx) => {
-        await lock(tx); const row = (await findIn(tx, { where: input.where }))[0];
+        await lock(tx, input.where.id); const row = (await findIn(tx, { where: input.where }))[0];
         if (!row) throw new Error("GENERATION_JOB_NOT_FOUND");
         if (startsJob(input.data.status)) await assertJobCanStart(tx, row.courseId);
         return projectGenerationJob(await tx.generationJob.update({ where: { id: row.id }, data: updateData(row, input.data) }));
       });
+    },
+    /** Prisma DateTime uses timestamp without time zone. Bind UTC ISO text explicitly
+     * so a local PostgreSQL session cannot shift the worker heartbeat. */
+    async renewLease(id: string, executionId: string, heartbeatAt: Date, leaseExpiresAt: Date, statuses: string[]) {
+      return prisma.$executeRaw`
+        WITH writer AS MATERIALIZED (
+          SELECT pg_advisory_xact_lock_shared(hashtextextended(${writerKey(kind)}, 0))
+        )
+        UPDATE "GenerationJob" AS job SET
+          "heartbeatAt" = GREATEST(job."heartbeatAt", ${heartbeatAt.toISOString()}::timestamp), "updatedAt" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+          trace = CASE WHEN job."heartbeatAt" > ${heartbeatAt.toISOString()}::timestamp THEN job.trace
+            ELSE jsonb_set(job.trace, '{state,leaseExpiresAt}', to_jsonb(${leaseExpiresAt.toISOString()}::text)) END
+        FROM writer
+        WHERE job.id = ${id} AND job."targetType" = 'CLASSROOM_TEMPLATE' AND job."jobType" = ${kind}
+          AND job.status = ANY(${statuses}::text[]) AND job.trace#>>'{state,executionId}' = ${executionId}`;
     },
     /** Display snapshots never need the adopted request or saved classroom.
      * Keep the existing writer lock, but merge on the UPDATE target in one
@@ -368,11 +406,11 @@ function storage(kind: JobKind) {
       const patch = JSON.stringify({ ...state, leaseExpiresAt });
       const rows = await prisma.$queryRaw<Array<{ progress: number; version: number; scenesGenerated: number }>>`
         WITH writer AS MATERIALIZED (
-          SELECT pg_advisory_xact_lock(hashtextextended(${writerKey(kind)}, 0))
+          SELECT pg_advisory_xact_lock_shared(hashtextextended(${writerKey(kind)}, 0))
         )
         UPDATE "GenerationJob" AS job SET
           step = ${step}, progress = GREATEST(job.progress, ${progress}),
-          "heartbeatAt" = ${lastHeartbeatAt}, "updatedAt" = NOW(),
+          "heartbeatAt" = ${lastHeartbeatAt?.toISOString() ?? null}::timestamp, "updatedAt" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
           trace = COALESCE(job.trace, '{}'::jsonb) || jsonb_build_object(
             'schemaVersion', 1,
             'state', COALESCE(job.trace->'state', '{}'::jsonb) || ${patch}::jsonb || jsonb_build_object(
@@ -389,7 +427,7 @@ function storage(kind: JobKind) {
       if (!rows[0]) throw new Error('GENERATION_JOB_EXECUTION_LOST');
       return { ...input.data, ...rows[0] };
     },
-    async updateMany(input: { where: JobWhere; data: Patch }) {
+    async updateMany(input: { where: JobWhere; data: Patch; newSubmission?: boolean }) {
       return runMutationTransaction(async (tx) => {
         // Lease/activity ticks only return a count. Do not detoast and transfer
         // complete course inputs/outputs on both the SELECT and UPDATE RETURNING.
@@ -397,7 +435,7 @@ function storage(kind: JobKind) {
         // field, including when the predicate is nested under OR/AND.
         const omit = Object.fromEntries((["request", "result", "qualityReport"] as const)
           .map(field => [field, input.data[field] === undefined && !filtersField(input.where, field)]));
-        await lock(tx); const rows = await findIn(tx, { where: input.where }, omit);
+        await lock(tx, input.where.id); const rows = await findIn(tx, { where: input.where }, omit);
         let count = 0;
         for (const row of rows) {
           if (startsJob(input.data.status)) {
@@ -413,7 +451,13 @@ function storage(kind: JobKind) {
               continue;
             }
           }
-          await tx.generationJob.update({ where: { id: row.id }, data: updateData(row, input.data), select: { id: true } });
+          const ticket = input.newSubmission || (!row.queueTicketId && input.data.status === 'queued')
+            ? await allocateTicket(tx, row.courseId) : undefined;
+          await tx.generationJob.update({ where: { id: row.id }, data: { ...updateData(row, input.data),
+            ...(ticket ? { queueTicketId: ticket } : {}) }, select: { id: true } });
+          if (input.data.status === 'running' && input.data.executionId && row.queueTicketId) {
+            await tx.generationQueueTicket.updateMany({ where: { id: row.queueTicketId, startedAt: null }, data: { startedAt: new Date() } });
+          }
           count += 1;
         }
         return { count };
@@ -422,6 +466,7 @@ function storage(kind: JobKind) {
     async replace(input: {
       where: JobWhere;
       data: Patch;
+      newSubmission?: boolean;
       checkpointPolicy: GenerationCheckpointPolicy;
       /** Replaying a design handoff must never replace its current content job. */
       handoff?: { courseId: string; identity: string };
@@ -470,13 +515,14 @@ function storage(kind: JobKind) {
         await deleteCheckpoints(tx, row.id, input.checkpointPolicy);
         return projectGenerationJob(await tx.generationJob.update({
           where: { id: row.id },
-          data: updateData(row, input.data),
+          data: { ...updateData(row, input.data), ...(input.handoff || input.newSubmission || !row.queueTicketId
+            ? { queueTicketId: await allocateTicket(tx, row.courseId, input.handoff) } : {}) },
         }));
       });
     },
     async upsert(input: { where: JobWhere; create: Patch; update: Patch; rejectStatuses?: readonly string[] }) {
       return runMutationTransaction(async (tx) => {
-        await lock(tx); const row = (await findIn(tx, { where: input.where }))[0];
+        await lock(tx, input.where.id); const row = (await findIn(tx, { where: input.where }))[0];
         if (row && input.rejectStatuses?.includes(row.status)) throw new Error("GENERATION_JOB_BUSY");
         if (!row) return createIn(tx, input.create);
         if (startsJob(input.update.status)) await assertJobCanStart(tx, row.courseId);

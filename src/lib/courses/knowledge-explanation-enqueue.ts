@@ -1,3 +1,4 @@
+import { assessmentTeachingUnitIds } from "@/lib/course-design/lecture-assessment";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { Course, CourseContent } from "@/lib/session/types";
@@ -22,7 +23,9 @@ type WarmupCourse = Pick<Course, "id" | "version" | "content" | "aiLearningClass
 /** Pure receipt construction is safe even when the caller already owns a DB transaction. */
 export function buildKnowledgeExplanationWarmupInput(course: WarmupCourse): KnowledgeExplanationWarmupInput | null {
   const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
-  if (!classroomId || !course.content.knowledgeLectureSections?.length) return null;
+  const sections = (course.content.knowledgeLectureSections ?? []).flatMap(({ id, quizOutlineId, knowledgePointIds }) =>
+    quizOutlineId ? [{ id, quizOutlineId, knowledgePointIds }] : []);
+  if (!classroomId || !sections.length) return null;
   const revisions = [course.content.teachingRevisionState?.classroomRevision,
     course.content.teacherReviewVersion?.classroomRevision, course.content.qualityReview?.classroomRevision]
     .filter((revision): revision is number => revision !== undefined);
@@ -31,7 +34,7 @@ export function buildKnowledgeExplanationWarmupInput(course: WarmupCourse): Know
     version: EXPLANATION_VERSION,
     classroomId,
     ...(classroomRevision !== undefined ? { classroomRevision } : {}),
-    sections: course.content.knowledgeLectureSections.map(section => ({ id: section.id, quizOutlineId: section.quizOutlineId, knowledgePointIds: section.knowledgePointIds })),
+    sections,
     knowledgePoints: course.content.knowledgePoints,
     courseEvidence: course.content.courseEvidence,
     teachingBlueprint: course.content.teachingBlueprint,
@@ -41,7 +44,7 @@ export function buildKnowledgeExplanationWarmupInput(course: WarmupCourse): Know
 /** Exclude mutable course versions, review timestamps and unrelated authoring content. */
 export function knowledgeExplanationWarmupKey(input: KnowledgeExplanationWarmupInput): string {
   const sections = input.sections.map(section => {
-    const unitIds = input.teachingBlueprint?.sections.find(item => item.id === section.id)?.units.map(unit => unit.id) ?? [];
+    const unitIds = assessmentTeachingUnitIds(input.teachingBlueprint, section.id);
     return {
       ...section, unitIds,
       knowledgePointNames: section.knowledgePointIds.map(id => input.knowledgePoints.find(point => point.id === id)?.name ?? id),

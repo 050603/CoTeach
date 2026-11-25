@@ -1,4 +1,4 @@
-import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
+import { organizationDemoInteractionPolicy, organizationWhiteboardAllowed, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { newInteractiveGenerationPins } from '@/lib/openmaic/generation/interactive-generation-policy';
 import { IMAGE_GUIDANCE_VERSION } from '@/lib/openmaic/generation/image-grounded-guidance';
@@ -257,15 +257,17 @@ async function handlePost(request: NextRequest) {
   }
 
   const teachingAnimationPolicy = newCourseTeachingAnimationPolicy();
+  const demoInteractionPolicy = organizationDemoInteractionPolicy();
   const generationInput = {
     ...resolveCourseGenerationPolicyPins(), ...newCourseGenerationExecutionPins(),
+    demoInteractionPolicy,
     ...newInteractiveGenerationPins({ generationMode: generationMode === 'deep-interaction' ? 'deep-interaction' : 'standard' }),
     imageGuidanceVersion: IMAGE_GUIDANCE_VERSION as typeof IMAGE_GUIDANCE_VERSION,
     whiteboardTeachingPolicy: 'reasoning-board-v1' as const,
     teachingAnimationPolicy,
     teachingAnimationAuthoringVersion: teachingAnimationAuthoringVersionForNewRequest(teachingAnimationPolicy),
     resourcePipelineVersion: 'section-resource-pipeline-v1' as const,
-    enableInteractiveWhiteboard: enableInteractiveWhiteboard !== false,
+    enableInteractiveWhiteboard: organizationWhiteboardAllowed() && enableInteractiveWhiteboard !== false,
     generationModelString: request.headers.get('x-model')?.trim() || undefined,
     requirement,
     generationMode: generationMode === 'deep-interaction'

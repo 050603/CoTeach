@@ -27,6 +27,58 @@ describe("collaborative preparation model", () => {
     await expect(generatePreparationTurn({ snapshot, sourceContext: "", onResponse: persisted })).rejects.toThrow();
     expect(persisted).toHaveBeenCalledWith('{"message":"缺少结构"}', expect.stringMatching(/^[a-f0-9]{64}$/));
   });
+  it("replays a complete nested preparation envelope missing the final root brace", async () => {
+    mocks.call.mockClear();
+    const plan = preparationPlanFixture();
+    const rawResponse = JSON.stringify({ message: "方案可以确认", question: null,
+      plan: { ...plan, fieldOrigins: {}, readyToConfirm: true, suggestions: [] } }).slice(0, -1);
+    mocks.call.mockResolvedValueOnce(rawResponse);
+    const persist = vi.fn().mockResolvedValue(undefined);
+    const input = { snapshot, sourceContext: "" };
+    const initial = await generatePreparationTurn({ ...input, onResponse: persist });
+    expect(initial.readyToConfirm).toBe(true);
+    expect(persist).toHaveBeenCalledWith(rawResponse, expect.stringMatching(/^[a-f0-9]{64}$/));
+    const fingerprint = persist.mock.calls[0]![1] as string;
+    await expect(generatePreparationTurn({ ...input, saved: { draft: { rawResponse, fingerprint } } })).resolves.toEqual(initial);
+    expect(mocks.call).toHaveBeenCalledTimes(1);
+  });
+  it("confirms the teacher's four-stage plan when the model omits the mode and replays the original response", async () => {
+    mocks.call.mockReset();
+    const previous = preparationPlanFixture();
+    const showcaseMinutes = previous.stagePlan.stages.find(({ key }) => key === "showcase")?.durationMin ?? 0;
+    const stages = previous.stagePlan.stages
+      .filter(({ key }) => key !== "showcase")
+      .map((stage) => stage.key === "make" ? {
+        ...stage, durationMin: (stage.durationMin ?? 0) + showcaseMinutes,
+      } : stage);
+    const plan = { ...previous, stagePlan: { ...previous.stagePlan, stages, stageMode: undefined } };
+    const rawResponse = JSON.stringify({ message: "展示时间改用于实践。", question: null, plan, readyToConfirm: true });
+    const history = { ...snapshot, plan: previous, turns: [...snapshot.turns, {
+      id: "choice:user", role: "user" as const, content: "关于“成果展示是否保留？”，我选择：取消展示，增加实践。", createdAt: "2026-10-23",
+    }] };
+    const savedResponse = vi.fn().mockResolvedValue(undefined);
+    mocks.call.mockResolvedValueOnce(rawResponse);
+    const input = { snapshot: history, sourceContext: "" };
+    const result = await generatePreparationTurn({ ...input, onResponse: savedResponse });
+    expect(result).toMatchObject({ plan: { ...plan, stagePlan: { ...plan.stagePlan, stageMode: "explicit" } }, question: null, readyToConfirm: true });
+    const [savedText, fingerprint] = savedResponse.mock.calls[0]!;
+    expect(savedText).toBe(rawResponse);
+    await expect(generatePreparationTurn({ ...input, saved: { draft: { rawResponse: savedText, fingerprint } } })).resolves.toEqual(result);
+    expect(mocks.call).toHaveBeenCalledTimes(1);
+  });
+  it("accepts explicit lists of prohibited activities while rejecting an activity that resumes later", async () => {
+    const plan = preparationPlanFixture();
+    plan.teacherRequirements = ["不安排真人小组共作、轮换实验站、学生离座或现场领取器材做实物实验。"];
+    plan.stagePlan.stages[0]!.requirements = "启动阶段不打开项目文档、不进入代码工作台、不保存答案。";
+    const reply = () => JSON.stringify({ message: "可确认", question: null, plan, fieldOrigins: {}, readyToConfirm: true });
+    mocks.call.mockReset().mockResolvedValue(reply());
+    const input = { snapshot, sourceContext: "" };
+    expect((await generatePreparationTurn(input)).readyToConfirm).toBe(true);
+    expect(mocks.call).toHaveBeenCalledTimes(1);
+    plan.teacherRequirements = ["不安排小组共作、轮换实验站，但随后仍然领取器材做实物实验。"];
+    mocks.call.mockResolvedValueOnce(reply()).mockResolvedValueOnce("{}");
+    expect((await generatePreparationTurn(input)).readyToConfirm).toBe(false);
+  });
   it("passes teacher history and actual source material without fabricating sources", async () => {
     mocks.call.mockResolvedValue(JSON.stringify({ message: "讨论学生易混淆之处。", plan: { grade: "四年级", totalMinutes: 45 }, question: { id: "depth", prompt: "这节课最想讲清什么？", options: [{ id: "a", label: "区分蒸发与沸腾", description: "比较发生条件" }, { id: "b", label: "蒸发快慢的因素", description: "设计控制变量实验" }] }, fieldOrigins: { grade: "teacher-stated", totalMinutes: "teacher-stated" } }));
     const result = await generatePreparationTurn({ snapshot, sourceContext: "采用教材原文：常温下也可发生蒸发。" });

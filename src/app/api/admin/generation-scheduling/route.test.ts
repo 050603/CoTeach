@@ -1,3 +1,4 @@
+vi.mock('@/lib/course-generation/dispatch-activity', () => ({ readCourseDispatchActivity: async () => [] }));
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { defaultGenerationSchedulingConfig, generationSchedulingConstraints } from '@/lib/course-generation/scheduling-config';

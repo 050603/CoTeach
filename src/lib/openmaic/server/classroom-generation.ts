@@ -7,7 +7,7 @@ import { applyInteractionModeToOutlines } from '../generation/interaction-mode-p
 import { normalizeRetiredGuidedActions } from '../utils/speech-pause';
 import { bindTeachingManuscript, type TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
 import { NATIVE_RENDER_REPAIR_POLICY, repairNativeRenderOnce, type NativeRenderRepairResult } from '../generation/native-render-repair';
-import { buildAssessmentContext, buildQuizNarrationContext, ASSESSMENT_DEPENDENCY_VERSION, type CompletedTeachingEvidence } from '@openmaic/lib/generation/assessment-dependencies';
+import { lectureAssessmentEvidence, buildAssessmentContext, buildQuizNarrationContext, ASSESSMENT_DEPENDENCY_VERSION, type CompletedTeachingEvidence } from '@openmaic/lib/generation/assessment-dependencies';
 import { withGeneratedQuizQuestionCounts } from '@openmaic/lib/quiz/quality';
 import { nanoid } from 'nanoid';
 import { reusePersistedSceneAssets } from './classroom-asset-recovery';
@@ -29,7 +29,7 @@ import {
   withCourseGenerationAiCallContext,
 } from './course-generation-ai-call';
 import { prepareVideoTimingRequests } from './video-timing-plan';
-import { OBSERVATION_LED_LECTURE_TYPOGRAPHY } from '../generation/slide-presentation-typography';
+import { INTERACTIVE_GENERATION_POLICY } from '@openmaic/generation';
 import { allocateTeachingStageTiming } from './teaching-stage-timing-plan';
 import type { VideoProviderId } from '@openmaic/lib/media/types';
 import { createStageAPI } from '@openmaic/lib/api/stage-api';
@@ -106,6 +106,8 @@ import {
 import {
   invalidGeneratedOutput,
 } from '@openmaic/lib/generation/generated-output-retry';
+import { currentGenerationExecution, runWithGenerationExecution } from '@/lib/course-generation/execution-context';
+import { readyPageCapacity } from '@/lib/course-generation/scheduling-controller';
 import { mapWithConcurrencySettledOnError } from '@openmaic/lib/utils/concurrency';
 import {
   getClassroomSceneConcurrency,
@@ -122,7 +124,7 @@ import { assertCompleteSceneGeneration } from '@openmaic/lib/generation/generati
 import {
   type CourseQualityReport,
 } from '@openmaic/lib/generation/course-quality';
-import { prepareTeachingPageCapacity, usesFullPageTeachingAnimation, type TeachingPagePreflightResult } from '@openmaic/lib/generation/teaching-page-preflight';
+import { nativeCapacityTypography, prepareTeachingPageCapacity, usesFullPageTeachingAnimation, type TeachingPagePreflightResult } from '@openmaic/lib/generation/teaching-page-preflight';
 import { withAuxiliaryAuthoring, isAuxiliaryAuthoringError, type AuxiliaryAuthoringHooks } from './auxiliary-authoring';
 import { hasCompatibleOutlinePlan, resolveGenerationOutlineSelection, getOutlineSourcePageIds, isOutlineWithinSourceSelection,
   type TestLessonGenerationTarget } from '@/lib/course-generation/generation-scope';
@@ -542,7 +544,7 @@ export interface GenerateClassroomOptions extends AuxiliaryAuthoringHooks {
    */
   onStageAuthoringResponse?: (input: {
     outline: SceneOutline; stage: SceneGenerationCheckpointStage; modelFingerprint: string;
-    inputFingerprint: string; source: string; system: string; prompt: string; text: string; complete?: boolean;
+    inputFingerprint: string; source: string; system: string; prompt: string; text: string; complete?: boolean; headersTimedOut?: true;
     outputBudgetPolicy?: CourseOutputBudgetVersion; maxOutputTokens?: number;
   }) => Promise<void> | void;
   onStageAuthoringValidated?: (input: {
@@ -592,6 +594,7 @@ export interface GenerateClassroomOptions extends AuxiliaryAuthoringHooks {
   onSourceContentCheckpoint?: (checkpoint: SourceContentRecoveryCheckpoint) => Promise<void> | void;
   /** Identity-checked prior output supplies only reconstructable narration context. */
   sourceRecoveryScenes?: readonly Scene[];
+  retainedAssessmentTeaching?: readonly CompletedTeachingEvidence[];
   /** Completed trial linked to this course. Reconstruct its original first-section
    * context; saved stages still require exact page, source, body and model hashes. */
   completedTestLesson?: {
@@ -1174,7 +1177,10 @@ export async function generateClassroom(
       .finally(() => { pendingHeartbeat = undefined; });
   }, 15_000);
   try {
-    return await generateClassroomInternal(withOrganizationMediaPermissions(input), {
+    const effective = input.demoInteractionPolicy ? { ...input, enableInteractiveWhiteboard: false,
+      whiteboardTeachingPolicy: undefined, whiteboardDemonstrationPolicy: undefined,
+      teachingAnimationPolicy: undefined, teachingAnimationAuthoringVersion: undefined } : input;
+    return await generateClassroomInternal(withOrganizationMediaPermissions(effective), {
       ...options,
       onProgress: async (progress) => { latest = progress; await options.onProgress?.(progress); },
     }, backgroundAssets);
@@ -1431,17 +1437,20 @@ async function generateClassroomInternal(
   const teachingAnimationPolicy = isTeachingAnimationPolicy(input.teachingAnimationPolicy);
   const isAnimationTeachingPage = (outline: SceneOutline) => usesFullPageTeachingAnimation(outline, input);
   const originalVisualActionVersion = resolveManuscriptVisualActionVersion({ ...input, generationPolicyVersion });
+  const boundPageGuidance = input.pageGuidancePolicy === 'bound-page-guidance-v1' && !input.hostMicrocoursePolicy;
   const visualActionVersion = input.hostMicrocoursePolicy
     ? `${originalVisualActionVersion}:confirmed-slide-cues-${input.hostMicrocoursePolicy.split('-').at(-1)}`
-    : originalVisualActionVersion;
-  const playerManagedExploration = usesPlayerManagedInteractiveMicrocourse(input.hostMicrocoursePolicy);
+    : boundPageGuidance ? `${originalVisualActionVersion}:bound-page-guidance-v1` : originalVisualActionVersion;
+  const playerManagedExploration = boundPageGuidance || usesPlayerManagedInteractiveMicrocourse(input.hostMicrocoursePolicy);
   const usePlannedInteractiveOperations = usesFirstPassInteractiveMicrocourse(input.hostMicrocoursePolicy);
-  const stableCanvasLayout = input.hostMicrocoursePolicy === INTERACTIVE_HOST_MICROCOURSE_POLICY;
-  const bindManuscriptToNativeTargets = (outline: SceneOutline) => playerManagedExploration
-    && input.enableInteractiveWhiteboard === false && outline.type === 'slide'
+  const stableCanvasLayout = boundPageGuidance || input.hostMicrocoursePolicy === INTERACTIVE_HOST_MICROCOURSE_POLICY;
+  const bindManuscriptToNativeTargets = (outline: SceneOutline) => (playerManagedExploration && input.enableInteractiveWhiteboard === false
+    || boundPageGuidance && outline.teachingBrief?.teachingPlan?.teachingSurface === 'ppt')
+    && outline.type === 'slide'
     && !outline.visualIntent?.diagram && !outline.teachingToolPlan?.length
     && Boolean(outline.teachingBrief?.manuscript?.pptCues?.length);
   const requirements: UserRequirements = {
+    ...(input.demoInteractionPolicy ? { demoInteractionPolicy: input.demoInteractionPolicy } : {}),
     ...(interactiveGenerationPolicy ? { interactiveGenerationPolicy } : {}),
     ...(input.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: input.enableInteractiveWhiteboard } : {}),
     ...(input.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: input.whiteboardTeachingPolicy } : {}),
@@ -1665,10 +1674,7 @@ async function generateClassroomInternal(
       && typeof image.height === 'number' && Number.isFinite(image.height) && image.height > 0
       ? [[image.id, { width: image.width, height: image.height }]] : []));
   const preflight = await prepareTeachingPageCapacity(outlines, {
-    ...((nativePromptVersion === 'v16' || nativePromptVersion === 'v17') ? {
-      minimumDiagramFontSize: OBSERVATION_LED_LECTURE_TYPOGRAPHY.minimumBodyFontSize,
-      referenceLectureTypography: OBSERVATION_LED_LECTURE_TYPOGRAPHY,
-    } : {}),
+    ...nativeCapacityTypography(nativePromptVersion),
     adoptedDisplayText,
     nativeLectureAuthoring: options.slideVisualProjection !== false,
     resourceDimensions, explanationNodes: input.teachingExplanationNodes,
@@ -2583,7 +2589,8 @@ async function generateClassroomInternal(
           // The interactive author receives this same immutable manuscript.
           // Quiz authoring can overlap HTML generation once the ordinary page
           // structure is frozen. Map authoring still waits for actual HTML.
-          if (playerManagedExploration && safeOutline.type === 'interactive') {
+          if (safeOutline.type === 'interactive' && (playerManagedExploration
+            || safeOutline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY)) {
             recordProjectedTeachingEvidence(safeOutline, narration.segments.map(segment => ({ text: segment.text })));
             if (!identityCheckpoint && ttsTimingSelection.providerId === 'qwen-tts' && !animationTeachingPage) {
               // The player-managed interactive compiler uses these exact
@@ -3062,18 +3069,21 @@ async function generateClassroomInternal(
         if ('elements' in content) {
           const slideContent = content;
           const guidanceStarted = performance.now();
-          const staticGuidance = input.hostMicrocoursePolicy && manuscriptVisualActions && !animationTeachingPage
+          const authoredPptCues = safeOutline.teachingBrief?.teachingPlan?.teachingSurface === 'ppt'
+            && Boolean(safeOutline.teachingBrief.manuscript?.pptCues?.length);
+          const staticGuidance = (input.hostMicrocoursePolicy || boundPageGuidance && bindManuscriptToNativeTargets(safeOutline) || authoredPptCues)
+            && manuscriptVisualActions && !animationTeachingPage
             ? compileConfirmedSlideActions({ outline: safeOutline, content: slideContent, narration: teachingNarration,
               spotlightScopeVersion: input.spotlightScopeVersion,
               enableInteractiveWhiteboard: input.enableInteractiveWhiteboard,
               teachingAnimationPolicy: input.teachingAnimationPolicy,
               teachingAnimationAuthoringVersion: input.teachingAnimationAuthoringVersion }, {
                 allowStaticComparison: input.hostMicrocoursePolicy !== 'single-inquiry-v1',
-                useManuscriptCues: input.hostMicrocoursePolicy === 'single-inquiry-v3'
+                useManuscriptCues: authoredPptCues || boundPageGuidance || input.hostMicrocoursePolicy === 'single-inquiry-v3'
                   || usesParallelInteractiveMicrocourse(input.hostMicrocoursePolicy),
                 bindToNativeTargets: bindManuscriptToNativeTargets(safeOutline),
               }) : undefined;
-          if (staticGuidance) recordGenerationTiming('static-guidance', performance.now() - guidanceStarted);
+          if (manuscriptVisualActions) recordGenerationTiming(staticGuidance ? 'static-guidance' : 'model-guidance', performance.now() - guidanceStarted);
           const compiled = staticGuidance ?? (manuscriptVisualActions
             ? await validateAuthoringResponse(safeOutline, 'actions', actionInputFingerprint,
                 () => generateManuscriptVisualActions({ outline: safeOutline, content: slideContent, narration: teachingNarration,
@@ -3354,7 +3364,16 @@ async function generateClassroomInternal(
   };
   const locally = async <T>(outline: SceneOutline, generate: () => Promise<T>): Promise<T | undefined> => {
     if (failedLocalPages.has(outline.id)) return undefined;
-    try { return await generate(); }
+    try {
+      const execution = currentGenerationExecution();
+      if (!execution?.queueTicketId) return await generate();
+      const first = indexed.find(page => page.outline.type !== 'quiz');
+      const critical = outline.type === 'quiz' || !indexed.some(page => page.outline.id !== outline.id
+        && page.outline.type !== 'quiz' && sectionIdentity(page.outline) === sectionIdentity(outline)
+        && !teachingEvidenceById.has(page.outline.id));
+      const pagePriority = first?.outline.id === outline.id ? 0 : critical ? 1 : 2;
+      return await runWithGenerationExecution({ ...execution, pageId: outline.id, pagePriority }, generate);
+    }
     catch (error) {
       if (captureLocalFailure(error, [outline.id])) return undefined;
       // Notify all overlapping dispatchers at the failing node, before a
@@ -3372,6 +3391,8 @@ async function generateClassroomInternal(
   // Ready pages do not occupy a content worker while their actions are queued
   // or checked in Chromium. The model and browser pools own those resources.
   const streaming = input.resourcePipelineVersion === 'section-resource-pipeline-v1';
+  const ticket = currentGenerationExecution()?.queueTicketId;
+  const readyCapacity = streaming && ticket ? () => readyPageCapacity(ticket) : undefined;
   type SceneDraft = Awaited<ReturnType<typeof generateSceneDraft>>;
   const readyDrafts = new Map<string, Promise<SceneDraft | undefined>>();
   let readyFailure: unknown;
@@ -3734,13 +3755,14 @@ async function generateClassroomInternal(
         && (!hasAssessmentScope || sectionIdentity(teaching) === sectionIdentity(outline)
           || teaching.teachingUnitIds?.some((id) => requiredUnits.has(id))));
       if (missingTeaching) { blockDependentPage(outline, index, 'content'); return undefined; }
+      const quizTeaching = lectureAssessmentEvidence(outline, completedTeaching, options.retainedAssessmentTeaching);
       return generateSceneDraft(
       outline,
       index,
-      buildAssessmentContext(outline, completedTeaching),
-      { quizNarrationContext: quizNarrationContextFor(outline, completedTeaching, outlineContext),
+      buildAssessmentContext(outline, quizTeaching),
+      { quizNarrationContext: quizNarrationContextFor(outline, quizTeaching, outlineContext),
         quizContextBeforeNextOpening: quizNarrationContextFor(outline,
-          completedTeaching.filter((page) => page.outline.order < outline.order), outlineContext),
+          quizTeaching.filter((page) => page.outline.order < outline.order), outlineContext),
         // A completed trial could describe the next page before its narration
         // existed. Adding that later opening is a bridge change, not new quiz
         // teaching. Keep the exact actual assessment boundary and reconstruct
@@ -3750,7 +3772,7 @@ async function generateClassroomInternal(
       },
       );
     }),
-    { shouldContinue: () => !options.signal?.aborted && (!streaming || readyFailure === undefined) },
+    { readyCapacity, shouldContinue: () => !options.signal?.aborted && (!streaming || readyFailure === undefined) },
   );
 
   // Page expansion and continuous narration must be durable before this gate
@@ -3758,7 +3780,7 @@ async function generateClassroomInternal(
   let quizInputsFrozen = false;
   const publishMindMapSource = () => {
     if (mapSourceEmitted || !quizInputsFrozen || !options.onMindMapSourceReady || !streaming || !options.resourceClassroomId
-      || ttsTimingSelection.providerId !== 'qwen-tts' || options.signal?.aborted
+      || (input.enableTTS && ttsTimingSelection.providerId !== 'qwen-tts') || options.signal?.aborted
       || firstLocalFailure !== undefined || readyFailure !== undefined
       || indexed.some(({ outline }) => outline.type !== 'quiz' && !mapSourceScenes.has(outline.id))) return;
     const mapScenes = indexed.map(({ outline, index }): Scene => {
@@ -3800,10 +3822,11 @@ async function generateClassroomInternal(
   let teachingDrafts: Array<SceneDraft | undefined>;
   let pipelineFailure: unknown;
   try {
-    if (usesParallelInteractiveMicrocourse(input.hostMicrocoursePolicy)) {
-      for (const { outline, index } of indexed) {
-        if (outline.type === 'interactive' && outline.teachingBrief?.manuscript) startReadyDraft(outline, index);
-      }
+    for (const { outline, index } of indexed) {
+      if (outline.type === 'interactive' && outline.teachingBrief?.manuscript
+        && (usesParallelInteractiveMicrocourse(input.hostMicrocoursePolicy)
+          || outline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY)
+        && !contentPages.some(page => page.index === index)) startReadyDraft(outline, index);
     }
     preparedContentDrafts = await mapWithConcurrencySettledOnError(contentPages, sceneConcurrency,
       async ({ outline, index }) => {
@@ -3818,7 +3841,7 @@ async function generateClassroomInternal(
         if (draft && !draft.scene && 'elements' in draft.content) preparedByIndex.set(index, { content: draft.content });
         wakeReadySections();
         return draft;
-      }, { shouldContinue: () => !options.signal?.aborted && readyFailure === undefined });
+      }, { readyCapacity, shouldContinue: () => !options.signal?.aborted && readyFailure === undefined });
     await sectionPump;
     if (readyFailure !== undefined) throw readyFailure;
     for (const draft of preparedContentDrafts) if (draft?.scene) completedContentDrafts.set(draft.outline.id, draft);
@@ -3918,7 +3941,7 @@ async function generateClassroomInternal(
           scene: completed.scene!.order === index ? completed.scene : { ...completed.scene!, order: index },
         } : generateSceneDraft(outline, index, '', preparedByIndex.get(index));
       }),
-      { shouldContinue: () => !options.signal?.aborted && readyFailure === undefined },
+      { readyCapacity, shouldContinue: () => !options.signal?.aborted && readyFailure === undefined },
     );
     for (const draft of teachingDrafts) if (draft?.scene) mapSourceScenes.set(draft.outline.id, draft.scene);
     if (teachingDrafts.every(draft => draft?.scene)) publishMindMapSource();

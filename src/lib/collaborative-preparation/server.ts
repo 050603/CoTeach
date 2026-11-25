@@ -1,4 +1,4 @@
-import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
+import { getOrganizationAi, getOrganizationProvider, withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "@prisma/client";
@@ -235,6 +235,11 @@ export async function submitPreparationMutation(courseId: string, ownerId: strin
     if (input.selectedOptionId && !option) throw new PreparationError("问题或选项已更新，请使用当前问题作答。", "PREPARATION_QUESTION_CHANGED", 409);
     const userMessage = retry ? "" : [option ? `关于“${previous.currentQuestion!.prompt}”，我选择：${option.label}。${option.description}` : "", input.message?.trim() || (input.action === "continue" ? "请继续深入讨论这份方案，帮助我考虑还值得推敲的教学取舍。" : "")].filter(Boolean).join("\n");
     if (!retry && !userMessage) throw new PreparationError("请描述课程需求或选择一个方案。");
+    // Replaying a saved model answer and confirming an existing plan need no new model call.
+    if (input.action !== "retry") {
+      const allowed = await withTeacherOrganizationAi(ownerId, () => !getOrganizationAi() || Boolean(getOrganizationProvider("providers")), tx);
+      if (!allowed) throw new PreparationError("本组织尚未启用教学模型，请联系组织管理员后重新提交。", "ORGANIZATION_CAPABILITY_DISABLED", 403);
+    }
     const state: State = { ...previous, readyToConfirm: false, referenceIds: input.referenceIds ?? previous.referenceIds, textbookSelections: input.textbookSelections ?? previous.textbookSelections };
     if (textbookIdentity(previous.textbookSelections) !== textbookIdentity(state.textbookSelections)) state.resolvedTextbooks = undefined;
     if (referenceIdentity(previous.referenceIds) !== referenceIdentity(state.referenceIds)) state.referenceMaterials = [];

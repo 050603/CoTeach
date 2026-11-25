@@ -5,15 +5,18 @@ import path from 'node:path';
 import type { PersistedClassroomData } from './classroom-storage';
 import type { Scene, Stage } from '@/lib/openmaic/types/stage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ transaction: vi.fn(), query: vi.fn(), execute: vi.fn(), findJob: vi.fn() }));
+const mocks = vi.hoisted(() => ({ transaction: vi.fn(), query: vi.fn(), execute: vi.fn() }));
 vi.mock('@/lib/db/client', () => ({ prisma: { $transaction: mocks.transaction } }));
 let directory = '';
+let activeExecutionId: string;
 beforeEach(async () => {
   vi.resetModules(); vi.clearAllMocks(); directory = await mkdtemp(path.join(os.tmpdir(), 'classroom-guard-'));
   vi.stubEnv('CLASSROOM_DATA_DIR', directory); vi.stubEnv('DATABASE_URL', ''); vi.stubEnv('COURSE_GENERATION_WORKER_MODE', 'embedded');
-  mocks.query.mockResolvedValue([]); mocks.execute.mockResolvedValue(1);
-  mocks.findJob.mockResolvedValue({ status: 'RUNNING', targetType: 'CLASSROOM_TEMPLATE', targetId: 'course', trace: { state: { executionId: 'execution' } } });
-  mocks.transaction.mockImplementation(async fn => fn({ $executeRaw: mocks.execute, $queryRaw: mocks.query, generationJob: { findUnique: mocks.findJob } }));
+  activeExecutionId = 'execution';
+  mocks.execute.mockResolvedValue(1);
+  mocks.query.mockImplementation(async (_query: TemplateStringsArray, jobId: string, courseId: string, executionId: string) =>
+    jobId === 'job' && courseId === 'course' && executionId === activeExecutionId ? [{ id: jobId }] : []);
+  mocks.transaction.mockImplementation(async fn => fn({ $executeRaw: mocks.execute, $queryRaw: mocks.query }));
 });
 afterEach(async () => { vi.unstubAllEnvs(); await rm(directory, { force: true, recursive: true }); });
 const fixture = () => ({ id: 'classroom', stage: { id: 'classroom', name: '草稿' } as Stage, scenes: [{ id: 'page', actions: [], content: { type: 'slide' } }] as unknown as Scene[] });
@@ -59,7 +62,7 @@ describe('classroom mutation guards', () => {
   it('refuses a lost execution before writing under the shared classroom lock', async () => {
     const storage = await import('./classroom-storage'); await storage.persistClassroom(fixture());
     vi.stubEnv('DATABASE_URL', 'postgresql://isolated-test'); vi.stubEnv('COURSE_GENERATION_WORKER_MODE', 'external');
-    mocks.findJob.mockResolvedValue({ status: 'RUNNING', targetId: 'course', targetType: 'CLASSROOM_TEMPLATE', trace: { state: { executionId: 'replacement' } } });
+    activeExecutionId = 'replacement';
     const { runWithGenerationExecution } = await import('@/lib/course-generation/execution-context');
     await expect(runWithGenerationExecution({ jobId: 'job', courseId: 'course', executionId: 'execution' }, () => storage.updatePersistedClassroomScenes('classroom', []))).rejects.toThrow('GENERATION_JOB_EXECUTION_LOST');
     expect((await storage.readClassroom('classroom'))?.revision).toBe(1);

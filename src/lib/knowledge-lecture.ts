@@ -216,7 +216,7 @@ export function deriveKnowledgeLectureSectionsFromOutlines(
   }
   return [...grouped.entries()].flatMap(([id, scenes], order) => {
     const quiz = scenes.find((scene) => scene.type === "quiz");
-    if (!quiz) return [];
+    if (!quiz && !scenes.every(scene => scene.assessmentPlacement === "lecture-end")) return [];
     const title = typeof scenes[0]?.lectureSectionTitle === "string"
       ? scenes[0].lectureSectionTitle
       : `第 ${order + 1} 节`;
@@ -226,8 +226,8 @@ export function deriveKnowledgeLectureSectionsFromOutlines(
       order,
       knowledgePointIds: unique(scenes.flatMap((scene) => scene.knowledgePointIds ?? [])),
       sceneOutlineIds: scenes.filter((scene) => scene.type !== "quiz").map((scene) => scene.id),
-      quizOutlineId: quiz.id,
-      ...(quiz.quizConfig && typeof quiz.quizConfig === "object" && typeof (quiz.quizConfig as { allocatedPoints?: number }).allocatedPoints === "number"
+      ...(quiz ? { quizOutlineId: quiz.id } : {}),
+      ...(quiz?.quizConfig && typeof quiz.quizConfig === "object" && typeof (quiz.quizConfig as { allocatedPoints?: number }).allocatedPoints === "number"
         ? { maxScore: (quiz.quizConfig as { allocatedPoints: number }).allocatedPoints } : {}),
       estimatedMinutes: Math.max(2, Math.round(scenes.reduce(
         (sum, scene) => sum + Math.max(0, scene.targetDurationSec ?? scene.estimatedDuration ?? 0),

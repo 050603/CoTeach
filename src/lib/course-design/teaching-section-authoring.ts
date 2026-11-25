@@ -23,7 +23,7 @@ import { compatibleSpokenSectionRequestFingerprints, spokenSectionRequestFingerp
 import { normalizeInteractiveWidgetContract, resolveInteractiveLearningTaskAlias } from '@/lib/openmaic/generation/interactive-widget-contract';
 import { GUIDED_TEACHING_CONTRACT, GUIDED_TEACHING_CONTRACT_V2, GUIDED_TEACHING_CONTRACT_V3, GUIDED_TEACHING_CONTRACT_V4 } from './legacy-guided-prompt-compat';
 import { compileSavedCasePresentation, includeSavedCasePresentation, CONTINUOUS_TEACHING_CONTRACT } from './continuous-teaching';
-import { projectInteractivePageToLecture, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from '@/lib/openmaic/generation/interaction-mode-policy';
+import { bestDemoInteraction, projectInteractivePageToLecture, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from '@/lib/openmaic/generation/interaction-mode-policy';
 import { normalizePageDisplayGroups, recoverPageDisplayGroups, projectPageDisplayGroups } from './page-display-groups';
 import { projectSelectionLearnerConstraints, projectTeachingSelectionSources } from './teaching-material-selection';
 import { normalizePageTeachingMaterials } from './page-teaching-materials';
@@ -1183,11 +1183,53 @@ function assembleSpokenSegments(segments: unknown[], target: NonNullable<Teacher
 export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: number,
   previousSections: readonly TeachingBlueprintSection[] = [],
   authoringPolicy: SpokenSectionPolicy = SPOKEN_SECTION_POLICY): SpokenSectionRequest {
+  if (input.demoInteractionTarget !== undefined) {
+    const target = input.demoInteractionTarget;
+    const selected = target && input.sectionPlans?.findIndex(section => section.knowledgePointIds.includes(target.knowledgePointId)) === index;
+    const base = buildSpokenSectionRequest({ ...input, demoInteractionTarget: undefined,
+      generationMode: selected ? input.generationMode : 'standard' }, index, previousSections, authoringPolicy);
+    const instruction = selected
+      ? `全课仅本节可安排一页互动，用实际操控与反馈讲清知识点 ${target.knowledgePointId}。选题依据：${target.reason}。选本节最适合该任务的一页，若操作没有教学价值可全部采用 PPT。`
+      : '本节所有讲授页使用 PPT。用原始材料、图示、对照和教师示范讲清过程，讲稿与显示内容直接对应。';
+    const system = base.system + '\n组织演示模式的页数约束优先。' + instruction + ' 其余页面均提供可独立讲授的 PPT 材料和讲稿，不要求学生操作未生成的控件。小测沿用原安排。';
+    return { ...base, system, fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt: base.prompt }, input.generationModelFingerprint) };
+  }
+  if (input.assessmentPlacement === 'lecture-end' && (input.sectionPlans?.length ?? 0) > 1) {
+    const base = buildSpokenSectionRequest({ ...input, assessmentPlacement: undefined }, index, previousSections, authoringPolicy);
+    const final = index === input.sectionPlans!.length - 1;
+    const instruction = final
+      ? `全部小节讲完后统一检测一次。assessmentPlan.questionTypes 按 assessmentScope 的所有学习目标共同规划。${input.assessmentMode === 'constructed-response'
+        ? '只设 1 道 short_answer 综合简答题。' : '共设 2–4 道题，按目标选用 single、multiple、true_false、matching 或 fill_blank。'}按 assessmentWorkload 在此处预留一次作答、引导与转换时间，本次仅返回题型顺序。`
+      : '本节结束直接衔接下一节讲授，所有小节讲完后再统一检测。本节省略 assessmentPlan，测验预算为零，扣除实际操作与页面转换后的时间均可用于讲授。';
+    const payload = JSON.parse(base.prompt);
+    payload.assessmentPlacement = 'lecture-end';
+    if (!final && payload.teachingArc) payload.teachingArc.ending = 'continue-to-next-section';
+    if (final) payload.assessmentScope = input.sectionPlans!.map(({ title, knowledgePointIds }, i) => ({
+      title, knowledgePointIds, ...(previousSections[i] ? { learningObjective: previousSections[i].learningObjective } : {}),
+    }));
+    Object.assign(payload.speechBudget, {
+      allocation: final ? 'lecture-assessment-and-operation-before-narration' : 'operation-before-narration',
+      guidance: instruction,
+    });
+    let system = base.system.replace(/^learningObjective 用一句话.*assessmentPlan.*$/m,
+      'learningObjective 用一句话说明本节完成后能够理解或判断的范围。' + instruction)
+      .replace(/节末检测|章节小测/g, '讲授结束后的统一检测');
+    if (!final) system = system.replace('、assessmentPlan、sharedContext', '、sharedContext')
+      .replaceAll('留足操作与小测时段', '留足实际操作时间')
+      .replaceAll('自然交接讲授结束后的统一检测', '自然衔接下一节讲授');
+    const prompt = JSON.stringify(payload);
+    return { ...base, system, prompt, fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt }, input.generationModelFingerprint) };
+  }
   const guidedLecture = input.sectionLecturePolicy === 'progressive-explanation-v4';
   const formulaWhiteboard = guidedLecture && input.enableInteractiveWhiteboard !== false
     && (input.teachingAnimationPolicy === 'teaching-animation-v5' || input.teachingAnimationPolicy === 'teaching-animation-v6');
   if (input.manuscriptPptCues && authoringPolicy === SPOKEN_SECTION_POLICY) {
     const original = buildSpokenSectionRequest({ ...input, manuscriptPptCues: undefined }, index, previousSections, authoringPolicy);
+    if (input.manuscriptPptCues === 'planned-ppt-v1') {
+      const system = original.system + '\n已经决定以 PPT 独立讲授的静态页，随口播给出 pptCues:[{segmentId,displayQuote,speechQuote,endSpeechQuote?}]。每个有助于理解的指示分别引用本页可见证据及本段开始讲解它的连续原话。没有准确目标时留空。保留原先的讲授介质、全部互动、动画、图示、口播与证据要求。';
+      return { ...original, system, manuscriptPptCues: true,
+        fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt: original.prompt }, input.generationModelFingerprint) };
+    }
     const firstDraft = applyTeacherSpeechTarget(input, index, original);
     const system = `${firstDraft.system}\n\n${[
       '普通静态页在定稿时同时编写 pptCues:[{segmentId,displayQuote,speechQuote,endSpeechQuote?}]。segmentId 指本页实际段落，displayQuote 逐字取自本页实际可见材料的区别性正文或表格行（不要用标题），speechQuote 逐字取自本段真正开始解释这个目标的短语，两个短语可以不同，各自在目标范围内应无歧义。跨句持续时 endSpeechQuote 取同段真实结束短语。',
@@ -1963,6 +2005,9 @@ function normalizePageOwnedSpokenSegments(raw: RecordValue, policy: SpokenSectio
   if (!usesVisibleTeachingMaterials(policy) && policy !== PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY || !Array.isArray(raw.pages)) return raw;
   const pages = raw.pages.map(object);
   if (!pages.some((page) => Object.hasOwn(page, 'segments'))) return raw;
+  const originals = pages.flatMap(page => Array.isArray(page.segments) ? page.segments : []);
+  const originalIds = new Set(originals.map(segment => text(object(segment).id)));
+  const assigned = new Set<string>();
   const segments: unknown[] = [];
   const normalizedPages = pages.map((page, index) => {
     if (!Array.isArray(page.segments) || !page.segments.length) {
@@ -1978,13 +2023,35 @@ function normalizePageOwnedSpokenSegments(raw: RecordValue, policy: SpokenSectio
       || fingerprintGenerationValue(page.segmentIds) !== fingerprintGenerationValue(segmentIds))) {
       throw new Error('页内讲稿与页面 segmentIds 的归属或顺序冲突');
     }
-    segments.push(...page.segments);
-    const normalized: RecordValue = { ...page, segmentIds };
+    if (new Set(segmentIds).size !== segmentIds.length) throw new Error('同一页面的口播段落必须有唯一 ID');
+    const aliases = new Map<string, string>();
+    for (const [position, id] of segmentIds.entries()) {
+      if (!id) throw new Error('小节口播段落必须有唯一 ID 与非空正文');
+      let scoped = id;
+      if (assigned.has(id)) {
+        scoped = `page-${index + 1}-segment-${position + 1}`;
+        while (originalIds.has(scoped) || assigned.has(scoped)) scoped += '-local';
+        aliases.set(id, scoped);
+      }
+      assigned.add(scoped);
+      segments.push(scoped === id ? page.segments[position] : { ...object(page.segments[position]), id: scoped });
+    }
+    // These references are owned by the same page as its inline speech.
+    const rebind = (value: unknown, key?: string): unknown => {
+      if (typeof value === 'string' && (key === 'segmentId' || key === 'segmentIds' || key === 'nodeIds')) {
+        return aliases.get(value) ?? value;
+      }
+      if (Array.isArray(value)) return value.map(item => rebind(item, key));
+      if (isSpokenSectionRecord(value)) return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, rebind(item, name)]));
+      return value;
+    };
+    const normalized: RecordValue = { ...(aliases.size ? object(rebind(page)) : page),
+      segmentIds: segmentIds.map(id => aliases.get(id) ?? id) };
     delete normalized.segments;
     return normalized;
   });
   if (Object.hasOwn(raw, 'segments') && (!Array.isArray(raw.segments)
-    || fingerprintGenerationValue(raw.segments) !== fingerprintGenerationValue(segments))) {
+    || fingerprintGenerationValue(raw.segments) !== fingerprintGenerationValue(originals))) {
     throw new Error('页内讲稿与根级 segments 的正文、身份或顺序冲突');
   }
   return { ...raw, segments, pages: normalizedPages };
@@ -2186,12 +2253,21 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   });
   const unitId = `${request.sectionId}:unit`;
   const owned = new Set<string>();
+  const target = input.demoInteractionTarget;
+  const demo = target !== undefined;
+  const selectedSection = target && input.sectionPlans!.findIndex(section => section.knowledgePointIds.includes(target.knowledgePointId)) === index;
+  const selectedPage = selectedSection ? bestDemoInteraction(raw.pages.map(value => {
+    const page = object(value);
+    const belongs = list(page.segmentIds).some(id => nodes.some(node => node.id === idMap.get(id)
+      && node.knowledgePointIds?.includes(target.knowledgePointId)));
+    return belongs ? page : undefined;
+  })) : -1;
   const sectionInteractivePageCount = baselineInteraction
     ? raw.pages.filter((value) => object(value).type === 'interactive').length : 0;
   const pages: TeachingBlueprintPage[] = raw.pages.map((value, pageIndex) => {
     const originalPage = object(value);
-    const projected = isGuidedSpokenPolicy(request.authoringPolicy) && input.generationMode !== 'deep-interaction'
-      ? projectInteractivePageToLecture(originalPage as RecordValue & { type: string }) : { page: originalPage };
+    const projected = (demo && pageIndex !== selectedPage) || (isGuidedSpokenPolicy(request.authoringPolicy) && input.generationMode !== 'deep-interaction')
+      ? projectInteractivePageToLecture(originalPage as RecordValue & { type: string }, demo) : { page: originalPage };
     if ('diagnostic' in projected && projected.diagnostic) sourceDiagnostics.add(String(projected.diagnostic));
     const page = projected.page, title = text(page.title);
     const visualRelationship = page.visualRelationship
@@ -2207,6 +2283,16 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       for (const diagnostic of recovered.diagnostics) sourceDiagnostics.add(`${title}：${diagnostic}`);
     }
     let keyPoints = displayGroups ? projectPageDisplayGroups(displayGroups) : list(page.keyPoints);
+    if (native && interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY && page.type === 'interactive'
+      && !keyPoints.length && page.widgetOutline && typeof page.widgetOutline === 'object') {
+      // The instrument's labeled readings are its actual visible content.
+      // Preserve them verbatim when the author supplied no static slide copy.
+      const { readouts } = page.widgetOutline as RecordValue;
+      if (Array.isArray(readouts) && readouts.length && readouts.every(label => typeof label === 'string' && label.trim())) {
+        keyPoints = readouts.map(label => label.trim());
+        displayGroups = keyPoints.map(text => ({ kind: 'statement' as const, text }));
+      }
+    }
     if (diagramOnly && !keyPoints.length) displayGroups = [];
     // A dedicated situation page may legitimately keep its only body in the
     // canonical case field. Project it before checking page executability.
@@ -2274,7 +2360,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       widgetOutline = { ...config, responseInputs: authority };
       sourceDiagnostics.add(`${title}：页级 responseInputs 已归一到唯一 widgetOutline.responseInputs，保留原始输入与响应`);
     }
-    const widget = type === 'interactive' ? normalizeInteractiveWidgetContract({ widgetType: page.widgetType,
+    const widget = type === 'interactive' ? normalizeInteractiveWidgetContract({ widgetType: page.widgetType, learningTask,
       ...(baselineInteraction ? { interactiveGenerationPolicy,
         interactionDecision: raw.interactionDecision, sectionInteractivePageCount,
         sourcePageIds: [page.id, page.pageId, `page-${pageIndex + 1}`] } : {}),
@@ -2288,7 +2374,9 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       && Boolean(page.formulaWalkthrough);
     const formulaWalkthrough = formulaBoardRequested ? parseFormulaWalkthrough(page.formulaWalkthrough) : undefined;
     if (formulaBoardRequested && !formulaWalkthrough) sourceDiagnostics.add(`${title}：公式白板计划缺少有效的原式、步骤或返回短语，保留原讲稿并交由分步动画编排`);
-    const manuscriptPptCues = request.manuscriptPptCues && type === 'slide' && !formulaBoardRequested && page.teachingSurface === 'ppt'
+    const staticPpt = page.teachingSurface === 'ppt' || (input.manuscriptPptCues === 'planned-ppt-v1'
+      && input.enableInteractiveWhiteboard === false && page.teachingSurface === undefined);
+    const manuscriptPptCues = request.manuscriptPptCues && type === 'slide' && !formulaBoardRequested && staticPpt
       ? compileManuscriptPptCues(page.pptCues, nodes.filter(node => ids.includes(node.id)), idMap, keyPoints) : [];
     return { id: `${request.sectionId}-page-${pageIndex + 1}`, type, title,
       ...(manuscriptPptCues.length ? { manuscriptPptCues } : {}),
@@ -2376,10 +2464,11 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   }
   const budget = sectionBudget(input, index);
   const duration = budget.total;
-  const assessment = isWorkloadFirstSpokenPolicy(request.authoringPolicy)
+  const deferred = input.assessmentPlacement === 'lecture-end' && index < input.sectionPlans!.length - 1;
+  const assessment = !deferred && isWorkloadFirstSpokenPolicy(request.authoringPolicy)
     ? compileSectionAssessmentPlan(raw.assessmentPlan, input.assessmentMode, plan.knowledgePointIds.length >= 3 ? 3 : 2) : undefined;
   for (const diagnostic of assessment?.diagnostics ?? []) sourceDiagnostics.add(`${plan.title}：${diagnostic}`);
-  let assessmentDurationSec = assessment ? Math.min(assessment.plan.totalDurationSec, Math.max(0, duration - pages.length)) : budget.assessment;
+  let assessmentDurationSec = assessment ? Math.min(assessment.plan.totalDurationSec, Math.max(0, duration - pages.length)) : deferred ? 0 : budget.assessment;
   if (assessment && assessmentDurationSec < assessment.plan.totalDurationSec) sourceDiagnostics.add(
     `${plan.title}：测验完整任务、引导与转换预计 ${assessment.plan.totalDurationSec} 秒，当前仅分配 ${assessmentDurationSec} 秒；保留完整题型计划与讲稿，不声明时间适配`);
   const separateOperation = isOperationSpokenPolicy(request.authoringPolicy);
@@ -2395,7 +2484,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     ? Math.max(pages.length, duration - assessmentDurationSec - learnerActivityDurationSec - transitionDurationSec)
     : duration - assessmentDurationSec - learnerActivityDurationSec - transitionDurationSec;
   // Extra time on the self-paced quiz page is available for thinking and feedback.
-  const studentBufferSec = teacherPlannedSpeech !== undefined
+  const studentBufferSec = !deferred && teacherPlannedSpeech !== undefined
     ? Math.max(0, narrationRemainder - Math.max(pages.length, teacherPlannedSpeech)) : 0;
   const teachingDurationSec = narrationRemainder - studentBufferSec;
   assessmentDurationSec += studentBufferSec;
@@ -2612,6 +2701,8 @@ export async function generateSpokenTeachingBlueprint(input: TeachingBlueprintIn
     ...(authoringPolicy === SPOKEN_SECTION_POLICY && input.generationMode === 'deep-interaction'
       && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy)
       ? { interactiveGenerationPolicy: input.interactiveGenerationPolicy } : {}),
+    ...(input.assessmentPlacement && input.sectionPlans.length > 1
+      ? { lectureEndAssessmentSectionId: `teaching-section-${input.sectionPlans.length}` } : {}),
     assessmentMode: input.assessmentMode, qualityDiagnostics, sections,
     knowledgeLearningSequence: input.knowledgePoints.map((point, index) => ({ id: point.id, name: point.name,
       prerequisiteKnowledge: pointBoundaries[index]?.prerequisiteKnowledge ?? [] })),

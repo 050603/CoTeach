@@ -79,6 +79,7 @@ import styles from "./fast-course-generator.module.css";
 type JobStatus = "queued" | "running" | "review_available" | "paused" | "cancelling" | "cancelled" | "completed" | "failed";
 
 type DesignJob = {
+  queue?: CourseQueueStatus;
   id: string;
   version?: number;
   recovery?: GenerationRecoveryCapability;
@@ -135,6 +136,7 @@ type DesignJob = {
 };
 
 type ResponsePayload = {
+  whiteboardAllowed?: boolean;
   backgroundEnabled: boolean;
   job: DesignJob | null;
   knowledgePreview?: {
@@ -149,11 +151,14 @@ type ResponsePayload = {
   detail?: string;
 };
 
+type CourseQueueStatus = import('@/lib/course-generation/course-queue').CourseQueueStatus;
+
 type ClassroomGenerationResponse = {
   backgroundEnabled: boolean;
   recoveryPhase?: "design";
   detail?: string;
   job: (QuickClassroomGenerationSnapshot & {
+    queue?: CourseQueueStatus;
     id: string;
     version?: number;
     recovery?: GenerationRecoveryCapability;
@@ -421,7 +426,10 @@ export function FastCourseGenerator({
     loadedScenesCount: number;
     revision: number;
   } | null>(null);
-  const [options, setOptions] = useState(() => defaultOptions(preparationMode));
+  const [savedOptions, setOptions] = useState(() => defaultOptions(preparationMode));
+  const [boardPermission, setBoardPermission] = useState<{ courseId: string; allowed: boolean }>();
+  const whiteboardAllowed = boardPermission?.courseId === course.id && boardPermission.allowed;
+  const options = useMemo(() => whiteboardAllowed ? savedOptions : { ...savedOptions, enableInteractiveWhiteboard: false }, [whiteboardAllowed, savedOptions]);
   const settings = useMemo<CourseGenerationSettings>(() => ({
     generationMode,
     generationScope,
@@ -540,6 +548,7 @@ export function FastCourseGenerator({
   }, [brief, inputIdentity, inputStorageKey, job?.id, job?.status, preparationMode, referenceMaterials, restoredInputKey, running, settings, sourceKey, textbookSelections]);
 
   const applyPayload = useCallback((payload: ResponsePayload) => {
+    if (payload.whiteboardAllowed !== undefined) setBoardPermission({ courseId: course.id, allowed: payload.whiteboardAllowed });
     setBackgroundEnabled(payload.backgroundEnabled);
     setJob(payload.job);
     setJobLoaded(true);
@@ -607,7 +616,7 @@ export function FastCourseGenerator({
     const response = await fetch(`/api/courses/${course.id}/design-generation`, { cache: "no-store", signal });
     const payload = await readJsonResponse<ResponsePayload>(response, "快速生成服务没有返回内容，请刷新页面后重试。");
     if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法读取课程生成状态"));
-    return payload;
+    return { ...payload, whiteboardAllowed: payload.whiteboardAllowed !== false };
   }, [course.id]);
   const designSync = useVisibilityPolling({
     scopeKey: `${course.id}:design`, intervalMs: running ? 2_000 : false,
@@ -1041,6 +1050,7 @@ export function FastCourseGenerator({
         failureMessage={failureMessage}
         operationError={error}
         onReturnToPreparation={classroomFailed ? () => setSourceReviewOpen(true) : undefined}
+        queue={(job?.status === 'completed' ? classroomJob : job)?.queue}
         message={generationMessage}
         onCancel={() => void cancelGeneration()}
         onLeave={() => {
@@ -1133,7 +1143,8 @@ export function FastCourseGenerator({
         ? <GenerationOptionButton key={key} label={label} icon={icon} active={false} description={VIDEO_UNAVAILABLE_MESSAGE}
           onClick={() => toast.info(VIDEO_UNAVAILABLE_MESSAGE, { id: "collaborative-preparation-video-unavailable" })} />
         : <GenerationOptionButton key={key} label={label} icon={icon}
-          active={options[key]} description={description} onClick={() => toggleResource(key)} />)}
+          active={options[key]} disabled={key === "enableInteractiveWhiteboard" && !whiteboardAllowed}
+                description={key === "enableInteractiveWhiteboard" && !whiteboardAllowed ? "组织未开放互动白板" : description} onClick={() => toggleResource(key)} />)}
       <GenerationOptionButton label="深度交互" icon={Sparkles} active={generationMode === "deep-interaction"}
         description="开启后可安排模拟、编程与探索。关闭时采用普通讲授。" onClick={toggleDeepInteraction} />
     </>
@@ -1145,11 +1156,12 @@ export function FastCourseGenerator({
           <fieldset className="space-y-5 border-t border-slate-100 py-4" disabled={submitting}>
             <div role="group" aria-label="生成内容选项" className="flex flex-wrap gap-3">
               {RESOURCE_OPTIONS.map(({ key, packageLabel, icon, description }) => <OptionToggle key={key} label={packageLabel} icon={icon}
-                active={options[key]} description={description} onClick={() => toggleResource(key)} />)}
+                active={options[key]} disabled={key === "enableInteractiveWhiteboard" && !whiteboardAllowed}
+                description={key === "enableInteractiveWhiteboard" && !whiteboardAllowed ? "组织未开放互动白板" : description} onClick={() => toggleResource(key)} />)}
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
               <GenerationModeButton active={generationScope === "test-lesson"} ariaLabel={generationScope === "test-lesson" ? "关闭测试模式，生成完整课程" : "开启首小节测试模式"} icon={FlaskConical} label="测试首小节" description="规划整课结构与时长，仅生成首小节大纲、讲稿、页面和资源；满意后保留首节，继续补齐全课。" onClick={() => setGenerationScope((current) => current === "test-lesson" ? "full-course" : "test-lesson")} />
-              <GenerationModeButton active={assessmentMode === "constructed-response"} ariaLabel={assessmentMode === "constructed-response" ? "关闭深度作答，使用普通检测" : "开启深度作答模式"} icon={PenLine} label="深度作答" description="每小节用一道综合简答题检测理解；默认使用多种客观题。" onClick={() => setAssessmentMode((current) => current === "constructed-response" ? "adaptive" : "constructed-response")} />
+              <GenerationModeButton active={assessmentMode === "constructed-response"} ariaLabel={assessmentMode === "constructed-response" ? "关闭深度作答，使用普通检测" : "开启深度作答模式"} icon={PenLine} label="深度作答" description="每次检测用一道综合简答题。知识讲授不足 20 分钟时，讲完所有小节再统一检测。" onClick={() => setAssessmentMode((current) => current === "constructed-response" ? "adaptive" : "constructed-response")} />
               <GenerationModeButton active={generationMode === "deep-interaction"} ariaLabel={generationMode === "deep-interaction" ? "关闭深度交互，使用讲授模式" : "开启深度交互模式"} icon={Sparkles} label="深度交互" description="在适合的知识点安排模拟、编程与探索。" onClick={toggleDeepInteraction} />
             </div>
           </fieldset>
@@ -1166,7 +1178,7 @@ export function FastCourseGenerator({
       <GenerationSelect label="课堂检测" icon={ListChecks} value={assessmentMode} onChange={setAssessmentMode} disabled={disabled}
         choices={[
           ["adaptive", "普通检测", "根据教学内容选用客观题"],
-          ["constructed-response", "综合简答", "每小节用一道简答题检查思路"],
+          ["constructed-response", "综合简答", "每次检测用一道简答题检查思路"],
         ]} />
     </div>;
   }
@@ -1411,12 +1423,13 @@ function GenerationModeButton({
 }
 
 function OptionToggle({
-  active,
+  disabled, active,
   description,
   icon: Icon,
   label,
   onClick,
 }: {
+  disabled?: boolean;
   active: boolean;
   description: string;
   icon: LucideIcon;
@@ -1424,7 +1437,7 @@ function OptionToggle({
   onClick: () => void;
 }) {
   return (
-    <button
+    <button disabled={disabled}
       aria-pressed={active}
       aria-label={`${label}：${description}`}
       className={cn(
@@ -1440,14 +1453,15 @@ function OptionToggle({
   );
 }
 
-function GenerationOptionButton({ active, description, icon: Icon, label, onClick }: {
+function GenerationOptionButton({ disabled, active, description, icon: Icon, label, onClick }: {
+  disabled?: boolean;
   active: boolean;
   description: string;
   icon: LucideIcon;
   label: string;
   onClick: () => void;
 }) {
-  return <button type="button" aria-pressed={active} title={description} className={`${styles.generationOption} pbl-choice`} onClick={onClick}>
+  return <button disabled={disabled} type="button" aria-pressed={active} title={description} className={`${styles.generationOption} pbl-choice`} onClick={onClick}>
     <Icon size={15} aria-hidden="true" />{label}
   </button>;
 }

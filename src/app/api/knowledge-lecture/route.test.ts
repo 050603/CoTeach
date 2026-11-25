@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { LECTURE_ASSESSMENT_ID } from "@/lib/course-design/lecture-assessment";
 import type { Course, KnowledgeLectureAttempt } from "@/lib/session/types";
 import type { PersistedClassroomData } from "@openmaic/lib/server/classroom-storage";
 import { callLLM } from "@openmaic/lib/ai/llm";
@@ -202,6 +203,27 @@ describe("knowledge lecture server-authoritative grading", () => {
     expect(response.status).toBe(503);
     expect(store.persistAttempt).toHaveBeenCalledTimes(1); // Accepted answer only, no unretained grade commit.
     expect(vi.mocked(callLLM)).toHaveBeenCalledWith(expect.objectContaining({ maxRetries: 0 }), "quiz-grade", undefined, undefined);
+  });
+
+  it("grades a shared final assessment against the units taught across its sections", async () => {
+    const content = store.course!.content;
+    const blueprint = content.teachingBlueprint!;
+    const first = blueprint.sections[0];
+    blueprint.sections.push({ ...first, id: "section-2", units: [{ ...first.units[0], id: "unit-2" }] });
+    blueprint.lectureEndAssessmentSectionId = "section-2";
+    const lecture = content.knowledgeLectureSections![0];
+    content.knowledgeLectureSections = [{ ...lecture, quizOutlineId: undefined },
+      { ...lecture, id: LECTURE_ASSESSMENT_ID, quizOutlineId: LECTURE_ASSESSMENT_ID }];
+    const scene = store.classroom!.scenes[0];
+    scene.lectureSectionId = LECTURE_ASSESSMENT_ID;
+    scene.outlineId = LECTURE_ASSESSMENT_ID;
+    const response = await POST(request({ "choice-1": "A", "short-1": "" }, {
+      sectionId: LECTURE_ASSESSMENT_ID, quizOutlineId: LECTURE_ASSESSMENT_ID,
+    }));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ attempt: {
+      questions: [{ teachingUnitIds: ["unit-1"] }, { teachingUnitIds: ["unit-1", "unit-2"] }],
+    } });
   });
 
   it("ignores forged browser scores and uses the linked scene's question/rubric", async () => {

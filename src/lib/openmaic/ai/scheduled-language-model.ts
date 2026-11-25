@@ -31,7 +31,7 @@ export function scheduledLanguageModel<T extends LanguageModel>(model: T, source
       return async (options: { abortSignal?: AbortSignal; maxOutputTokens?: number; prompt?: unknown }) => {
         const durableExecution = currentGenerationExecution();
         let observedFinish = false;
-        const paced = providerShortWindow('llm', identity.modelId)?.tokens !== undefined;
+        const paced = (providerShortWindow('llm', identity.wireModelId) ?? providerShortWindow('llm', identity.modelId))?.tokens !== undefined;
         const request = { ...identity, kind: 'llm' as const, signal: options.abortSignal,
           estimatedTokens: modelProviderTokenReservation(identity, options.maxOutputTokens),
           pacingInputTokens: paced ? estimateProviderPacingInput(options.prompt) : undefined,

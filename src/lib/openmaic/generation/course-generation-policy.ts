@@ -75,8 +75,10 @@ export type CourseGenerationPolicyVersion = typeof COURSE_GENERATION_POLICY_VERS
   | typeof LEGACY_COURSE_GENERATION_POLICY_VERSION;
 export type CourseGenerationPolicyPins = {
   /** Independent opt-in; never defaulted when a saved task is resumed. */
+  demoInteractionPolicy?: 'single-best-page-v1';
   interactiveGenerationPolicy?: InteractiveGenerationPolicy;
   spotlightScopeVersion?: SpotlightScopeVersion;
+  pageGuidancePolicy?: 'bound-page-guidance-v1';
   outputBudgetPolicy?: CourseOutputBudgetVersion;
   generationPolicyVersion?: CourseGenerationPolicyVersion;
   /** Retired experiments: new requests clear these; saved requests are refused. */
@@ -117,7 +119,7 @@ export function usesConfirmedMicrocourseBudget(policy?: HostMicrocoursePolicy): 
  * client/previous-job values after object spread. Saved requests are resolved
  * separately so retired experiments cannot silently buy different input. */
 export function newCourseGenerationExecutionPins() {
-  return { inputEncodingPolicy: undefined, generationSchedulingVersion: undefined, spotlightScopeVersion: SPOTLIGHT_SCOPE_VERSION as SpotlightScopeVersion };
+  return { pageGuidancePolicy: 'bound-page-guidance-v1' as const, inputEncodingPolicy: undefined, generationSchedulingVersion: undefined, spotlightScopeVersion: SPOTLIGHT_SCOPE_VERSION as SpotlightScopeVersion };
 }
 
 /** Only durable pre-pin jobs interpret absence as the exact previous contract.
@@ -128,7 +130,7 @@ export function resolveCourseGenerationPolicyPins(
   input: CourseGenerationPolicyPins = {},
   context: 'new-request' | 'saved-job' = 'new-request',
 ): Required<Pick<CourseGenerationPolicyPins, 'outputBudgetPolicy' | 'generationPolicyVersion'>>
-  & Pick<CourseGenerationPolicyPins, 'interactiveGenerationPolicy' | 'spotlightScopeVersion'> {
+  & Pick<CourseGenerationPolicyPins, 'interactiveGenerationPolicy' | 'spotlightScopeVersion' | 'pageGuidancePolicy' | 'demoInteractionPolicy'> {
   if (input.spotlightScopeVersion !== undefined && input.spotlightScopeVersion !== SPOTLIGHT_SCOPE_VERSION) {
     throw Object.assign(new Error('Unsupported saved spotlight scope policy'), { code: 'GENERATION_POLICY_UNSUPPORTED' });
   }
@@ -150,6 +152,8 @@ export function resolveCourseGenerationPolicyPins(
     throw Object.assign(new Error('Unsupported saved course generation policy'), { code: 'GENERATION_POLICY_UNSUPPORTED' });
   }
   return { outputBudgetPolicy, generationPolicyVersion,
+    ...(input.demoInteractionPolicy === 'single-best-page-v1' ? { demoInteractionPolicy: input.demoInteractionPolicy } : {}),
+    ...(input.pageGuidancePolicy === 'bound-page-guidance-v1' ? { pageGuidancePolicy: input.pageGuidancePolicy } : {}),
     ...(input.spotlightScopeVersion ? { spotlightScopeVersion: input.spotlightScopeVersion } : {}),
     ...(input.interactiveGenerationPolicy ? { interactiveGenerationPolicy: input.interactiveGenerationPolicy } : {}) };
 }

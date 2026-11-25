@@ -803,6 +803,8 @@
 .pbl-platform-theme .pbl-template-card .pbl-library-art :is(.pbl-template-stage-badge, .pbl-template-status-badge) { top: 14px; bottom: auto; padding: 5px 9px; border: 1px solid #ffffffa8; border-radius: 7px; background: #fffffff0; color: var(--pbl-text-muted); font-weight: 650; letter-spacing: 0; backdrop-filter: blur(6px); }
 .pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-status-badge { right: 14px; left: auto; }
 .pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-stage-badge { left: 14px; color: var(--pbl-teacher); }
+.pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-visibility-badge { right: 14px; bottom: 14px; left: auto; display: grid; width: 28px; height: 28px; place-items: center; padding: 0; border: 1px solid #ffffffa8; border-radius: 7px; background: #fffffff0; color: var(--pbl-text-muted); }
+.pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-visibility-badge[data-opened=true] { color: var(--pbl-teacher); }
 .pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-status-badge[data-status=published] { color: var(--pbl-success); }
 .pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-status-badge[data-status=completed-unpublished] { color: var(--pbl-teacher); }
 .pbl-platform-theme .pbl-template-card .pbl-library-art .pbl-template-status-badge[data-status=incomplete] { color: var(--pbl-warning); }

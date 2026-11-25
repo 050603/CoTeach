@@ -1,3 +1,4 @@
+import { assessmentTeachingUnitIds } from "@/lib/course-design/lecture-assessment";
 import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { isTeacherRole } from "@/lib/auth/roles";
 import { authoredQuestionFingerprint, knowledgeTutorEvidence, tutorEvidencePrompt } from "@/lib/courses/knowledge-tutor-evidence";
@@ -145,7 +146,7 @@ async function previewExplanation(request: Request, body: KnowledgeLectureReques
     const question = scene.content.type === "quiz" ? scene.content.questions.find(item => item.id === questionId) : undefined;
     if (!question) return Response.json({ error: "QUESTION_CONTEXT_NOT_FOUND" }, { status: 404 });
     const section = content.knowledgeLectureSections?.find(item => item.quizOutlineId === (scene.outlineId || scene.id));
-    const sectionUnits = content.teachingBlueprint?.sections.find(item => item.id === section?.id)?.units.map(item => item.id) ?? [];
+    const sectionUnits = assessmentTeachingUnitIds(content.teachingBlueprint, section?.id);
     const adoptedPoints = question.knowledgePointIds?.filter(id => section?.knowledgePointIds.includes(id)) ?? [];
     const adoptedUnits = question.teachingUnitIds?.filter(id => sectionUnits.includes(id)) ?? [];
     const evidence = knowledgeTutorEvidence(content, adoptedPoints.length ? adoptedPoints : section?.knowledgePointIds ?? [],
@@ -202,7 +203,7 @@ async function reviewExplanation(body: KnowledgeLectureRequest, course: {
   const sourceQuestion = scene?.content.type === "quiz" ? scene.content.questions.find(item => item.id === questionId) : undefined;
   if (!savedQuestion && !sourceQuestion) return Response.json({ error: "QUESTION_CONTEXT_NOT_FOUND" }, { status: 404 });
   const section = course.content.knowledgeLectureSections?.find(item => item.quizOutlineId === (scene?.outlineId || scene?.id));
-  const sectionUnits = course.content.teachingBlueprint?.sections.find(item => item.id === section?.id)?.units.map(item => item.id) ?? [];
+  const sectionUnits = assessmentTeachingUnitIds(course.content.teachingBlueprint, section?.id);
   const adoptedPoints = sourceQuestion?.knowledgePointIds?.filter(id => section?.knowledgePointIds.includes(id)) ?? [];
   const adoptedUnits = sourceQuestion?.teachingUnitIds?.filter(id => sectionUnits.includes(id)) ?? [];
   const evidence = knowledgeTutorEvidence(course.content,
@@ -262,7 +263,7 @@ function createAttempt(
   answers: Record<string, string | string[]>,
   courseContent: Partial<CourseContent>,
 ): KnowledgeLectureAttempt {
-  if (scene.content?.type !== "quiz") throw new Error("QUIZ_SCENE_NOT_FOUND");
+  if (scene.content?.type !== "quiz" || !section.quizOutlineId) throw new Error("QUIZ_SCENE_NOT_FOUND");
   const allowedKnowledgePointIds = new Set(section.knowledgePointIds);
   const allowedTeachingUnitIds = new Set(teachingUnitIds);
   const questions = scene.content.questions.map((question): KnowledgeLectureQuestionReview => {
@@ -440,8 +441,7 @@ async function handlePost(request: NextRequest) {
     }
     const answers = submittedAnswers(scene.content.questions, body.answers);
     if (!answers) return Response.json({ error: "QUIZ_ANSWERS_INVALID" }, { status: 400 });
-    const blueprintSection = course.content.teachingBlueprint?.sections.find((item) => item.id === sectionId);
-    const teachingUnitIds = blueprintSection?.units.map((unit) => unit.id) ?? [];
+    const teachingUnitIds = assessmentTeachingUnitIds(course.content.teachingBlueprint, sectionId);
     let attempt: KnowledgeLectureAttempt;
     try {
       attempt = createAttempt(scene, section, teachingUnitIds, studentId, answers, course.content);

@@ -1,3 +1,4 @@
+import { assessmentTeachingUnitIds } from "@/lib/course-design/lecture-assessment";
 import type { QuizQuestion, Scene } from "@openmaic/lib/types/stage";
 import type { Course, CourseContent, KnowledgeLectureQuestionReview } from "@/lib/session/types";
 import { aggregateKnowledgePointMastery, firstKnowledgeLectureQuestions, isValidKnowledgeLectureQuestionGrade, verifiedKnowledgeLectureScorePoints } from "@/lib/knowledge-lecture";
@@ -93,7 +94,7 @@ export function buildTeacherQuestionReview(course: Course) {
     };
   }).sort((a, b) => (sections.get(a.sectionId)?.order ?? Number.MAX_SAFE_INTEGER) - (sections.get(b.sectionId)?.order ?? Number.MAX_SAFE_INTEGER)
     || a.questionNumber - b.questionNumber || a.id.localeCompare(b.id));
-  const sectionRows = [...sections.values()].sort((a, b) => a.order - b.order).map((section) => {
+  const sectionRows = [...sections.values()].filter(section => section.quizOutlineId).sort((a, b) => a.order - b.order).map((section) => {
     const submitted = attempts.filter(({ attempt }) => attempt.sectionId === section.id);
     const scores = submitted.flatMap(({ attempt }) => {
       const score = verifiedKnowledgeLectureScorePoints(attempt);
@@ -173,7 +174,7 @@ export async function buildTeacherQuestionCatalog(course: Course, scenes: readon
       && (!scene.lectureSectionId || section.id === scene.lectureSectionId));
     const section = candidates.length === 1 ? candidates[0] : undefined;
     const sectionId = section?.id ?? "";
-    const sectionUnits = course.content.teachingBlueprint?.sections.find((item) => item.id === sectionId)?.units.map((unit) => unit.id) ?? [];
+    const sectionUnits = assessmentTeachingUnitIds(course.content.teachingBlueprint, sectionId);
     const seen = new Set<string>();
     for (const [index, question] of scene.content.questions.entries()) {
       if (seen.has(question.id)) continue;

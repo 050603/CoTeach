@@ -88,6 +88,14 @@ export async function acquireClassroomAiCapacity(signal?: AbortSignal): Promise<
   if (process.env.OPENPBL_INTERNAL_COURSE_READ_THREAD === '1') {
     throw new Error('Models cannot execute in a course read thread');
   }
+  if (process.env.OPENPBL_PROCESS_ROLE === 'course-generation-worker') {
+    const { currentScheduledProviderRequest } = await import('@/lib/course-generation/shared-provider-quota');
+    const admitted = currentScheduledProviderRequest();
+    if (admitted?.kind === 'llm' && admitted.durableLedger === 'postgres') {
+      signal?.throwIfAborted();
+      return () => {};
+    }
+  }
   const started = performance.now();
   const priority = priorityContext.getStore() === 'background' ? 'background' : 'interactive';
   try {

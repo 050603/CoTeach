@@ -27,6 +27,7 @@ export type NewSystemReadinessCheck = {
 };
 
 export type NewSystemAiDurationRecommendation = {
+  demoInteractionTarget?: PblModuleTimingPlan['demoInteractionTarget'];
   qualityDiagnostics?: string[];
   durationMin: number;
   rationale: string;
@@ -85,6 +86,7 @@ export function buildNewSystemAiTimingPlan(
   return {
     schemaVersion: 1,
     totalMinutes,
+    ...(recommendation.demoInteractionTarget !== undefined ? { demoInteractionTarget: recommendation.demoInteractionTarget } : {}),
     knowledgeLectureContentBudget: knowledgeLectureContentBudget(totalMinutes * 60, studentTimeReservePercent),
     status: "confirmed",
     allocations: clusterBudgets.map((budget, index) => ({
@@ -304,14 +306,15 @@ export function getNewSystemCourseReadiness(
         : !timingAudit.complete || timingAudit.measuredSegmentCount !== timingAudit.narrationSegmentCount
           ? `已核查 ${timingAudit.measuredSegmentCount}/${timingAudit.narrationSegmentCount} 段音频，请补齐缺失音频后重新核查。`
           : "讲授音频时长无效，请检查课堂音频并重新核查。";
-  const blueprintQuizConfigs = lectureSections.flatMap((section) => {
+  const assessmentSections = lectureSections.filter(section => section.quizOutlineId);
+  const blueprintQuizConfigs = assessmentSections.flatMap((section) => {
     const quiz = outlines.find((outline) => outline.id === section.quizOutlineId);
     return quiz?.quizConfig && typeof quiz.quizConfig === "object"
       ? [quiz.quizConfig as { questionCount?: number; questionTypes?: string[]; minShortAnswerQuestions?: number; maxShortAnswerQuestions?: number }]
       : [];
   });
   const blueprintCourseAssessmentValid = !blueprintMode
-    || (blueprintQuizConfigs.length === lectureSections.length
+    || (blueprintQuizConfigs.length === assessmentSections.length
       && (blueprintMode === "constructed-response"
         ? blueprintQuizConfigs.every((config) => config.questionCount === 1
           && (config.questionTypes ?? []).length === 1
@@ -322,7 +325,12 @@ export function getNewSystemCourseReadiness(
           && (config.questionCount ?? 0) <= 4
           && (config.minShortAnswerQuestions ?? 0) === 0
           && (config.maxShortAnswerQuestions ?? 0) === 0)));
-  const hasSectionChecks = lectureSections.length > 0 && lectureSections.every((section) => {
+  const finalQuiz = outlines.find(page => page.type === 'quiz' && page.assessmentPlacement === 'lecture-end');
+  const finalQuizCoversTeaching = finalQuiz && outlines.at(-1)?.id === finalQuiz.id
+    && assessmentSections.length === 1 && outlines.filter(page => page.type === 'quiz').length === 1
+    && lectureSections.some(section => section.sceneOutlineIds.length)
+    && lectureSections.every(section => section.knowledgePointIds.every(id => finalQuiz.knowledgePointIds?.includes(id)));
+  const hasSectionChecks = assessmentSections.length > 0 && assessmentSections.every((section) => {
     const quiz = outlines.find((outline) => outline.id === section.quizOutlineId);
     const quizConfig = quiz?.quizConfig as { questionCount?: number; questionTypes?: string[]; minShortAnswerQuestions?: number; maxShortAnswerQuestions?: number } | undefined;
     const questionTypes = quizConfig?.questionTypes ?? [];
@@ -340,7 +348,8 @@ export function getNewSystemCourseReadiness(
       : (quizConfig?.questionCount ?? 0) >= 2
         && (quizConfig?.questionCount ?? 0) <= 3
         && questionTypes.every((type) => type === "short_answer");
-    return section.sceneOutlineIds.length > 0
+    return (finalQuiz ? finalQuizCoversTeaching && quiz?.id === finalQuiz.id
+      : section.sceneOutlineIds.length > 0 && assessmentSections.length === lectureSections.length)
       && quiz?.type === "quiz"
       && blueprintCheck;
   }) && blueprintCourseAssessmentValid;
@@ -416,7 +425,7 @@ export function getNewSystemCourseReadiness(
       // teachable; every newly generated course writes the manifest and is
       // held to the stricter section-check contract above.
       ok: aiOnlyOutlines && (!lectureSections.length || hasSectionChecks),
-      message: "需要生成至少一个包含讲授页面与节末小测的知识讲授小节。",
+      message: "请核对知识讲授页面与对应的学习检测。",
     },
     {
       id: "ai-classroom",

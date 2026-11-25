@@ -1,3 +1,5 @@
+import { trackGenerationCall, type GenerationCallTiming } from '@/lib/course-generation/performance';
+import { unsentAdmissionReason } from '@/lib/course-generation/provider-admission-wait';
 import type { LanguageModel, UserModelMessage } from 'ai';
 import { Output } from 'ai';
 import { randomUUID } from 'node:crypto';
@@ -17,6 +19,7 @@ import {
   isFirstPassProviderRejection,
   MAX_FIRST_PASS_TRANSPORT_RETRIES,
 } from '@/lib/course-generation/first-pass-policy';
+import { isModelHeadersTimeout } from '@/lib/course-generation/failure-policy';
 import { createLogger } from '@openmaic/lib/logger';
 import { prepareAuthorizedRecoveryPrompt } from '@/lib/course-generation/recovery-authoring';
 import { reserveRecoveryContentCall } from '@/lib/course-generation/recovery-call-budget';
@@ -64,6 +67,7 @@ export type CourseGenerationAuthoringResponse = {
   maxOutputTokens?: number;
   /** An interrupted/truncated response is never eligible for saved-draft acceptance. */
   complete?: boolean;
+  headersTimedOut?: true;
 };
 
 export type CourseGenerationAiCallContext = {
@@ -143,8 +147,8 @@ function createStreamDeadline(input: {
     controller.abort();
   };
   const armIdleTimer = () => {
-    if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => abortFor('idle'), input.idleTimeoutMs);
+    if (idleTimer) idleTimer.refresh();
+    else idleTimer = setTimeout(() => abortFor('idle'), input.idleTimeoutMs);
   };
   armIdleTimer();
   const maximumTimer = setTimeout(
@@ -253,9 +257,10 @@ export function createCourseGenerationAiCall(options: {
     let providerCallStarted = false;
     let outputStarted = false;
     let cancelledRawResponse: string | undefined;
-    const persistResponse = async (text: string, complete: boolean) => {
+    const persistResponse = async (text: string, complete: boolean, failure?: unknown) => {
       try {
         const response = { source: options.source, system, prompt, text, complete,
+          ...(!complete && !text && isModelHeadersTimeout(failure) ? { headersTimedOut: true as const } : {}),
           ...(options.outputBudget?.policyVersion ? { outputBudgetPolicy: options.outputBudget.policyVersion } : {}),
           ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}) };
         await context.onResponse?.(response);
@@ -271,6 +276,7 @@ export function createCourseGenerationAiCall(options: {
         log.warn('Could not record course model response');
       }
     };
+    let lastTiming: GenerationCallTiming | undefined;
     let response: string;
     try {
     response = await withGenerationRetry(async (attempt) => {
@@ -278,7 +284,11 @@ export function createCourseGenerationAiCall(options: {
     outputStarted = false;
     let cancelledAfterProviderFinished = false;
     const totalAttempt = attemptsStarted + attempt;
+    const callId = randomUUID();
+    const headers = { 'X-Client-Request-Id': callId };
     const queuedAt = Date.now();
+    const timing = trackGenerationCall({ callId, source: options.source, pageId: context.pageId, sectionId: context.sectionId, queuedAt });
+    lastTiming = timing;
     await context.onQueued?.({ attempt, totalAttempt, queuedAt });
     const admitted = <T>(work: () => Promise<T>): Promise<T> => {
       const identity = modelProviderIdentity(options.model);
@@ -294,6 +304,7 @@ export function createCourseGenerationAiCall(options: {
     };
     return admitted(() => runWithCourseGenerationLlmCallContext(async () => {
       const slotAcquiredAt = Date.now();
+      timing.admittedAt = slotAcquiredAt;
       const queueMs = slotAcquiredAt - queuedAt;
       markCourseGenerationLlmStarted(slotAcquiredAt, queueMs);
       await reserveRecoveryContentCall(options.source, context, system, prompt, attempt);
@@ -349,15 +360,17 @@ export function createCourseGenerationAiCall(options: {
       try {
         signal?.throwIfAborted();
         providerCallStarted = true;
+        timing.startedAt = Date.now();
         if (options.streamResponse) {
           const response = await callStreamingLLMText({
-            model: options.model, system, messages: [{ role: 'user', content }],
+            model: options.model, headers, system, messages: [{ role: 'user', content }],
             abortSignal: signal, maxOutputTokens, maxRetries: 0,
             temperature: options.temperature,
             ...(options.responseFormat === 'json' ? { output: jsonTextOutput } : {}),
           }, options.source, options.thinking, {
             onActivity: (activity) => {
               outputStarted ||= activity.reasoningCharacters > 0 || activity.textCharacters > 0;
+              if (outputStarted) timing.firstOutputAt ??= Date.now();
               streamDeadline?.markActivity();
               context.onActivity?.({ attempt, at: Date.now(), ...activity });
             },
@@ -367,7 +380,7 @@ export function createCourseGenerationAiCall(options: {
           return response;
         }
         const result = await callLLM({
-          model: options.model, system, messages: [{ role: 'user', content }],
+          model: options.model, headers, system, messages: [{ role: 'user', content }],
           abortSignal: signal, maxOutputTokens, maxRetries: 0,
           temperature: options.temperature,
           ...(options.responseFormat === 'json' ? { output: jsonTextOutput } : {}),
@@ -411,12 +424,17 @@ export function createCourseGenerationAiCall(options: {
           log.warn(`[${options.source}] could not persist model-attempt settlement`, error);
         }
       }
-    }, { source: options.source, callId: randomUUID(), attempt: totalAttempt, queuedAt,
+    }, { source: options.source, callId, attempt: totalAttempt, queuedAt,
       ...(context.requestFingerprint ? { requestFingerprint: context.requestFingerprint } : {}),
       ...(context.pageId ? { pageId: context.pageId } : {}),
       ...(context.sectionId ? { sectionId: context.sectionId } : {}),
       ...(context.purpose ? { purpose: context.purpose } : {}),
-      transportRetry: attempt > 1 }));
+      transportRetry: attempt > 1 })).then(value => {
+      timing.outcome = 'response'; return value;
+    }, error => {
+      timing.outcome = unsentAdmissionReason(error) ?? (error?.statusCode === 429 || error?.status === 429 ? 'provider-429' : 'failed');
+      throw error;
+    }).finally(() => { timing.finishedAt = Date.now(); });
   }, {
     label: options.source,
     maxRetries: Math.max(0, configuredMaxRetries - attemptsStarted),
@@ -441,11 +459,12 @@ export function createCourseGenerationAiCall(options: {
       const rawResponse = typeof retainedResponse === 'string' ? retainedResponse : cancelledRawResponse;
       // Stream interruption and usage persistence failures retain the partial
       // response. Save it without reclassifying it as an accepted stage result.
-      if (typeof rawResponse === 'string') await persistResponse(rawResponse, false);
+      if (typeof rawResponse === 'string') await persistResponse(rawResponse, false, error);
       throw error;
     }
     // Raw-response storage is outside the retry/deadline/slot boundary.
     await persistResponse(response, true);
+    if (lastTiming) lastTiming.savedAt = Date.now();
     return response;
   };
   const aiCall = ((system, prompt, images) => execute(system, prompt, images)) as ContextualAICallFn;

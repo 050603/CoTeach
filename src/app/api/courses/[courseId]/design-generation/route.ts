@@ -1,5 +1,7 @@
+import { courseQueueMessage, readCourseQueueStatus } from '@/lib/course-generation/course-queue';
+import { SHORT_LECTURE_ASSESSMENT_POLICY } from "@/lib/course-design/lecture-assessment";
 import { CURRENT_SECTION_LECTURE_POLICY } from '@/lib/course-design/section-lecture-policy';
-import { getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
+import { templateGenerationPermissions, getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { withOrganizationMediaPermissions } from "@/lib/organizations/media-policy";
 import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT, isValidStudentTimeReservePercent } from "@/lib/classroom/knowledge-lecture-budget";
 import { courseGenerationRecoveryCapability, recoverCourseGeneration, GenerationRecoveryError } from '@/lib/course-generation/recovery';
@@ -64,16 +66,19 @@ export const dynamic = "force-dynamic";
 
 async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.findUnique>>) {
   if (!job) return null;
+  const queue = await readCourseQueueStatus(job);
   const recovery = await courseGenerationRecoveryCapability("design", job);
   const error = job.status === "failed" ? teacherGenerationFailureMessage(recovery) : null;
   const request = job.request as unknown as Partial<QuickDesignRequest>;
   const packageDocumentIds = new Set(Object.values(request.resourcePackage?.documents ?? {}).map((document) => document.id));
   return {
     id: job.id,
+    queue,
     version: job.version,
     recovery: error && recovery ? { ...recovery, reason: error } : recovery,
     status: job.status,
     step: job.step,
+    retryAt: job.retryAt?.toISOString() ?? null,
     reviewStatus: job.reviewStatus,
     reviewKind: job.step === "knowledgeReview"
       ? "knowledge"
@@ -85,7 +90,7 @@ async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.f
     reviewAvailableUntil: job.reviewAvailableUntil?.toISOString() ?? null,
     stepIndex: job.stepIndex,
     progress: job.progress,
-    message: error ? "课程生成未完成" : job.message,
+    message: error ? "课程生成未完成" : queue?.reason === "resource" ? job.message + " · " + courseQueueMessage(queue) : courseQueueMessage(queue) ?? job.message,
     estimatedRemainingSeconds: job.estimatedRemainingSeconds,
     tokenUsage: {
       totalTokens: job.tokenUsage,
@@ -212,6 +217,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ cou
     const course = await getCourse(courseId);
     const reviewAvailable = job && ["review_available", "paused"].includes(job.status);
     return Response.json({
+      whiteboardAllowed: (await templateGenerationPermissions(courseId)).whiteboardAllowed,
       backgroundEnabled: isBackgroundCourseGenerationEnabled(),
       job: await responseJob(job),
       knowledgePreview: reviewAvailable && course
@@ -331,9 +337,18 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
       }
       throw error;
     }
+    const requestedWhiteboard = generationSettings?.options?.enableInteractiveWhiteboard !== false;
+    const mediaOptions = withOrganizationMediaPermissions({
+      enableImageGeneration: generationSettings?.options?.enableImageGeneration !== false,
+      enableTTS: generationSettings?.options?.enableTTS !== false,
+      enableVideoGeneration: generationSettings?.options?.enableVideoGeneration === true,
+      enableInteractiveWhiteboard: !previousRequest?.demoInteractionPolicy && requestedWhiteboard,
+    });
     const quickRequest: QuickDesignRequest = {
+      ...(previousRequest?.demoInteractionPolicy ? { demoInteractionPolicy: previousRequest.demoInteractionPolicy } : {}),
       ...(previousRequest?.hostMicrocoursePolicy ? { hostMicrocoursePolicy: previousRequest.hostMicrocoursePolicy } : {}),
       ...(previousRequest?.sectionLecturePolicy ? { sectionLecturePolicy: previousRequest.sectionLecturePolicy } : {}),
+      ...(previousRequest?.lectureAssessmentPolicy ? { lectureAssessmentPolicy: previousRequest.lectureAssessmentPolicy } : {}),
       ...(previousRequest?.learningEntryPolicy ? { learningEntryPolicy: previousRequest.learningEntryPolicy }
         : !previousRequest ? { learningEntryPolicy: 'budgeted-concrete-learning-entry-v1' as const } : {}),
       ...(previousRequest?.imageGuidanceVersion ? { imageGuidanceVersion: previousRequest.imageGuidanceVersion }
@@ -351,6 +366,7 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
         ? previousRequest?.authoringRequestId : randomUUID(),
       generationModelString: previousRequest ? previousRequest.generationModelString : findServerDefaultModelString(),
       ...(previousRequest ? {
+        ...(previousRequest.pageGuidancePolicy ? { pageGuidancePolicy: previousRequest.pageGuidancePolicy } : {}),
         ...(previousRequest.spotlightScopeVersion ? { spotlightScopeVersion: previousRequest.spotlightScopeVersion } : {}),
         ...(previousRequest.interactiveGenerationPolicy ? { interactiveGenerationPolicy: previousRequest.interactiveGenerationPolicy } : {}),
         ...(previousRequest.outputBudgetPolicy ? { outputBudgetPolicy: previousRequest.outputBudgetPolicy } : {}),
@@ -387,12 +403,7 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
           : previousRequest?.assessmentMode === "constructed-response"
             ? "constructed-response"
             : "adaptive",
-      options: withOrganizationMediaPermissions({
-        enableImageGeneration: generationSettings?.options?.enableImageGeneration !== false,
-        enableTTS: generationSettings?.options?.enableTTS !== false,
-        enableVideoGeneration: generationSettings?.options?.enableVideoGeneration === true,
-        enableInteractiveWhiteboard: generationSettings?.options?.enableInteractiveWhiteboard !== false,
-      }),
+      options: mediaOptions,
     };
     const sameSubmittedRequest = previousRequest
       && isSameCourseDesignRequest({ ...previousRequest, textbookEvidence: undefined }, quickRequest);
@@ -417,6 +428,10 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
       quickRequest.generationModelString = findServerDefaultModelString();
       Object.assign(quickRequest, resolveCourseGenerationPolicyPins(), newCourseGenerationExecutionPins());
       Object.assign(quickRequest, newInteractiveGenerationPins(quickRequest));
+      const permissions = await templateGenerationPermissions(courseId);
+      quickRequest.demoInteractionPolicy = permissions.demoInteractionPolicy;
+      quickRequest.options = { ...mediaOptions, enableInteractiveWhiteboard: permissions.whiteboardAllowed && requestedWhiteboard };
+      quickRequest.lectureAssessmentPolicy = SHORT_LECTURE_ASSESSMENT_POLICY;
       quickRequest.learningEntryPolicy = 'budgeted-concrete-learning-entry-v1';
       quickRequest.sectionLecturePolicy = CURRENT_SECTION_LECTURE_POLICY;
       quickRequest.imageGuidanceVersion = IMAGE_GUIDANCE_VERSION;
@@ -427,9 +442,16 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
     if (!job || (['failed', 'cancelled', 'completed'].includes(job.status)
       && Boolean(resourcePackage || confirmedPreparation)
       && !isSameCourseDesignRequest(previousRequest, quickRequest))) {
-      quickRequest.whiteboardTeachingPolicy = 'reasoning-board-v1';
-      quickRequest.teachingAnimationPolicy = newCourseTeachingAnimationPolicy();
-      quickRequest.teachingAnimationAuthoringVersion = teachingAnimationAuthoringVersionForNewRequest(quickRequest.teachingAnimationPolicy);
+      if (quickRequest.options?.enableInteractiveWhiteboard === false) {
+        delete quickRequest.whiteboardTeachingPolicy;
+        delete quickRequest.whiteboardDemonstrationPolicy;
+        delete quickRequest.teachingAnimationPolicy;
+        delete quickRequest.teachingAnimationAuthoringVersion;
+      } else {
+        quickRequest.whiteboardTeachingPolicy = 'reasoning-board-v1';
+        quickRequest.teachingAnimationPolicy = newCourseTeachingAnimationPolicy();
+        quickRequest.teachingAnimationAuthoringVersion = teachingAnimationAuthoringVersionForNewRequest(quickRequest.teachingAnimationPolicy);
+      }
     }
     if (!resourcePackage && !confirmedPreparation && !isSameCourseDesignRequest(previousRequest, quickRequest)) {
       return Response.json({ error: "RESOURCE_PACKAGE_REQUIRED", detail: "历史无资源包任务仅支持按原参数恢复；新建或修改生成要求请先上传资源包。" }, { status: 400 });
@@ -493,6 +515,7 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
         }, requestedBy) ?? job;
       } else try {
         job = await designGenerationJobs.replace({
+          newSubmission: true,
           where: { id: job.id, status: job.status, version: job.version },
           checkpointPolicy: "all",
           data: {

@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { PrismaClient, type Prisma } from '@prisma/client';
 
 type Trace = { schemaVersion: number; entries: unknown[]; futureEnvelope?: unknown; state: {
-  version: number; executionId: string; scenesGenerated: number; tokenUsage: number;
+  version: number; executionId: string; leaseExpiresAt?: string; scenesGenerated: number; tokenUsage: number;
   tokenUsageCalls: number; futureState?: unknown; preparedOutlines?: unknown;
 } };
 const id = 'progress-regression-job', executionId = 'current-execution';
@@ -24,12 +24,14 @@ async function main() {
   // Validate the runner's marker before application imports can create a pool.
   assert.equal((await observer.$queryRaw<Array<{ marker: string }>>`
     SELECT marker FROM "_OpenpblVerification" WHERE marker = ${marker}`).length, 1);
+  // Prisma DateTime columns persist UTC, including on hosts with a local SQL timezone.
+  await observer.$executeRaw`ALTER DATABASE postgres SET timezone TO 'Asia/Shanghai'`;
   const queries: string[] = [];
   const application = new PrismaClient({ datasourceUrl: databaseUrl, log: [{ level: 'query', emit: 'event' }] });
   application.$on('query', event => queries.push(event.query));
   globalThis.__openPblPrisma = application;
   const { prisma } = await import('../src/lib/db/client');
-  const { contentGenerationJobs } = await import('../src/lib/course-generation/job-storage');
+  const { contentGenerationJobs, designGenerationJobs } = await import('../src/lib/course-generation/job-storage');
   const results: Array<Record<string, unknown>> = [];
   const pass = (name: string, detail: Record<string, unknown> = {}) => {
     const result = { result: 'PASS', name, ...detail }; results.push(result); console.log(JSON.stringify(result));
@@ -41,8 +43,8 @@ async function main() {
     lastHeartbeatAt: new Date(), leaseExpiresAt: new Date(Date.now() + 60_000),
   });
   const writeProgress = (value = 40) => contentGenerationJobs.updateProgress({ id, executionId, data: progress(value) });
-  const read = async () => (await observer.$queryRaw<Array<{ status: string; progress: number; trace: Trace }>>`
-    SELECT status, progress, trace FROM "GenerationJob" WHERE id = ${id}`)[0];
+  const read = async () => (await observer.$queryRaw<Array<{ status: string; progress: number; trace: Trace; heartbeatAt: Date; updatedAt: Date }>>`
+    SELECT status, progress, trace, "heartbeatAt", "updatedAt" FROM "GenerationJob" WHERE id = ${id}`)[0];
   const seed = async (large = false) => {
     const request = { sourceText: large ? '课程原始资料'.repeat(300_000) : 'source' };
     const result = { savedClassroom: large ? '已保存页面'.repeat(200_000) : 'classroom' };
@@ -91,13 +93,16 @@ async function main() {
     await seed(true);
     const before = await durable();
     assert.ok(before[0].bytes > 5_000_000, 'Fixture must exercise a multi-megabyte adopted request');
-    const saved = await writeProgress();
+    const firstProgress = progress();
+    const saved = await contentGenerationJobs.updateProgress({ id, executionId, data: firstProgress });
     assert.deepEqual(await durable(), before);
     for (const field of ['request', 'result', 'qualityReport', 'trace', 'preparedOutlines']) {
       assert.equal(Object.hasOwn(saved, field), false, `${field} must not be returned`);
     }
     assert.ok(JSON.stringify(saved).length < 2000, 'Writer must return a small display projection');
     const first = await read();
+    assert.equal(first.heartbeatAt.getTime(), firstProgress.lastHeartbeatAt.getTime());
+    assert.ok(Math.abs(first.updatedAt.getTime() - Date.now()) < 30_000);
     assert.deepEqual(first.trace.futureEnvelope, { keep: true });
     assert.deepEqual(first.trace.state.futureState, { keep: true });
     assert.deepEqual(first.trace.state.preparedOutlines, [{ id: 'retained-outline' }]);
@@ -106,23 +111,22 @@ async function main() {
     pass('large durable payload unchanged and excluded from returned display', { adoptedRequestBytes: before[0].bytes });
 
     queries.length = 0;
-    const lease = await contentGenerationJobs.updateMany({
-      where: { id, status: 'running', executionId },
-      data: { lastHeartbeatAt: new Date(), leaseExpiresAt: new Date(Date.now() + 60_000) },
-    });
-    assert.deepEqual(lease, { count: 1 });
+    const now = new Date(), deadline = new Date(now.getTime() + 90_000);
+    assert.equal(await contentGenerationJobs.renewLease(id, executionId, now, deadline, ['RUNNING']), 1);
+    assert.equal(queries.length, 1);
+    assert.match(queries[0], /UPDATE "GenerationJob"/);
+    assert.doesNotMatch(queries[0], /RETURNING|"(?:request|result|qualityReport)"/i);
+    assert.equal(await contentGenerationJobs.renewLease(id, executionId, new Date(0), new Date(1000), ['RUNNING']), 1);
+    assert.equal(await contentGenerationJobs.renewLease(id, 'stale-execution', now, deadline, ['RUNNING']), 0);
+    assert.equal(await contentGenerationJobs.renewLease(id, executionId, now, deadline, ['PAUSED']), 0);
     assert.deepEqual(await durable(), before);
-    assert.ok(queries.some(query => /SELECT .*"GenerationJob"/s.test(query)), 'Exercise the real lease read');
-    assert.ok(queries.some(query => /UPDATE .*"GenerationJob"/s.test(query)), 'Exercise the real lease write');
-    for (const query of queries) {
-      assert.doesNotMatch(query, /"(?:request|result|qualityReport)"/, 'Heartbeat must neither select nor return saved payloads');
-    }
-    assert.equal((await read()).trace.state.executionId, executionId);
-    assert.deepEqual(await contentGenerationJobs.updateMany({
-      where: { id, status: 'running', executionId: 'stale-execution' }, data: { status: 'cancelled' },
-    }), { count: 0 });
-    assert.equal((await read()).status, 'RUNNING');
-    pass('lease read and UPDATE RETURNING omit durable payloads while preserving execution guards');
+    const renewed = await read();
+    assert.equal(renewed.heartbeatAt.getTime(), now.getTime());
+    assert.ok(Math.abs(renewed.updatedAt.getTime() - Date.now()) < 30_000);
+    assert.deepEqual(renewed.trace, {
+      ...first.trace, state: { ...first.trace.state, leaseExpiresAt: deadline.toISOString() },
+    });
+    pass('single-statement lease renewal preserves trace, execution identity and newer heartbeats');
 
     await seed();
     const values = await Promise.all(Array.from({ length: 24 }, (_, index) => writeProgress(20 + index)));
@@ -214,6 +218,28 @@ async function main() {
       assert.ok(elapsedMs >= 11_000); assert.equal(result.version, 11);
       pass('single-statement display survives a real lock wait beyond the old 10s transaction deadline', { elapsedMs });
     } finally { longHolder.release(); await Promise.allSettled([longHolder.task, longPending]); }
+    const { readCourseQueueStatus, nextCourseQueueCandidate } = await import('../src/lib/course-generation/course-queue');
+    await observer.$executeRaw`CREATE TABLE "ClassroomTemplate" (id text PRIMARY KEY, status text NOT NULL)`;
+    await observer.$executeRaw`INSERT INTO "ClassroomTemplate" VALUES ('queue-a', 'ACTIVE'), ('queue-b', 'ACTIVE')`;
+    const submit = () => designGenerationJobs.create({ data: { courseId: 'queue-a', requestedBy: 'teacher' } });
+    const [firstCourse, repeated] = await Promise.all([submit(), submit()]);
+    assert.ok(firstCourse.queueTicketId); assert.equal(repeated.queueTicketId, firstCourse.queueTicketId);
+    const second = await contentGenerationJobs.create({ data: { courseId: 'queue-b', requestedBy: 'teacher' } });
+    assert.ok(second.queueTicketId! > firstCourse.queueTicketId);
+    assert.equal((await readCourseQueueStatus(second))?.position, 2);
+    assert.equal((await nextCourseQueueCandidate(['content', 'design'], ['template']))?.id, firstCourse.id);
+    await designGenerationJobs.updateMany({ where: { id: firstCourse.id }, data: { status: 'running', executionId: 'queue-lease' } });
+    assert.deepEqual(Object.entries((await readCourseQueueStatus(second))!).filter(([key]) => ['ahead','running'].includes(key)),
+      [['ahead',0],['running',1]]);
+    await designGenerationJobs.updateMany({ where: { id: firstCourse.id }, data: { status: 'paused' } });
+    assert.equal((await nextCourseQueueCandidate(['content', 'design'], ['template']))?.id, second.id);
+    await designGenerationJobs.updateMany({ where: { id: firstCourse.id }, data: { status: 'queued' } });
+    assert.equal((await nextCourseQueueCandidate(['content', 'design'], ['template']))?.id, firstCourse.id);
+    const handoff = await contentGenerationJobs.create({ handoff: { courseId: 'queue-a', identity: 'verified-design' },
+      data: { courseId: 'queue-a', request: { designHandoffId: 'verified-design' } } });
+    assert.equal(handoff.queueTicketId, firstCourse.queueTicketId);
+    assert.equal((await readCourseQueueStatus(handoff))?.reason, 'continuation');
+    pass('atomic duplicate submissions, cross-stage FIFO, pause and resume, shared ticket and teacher queue rank');
     console.log(JSON.stringify({ result: 'PASS', checks: results.length,
       scope: 'actual application persistence helpers on disposable PostgreSQL; no provider or production access' }));
   } finally { await Promise.allSettled([prisma.$disconnect(), observer.$disconnect(), owner.$disconnect()]); }

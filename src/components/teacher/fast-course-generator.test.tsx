@@ -4,7 +4,7 @@ import type { Course } from "@/lib/session/types";
 import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
 import { designCallLabel, FastCourseGenerator } from "./fast-course-generator";
 import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
-import { courseGenerationDraftKey } from "@/lib/teacher/course-generation-draft";
+import { courseGenerationDraftKey, courseGenerationSettingsKey } from "@/lib/teacher/course-generation-draft";
 
 function confirmedPackageJob() {
   const draft = emptyResourcePackageDraft();
@@ -72,6 +72,22 @@ describe("FastCourseGenerator knowledge references", () => {
     first.unmount();
     render(<FastCourseGenerator {...props} />);
     expect(await screen.findByRole("heading", { name: "上传课程资源包" })).toBeVisible();
+  });
+
+  it("keeps a previously enabled whiteboard off when the organization locks it", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/resource-package")
+      ? Response.json({ job: confirmedPackageJob() }) : Response.json({ whiteboardAllowed: false, backgroundEnabled: true, job: null, textbooks: [] })));
+    const id = "locked-board-course";
+    window.localStorage.setItem(courseGenerationSettingsKey("teacher-1", id, "resource-package"), JSON.stringify({
+      generationMode: "deep-interaction", generationScope: "full-course", assessmentMode: "adaptive",
+      options: { enableInteractiveWhiteboard: true, enableImageGeneration: true, enableVideoGeneration: false, enableTTS: true },
+    }));
+    render(<FastCourseGenerator course={courseWithPackage(id)} teacherId="teacher-1" onOpenDetailed={vi.fn()} simplified />);
+    await screen.findByRole("button", { name: "开始生成课程" });
+    fireEvent.click(screen.getByText("生成设置", { exact: false, selector: "summary" }));
+    const board = screen.getByRole("button", { name: /互动白板：/ });
+    expect(board).toBeDisabled();
+    expect(board).toHaveAttribute("aria-pressed", "false");
   });
 
   it("restores unsubmitted requirements and settings after returning to the same source", async () => {

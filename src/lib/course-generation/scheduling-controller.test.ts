@@ -82,9 +82,75 @@ describe('generation adaptive capacity', () => {
     controller.sample({...healthy,cpu:.9}); now+=20_000; controller.sample({...healthy,cpu:.9});
     expect(controller.snapshot().pools.llm.limit).toBe(4);
     now+=10_000; controller.sample({...healthy,cpu:.9}); expect(controller.snapshot().pools.llm.limit).toBe(2);
+    now+=20_000; controller.sample({...healthy,cpu:.9}); expect(controller.snapshot().pools.llm.limit).toBe(2);
     const withoutDb={cpu:.1,memoryAvailable:.8,eventLoopP95Ms:10};
     now+=120_000; controller.sample(withoutDb); now+=120_000; controller.sample(withoutDb);
     expect(controller.snapshot().pools.llm.limit).toBe(2);
+  });
+  it('holds capacity across a single slow database sample and reduces it under persistent latency', () => {
+    let now = 10_000;
+    const controller = createGenerationSchedulingController(undefined, () => now);
+    const high = { ...healthy, databaseWaitP95Ms: 1_000 };
+    controller.sample(high);
+    now += 10_000; controller.sample(healthy);
+    expect(controller.snapshot().pools.llm.limit).toBe(4);
+    now += 10_000; controller.sample(high);
+    now += 30_000; controller.sample(high);
+    expect(controller.snapshot().pools.llm.limit).toBe(2);
+  });
+
+  it('gradually restores the prior baseline for ten teachers after local pressure and successful long calls', async () => {
+    let now = 0;
+    const controller = createGenerationSchedulingController(undefined, () => now);
+    now = 10_000;
+    controller.sample({ ...healthy, memoryAvailable: 0.1 });
+    now = 20_000;
+    controller.sample({ ...healthy, memoryAvailable: 0.1 });
+    expect(controller.snapshot().pools.llm.limit).toBe(1);
+
+    const gates = Array.from({ length: 10 }, gate);
+    const work = gates.map((item, index) => controller.run('llm', () => item.promise, { key: String(index) }));
+    try {
+      controller.sample(healthy);
+      for (const expected of [2, 3, 4]) {
+        now += 10_000;
+        controller.sample(healthy);
+        expect(controller.snapshot().pools.llm.limit).toBe(expected);
+        now += 10_000;
+        controller.sample(healthy);
+      }
+    } finally { gates.forEach(item => item.release()); await Promise.all(work); }
+  });
+
+  it('recovers on two healthy samples with ready courses still in the admission queue', async () => {
+    let now = 10_000;
+    const controller = createGenerationSchedulingController(undefined, () => now);
+    const held = gate();
+    controller.sample({ ...healthy, memoryAvailable: 0.1 });
+    const calls = [controller.run('llm', () => held.promise), controller.run('llm', () => held.promise)];
+    try {
+      expect(controller.snapshot().pools.llm).toMatchObject({ limit: 2, queued: 0, active: 2 });
+      now += 10_000; controller.noteReady('llm'); controller.sample(healthy);
+      now += 10_000; controller.noteReady('llm'); controller.sample(healthy);
+      expect(controller.snapshot().pools.llm.limit).toBe(3);
+    } finally { held.release(); await Promise.all(calls); }
+  });
+  it('discards the host recovery allowance when the provider reports throttling', async () => {
+    let now = 0;
+    const controller = createGenerationSchedulingController(undefined, () => now);
+    now = 10_000;
+    controller.sample({ ...healthy, memoryAvailable: 0.1 });
+    controller.providerFailure('llm', 429, 30_000);
+    now += 30_000;
+    controller.sample(healthy);
+    const held = gate();
+    const work = Array.from({ length: 3 }, () => controller.run('llm', () => held.promise));
+    try {
+      now += 65_000;
+      for (let i = 0; i < 3; i++) controller.recordCompletion('llm', 60_000);
+      controller.sample(healthy);
+      expect(controller.snapshot().pools.llm.limit).toBe(1);
+    } finally { held.release(); await Promise.all(work); }
   });
   it('uses a cooldown for 429 and resumes only new dispatch after it expires', async () => {
     let now=0; const controller=createGenerationSchedulingController(undefined,()=>now);
@@ -118,11 +184,11 @@ describe('generation adaptive capacity', () => {
     controller.sample(healthy);now=60_000;controller.sample(healthy);expect(controller.snapshot().pools.llm.limit).toBe(2);
     held.release();await Promise.all([...active,waiting]);
   });
-  it('applies persisted initial capacity only on explicit initial load and preserves later pressure reductions and in-flight work',async()=>{
+  it('applies an edited initial capacity live and preserves later pressure reductions and in-flight work',async()=>{
     vi.stubEnv('COURSE_GENERATION_LLM_VERIFIED_MAX_CONCURRENCY','6');
     let now=0;const controller=createGenerationSchedulingController(undefined,()=>now),config=defaultGenerationSchedulingConfig();
     config.pools.llm={min:1,initial:6,max:6};config.revision=1;
-    controller.configure(config);expect(controller.snapshot().pools.llm.limit).toBe(4); // Existing direct-controller semantics.
+    controller.configure(config);expect(controller.snapshot().pools.llm.limit).toBe(6);
     controller.configure(config,{initialLoad:true});expect(controller.snapshot().pools.llm.limit).toBe(6);
     const releases=Array.from({length:7},gate),started:number[]=[];
     const work=releases.map((release,index)=>controller.run('llm',async()=>{started.push(index);await release.promise;}));

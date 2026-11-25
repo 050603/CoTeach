@@ -188,6 +188,7 @@ export function selectClassroomGenerationOutlines<
   T extends GenerationPlanIdentity & {
     id: string;
     spatialParentId?: string;
+    assessmentPlacement?: "lecture-end";
     type?: OpenMaicSceneOutlineSnapshot["type"];
     title: string;
     description?: string;
@@ -218,7 +219,7 @@ export function selectClassroomGenerationOutlines<
     sections.set(sectionId, [...(sections.get(sectionId) ?? []), outline]);
   }
   const completeSections = [...sections.entries()].filter(([, scenes]) =>
-    scenes.some((scene) => scene.type === "quiz")
+    (scenes.some((scene) => scene.type === "quiz") || scenes.every(scene => scene.assessmentPlacement === "lecture-end"))
     && scenes.some((scene) => scene.type !== "quiz"),
   );
   const normalizedFocus = preferredFocus.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");

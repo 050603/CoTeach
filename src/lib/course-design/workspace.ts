@@ -82,6 +82,8 @@ function affectedIds(
     ? blueprintSections.filter((section) => section.knowledgePointIds.some((id) => changedKnowledgePointIds.includes(id)))
     : blueprintSections;
   const sectionIds = relevantSections.map((section) => section.id);
+  const finalQuiz = course.content._openmaicSceneOutlines?.find(page => page.type === "quiz" && page.assessmentPlacement === "lecture-end");
+  if (sectionIds.length && finalQuiz?.lectureSectionId) sectionIds.push(finalQuiz.lectureSectionId);
   const sectionIdSet = new Set(sectionIds);
   const outlineIds = (course.content._openmaicSceneOutlines ?? [])
     .filter((outline) => sectionIdSet.size === 0 || !outline.lectureSectionId || sectionIdSet.has(outline.lectureSectionId))
@@ -220,4 +222,20 @@ export function mergeCourseDesignClassroomScenes<T extends { id: string; outline
   });
   return options.outlineIds.every((outlineId) =>
     merged.some((scene) => sceneOutlineId(scene) === outlineId)) ? merged : null;
+}
+
+/** Keep manually inserted pages and continuation order when adding one candidate. */
+export function insertClassroomSupplement<T extends { id: string; outlineId?: string }>(
+  original: readonly T[], anchorId: string, addition: T,
+): T[] | null {
+  const id = (page: T) => page.outlineId ?? page.id;
+  const index = original.findIndex(page => id(page) === anchorId);
+  if (index < 0 || original.some(page => id(page) === id(addition) || page.id === addition.id)) return null;
+  let next = index + 1;
+  while (next < original.length) {
+    const continuation = id(original[next]!);
+    if (!continuation.startsWith(anchorId) || !/^--(?:continuation-)?\d+$/u.test(continuation.slice(anchorId.length))) break;
+    next++;
+  }
+  return [...original.slice(0, next), addition, ...original.slice(next)];
 }

@@ -340,13 +340,28 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
     if (payload && payload.responses && typeof payload.responses === 'object' && !Array.isArray(payload.responses)) message.responses = payload.responses;
     try { window.parent.postMessage(message, '*'); } catch (e) {}
   }
+  function visibleToggleLabel(input) {
+    if (input.tagName !== 'INPUT' || !/^(checkbox|radio)$/.test(input.type) || input.disabled) return false;
+    // A styled switch keeps its native hit area transparent inside a visible
+    // label. Both the native input and its labelled surface must be reachable.
+    var rect = input.getBoundingClientRect();
+    return Array.prototype.some.call(input.labels || [], function (label) {
+      if (!label.contains(input) || !label.textContent.trim()) return false;
+      var box = label.getBoundingClientRect();
+      return box.width > 0 && box.height > 0
+        && Math.min(box.right, rect.right) > Math.max(box.left, rect.left)
+        && Math.min(box.bottom, rect.bottom) > Math.max(box.top, rect.top)
+        && availableInitialTarget(label, box);
+    });
+  }
   function reportActivityReady() {
       for (var i = 0; i < initialTargets.length; i++) {
         var el = document.getElementById(initialTargets[i]);
         var visible = !!el;
         for (var ancestor = el; ancestor && visible; ancestor = ancestor.parentElement) {
           var css = window.getComputedStyle(ancestor);
-          if (ancestor.hidden || css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse' || css.contentVisibility === 'hidden' || css.opacity === '0') visible = false;
+          if (ancestor.hidden || css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse' || css.contentVisibility === 'hidden'
+            || (css.opacity === '0' && !(ancestor === el && visibleToggleLabel(el)))) visible = false;
         }
         var rect = el && el.getBoundingClientRect();
         if (!rect || rect.width <= 0 || rect.height <= 0) visible = false;

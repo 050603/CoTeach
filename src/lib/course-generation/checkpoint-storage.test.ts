@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   transaction: vi.fn(),
+  guardedWrite: vi.fn(),
   lockJob: vi.fn(),
   findJob: vi.fn(),
   upsert: vi.fn(),
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/db/client", () => ({
   prisma: {
     $transaction: mocks.transaction,
+    $executeRaw: mocks.guardedWrite,
     $queryRaw: mocks.queryCheckpoints,
     generationCheckpoint: { upsert: mocks.upsert, deleteMany: mocks.deleteMany, findMany: mocks.findCheckpoints, findUnique: mocks.findCheckpoint },
   },
@@ -167,17 +169,20 @@ describe("generation checkpoint execution ownership", () => {
   });
 
   it("persists a checkpoint while the execution lease is still owned", async () => {
+    mocks.guardedWrite.mockResolvedValue(1);
     await saveGenerationCheckpoint("job-1", "page:one", { ready: true }, {
       executionId: "execution-current",
     });
 
-    expect(mocks.lockJob).toHaveBeenCalledOnce();
-    expect(mocks.upsert).toHaveBeenCalledWith(expect.objectContaining({
-      where: { jobId_step: { jobId: "job-1", step: "page:one" } },
-    }));
+    const [sql, ...params] = mocks.guardedWrite.mock.calls[0]!;
+    expect(sql.join('?')).toContain("status = 'RUNNING'");
+    expect(sql.join('?')).toContain("trace#>>'{state,executionId}' = ? FOR SHARE");
+    expect(params).toEqual(['job-1', 'execution-current', 'page:one', '{"ready":true}']);
+    expect(mocks.transaction).not.toHaveBeenCalled();
   });
 
   it("rejects a checkpoint from an expired execution", async () => {
+    mocks.guardedWrite.mockResolvedValue(0);
     await expect(saveGenerationCheckpoint("job-1", "page:one", { stale: true }, {
       executionId: "execution-expired",
     })).rejects.toThrow("GENERATION_JOB_EXECUTION_LOST");
@@ -186,11 +191,7 @@ describe("generation checkpoint execution ownership", () => {
   });
 
   it("rejects a checkpoint after cancellation changed the job status", async () => {
-    mocks.findJob.mockResolvedValue({
-      status: "CANCELLING",
-      trace: { state: { executionId: "execution-current" } },
-    });
-
+    mocks.guardedWrite.mockResolvedValue(0);
     await expect(saveGenerationCheckpoint("job-1", "page:one", { stale: true }, {
       executionId: "execution-current",
     })).rejects.toThrow("GENERATION_JOB_EXECUTION_LOST");

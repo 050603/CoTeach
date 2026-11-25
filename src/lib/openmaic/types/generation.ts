@@ -59,6 +59,7 @@ export interface UploadedDocument {
  * All details (topic, duration, style, etc.) should be included in the requirement text
  */
 export interface UserRequirements {
+  demoInteractionPolicy?: 'single-best-page-v1';
   /** Fixed only for newly submitted interactive courses; absence preserves saved prompts. */
   interactiveGenerationPolicy?: import('@openmaic/generation').InteractiveGenerationPolicy;
   /** Durable jobs retain their adopted generation contract when resuming. */
@@ -372,6 +373,7 @@ export interface SceneOutline {
   knowledgePointIds?: string[];
   /** Stable blueprint units taught or assessed by this scene. */
   teachingUnitIds?: string[];
+  assessmentPlacement?: "lecture-end";
   assessmentUnitIds?: string[];
   assessmentUnitMap?: Array<{ unitId: string; knowledgePointIds: string[] }>;
   /** Ordered, atomic checks compiled from the teaching blueprint. */

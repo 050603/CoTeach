@@ -68,7 +68,7 @@ export function getEarlyProjectEligibility(course: Course, studentId: string, sc
   const submitted = (outlineId: string, sectionId?: string, sceneId?: string) => attempts.some(attempt =>
     timestamp(attempt.submittedAt) && attempt.quizOutlineId === outlineId
     && (!sectionId || attempt.sectionId === sectionId) && (!sceneId || attempt.runtimeSceneId === sceneId));
-  if ((course.content.knowledgeLectureSections ?? []).some(section => !submitted(section.quizOutlineId, section.id))
+  if ((course.content.knowledgeLectureSections ?? []).some(section => section.quizOutlineId && !submitted(section.quizOutlineId, section.id))
     || scenes?.some(scene => scene.type === "quiz" && !submitted(scene.outlineId?.trim() || scene.id, undefined, scene.id))) {
     return denied("请先提交并保存每节小测，无需等待批阅或达到分数要求");
   }

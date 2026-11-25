@@ -1,7 +1,12 @@
+import { isCompleteSupplementScene } from './interactive-supplement-plan';
+import { hasPblRoutingMetadata, isStudentAiLearningScene } from '@openmaic/lib/pbl/scene-routing';
 import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
 import { withOrganizationMediaPermissions } from "@/lib/organizations/media-policy";
 import { durableAdaptiveResource, adaptiveResourceSourceFingerprint } from './adaptive-resource-checkpoints';
 import { courseWorkerScheduler } from '@/lib/course-generation/worker-scheduler';
+import { insertClassroomSupplement } from '@/lib/course-design/workspace';
+import { newInteractiveGenerationPins } from '@/lib/openmaic/generation/interactive-generation-policy';
+import { deferUnsentCourseGeneration } from './admission-requeue';
 import { isExternalCourseGenerationWorkerEnabled } from './capability';
 import { createCourseGenerationUsageRecorder } from '@/lib/course-generation/usage-ledger';
 import { activeCourseResourcePackage, assertCurrentPreparationSource, hasCurrentPreparationSource, type PreparationIdentity } from "@/lib/course-design/preparation-source";
@@ -1264,11 +1269,11 @@ export function sceneStageAuthoringCheckpointCallbacks(jobId: string, executionI
       }
       return restoreAuthoringResponse({ outline, stage, modelFingerprint, inputFingerprint, checkpoint });
     },
-    onStageAuthoringResponse: async ({ outline, stage, modelFingerprint, inputFingerprint, source, system, prompt, text, complete, outputBudgetPolicy, maxOutputTokens }) => {
+    onStageAuthoringResponse: async ({ outline, stage, modelFingerprint, inputFingerprint, source, system, prompt, text, complete, headersTimedOut, outputBudgetPolicy, maxOutputTokens }) => {
       const checkpoint: AuthoringResponseCheckpoint = { schemaVersion: 1, requestScoped: true,
         contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION, pageKey: outline.id, stage,
         outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint, inputFingerprint,
-        source, text, complete, systemCharacters: system.length, promptCharacters: prompt.length,
+        source, text, complete, ...(headersTimedOut ? { headersTimedOut } : {}), systemCharacters: system.length, promptCharacters: prompt.length,
         ...(outputBudgetPolicy ? { outputBudgetPolicy } : {}),
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(stage === 'content' && outline.visualIntent?.diagram
@@ -1365,6 +1370,7 @@ export type PersistedCourseGenerationRequest = GenerateClassroomInput & {
   /** Bounded post-generation update. It produces a candidate classroom and never replaces the live draft automatically. */
   updateTarget?: {
     kind?: 'teaching-animation';
+    insertAfterOutlineId?: string;
     baseDesignRevision: number;
     baseClassroomId: string;
     baseClassroomRevision?: number;
@@ -1865,7 +1871,7 @@ async function claimNextJob(exclusions: import("@/lib/course-generation/job-stor
     where: {
       AND: exclusions,
       OR: [
-        { status: "queued" },
+        { status: "queued", OR: [{ retryAt: null }, { retryAt: { lte: now } }] },
         { status: "running", OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lte: now } }] },
       ],
     },
@@ -1887,12 +1893,13 @@ async function claimCourseGenerationJob(
       version: candidate.version,
       ...(recovering
         ? { status: "running", executionId: candidate.executionId, OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lte: now } }] }
-        : { status: "queued" }),
+        : { status: "queued", OR: [{ retryAt: null }, { retryAt: { lte: now } }] }),
     },
     data: {
       status: "running",
-      step: recovering ? "recovering_scenes" : "initializing",
-      message: recovering ? "检测到执行租约已过期，正在从已保存进度继续" : "正在启动课程生成任务",
+      retryAt: null,
+      step: recovering || candidate.step === "waiting_for_admission" ? "recovering_scenes" : "initializing",
+      message: recovering || candidate.step === "waiting_for_admission" ? "正在从已保存进度继续生成" : "正在启动课程生成任务",
       startedAt: candidate.startedAt ?? now,
       lastHeartbeatAt: now,
       executionId,
@@ -2020,7 +2027,7 @@ export async function requeueCourseGenerationFromCheckpoints(
 function runJob(job: CourseGenerationJob): Promise<void> {
   const usageRecorder = createCourseGenerationUsageRecorder({ jobId: job.id, executionId: job.executionId ?? '' });
   const execution = runWithCourseGenerationLlmContext(
-    () => runWithGenerationExecution({ jobId: job.id, courseId: job.courseId, executionId: job.executionId ?? '',
+    () => runWithGenerationExecution({ jobId: job.id, queueTicketId: job.queueTicketId, courseId: job.courseId, executionId: job.executionId ?? '',
       recovery: (job.request as unknown as PersistedCourseGenerationRequest).generationRecovery?.current },
       () => runWithGenerationPerformance(() => runJobWithCourseGenerationContext(job), {
         executionId: job.executionId ?? '', queuedAt: job.createdAt.getTime(),
@@ -2032,11 +2039,9 @@ function runJob(job: CourseGenerationJob): Promise<void> {
   activeRuns.add(execution);
   return execution.finally(async () => {
     await usageRecorder.flush(); activeRuns.delete(execution);
-    if ((job.request as unknown as PersistedCourseGenerationRequest).generationRecovery?.current) {
-      await withTeacherOrganizationAi(job.requestedBy, () =>
-        import('./recovery').then(({ continueAuthorizedGenerationRecovery }) => continueAuthorizedGenerationRecovery('content', job.courseId)))
-        .catch((error) => log.warn('Automatic local recovery could not be queued; saved failure remains available', error));
-    }
+    await withTeacherOrganizationAi(job.requestedBy, () =>
+      import('./recovery').then(({ continueAuthorizedGenerationRecovery }) => continueAuthorizedGenerationRecovery('content', job.courseId, job.id, job.attempt)))
+      .catch((error) => log.warn('Automatic local recovery could not be queued; saved failure remains available', error));
   });
 }
 
@@ -2086,10 +2091,9 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     serializeWorkerWrite(() => persistProgress(job, progress, scenePhaseStartedAt, scenePhaseInitialGenerated)));
   const heartbeatTimer = setInterval(() => {
     const now = new Date();
-    void assertGenerationCourseActive(courseId).then(() => contentGenerationJobs.updateMany({
-      where: { id: job.id, status: "running", executionId },
-      data: { lastHeartbeatAt: now, leaseExpiresAt: leaseDeadline(now.getTime()) },
-    })).then(({ count }) => {
+    void assertGenerationCourseActive(courseId).then(() =>
+      contentGenerationJobs.renewLease(job.id, executionId, now, leaseDeadline(now.getTime()), ["RUNNING"])
+    ).then((count) => {
       if (count === 0 && !controller.signal.aborted) {
         controller.abort(new CourseGenerationExecutionLostError());
       }
@@ -2102,6 +2106,10 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
 
   async function execute() {
     await assertGenerationCourseActive(courseId);
+    const insertAfter = request.updateTarget?.insertAfterOutlineId;
+    if (insertAfter) Object.assign(generationInput, { generationMode: 'deep-interaction',
+      ...newInteractiveGenerationPins({ generationMode: 'deep-interaction' }), enableTTS: true,
+      enableImageGeneration: false, enableVideoGeneration: false, enableWebSearch: false });
     Object.assign(generationInput, withOrganizationMediaPermissions(generationInput));
     if (request.updateTarget?.kind === 'teaching-animation') {
       await import('./teaching-animation-resource-repair').then(({ runTeachingAnimationResourceRepair }) =>
@@ -2116,6 +2124,24 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     const checkpointState = await withGenerationResource('preparation', () => loadCheckpointState(job.id), { signal: controller.signal });
     if (request.resourcePipelineVersion === 'section-resource-pipeline-v1') await reconcileKnownGenerationProviderQuota(job.id);
     const course = await getCourse(courseId);
+    let supplementalPage: Awaited<ReturnType<typeof import('./interactive-supplement').planInteractiveSupplement>> | undefined;
+    if (insertAfter) {
+      const target = request.updateTarget!;
+      const original = course?.content._openmaicSceneOutlines as SceneOutline[] | undefined;
+      const anchor = original?.find(page => page.id === insertAfter);
+      const base = await readClassroom(target.baseClassroomId);
+      if (!anchor || !course || !base || (course.aiLearningClassroomId || course.content._openmaicClassroomId) !== base.id
+        || (base.revision ?? 0) !== target.baseClassroomRevision || fingerprintGenerationValue(anchor) !== target.baseSourceFingerprint
+        || (course.content.designWorkspaceRevision?.revision ?? 0) !== target.baseDesignRevision) {
+        throw new Error('互动页采用的来源或课堂版本已更新，请重新选择页面。');
+      }
+      if (!generationInput.enableTTS) throw new Error('当前组织未配置可用语音，无法生成带配音的互动页。');
+      const { planInteractiveSupplement } = await import('./interactive-supplement');
+      supplementalPage = await planInteractiveSupplement({ request, anchor, jobId: job.id, executionId,
+        neighbours: original!.filter(page => page.lectureSectionId === anchor.lectureSectionId),
+        outlineId: target.affectedOutlineIds[0]!, signal: controller.signal });
+      generationInput.sceneOutlines = [supplementalPage];
+    }
     generationInput.teachingExplanationNodes = course?.content.teachingBlueprint?.sections
       .flatMap((section) => section.units.flatMap((unit) => unit.explanationNodes ?? []));
     const textbookResources = scopeCourseTextbookFigures(await resolveCourseTextbookFigures(course?.content.courseEvidence, course?.content.knowledgePoints),
@@ -2169,18 +2195,18 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     const outlines = checkpointState.preparedOutlines.length ? checkpointState.preparedOutlines : generationInput.sceneOutlines ?? [];
     const isTestLesson = request.generationScope === "test-lesson";
     const envelopeSceneCount = testLessonGenerationEnvelopeSceneCount(request, course, outlines);
-    const testLessonIdsMatch = !isTestLesson || hasExactTestLessonBudget(
+    const testLessonIdsMatch = Boolean(supplementalPage) || !isTestLesson || hasExactTestLessonBudget(
       outlines, request.testLesson, envelopeSceneCount,
     );
     const updateBudgetMatches = !request.updateTarget || hasExactUpdateTargetBudget(
       outlines,
-      course?.content._openmaicSceneOutlines as SceneOutline[] ?? [],
+      supplementalPage ? [supplementalPage] : course?.content._openmaicSceneOutlines as SceneOutline[] ?? [],
       request.updateTarget.affectedOutlineIds,
     );
     if (!course) throw new Error('课程不存在，无法生成课堂。');
-    if ((isTestLesson && !hasExactTestLessonSourceScope(outlines, request.testLesson, envelopeSceneCount))
+    if ((isTestLesson && !supplementalPage && !hasExactTestLessonSourceScope(outlines, request.testLesson, envelopeSceneCount))
       || (request.updateTarget && !hasCompatibleOutlineSourceIdentity(
-        (course.content._openmaicSceneOutlines as SceneOutline[] ?? [])
+        (supplementalPage ? [supplementalPage] : course.content._openmaicSceneOutlines as SceneOutline[] ?? [])
           .filter((outline) => request.updateTarget!.affectedOutlineIds.includes(outline.id)), outlines))) {
       throw new Error('课程生成范围或页面来源不匹配，不能采用其它页面的检查点。');
     }
@@ -2194,6 +2220,21 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     const previousClassroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
     const previousClassroom = previousClassroomId ? await readClassroom(previousClassroomId) : null;
     const previousScenes = new Map(previousClassroom?.scenes.map((scene) => [scene.id, scene]) ?? []);
+    let retainedAssessmentTeaching: GenerateClassroomOptions['retainedAssessmentTeaching'];
+    const update = request.updateTarget;
+    if (update && outlines.some(page => page.type === 'quiz' && page.assessmentPlacement === 'lecture-end')) {
+      if (!previousClassroom || previousClassroomId !== update.baseClassroomId
+        || (update.baseClassroomRevision !== undefined && update.baseClassroomRevision !== (previousClassroom.revision ?? 0)))
+        throw new Error('已采用课堂发生变化，请重新加载后更新综合检测。');
+      const baseScenes = new Map(previousClassroom.scenes.map(scene => [scene.outlineId ?? scene.id, scene]));
+      const selected = new Set(update.affectedOutlineIds);
+      retainedAssessmentTeaching = (course.content._openmaicSceneOutlines ?? []).flatMap(page => {
+        if (selected.has(page.id) || page.type === 'quiz' || page.assessmentPlacement !== 'lecture-end') return [];
+        const speech = baseScenes.get(page.id)?.actions?.flatMap(action => action.type === 'speech' ? [{ text: action.text }] : []);
+        if (!speech?.some(segment => segment.text.trim())) throw new Error(`综合检测缺少已采用页面“${page.title}”的实际讲稿。`);
+        return [{ outline: page as SceneOutline, speech }];
+      });
+    }
     const completedTestLesson = restoreCompletedTestLessonContext({ request,
       run: course.content.classroomGenerationRun, classroomId: previousClassroomId,
       finalization: checkpointState.courseFinalization, previousScenes, authoringHistory: checkpointState.authoringHistory,
@@ -2204,6 +2245,11 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     const canonicalManuscripts = teachingManuscripts(course?.content.teachingBlueprint);
     const earlyResources = usesParallelInteractiveMicrocourse(request.hostMicrocoursePolicy)
       && request.resourcePipelineVersion === 'section-resource-pipeline-v1' && !isTestLesson && !request.updateTarget;
+    // Image materialization replaces src only. The concept-map source uses
+    // visible content and canonical speech, with audio binding after assets.
+    const parallelPptMap = request.pageGuidancePolicy === 'bound-page-guidance-v1' && !request.hostMicrocoursePolicy
+      && request.resourcePipelineVersion === 'section-resource-pipeline-v1' && request.enableInteractiveWhiteboard === false
+      && !request.enableVideoGeneration && !isTestLesson && !request.updateTarget && Boolean(request.preparationIdentity);
     const mindMapOptions = {
       modelString: generationInput.generationModelString,
       ...(request.hostMicrocoursePolicy === INTERACTIVE_HOST_MICROCOURSE_POLICY ? { omitEmptyTextbookEvidence: true } : {}),
@@ -2221,7 +2267,8 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       const saved = await loadGenerationCheckpoint(job.id, COURSE_MIND_MAP_STEP, { signal: controller.signal });
       return saved && typeof saved === 'object' ? saved as unknown as CourseMindMapCheckpoint : undefined;
     };
-    if (earlyResources) {
+    if (earlyResources || request.resourcePipelineVersion === 'section-resource-pipeline-v1'
+      && !isTestLesson && !request.updateTarget && request.preparationIdentity) {
       earlyCover = generateAndPersistCourseCover(job, courseId, controller.signal, serializeWorkerWrite, false,
         current => assertCurrentPreparationSource(current, request.preparationIdentity));
       void earlyCover.catch(() => undefined);
@@ -2260,6 +2307,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       sourceKnowledgePoints,
       teachingAuthoringKnowledge,
       teachingManuscripts: canonicalManuscripts,
+      retainedAssessmentTeaching,
       sourceRecoveryScenes: rejectedSourceOutput?.scenes,
       completedTestLesson,
       sourceNarrationBaseline: baseline ? { scenes: baseline.finalization.generated.scenes,
@@ -2279,8 +2327,8 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       initialStageProgress: Array.isArray(job.stageProgress)
         ? job.stageProgress as unknown as NonNullable<ClassroomGenerationProgress["stageProgress"]>
         : undefined,
-      generationOutlineIds: isTestLesson ? request.testLesson?.sceneOutlineIds : undefined,
-      preparedOutlines: checkpointState.preparedOutlines,
+      generationOutlineIds: supplementalPage ? [supplementalPage.id] : isTestLesson ? request.testLesson?.sceneOutlineIds : undefined,
+      preparedOutlines: supplementalPage ? [supplementalPage] : checkpointState.preparedOutlines,
       validateReplannedOutlines: async (candidate) => {
         const latestCourse = await getCourse(courseId);
         const latestPackage = latestCourse ? activeCourseResourcePackage(latestCourse) : undefined;
@@ -2299,10 +2347,10 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
           throw new Error('容量修复改变了已确认的页面来源或生成范围。');
         }
         if (!hasCompatibleOutlinePlan(generationInput.sceneOutlines ?? [], candidate)
-          || (isTestLesson && !hasExactTestLessonBudget(candidate, request.testLesson,
+          || (isTestLesson && !supplementalPage && !hasExactTestLessonBudget(candidate, request.testLesson,
             testLessonGenerationEnvelopeSceneCount(request, latestCourse, candidate)))
           || (request.updateTarget && !hasExactUpdateTargetBudget(candidate,
-            latestCourse.content._openmaicSceneOutlines as SceneOutline[] ?? [], request.updateTarget.affectedOutlineIds))
+            supplementalPage ? [supplementalPage] : latestCourse.content._openmaicSceneOutlines as SceneOutline[] ?? [], request.updateTarget.affectedOutlineIds))
           || (!request.updateTarget && (!timing || !hasCompatibleKnowledgeLecturePageBudget(candidate, timing)))) {
           recordQualityDiagnostic('容量修复后的实际时长与已确认预算不一致，已保留实际页面与时长待核对。');
         }
@@ -2389,11 +2437,11 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       },
       ...sceneStageAuthoringCheckpointCallbacks(job.id, executionId, checkpointState,
         { deferResponses: true, signal: controller.signal }),
-      ...(earlyResources && !request.enableImageGeneration && !request.enableVideoGeneration ? {
+      ...((parallelPptMap || (earlyResources && !request.enableImageGeneration && !request.enableVideoGeneration)) ? {
         onMindMapSourceReady: (scenes: Scene[]) => {
           if (earlyMindMap) return;
           const { studentScenes } = classifyScenes(scenes, { pblMode: false });
-          if (!studentScenes.length || studentScenes.some(scene => scene.timingPlan?.providerId
+          if (!studentScenes.length || request.enableTTS && studentScenes.some(scene => scene.timingPlan?.providerId
             && scene.timingPlan.providerId !== 'qwen-tts')) return;
           earlyMindMap = (async () => prepareCourseMindMap({ ...mindMapOptions, course, scenes: studentScenes,
             checkpoint: await loadMindMapCheckpoint() }))();
@@ -2435,6 +2483,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
         );
         checkpointState.checkpoints.set(outline.id, checkpoint);
         markGenerationMilestone('first-resource');
+        if (isStudentAiLearningScene(scene) || (!hasPblRoutingMetadata(scene) && scene.audience !== 'teacher')) markGenerationMilestone('first-preview');
       },
       onProgress: async (progress) => {
         if (progress.step === "generating_scenes" && scenePhaseStartedAt === null) {
@@ -2521,7 +2570,13 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       if (!previousClassroom || !candidateClassroom) {
         throw new Error("局部更新课堂文件缺失，不能验收候选页面。");
       }
-      const mergedScenes = mergeCourseDesignClassroomScenes({
+      const addition = candidateClassroom.scenes[0];
+      if (supplementalPage) {
+        if (candidateClassroom.scenes.length !== 1 || !isCompleteSupplementScene(addition, supplementalPage.id)) {
+          throw new Error('互动页、原生模拟、讲稿或配音尚未完整生成。');
+        }
+      }
+      const mergedScenes = supplementalPage && addition ? insertClassroomSupplement(previousClassroom.scenes, insertAfter!, addition) : mergeCourseDesignClassroomScenes({
         outlineIds: course.content._openmaicSceneOutlines?.map((outline) => outline.id) ?? [],
         affectedOutlineIds: request.updateTarget.affectedOutlineIds,
         baseScenes: previousClassroom.scenes,
@@ -2533,6 +2588,9 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
           content: { ...course.content, _openmaicClassroomId: candidateClassroom.id } },
         classroom: { ...candidateClassroom, stage: previousClassroom.stage, scenes: mergedScenes },
       }, { reviewContent: false });
+      if (supplementalPage && addition && candidateAudit.issues.some(issue => issue.id.startsWith(`tts:${addition.id}:`))) {
+        throw new Error('互动候选的音频文件未通过完整性检查。');
+      }
       const missingOriginals = candidateAudit.issues.filter((issue) =>
         issue.id.startsWith("media:source-image:"));
       if (missingOriginals.length) {
@@ -2574,6 +2632,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
                   baseRevision: request.updateTarget!.baseDesignRevision,
                   ...(request.updateTarget!.baseClassroomRevision !== undefined
                     ? { baseClassroomRevision: request.updateTarget!.baseClassroomRevision } : {}),
+                  ...(supplementalPage ? { supplementalPage: { after: insertAfter!, outline: supplementalPage }, baseSourceFingerprint: request.updateTarget!.baseSourceFingerprint } : {}),
                   affectedSectionIds: request.updateTarget!.affectedSectionIds,
                   affectedOutlineIds: request.updateTarget!.affectedOutlineIds,
                   generatedAt: new Date().toISOString(),
@@ -2714,9 +2773,9 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       courseMindMap?.diagnostics.forEach((diagnostic) => recordQualityDiagnostic(`思维导图：${diagnostic}`));
     };
     const parallelResources = Boolean(request.hostMicrocoursePolicy);
-    const parallelMap = parallelResources && !request.enableImageGeneration && !request.enableVideoGeneration
-      && generated.assetContext.ttsTimingSelection.providerId === 'qwen-tts'
-      && split.studentScenes.every(scene => !scene.timingPlan?.providerId || scene.timingPlan.providerId === 'qwen-tts');
+    const parallelMap = (parallelPptMap || (parallelResources && !request.enableImageGeneration && !request.enableVideoGeneration))
+      && (!request.enableTTS || generated.assetContext.ttsTimingSelection.providerId === 'qwen-tts'
+        && split.studentScenes.every(scene => !scene.timingPlan?.providerId || scene.timingPlan.providerId === 'qwen-tts'));
     const background = await Promise.allSettled([
       adaptivePromise,
       assetPromise,
@@ -2936,6 +2995,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       });
       return;
     }
+    if (await deferUnsentCourseGeneration('content', job, error)) return;
     log.error(`Course generation job ${job.id} failed`, error);
     await import('./failure-metadata').then(({ saveGenerationFailureMetadata }) => saveGenerationFailureMetadata(job.id, executionId, error))
       .catch((failure) => log.warn('Could not save structured generation failure; original error retained', failure));

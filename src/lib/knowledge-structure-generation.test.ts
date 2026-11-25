@@ -61,6 +61,13 @@ const orderedTextbookEvidence: CourseEvidenceSnapshot = {
 };
 
 describe("reviewed knowledge structure generation", () => {
+  it("recognizes complete graph siblings after a missing scope delimiter", () => {
+    const original = { authoringContract: "knowledge-plan-v1", knowledgeScopePlan: { rationale: '保留「}」和"引号"' },
+      knowledgePoints: [{ id: "k1" }], knowledgeGraph: { nodes: [{ id: "k1" }], edges: [] } };
+    const raw = JSON.stringify(original).replace('},"knowledgePoints"', ',"knowledgePoints"');
+    expect(parseKnowledgeStructureJson(raw)).toEqual(original);
+    expect(() => parseKnowledgeStructureJson(raw.slice(0, -1))).toThrow();
+  });
   it('preserves unpinned v68/v69/v70 selection-v4 paid planning bytes', () => {
     expect(createHash('sha256').update(JSON.stringify(buildKnowledgeGraphPrompt(input,
       { instructionalDesignPolicy: 'teacher-led-selection-v4' }))).digest('hex'))

@@ -7,10 +7,10 @@ import { preparationMutationSchema } from "./schema";
 import * as sourceProjection from '@/lib/course-design/reference-source-context';
 import { indexGenerationReferenceDocument } from '@/lib/course-design/reference-source-context';
 
-const mocks = vi.hoisted(() => ({ sessionFind: vi.fn(), sessionCreate: vi.fn(), sessionUpdate: vi.fn(), sessionUpdateMany: vi.fn(), turnCreate: vi.fn(), turnFind: vi.fn(), turnUpdateMany: vi.fn(), owner: vi.fn(), admin: vi.fn(), running: vi.fn(), load: vi.fn(), save: vi.fn(), model: vi.fn(), refs: vi.fn(), evidence: vi.fn(), revisions: vi.fn(), search: vi.fn() }));
+const mocks = vi.hoisted(() => ({ sessionFind: vi.fn(), sessionCreate: vi.fn(), sessionUpdate: vi.fn(), sessionUpdateMany: vi.fn(), turnCreate: vi.fn(), turnFind: vi.fn(), turnUpdateMany: vi.fn(), owner: vi.fn(), actor: vi.fn(), admin: vi.fn(), running: vi.fn(), load: vi.fn(), save: vi.fn(), model: vi.fn(), refs: vi.fn(), evidence: vi.fn(), revisions: vi.fn(), search: vi.fn() }));
 vi.mock("@/lib/platform/access", () => ({ isActiveAdministrator: mocks.admin }));
 vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: () => true, prisma: {
-  user: { findUnique: async () => null },
+  user: { findUnique: mocks.actor },
   coursePreparationSession: { findUnique: mocks.sessionFind, create: mocks.sessionCreate, update: mocks.sessionUpdate, updateMany: mocks.sessionUpdateMany },
   coursePreparationTurn: { findUnique: mocks.turnFind, create: mocks.turnCreate, updateMany: mocks.turnUpdateMany },
   classroomTemplate: { findUnique: mocks.owner }, generationJob: { findFirst: mocks.running }, textbookRevision: { findMany: mocks.revisions }, $executeRaw: vi.fn(),
@@ -64,6 +64,13 @@ async function firstTurn() {
 }
 
 describe("durable collaborative preparation", () => {
+  it("rejects new model work before queuing a turn for an organization without a model", async () => {
+    mocks.actor.mockResolvedValueOnce({ id: "teacher", role: "TEACHER", status: "ACTIVE", organization: { id: "org", aiSettings: {} } });
+    await expect(firstTurn()).rejects.toMatchObject({ status: 403, code: "ORGANIZATION_CAPABILITY_DISABLED" });
+    expect(mocks.turnCreate).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
   it("requires generation settings before creating a preparation session", async () => {
     await expect(submitPreparationMutation("course", "teacher", { revision: 0, requestId: "first", message: "讲授蒸发" }))
       .rejects.toMatchObject({ code: "PREPARATION_SETTINGS_REQUIRED", status: 400 });

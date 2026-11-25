@@ -10,11 +10,11 @@ import { validateUrlForSSRF } from "@openmaic/lib/server/ssrf-guard";
 import { VOXCPM_AUTO_VOICE_ID } from "@openmaic/lib/audio/voxcpm";
 import { ensureServerProviderConfigInitialized, isServerTTSProviderDisabled } from "@openmaic/lib/server/provider-config";
 import {
-  organizationProviderOptions, organizationDefaultVoice, organizationVoiceOptions, organizationProviderNeedsModel, organizationProviderNeedsEndpoint,
+  organizationConnectionModel, organizationProviderOptions, organizationDefaultVoice, organizationVoiceOptions, organizationProviderNeedsModel, organizationProviderNeedsEndpoint,
 } from "./provider-options";
 import {
   organizationAiLabels, organizationAiSchema, organizationAiSections, organizationProviderSchema, organizationSecretContext, speechPermissionsSchema,
-  type OrganizationAiSettings, type StoredOrganizationProvider,
+  type OrganizationAiSection, type OrganizationAiSettings, type StoredOrganizationProvider,
 } from "./ai-policy";
 import type { OrganizationProviderImport } from "./provider-transfer";
 
@@ -51,6 +51,8 @@ const providerInputSchema = organizationProviderSchema.extend({ apiKey: z.string
 export const organizationUpdateSchema = z.discriminatedUnion("action", [
   organizationDetailsSchema.extend({ action: z.literal("details"), version }),
   z.object({ action: z.literal("join-key"), version, joinKey: organizationJoinKeySchema.nullable() }).strict(),
+  z.object({ action: z.literal("whiteboard"), version, enabled: z.boolean() }).strict(),
+  z.object({ action: z.literal("demo-mode"), version, enabled: z.boolean() }).strict(),
   z.object({ action: z.literal("speech"), version, permissions: speechPermissionsSchema }).strict(),
   z.object({
     action: z.literal("provider"), version, section: z.enum(organizationAiSections),
@@ -81,25 +83,48 @@ export async function listRegistrationOrganizations() {
   }).then((rows) => rows.map(({ id, name, joinKeyHash }) => ({ id, name, acceptsJoinKey: Boolean(joinKeyHash) })));
 }
 
-export async function resolveOrganizationRegistration(
-  tx: Prisma.TransactionClient, organizationId?: string, joinKey?: string,
-): Promise<boolean> {
+async function requireOrganizationSelection(db: Prisma.TransactionClient, joinKey?: string) {
+  if (joinKey || await db.organization.findFirst({ select: { id: true } })) {
+    throw new OrganizationError("ORGANIZATION_REQUIRED", "请选择要加入的组织。", 400);
+  }
+}
+
+function invalidJoinKey() {
+  return new OrganizationError("INVALID_ORGANIZATION_KEY", "组织加入密钥无效，请核对后重试。", 400);
+}
+
+function registrationKey(organization: { joinKeyHash: string | null } | null, hasKey: boolean) {
+  if (!organization) throw new OrganizationError("ORGANIZATION_NOT_FOUND", "该组织不存在，请重新选择。", 400);
+  if (hasKey && !organization.joinKeyHash) throw new OrganizationError("ORGANIZATION_KEY_DISABLED", "该组织已关闭密钥验证，请提交申请由管理员审核。", 400);
+  return organization.joinKeyHash;
+}
+
+/** Verify the expensive password hash after releasing the read connection. */
+export async function checkOrganizationRegistration(organizationId?: string, joinKey?: string) {
   if (!organizationId) {
-    if (joinKey || await tx.organization.findFirst({ select: { id: true } })) {
-      throw new OrganizationError("ORGANIZATION_REQUIRED", "请选择要加入的组织。", 400);
-    }
+    await requireOrganizationSelection(prisma, joinKey);
+    return null;
+  }
+  const hash = registrationKey(await prisma.organization.findUnique({
+    where: { id: organizationId }, select: { joinKeyHash: true },
+  }), Boolean(joinKey));
+  if (!joinKey || !hash) return null;
+  if (!await matchesJoinKey(joinKey, hash)) throw invalidJoinKey();
+  return hash;
+}
+
+/** Keep rotation/deletion atomic with account creation, even after a successful precheck. */
+export async function confirmOrganizationRegistration(tx: Prisma.TransactionClient, organizationId: string | undefined, verifiedHash: string | null) {
+  if (!organizationId) {
+    await requireOrganizationSelection(tx);
     return false;
   }
   const [organization] = await tx.$queryRaw<Array<{ joinKeyHash: string | null }>>`
     SELECT "joinKeyHash" FROM "Organization" WHERE "id" = ${organizationId} FOR SHARE
   `;
-  if (!organization) throw new OrganizationError("ORGANIZATION_NOT_FOUND", "该组织不存在，请重新选择。", 400);
-  if (!joinKey) return false;
-  if (!organization.joinKeyHash) throw new OrganizationError("ORGANIZATION_KEY_DISABLED", "该组织已关闭密钥验证，请提交申请由管理员审核。", 400);
-  if (!await matchesJoinKey(joinKey, organization.joinKeyHash)) {
-    throw new OrganizationError("INVALID_ORGANIZATION_KEY", "组织加入密钥无效，请核对后重试。", 400);
-  }
-  return true;
+  const current = registrationKey(organization, Boolean(verifiedHash));
+  if (verifiedHash && current !== verifiedHash) throw invalidJoinKey();
+  return Boolean(verifiedHash);
 }
 
 const organizationSummary = {
@@ -147,9 +172,11 @@ export async function readOrganization(id: string, page: number, query: string) 
   if (tts?.enabled) await ensureServerProviderConfigInitialized();
   return {
     ...publicSummary(organization), teachers, page, pageSize, total, pending,
+    whiteboardAllowed: ai.whiteboardAllowed,
+    demoMode: ai.demoMode,
     speechPermissions: ai.speechPermissions,
     providers: Object.fromEntries(Object.entries(ai.providers).map(([section, { encryptedKey, ...provider }]) => [
-      section, { ...provider, hasApiKey: Boolean(encryptedKey),
+      section, { ...provider, model: organizationConnectionModel(section as OrganizationAiSection, provider.providerId, provider.model, provider.baseUrl), hasApiKey: Boolean(encryptedKey),
         ...(section === "tts" && provider.enabled && isServerTTSProviderDisabled(provider.providerId) ? { platformDisabled: true } : {}) },
     ])),
   };
@@ -182,7 +209,7 @@ async function providerUpdate(
   if (fields.enabled && option.requiresApiKey && !encryptedKey) {
     throw new OrganizationError("KEY_REQUIRED", "请填写此服务的 API 密钥。", 400);
   }
-  const stored: StoredOrganizationProvider = { ...fields, model: option.defaultModel === "" ? "" : fields.model, ...(encryptedKey ? { encryptedKey } : {}) };
+  const stored: StoredOrganizationProvider = { ...fields, model: option.defaultModel === "" ? "" : organizationConnectionModel(section, fields.providerId, fields.model, fields.baseUrl), ...(encryptedKey ? { encryptedKey } : {}) };
   if (section === "tts" && fields.enabled) {
     const voices = organizationVoiceOptions(fields.providerId, fields.model);
     stored.voice = fields.voice || voices[0]?.id || organizationDefaultVoice(fields.providerId);
@@ -206,7 +233,8 @@ export async function exportOrganizationProviders(id: string): Promise<AiConfigT
   return organizationAiSections.flatMap((section) => {
     const saved = providers[section];
     if (!saved) return [];
-    const { providerId, encryptedKey, enabled, baseUrl, model, voice } = saved;
+    const { providerId, encryptedKey, enabled, baseUrl, voice } = saved;
+    const model = organizationConnectionModel(section, providerId, saved.model, baseUrl);
     const apiKey = encryptedKey ? decodeProviderSecret(encryptedKey, organizationSecretContext(id, section, providerId)) : "";
     return [{ section, providerId, entry: {
       apiKey, enabled, ...(baseUrl ? { baseUrl } : {}),
@@ -278,6 +306,12 @@ export async function updateOrganization(id: string, change: z.infer<typeof orga
       break;
     case "join-key":
       data.joinKeyHash = change.joinKey ? await hashCredential(change.joinKey) : null;
+      break;
+    case "whiteboard":
+      data.aiSettings = { ...organizationAiSchema.parse(organization.aiSettings), whiteboardAllowed: change.enabled };
+      break;
+    case "demo-mode":
+      data.aiSettings = { ...organizationAiSchema.parse(organization.aiSettings), demoMode: change.enabled };
       break;
     case "speech":
       data.aiSettings = { ...organizationAiSchema.parse(organization.aiSettings), speechPermissions: change.permissions };

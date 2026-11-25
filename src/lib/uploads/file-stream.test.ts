@@ -45,6 +45,26 @@ describe("byte-bounded application file streams", () => {
     await nextTurn();
     await expect(streamFileBytes(path.join(directory, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("skips an already cancelled open and closes a handle acquired during cancellation", async () => {
+    const file = path.join(directory, "shared.bin");
+    await fs.writeFile(file, "shared content");
+    const handle = await fs.open(file, "r");
+    const create = vi.spyOn(handle, "createReadStream");
+    const controller = new AbortController();
+    const reason = new Error("client disconnected");
+    const open = vi.mocked(fs.open).mockClear().mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return handle;
+    });
+
+    await expect(streamFileBytes(file, { signal: controller.signal })).rejects.toBe(reason);
+    expect(create).not.toHaveBeenCalled();
+    expect(handle.fd).toBe(-1);
+    await expect(streamFileBytes(file, { signal: controller.signal })).rejects.toBe(reason);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(await new Response(await streamFileBytes(file)).text()).toBe("shared content");
+  });
 });
 
 describe("shared HTTP byte range parsing", () => {

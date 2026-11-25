@@ -214,7 +214,15 @@ export function evaluateLessonOutlines(
   const studentByOrder = [...student].sort((left, right) => left.order - right.order);
   const sectionCheckIssues: string[] = [];
   const sectionIds = new Set(student.map((outline) => outline.parentActivityId).filter(Boolean));
-  for (const sectionId of sectionIds) {
+  const finalQuiz = quizzes.find(page => page.assessmentPlacement === "lecture-end");
+  if (finalQuiz) {
+    if (quizzes.length !== 1 || studentByOrder.at(-1)?.id !== finalQuiz.id)
+      sectionCheckIssues.push("综合检测必须仅有一次且位于全部讲授之后");
+    const assessed = new Set(finalQuiz.knowledgePointIds);
+    if (student.some(page => page.type !== "quiz" && page.knowledgePointIds?.some(id => !assessed.has(id))))
+      sectionCheckIssues.push("综合检测未覆盖全部已讲授知识点");
+  }
+  for (const sectionId of finalQuiz ? [] : sectionIds) {
     const pages = studentByOrder.filter((outline) => outline.parentActivityId === sectionId);
     const sectionQuizzes = pages.filter((outline) => outline.type === "quiz");
     if (sectionQuizzes.length === 0) sectionCheckIssues.push(`小节 ${sectionId} 缺少节末测验`);
@@ -256,6 +264,7 @@ export function evaluateLessonOutlines(
       aiLearningActivities.flatMap((activity) => activity.knowledgePointIds),
     );
     for (const outline of student.filter((item) => item.stageKey === "ai-learning")) {
+      if (finalQuiz && outline.id === finalQuiz.id) continue;
       const parent = outline.parentActivityId
         ? catalogById.get(outline.parentActivityId)
         : undefined;

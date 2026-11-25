@@ -71,26 +71,26 @@ describe('OpenMAIC provider catalog synchronization', () => {
     });
   });
 
-  it('accepts the V4.1 release name while calling DeepSeek with its API model ID', () => {
+  it.each(['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017'])('uses the public API model ID for %s on DeepSeek', (modelId) => {
     const { model, modelInfo } = getModel({
       providerId: 'deepseek',
-      modelId: 'deepseek-v4.1-flash',
+      modelId,
       apiKey: 'test-key',
     });
 
     expect((model as { modelId: string }).modelId).toBe('deepseek-flash');
-    expect(modelInfo?.id).toBe('deepseek-v4.1-flash');
+    expect(modelInfo?.id).toBe(modelId);
   });
 
-  it('preserves the configured model ID for a compatible DeepSeek gateway', () => {
+  it.each(['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017'])('preserves %s on a compatible DeepSeek gateway', (modelId) => {
     const { model } = getModel({
       providerId: 'deepseek',
-      modelId: 'deepseek-v4.1-flash',
+      modelId,
       apiKey: 'test-key',
       baseUrl: 'https://deployment.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
     });
 
-    expect((model as { modelId: string }).modelId).toBe('deepseek-v4.1-flash');
+    expect((model as { modelId: string }).modelId).toBe(modelId);
   });
 
   it('uses Alibaba Model Studio thinking parameters for hosted DeepSeek', () => {

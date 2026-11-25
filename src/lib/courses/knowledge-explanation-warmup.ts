@@ -1,3 +1,4 @@
+import { assessmentTeachingUnitIds } from "@/lib/course-design/lecture-assessment";
 import { authoredQuestionFingerprint, knowledgeTutorEvidence } from "./knowledge-tutor-evidence";
 import { randomUUID } from 'node:crypto';
 import { isDatabaseConfigured, prisma } from '@/lib/db/client';
@@ -24,7 +25,7 @@ export function snapshotKnowledgeExplanationInputs(input: KnowledgeExplanationWa
       if (!isOrdinaryQuestion(question)) continue;
       const adoptedIds = (question.knowledgePointIds ?? []).filter(id => section.knowledgePointIds.includes(id));
       const pointIds = adoptedIds.length ? adoptedIds : section.knowledgePointIds;
-      const sectionUnits = input.teachingBlueprint?.sections.find(item => item.id === section.id)?.units.map(unit => unit.id) ?? [];
+      const sectionUnits = assessmentTeachingUnitIds(input.teachingBlueprint, section.id);
       const adoptedUnits = (question.teachingUnitIds ?? []).filter(id => sectionUnits.includes(id));
       const unitIds = adoptedUnits.length ? adoptedUnits : sectionUnits;
       const sourceEvidence = knowledgeTutorEvidence(input, pointIds, unitIds);

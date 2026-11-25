@@ -1,13 +1,14 @@
 /** Connection identity stays in memory; it is never an enumerable model field
  * or part of a public response. The server quota layer hashes it before use. */
-export type ModelProviderIdentity = { providerId: string; modelId: string; accountKey: string; outputTokenCeiling?: number; contextTokenCeiling?: number };
+export type ModelProviderIdentity = { providerId: string; modelId: string; wireModelId?: string; accountKey: string; outputTokenCeiling?: number; contextTokenCeiling?: number };
 const identities = new WeakMap<object, ModelProviderIdentity>();
 
 export function registerModelProviderIdentity<T>(model: T, config: {
-  providerId: string; modelId: string; apiKey?: string; baseUrl?: string; outputTokenCeiling?: number; contextTokenCeiling?: number;
+  providerId: string; modelId: string; wireModelId?: string; apiKey?: string; baseUrl?: string; outputTokenCeiling?: number; contextTokenCeiling?: number;
 }): T {
   if (model && typeof model === 'object') identities.set(model, {
     providerId: config.providerId, modelId: config.modelId,
+    ...(config.wireModelId && config.modelId !== config.wireModelId ? { wireModelId: config.wireModelId } : {}),
     accountKey: JSON.stringify([config.baseUrl?.replace(/\/+$/u, '') ?? config.providerId, config.apiKey ?? '']),
     ...(Number.isFinite(config.outputTokenCeiling) && config.outputTokenCeiling! > 0
       ? { outputTokenCeiling: config.outputTokenCeiling } : {}),

@@ -1,9 +1,10 @@
+import { PROVIDER_ADMISSION_TIMEOUT_MESSAGE } from './provider-admission-wait';
 import { describe, expect, it } from 'vitest';
 import type { CourseGenerationJob } from './job-storage';
 import { INVALID_SPOKEN_SECTION_STRUCTURE } from '@/lib/course-design/spoken-section-response';
 import { fingerprintGenerationValue } from './page-checkpoints';
 import { fingerprintStageAuthoringInput } from './authoring-checkpoints';
-import { advanceGenerationRecovery, classifyGenerationRecoveryFailure, generationRecoverySourceFingerprint, planGenerationRecovery,
+import { advanceGenerationRecovery, classifyGenerationRecoveryFailure, generationRecoverySourceFingerprint, interruptedPageRecoveries, planGenerationRecovery,
   type SavedGenerationCheckpoints } from './recovery-policy';
 
 function job(patch: Partial<CourseGenerationJob> = {}): CourseGenerationJob {
@@ -22,6 +23,26 @@ function next(previous: CourseGenerationJob, snapshots: SavedGenerationCheckpoin
 }
 
 describe('durable generation recovery policy', () => {
+  it('offers only the exact unfinished sibling when the job failed waiting for a permit', () => {
+    const outline = { id: 'sibling', type: 'slide' };
+    const attempt = { pageKey: outline.id, stage: 'content', attemptsStarted: 1, modelFingerprint: 'model',
+      inputFingerprint: 'input', outlineFingerprint: fingerprintGenerationValue(outline) };
+    const response = { ...attempt, text: '', complete: false };
+    const initial = job({ error: PROVIDER_ADMISSION_TIMEOUT_MESSAGE, request: { sceneOutlines: [outline] } });
+    const snapshot = saved({ stageAttempts: [attempt], authoringResponses: [response] });
+    const primary = planGenerationRecovery('content', initial, snapshot);
+    expect(primary.strategy).toBe('resume');
+    const options = () => interruptedPageRecoveries(initial, snapshot, primary);
+    expect(options()).toMatchObject([{ artifactId: 'sibling', stage: 'content', strategy: 'targeted-repair', remainingContentCalls: 2 }]);
+    snapshot.authoringResponses = [{ ...response, modelFingerprint: 'other' }];
+    expect(options()).toEqual([]);
+    snapshot.authoringResponses = [response];
+    snapshot.preparedOutlines = [{ ...outline, title: 'changed source' }];
+    expect(options()).toEqual([]);
+    snapshot.preparedOutlines = [];
+    snapshot.pages = [{ pageKey: outline.id }];
+    expect(options()).toEqual([]);
+  });
   it('matches a parallel failure to its own paid response before choosing a recovery method', () => {
     const attempt = (pageKey: string, stage: string) => ({ pageKey, stage, attemptsStarted: 1,
       inputFingerprint: `request:${pageKey}:${stage}`, outlineFingerprint: `outline:${pageKey}`, modelFingerprint: 'original-model' });
@@ -113,6 +134,13 @@ describe('durable generation recovery policy', () => {
     snapshots.authoringResponses = [{ pageKey: 'page-2', stage: 'content', inputFingerprint: 'input', text: '{"nodes":[]}', complete: true }];
     expect(planGenerationRecovery('content', job(), snapshots)).toMatchObject({ available: true, strategy: 'recompile', requestState: 'complete' });
     expect(planGenerationRecovery('content', next(job(), snapshots, 'recompile-1'), snapshots)).toMatchObject({ strategy: 'targeted-repair' });
+  });
+  it.each([true, undefined])('preserves the attempt and classifies an interrupted empty receipt (headers timeout %s)', (headersTimedOut) => {
+    const snapshots = attempted();
+    snapshots.failureMetadata = { code: 'LLM_STREAM_INCOMPLETE', artifactId: 'page-2', stage: 'content' };
+    snapshots.authoringResponses = [{ pageKey: 'page-2', stage: 'content', inputFingerprint: 'input', text: '', complete: false, headersTimedOut }];
+    expect(planGenerationRecovery('content', job(), snapshots)).toMatchObject({ category: headersTimedOut ? 'infrastructure' : 'unknown-result',
+      strategy: 'targeted-repair', requestState: 'unknown' });
   });
   it('treats a truncated response as a replacement, even when it looks like valid JSON', () => {
     const snapshots = attempted();

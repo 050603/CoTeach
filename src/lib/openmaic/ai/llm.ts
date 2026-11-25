@@ -522,6 +522,7 @@ export async function callStreamingLLMText<T extends StreamTextParams>(
     let textCharacters = 0;
     let reasoningCharacters = 0;
     let activityEvents = 0;
+    let lastOutputAt: number | undefined;
     let finishReason: string | undefined;
     let reportedUsage: Partial<LanguageModelUsage> | undefined;
     let usageRecorded = false;
@@ -530,6 +531,7 @@ export async function callStreamingLLMText<T extends StreamTextParams>(
     const recordOutput = (kind: 'reasoning' | 'text') => {
       const now = Date.now();
       firstOutputAt ??= now;
+      lastOutputAt = now;
       activityEvents += 1;
       lifecycle.onActivity?.({
         kind,
@@ -618,6 +620,7 @@ export async function callStreamingLLMText<T extends StreamTextParams>(
           { ...details, durationMs: Date.now() - startedAt,
             ...(firstOutputAt ? { firstOutputMs: firstOutputAt - startedAt } : {}),
             outputCharacters: textCharacters, reasoningCharacters,
+            ...(lastOutputAt !== undefined ? { lastOutputMs: lastOutputAt - startedAt } : {}),
             outcome: params.abortSignal?.aborted ? 'aborted' : 'failed',
             ...(rejected ? { inputTokens: 0, outputTokens: 0, usageSource: 'estimated' as const } : {}),
           },
@@ -626,10 +629,15 @@ export async function callStreamingLLMText<T extends StreamTextParams>(
           failure = usageError;
         }
       }
+      const transportCause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+      const transportCode = transportCause && typeof transportCause === 'object' && 'code' in transportCause
+        && typeof transportCause.code === 'string' && /^[A-Z0-9_]{1,64}$/u.test(transportCause.code)
+        ? transportCause.code : 'unreported';
       log.warn(
         `[${source}] Stream interrupted after ${Date.now() - startedAt}ms `
         + `(provider=${modelMetadata.provider ?? 'unknown'}, model=${modelMetadata.modelId ?? 'unknown'}, `
-        + `firstOutputMs=${firstOutputAt ? firstOutputAt - startedAt : 'none'}, finishReason=${finishReason ?? 'missing'}, `
+        + `firstOutputMs=${firstOutputAt ? firstOutputAt - startedAt : 'none'}, finishReason=${finishReason ?? 'missing'}, transportCode=${transportCode}, `
+        + `idleAtFailureMs=${Date.now() - (lastOutputAt ?? startedAt)}, signalAborted=${Boolean(params.abortSignal?.aborted)}, `
         + `events=${activityEvents}, reasoningChars=${reasoningCharacters}, textChars=${textCharacters})`,
       );
       throw Object.assign(retainModelOutput(failure, text, reasoningCharacters),

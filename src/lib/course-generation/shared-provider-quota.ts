@@ -1,6 +1,9 @@
+import { observedModelCapacity } from './model-capacity-observations';
+import { observeParkableAdmission } from './parked-admission';
+import { currentGenerationExecution } from './execution-context';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { recordGenerationTiming } from './performance';
+import { recordGenerationTiming, trackResourceWait } from './performance';
 import { courseGenerationSchedulingKey } from './llm-concurrency';
 import { boundedQuotaEval, ensureProviderQuotaEpoch, PROVIDER_QUOTA_EPOCH_KEY } from './provider-quota-bootstrap';
 import type { ProviderResourceKind, ProviderQuotaGroup, GenerationSchedulingConfig } from './scheduling-config';
@@ -10,7 +13,7 @@ import { providerShortWindow } from './provider-short-windows';
 import { providerAdmissionDeadline } from './provider-admission-wait';
 
 export type ProviderQuotaRequest = {
-  kind: ProviderResourceKind; providerId: string; modelId?: string;
+  kind: ProviderResourceKind; providerId: string; modelId?: string; wireModelId?: string;
   /** Only immutable-manuscript animation authoring uses the animation lane. */
   llmClass?: 'core' | 'animation';
   /** Stable real account identity, e.g. base URL + API key. Hashed before storage. */
@@ -33,7 +36,12 @@ type Quota = { concurrency: number; requestsPerMinute?: number; tokensPerMinute?
 type RedisQuotaClient = { eval: (script: string, options: { keys: string[]; arguments: string[] }) => Promise<unknown> };
 export class SharedProviderQuotaUnavailable extends Error {
   readonly code = 'PROVIDER_QUOTA_UNAVAILABLE'; readonly isRetryable = true;
-  constructor(cause?: unknown) { super('共享供应商额度暂不可用，尚未发送新的生成请求', { cause }); this.name = 'SharedProviderQuotaUnavailable'; }
+  constructor(readonly admissionStage: string, cause?: unknown) {
+    const code = cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string'
+      && /^[A-Z][A-Z0-9_]{1,48}$/u.test(cause.code) ? cause.code : undefined;
+    super(`共享供应商额度暂不可用，尚未发送新的生成请求（${admissionStage}${code ? `，${code}` : ''}）`, { cause });
+    this.name = 'SharedProviderQuotaUnavailable';
+  }
 }
 
 const LOCAL_WORK_LEASE_MS = 45_000;
@@ -63,9 +71,10 @@ local function readLocalWork(activeKey, localKey)
         redis.call('HDEL', prefix .. ':active-teachers', id)
       end
     else
-      local model = models[work.model] or {count=0, exclusive=false}
+      local pool = work.streamPool or work.model
+      local model = models[pool] or {count=0, exclusive=false}
       model.count = model.count + 1; model.exclusive = model.exclusive or work.oversized
-      models[work.model] = model
+      models[pool] = model
     end
   end
   return models
@@ -105,6 +114,10 @@ end
 if KEYS[12] then
   redis.call('SADD', KEYS[12], ARGV[11])
   for _, entry in ipairs(redis.call('ZRANGEBYSCORE', KEYS[14], '-inf', now - 5000)) do removeWaiter(entry) end
+  if ARGV[30] and ARGV[16] == 'llm' then
+    redis.call('HSET', KEYS[13], 'model:' .. KEYS[2], cjson.encode({name=ARGV[30], model=KEYS[2], limit=modelLimit,
+      streamPool=ARGV[28], maxInFlight=tonumber(ARGV[27]) or 0, windowTokens=tonumber(ARGV[24]) or 0, windowMs=tonumber(ARGV[22]) or 0}))
+  end
   redis.call('HSET', KEYS[13], 'providerId', ARGV[12], 'groupId', ARGV[13], 'kind', ARGV[14], 'seenAt', now)
 end
 local cooldown = tonumber(redis.call('GET', KEYS[7]) or '0')
@@ -227,8 +240,8 @@ local function oversized(candidate)
 end
 local pacing = {}
 local function paced(candidate)
-  local live = liveModels[candidate.model]
-  if live and live.exclusive then return false end
+  local live = liveModels[candidate.streamPool or candidate.model]
+  if live and (live.exclusive or (candidate.maxInFlight or 0) > 0 and live.count >= candidate.maxInFlight) then return false end
   if not candidate.windowMs or candidate.windowMs == 0 then return true end
   local edge = '(' .. (now - candidate.windowMs)
   local snapshot = pacing[candidate.requests]
@@ -275,25 +288,33 @@ local function withinQuota(candidate)
 end
 local exclusive = false
 if fair then
-  local candidate = {teacher=teacher, class=requestClass, reserve=coreReserved, model=KEYS[2], modelCore=KEYS[22],
+  local candidate = {ticket=tonumber(ARGV[29]), pagePriority=tonumber(ARGV[31]) or 2, teacher=teacher, class=requestClass, reserve=coreReserved, model=KEYS[2], streamPool=ARGV[28] or KEYS[2], modelCore=KEYS[22],
     modelLimit=modelLimit, kind=ARGV[16], kindLimit=kindLimit, requests=KEYS[5], tokens=KEYS[6],
     accountRpm=tonumber(ARGV[4]), accountTpm=tonumber(ARGV[5]), modelRpm=tonumber(ARGV[6]), modelTpm=tonumber(ARGV[7]),
     estimatedTokens=tokens, revision=revision, windowMs=tonumber(ARGV[22] or '0'),
     windowRequests=tonumber(ARGV[23] or '0'), windowTokens=tonumber(ARGV[24] or '0'),
-    pacingInput=tonumber(ARGV[25] or '0'), pacingOutput=tonumber(ARGV[26] or '0'),
+    pacingInput=tonumber(ARGV[25] or '0'), pacingOutput=tonumber(ARGV[26] or '0'), maxInFlight=tonumber(ARGV[27] or '0'),
     pacingInputs=KEYS[28], pacingFinished=KEYS[29], pacingOutputs=KEYS[30]}
   redis.call('ZADD', KEYS[14], now, id)
   redis.call('ZADD', KEYS[24], 'NX', now, id)
   redis.call('HSET', KEYS[23], id, cjson.encode(candidate))
   redis.call('PEXPIRE', KEYS[23], 120000); redis.call('PEXPIRE', KEYS[24], 120000)
-  if cooldown > now then return {0, cooldown - now} end
-  if not withinQuota(candidate) or not paced(candidate) then redis.call('HSET', KEYS[8], 'backloggedAt', now); return {0, 250} end
+  local function waiting(delay)
+    return {0, delay, tonumber(redis.call('GET', KEYS[27]) or '0')}
+  end
+  if cooldown > now then return waiting(cooldown - now) end
+  if not withinQuota(candidate) or not paced(candidate) then redis.call('HSET', KEYS[8], 'backloggedAt', now); return waiting(250) end
   local teacherActive = {}
   for _, entry in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
     local owner = redis.call('HGET', KEYS[25], entry)
     if owner then teacherActive[owner] = (teacherActive[owner] or 0) + 1 end
   end
   local function precedes(a, b)
+    if b and a.ticket and b.ticket then
+      if a.ticket ~= b.ticket then return a.ticket < b.ticket end
+      if (a.pagePriority or 2) ~= (b.pagePriority or 2) then return (a.pagePriority or 2) < (b.pagePriority or 2) end
+      return a.arrival < b.arrival or (a.arrival == b.arrival and a.id < b.id)
+    end
     return not b or a.active < b.active or (a.active == b.active and (a.turn < b.turn
       or (a.turn == b.turn and (a.arrival < b.arrival or (a.arrival == b.arrival and a.id < b.id)))))
   end
@@ -313,18 +334,19 @@ if fair then
         table.insert(candidates, waiting)
         -- Honor the next large request's fair turn even before its short
         -- window clears. Small requests on this model would otherwise starve it.
-        if oversized(waiting) and precedes(waiting, draining[waiting.model]) then draining[waiting.model] = waiting end
+        local pool = waiting.streamPool or waiting.model
+        if oversized(waiting) and precedes(waiting, draining[pool]) then draining[pool] = waiting end
       end
     end
   end
   local winner = nil
   for _, waiting in ipairs(candidates) do
-    local nextLarge = draining[waiting.model]
+    local nextLarge = draining[waiting.streamPool or waiting.model]
     if (not nextLarge or not precedes(nextLarge, waiting)) and precedes(waiting, winner) and paced(waiting) then
       winner = waiting
     end
   end
-  if not winner or winner.id ~= id then return {0, 250} end
+  if not winner or winner.id ~= id then return waiting(250) end
   exclusive = oversized(candidate)
   redis.call('HSET', KEYS[25], id, teacher)
   redis.call('ZADD', KEYS[26], redis.call('INCR', KEYS[27]), teacher)
@@ -357,7 +379,7 @@ if KEYS[28] and tonumber(ARGV[24] or '0') > 0 then
   redis.call('PEXPIRE', KEYS[28], 120000)
 end
 if KEYS[31] then
-  redis.call('HSET', KEYS[31], id, cjson.encode({model=KEYS[2], kind=ARGV[16],
+  redis.call('HSET', KEYS[31], id, cjson.encode({model=KEYS[2], streamPool=ARGV[28] or KEYS[2], kind=ARGV[16],
     phase='pending', oversized=exclusive, expiresAt=now + ${LOCAL_WORK_LEASE_MS}}))
 end
 return {1, 0}
@@ -477,7 +499,7 @@ function resolveQuota(request: ProviderQuotaRequest) {
   // Unbound aliases may share one credential with LLM traffic. Only an
   // explicitly media-only account group can affirmatively waive its reserve.
   const coreReserved = group && !group.kinds.includes('llm') ? 0 : config.llmCoreReserved ?? 1;
-  const window = providerShortWindow(request.kind, request.modelId);
+  const window = providerShortWindow(request.kind, request.wireModelId) ?? providerShortWindow(request.kind, request.modelId);
   const input = request.pacingInputTokens;
   const pacingInput = Number.isSafeInteger(input) && input! > 0 ? input! : (window?.tokens ?? 0) + 1;
   const pacingOutput = window ? Math.ceil((window.outputTokensPerSecond ?? 0) * window.windowMs / 1_000) : 0;
@@ -490,7 +512,7 @@ async function getClient(): Promise<RedisQuotaClient> {
     const { getRedisClient } = await (redisModule ??= import('@/lib/redis/client'));
     const client = await getRedisClient(); if (!client) throw new Error('Redis unavailable');
     return client as RedisQuotaClient;
-  } catch (error) { throw new SharedProviderQuotaUnavailable(error); }
+  } catch (error) { throw new SharedProviderQuotaUnavailable('连接额度服务', error); }
 }
 function abortReason(signal: AbortSignal) { return signal.reason ?? new DOMException('Aborted', 'AbortError'); }
 function drainCancelledProvider(signal: AbortSignal, stopHeartbeat: () => void) {
@@ -556,11 +578,22 @@ function settledPacingTokens(count?: number): string {
   return Number.isSafeInteger(count) && count! >= 0 ? String(count) : '-1';
 }
 
+// Requests waiting for a local resource slot have not polled Redis yet.
+const localAdmissionWaiters = new Map<string, Set<() => void>>();
+
 export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest, work: () => Promise<T>): Promise<T> {
-  const admission = providerAdmissionDeadline(request.signal);
+  const admission = providerAdmissionDeadline(request.signal, request.durableLedger === 'postgres');
+  const observation = request.durableLedger === 'postgres' ? observeParkableAdmission(request.kind, () => admission.park(request.kind)) : undefined;
   const queuedAt = performance.now(); let queueRecorded = false;
+  const endWait = trackResourceWait(request.kind);
   const recordQueue = () => {
-    if (!queueRecorded) { queueRecorded = true; recordGenerationTiming('resource-queue', Math.max(0, performance.now() - queuedAt)); }
+    endWait();
+    if (!queueRecorded) {
+      queueRecorded = true;
+      const duration = Math.max(0, performance.now() - queuedAt);
+      recordGenerationTiming('resource-queue', duration);
+      recordGenerationTiming(`wait-${request.kind}`, duration);
+    }
   };
   try {
   await refreshGenerationScheduling();
@@ -574,9 +607,15 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
     queueRecorded = true;
     return work();
   }
-  let epoch = await ensureProviderQuotaEpoch(request.durableLedger === 'postgres');
-  const receipt: ProviderQuotaLeaseReceipt = { schemaVersion: 1, account: quota.account, model, leaseId: randomUUID(), epoch, kind: request.kind };
+  let epoch = await ensureProviderQuotaEpoch(request.durableLedger === 'postgres').catch(error => {
+    if (error?.code === 'REDIS_COMMAND_TIMEOUT') throw new SharedProviderQuotaUnavailable('确认派发状态', error);
+    throw error;
+  });
+  let receipt: ProviderQuotaLeaseReceipt = { schemaVersion: 1, account: quota.account, model, leaseId: randomUUID(), epoch, kind: request.kind };
+  let unsentProbeRetries = 0;
   const waitingAccounts = new Set<string>();
+  let watching: Set<() => void> | undefined;
+  let watchingKey: string | undefined;
   const teacher = digest(request.key ?? courseGenerationSchedulingKey() ?? 'unscoped');
   const requestClass = request.kind === 'llm' ? request.llmClass ?? 'core' : 'other';
   try {
@@ -589,6 +628,15 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
     const dispatchBinding = schedulingAccountBindingFingerprint(currentGenerationSchedulingConfig());
     const dispatchRevision = quota.revision;
     waitingAccounts.add(receipt.account);
+    const dispatchKey = `${receipt.account}:${request.kind}`;
+    if (request.durableLedger === 'postgres' && watchingKey !== dispatchKey) {
+      watching?.delete(admission.noteDispatch);
+      if (watchingKey && !watching?.size) localAdmissionWaiters.delete(watchingKey);
+      watchingKey = dispatchKey;
+      watching = localAdmissionWaiters.get(dispatchKey) ?? new Set();
+      watching.add(admission.noteDispatch);
+      localAdmissionWaiters.set(dispatchKey, watching);
+    }
     const result = await withGenerationResource(request.kind, async (): Promise<{ admitted: false; waitMs: number } | { admitted: true; value: T | Promise<T> }> => {
       const client = await getClient();
       let values: unknown;
@@ -598,16 +646,28 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
           String(quota.accountQuota.concurrency), String(quota.modelQuota.concurrency),
           String(quota.accountQuota.requestsPerMinute ?? 0), String(quota.accountQuota.tokensPerMinute ?? 0),
           String(quota.modelQuota.requestsPerMinute ?? 0), String(quota.modelQuota.tokensPerMinute ?? 0), String(quota.tokens), providerCanIncrease(quota.group) ? '1' : '0', epoch, receipt.account, request.providerId, quota.group?.id ?? '', request.kind, dispatchBinding, request.kind, String(quota.kindConcurrency), String(dispatchRevision), requestClass, String(quota.coreReserved), teacher,
-          String(window?.windowMs ?? 0), String(window?.requests ?? 0), String(window?.tokens ?? 0), String(pacingInput), String(pacingOutput)] });
+          String(window?.windowMs ?? 0), String(window?.requests ?? 0), String(window?.tokens ?? 0), String(pacingInput), String(pacingOutput), String(window?.maxInFlight ?? 0),
+          keys({ account: receipt.account, model: request.wireModelId ? digest(request.wireModelId) : model })[1], String(currentGenerationExecution()?.queueTicketId ?? ''), request.modelId ?? request.kind, String(currentGenerationExecution()?.pagePriority ?? 2)] });
         if (!Array.isArray(values) || values.length < 2) throw new Error('Invalid shared quota response');
       } catch (error) {
         // An acquire response can be lost after Redis reserved a permit. No
         // provider work ran, so record not-sent evidence and safely reconcile
         // this exact receipt instead of leaking capacity or buying a retry.
-        try { await request.onSettled?.(receipt, 'not-sent'); } catch { /* Original error remains authoritative. */ }
-        await boundedQuotaEval(client, RELEASE_PROVIDER_QUOTA_SCRIPT, { keys: releaseKeys(receipt), arguments: [receipt.leaseId] }).catch(() => {});
+        let settled = true;
+        try { await request.onSettled?.(receipt, 'not-sent'); } catch { settled = false; }
+        const released = await boundedQuotaEval(client, RELEASE_PROVIDER_QUOTA_SCRIPT, {
+          keys: releaseKeys(receipt), arguments: [receipt.leaseId],
+        }).catch(() => null);
         admission.signal.throwIfAborted();
-        throw error instanceof SharedProviderQuotaUnavailable ? error : new SharedProviderQuotaUnavailable(error);
+        if (settled && Number(released) === 1 && request.durableLedger === 'postgres' && unsentProbeRetries < 2
+          && error && typeof error === 'object' && 'code' in error && error.code === 'REDIS_COMMAND_TIMEOUT') {
+          // The old permit is reconciled before a new identity enters the queue.
+          // Back off outside the local slot so sibling pages can keep advancing.
+          receipt = { ...receipt, leaseId: randomUUID() };
+          unsentProbeRetries++;
+          return { admitted: false, waitMs: 1_000 * unsentProbeRetries + Math.floor(Math.random() * 500) };
+        }
+        throw error instanceof SharedProviderQuotaUnavailable ? error : new SharedProviderQuotaUnavailable('领取派发名额', error);
       }
       if (Number(values[0]) === -2 || Number(values[0]) === -3) {
         await refreshGenerationScheduling(true);
@@ -629,8 +689,11 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
       }
       // An unavailable account only occupies a resource slot for this atomic
       // probe. Backoff happens outside the pool, so other accounts keep moving.
+      if (Number(values[0]) === 0) admission.observeDispatch(Number(values[2]));
       if (Number(values[0]) !== 1) return { admitted: false, waitMs: Math.max(50, Math.min(1_000, Number(values[1]) || 250)) };
       let started = false;
+      observation?.acquired();
+      let endObservation: ((success: boolean) => void) | undefined;
       let startedAt = 0;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
       const stopHeartbeat = () => { if (heartbeat) clearInterval(heartbeat); };
@@ -651,17 +714,20 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
         admission.signal.throwIfAborted();
         await request.onLease?.(receipt);
         admission.signal.throwIfAborted();
-        if (Number(await touch('pending').catch(error => { throw new SharedProviderQuotaUnavailable(error); })) !== 1) {
-          throw new SharedProviderQuotaUnavailable(new Error('供应商额度身份或派发许可在发送前失效'));
+        if (Number(await touch('pending').catch(error => { throw new SharedProviderQuotaUnavailable('核对发送前许可', error); })) !== 1) {
+          throw new SharedProviderQuotaUnavailable('发送前许可已失效');
         }
         admission.signal.throwIfAborted();
         if (inherited?.request.durableLedger === 'postgres') inherited.request.signal?.throwIfAborted();
+        watching?.delete(admission.noteDispatch);
+        for (const observe of localAdmissionWaiters.get(dispatchKey) ?? []) observe();
         admission.stop();
         heartbeat = setInterval(() => { void touch('running').catch(() => {}); }, LOCAL_WORK_LEASE_MS / 3);
         heartbeat.unref?.();
         if (request.durableLedger === 'postgres' && request.signal) {
           cancellation = drainCancelledProvider(request.signal, stopHeartbeat);
         }
+        if (request.kind === 'llm') endObservation = observedModelCapacity.start();
         recordQueue(); started = true; startedAt = performance.now();
         const pending = Promise.resolve(held.run({ identities: new Set([...(held.getStore()?.identities ?? []), identity]), request,
           recordUsage: window?.tokens ? usage => { pacedUsage = usage; } : undefined,
@@ -671,6 +737,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
         const next = await Promise.race(choices);
         if (next.kind === 'abandoned') { abandoned = true; throw next.error; }
         if (next.kind === 'error') throw next.error;
+        endObservation?.(true);
         outcome = 'response';
         reportGenerationResourceCompletion(request.kind, Math.max(0, performance.now() - startedAt));
         if (next.kind === 'published') {
@@ -686,6 +753,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
         }
         return { admitted: true, value: next.value };
       } catch (error) {
+        endObservation?.(false);
         const status = error && typeof error === 'object' ? Number((error as { status?: number; statusCode?: number }).statusCode
           ?? (error as { status?: number }).status) : 0;
         const finished = Boolean(error && typeof error === 'object' && 'providerExecutionFinished' in error && error.providerExecutionFinished === true);
@@ -744,6 +812,8 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
     await wait(result.waitMs, admission.signal);
   }
   } finally {
+    watching?.delete(admission.noteDispatch);
+    if (watchingKey && localAdmissionWaiters.get(watchingKey) === watching && !watching?.size) localAdmissionWaiters.delete(watchingKey);
     try {
       const client = await getClient();
       for (const account of waitingAccounts) {
@@ -756,7 +826,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
       }
     } catch { /* Waiting metadata expires; active permits never do. */ }
   }
-  } finally { admission.stop(); recordQueue(); }
+  } finally { observation?.done(); admission.stop(); recordQueue(); }
 }
 
 /** Resolve the configured group for diagnostics without exposing account keys. */
@@ -783,7 +853,7 @@ export async function readUnownedProviderQuotaAdmissions(): Promise<Array<{ acco
     end
     return unowned
   `, { keys: [PROVIDER_QUOTA_ACCOUNTS_KEY], arguments: [] });
-  if (!Array.isArray(rows)) throw new SharedProviderQuotaUnavailable(new Error('无效的名额占用状态'));
+  if (!Array.isArray(rows)) throw new SharedProviderQuotaUnavailable('读取名额占用状态');
   return rows.map(([account, leaseId]) => ({ account, leaseId }));
 }
 
@@ -797,6 +867,7 @@ function providerCanIncrease(group?: ProviderQuotaGroup): boolean {
 }
 
 export type ProviderQuotaRuntimeSnapshot = { account: string; providerId: string; groupId?: string; kind?: string;
+  models?: Array<{ name: string; active: number; queued: number; limit: number; maxInFlight: number; windowTokens: number; windowMs: number }>;
   active: number; queued: number; target: number | null; cooldownUntil: number; reason: string };
 /** Shared Redis values include unknown paid calls retained across worker restarts.
  * This aggregate is returned only by the administrator settings endpoint. */
@@ -829,18 +900,34 @@ export async function readSharedProviderQuotaSnapshots(): Promise<ProviderQuotaR
       local queued = redis.call('ZCARD', prefix .. ':waiters')
       local seenAt = tonumber(redis.call('HGET', prefix .. ':metadata', 'seenAt') or '0')
       if active > 0 or queued > 0 or seenAt > now - 1800000 then
+        local queuedByModel = {}
+        for _, value in ipairs(redis.call('HVALS', prefix .. ':waiter-metadata')) do
+          local waiter = cjson.decode(value)
+          queuedByModel[waiter.model] = (queuedByModel[waiter.model] or 0) + 1
+        end
+        local models = {}
+        for _, field in ipairs(redis.call('HKEYS', prefix .. ':metadata')) do
+          if string.sub(field, 1, 6) == 'model:' then
+            local m = cjson.decode(redis.call('HGET', prefix .. ':metadata', field))
+            table.insert(models, {m.name, redis.call('ZCARD', m.model), queuedByModel[m.model] or 0,
+              m.limit, m.maxInFlight, m.windowTokens, m.windowMs})
+          end
+        end
         table.insert(rows, {account, redis.call('HGET', prefix .. ':metadata', 'providerId') or '',
           redis.call('HGET', prefix .. ':metadata', 'groupId') or '', redis.call('HGET', prefix .. ':metadata', 'kind') or '',
           active, queued, redis.call('HGET', prefix .. ':capacity', 'target') or '',
-          redis.call('GET', prefix .. ':cooldown') or '0', redis.call('HGET', prefix .. ':capacity', 'reason') or 'initial'})
+          redis.call('GET', prefix .. ':cooldown') or '0', redis.call('HGET', prefix .. ':capacity', 'reason') or 'initial', models})
       end
     end
     return rows
   `, { keys: [PROVIDER_QUOTA_ACCOUNTS_KEY, 'openpbl:provider-quota:v1:accounts-index-ready'], arguments: [] });
-  if (!Array.isArray(raw)) throw new SharedProviderQuotaUnavailable(new Error('无效供应商运行状态'));
+  if (!Array.isArray(raw)) throw new SharedProviderQuotaUnavailable('读取供应商运行状态');
   return raw.map(row => {
     const values = row as Array<string | number>;
-    return { account: String(values[0]), providerId: String(values[1]), groupId: String(values[2]) || undefined,
+    const models = Array.isArray(values[9]) ? values[9].map(([name, active, queued, limit, maxInFlight, windowTokens, windowMs]) =>
+      ({ name: String(name), active: Number(active), queued: Number(queued), limit: Number(limit),
+        maxInFlight: Number(maxInFlight), windowTokens: Number(windowTokens), windowMs: Number(windowMs) })) : [];
+    return { ...(models.length ? { models } : {}), account: String(values[0]), providerId: String(values[1]), groupId: String(values[2]) || undefined,
       kind: String(values[3]) || undefined, active: Number(values[4]), queued: Number(values[5]),
       target: values[6] === '' ? null : Number(values[6]), cooldownUntil: Number(values[7]), reason: String(values[8]) };
   });

@@ -281,7 +281,7 @@ export function deriveKnowledgeDashboardMetrics(course: Course): KnowledgeDashbo
     unverified: studentRows.filter((row) => row.preciseProgress === undefined).length,
   };
   const masteryRows = aggregateKnowledgePointMastery(course);
-  const sectionRows = (course.content.knowledgeLectureSections ?? []).map((section) => {
+  const sectionRows = (course.content.knowledgeLectureSections ?? []).filter(section => section.quizOutlineId).map((section) => {
     const sectionAttempts = progressEntries.flatMap(([studentId, entry]) => firstKnowledgeLectureAttempts(entry)
       .filter((attempt) => attempt.sectionId === section.id)
       .map((attempt) => ({ studentId, attempt })));

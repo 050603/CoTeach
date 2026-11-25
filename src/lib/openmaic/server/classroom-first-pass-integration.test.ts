@@ -692,11 +692,22 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
       expect(mocks.ai).toHaveBeenCalledTimes(2);
       expect(page).toEqual(original);
 
-      // An explicit historical pin keeps the original interactive execution and paid-request contract.
       const html = '<!doctype html><html><body><main id="choices"><button id="submit">提交</button><button id="reset">重置</button></main>'
         + '<script>document.getElementById("submit").addEventListener("click",()=>window.__maicActivity.complete());'
         + 'document.getElementById("reset").addEventListener("click",()=>window.__maicActivity.reset());'
         + 'window.__maicActivity.ready();</script></body></html>';
+      // A fresh organizational demo compares both candidates before dispatching HTML.
+      const richer: SceneOutline = { ...page, id: 'rich-demo', order: 1, widgetOutline: { ...page.widgetOutline,
+        controls: ['选择记录', '切换样本'], readouts: ['样本量', '观察差异'] } };
+      mocks.ai.mockClear().mockImplementation(async (system: string) => system.includes('# Slide Content Generator')
+        ? JSON.stringify(authoredContent) : system.includes('MANUSCRIPT_VISUAL_ACTIONS') ? JSON.stringify({ pageId: page.id, cues: [] }) : html);
+      mocks.contentInput.mockClear();
+      const candidates = [page, richer];
+      const demo = await generateClassroom({ ...configured, demoInteractionPolicy: 'single-best-page-v1',
+        generationMode: 'deep-interaction', enableInteractiveWhiteboard: true, sceneOutlines: candidates },
+        { ...options, preparedOutlines: entry === 'prepared' ? candidates : undefined });
+      expect(demo.scenes.map(scene => scene.type)).toEqual(['slide', 'interactive']);
+      expect(mocks.contentInput.mock.calls.filter(([outline]) => outline.type === 'interactive').map(([outline]) => outline.id)).toEqual(['rich-demo']);
       mocks.ai.mockClear().mockResolvedValue(html);
       mocks.contentInput.mockClear();
       const legacy = await generateClassroom({ ...configured,

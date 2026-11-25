@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import * as organizationAi from "@/lib/organizations/ai-context";
 import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
 import { COURSE_GENERATION_POLICY_VERSION } from "@/lib/openmaic/generation/course-generation-policy";
 import { preparationGenerationSettingsFixture as generationSettings } from "@/lib/collaborative-preparation/fixtures.test-support";
@@ -183,6 +184,30 @@ describe("saved course design details", () => {
     expect(mocks.create.mock.lastCall?.[0].data.request.options.enableTTS).toBe(true);
   });
 
+  it('pins the organization demo setting at submission, including the media budget, and reuses it on an identical retry', async () => {
+    const setting = vi.spyOn(organizationAi, 'templateGenerationPermissions').mockResolvedValue({ demoInteractionPolicy: 'single-best-page-v1', whiteboardAllowed: false });
+    try {
+      mocks.resolve.mockResolvedValue({ resourcePackage: { schemaVersion: 1, id: 'package-1', revision: 3,
+        source: { id: 'zip-1' }, documents: {}, draft: emptyResourcePackageDraft(), confirmedAt: '2026-11-05T00:00:00Z' }, referenceMaterials: [] });
+      mocks.references.mockResolvedValue([]);
+      mocks.create.mockImplementation(({ data }) => Promise.resolve(storedJob(data.request, 'queued')));
+      const body = { resourcePackageId: 'package-1', resourcePackageRevision: 3, generationMode: 'deep-interaction',
+        options: { enableInteractiveWhiteboard: true } };
+      expect((await POST(request(body), context)).status).toBe(202);
+      const saved = mocks.create.mock.lastCall![0].data.request;
+      expect(saved).toMatchObject({ demoInteractionPolicy: 'single-best-page-v1', generationMode: 'deep-interaction', options: { enableInteractiveWhiteboard: false } });
+      expect(saved.teachingAnimationPolicy).toBeUndefined();
+      expect(saved.whiteboardTeachingPolicy).toBeUndefined();
+      setting.mockResolvedValue({ demoInteractionPolicy: undefined, whiteboardAllowed: true });
+      mocks.find.mockResolvedValue(storedJob(saved, 'failed'));
+      mocks.managedRecover.mockResolvedValue(storedJob(saved, 'queued'));
+      expect((await POST(request(body), context)).status).toBe(202);
+      expect(setting).toHaveBeenCalledTimes(1);
+      expect(mocks.managedRecover).toHaveBeenCalledOnce();
+      expect(mocks.replace).not.toHaveBeenCalled();
+    } finally { setting.mockRestore(); }
+  });
+
   it.each([undefined, true, false])('persists the whiteboard selection %s for both preparation sources', async (enabled) => {
     mocks.references.mockResolvedValue([]);
     for (const source of ['package', 'collaborative']) {
@@ -196,7 +221,10 @@ describe("saved course design details", () => {
         : { preparationSessionId: 'prep-1', preparationRevision: 1 }),
         options: { enableInteractiveWhiteboard: enabled } }), context);
       expect(response.status).toBe(202);
-      expect(mocks.create.mock.lastCall?.[0].data.request.options.enableInteractiveWhiteboard).toBe(enabled !== false);
+      const created = mocks.create.mock.lastCall?.[0].data.request;
+      expect(created.options.enableInteractiveWhiteboard).toBe(enabled !== false);
+      expect(Boolean(created.teachingAnimationPolicy)).toBe(enabled !== false);
+      expect(Boolean(created.whiteboardTeachingPolicy)).toBe(enabled !== false);
     }
   });
 

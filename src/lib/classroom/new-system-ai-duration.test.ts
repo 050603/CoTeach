@@ -43,6 +43,29 @@ function durationInput(): NewSystemAiDurationInput {
 }
 
 describe("new-system AI duration judgment", () => {
+  it("selects an existing point across the course only for organizational demos", () => {
+    const plain = durationInput();
+    const demo = { ...plain, demoInteractionPolicy: 'single-best-page-v1' as const, generationMode: 'deep-interaction' as const };
+    const target = { knowledgePointId: 'kp-2', reason: '改变方案，比较能耗读数' };
+    const raw = { authoringContract: 'duration-v1', durationMin: 30, rationale: '按共同解释分配',
+      teachingClusterBudgets: [{ clusterId: 'teaching-cluster-1', relativeWeight: 1 }], demoInteractionTarget: target };
+    expect(buildNewSystemAiDurationMessages(plain)[0].content).not.toContain('demoInteractionTarget');
+    expect(buildNewSystemAiDurationMessages(demo)[0].content).toContain('demoInteractionTarget');
+    const parse = (value: unknown, input: NewSystemAiDurationInput) =>
+      parseNewSystemAiDurationResponse(JSON.stringify({ ...raw, demoInteractionTarget: value }), input).demoInteractionTarget;
+    expect(parse(target, demo)).toEqual(target);
+    expect(parse({ ...target, knowledgePointId: 'unknown' }, demo)).toBeNull();
+    expect(parse(null, demo)).toBeNull();
+    expect(parse(target, plain)).toBeUndefined();
+  });
+
+  it("accepts the complete budget and final conflict object with one missing outer brace", () => {
+    const raw = JSON.stringify({ authoringContract: "duration-v1", durationMin: 30, rationale: "按共同解释分配",
+      teachingClusterBudgets: [{ clusterId: "teaching-cluster-1", relativeWeight: 1 }],
+      evidence: [], assumptions: [], capacityConflict: { unresolvedClusterIds: [], reason: "材料齐全", compressionTried: "共用图表" } });
+    expect(parseNewSystemAiDurationResponse(raw.slice(0, -1), durationInput())).toEqual(parseNewSystemAiDurationResponse(raw, durationInput()));
+    expect(() => parseNewSystemAiDurationResponse(raw.slice(0, -2), durationInput())).toThrow();
+  });
   it("reserves the teacher's locked minutes before weighing the remaining sections", () => {
     const input = durationInput();
     input.stagePlan = { schemaVersion: 2, source: "collaborative-preparation", stageMode: "explicit", totalMinutes: 90,

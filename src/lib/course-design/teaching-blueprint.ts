@@ -1,3 +1,4 @@
+import { LECTURE_ASSESSMENT_ID } from './lecture-assessment';
 import { parseFormulaWalkthrough } from '@/lib/openmaic/teaching-animation/formula-walkthrough';
 import { usesSourceGroundedLecture } from '@/lib/course-design/section-lecture-policy';
 import { reconcileReviewedTeachingMaterials } from './page-teaching-materials';
@@ -39,7 +40,7 @@ import { buildTeachingSpeechBudget, type TeacherSpeechPart, type TeacherSpeechTa
 import type { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
 import { REFERENCE_LECTURE_TYPOGRAPHY } from '@/lib/openmaic/generation/slide-presentation-typography';
 import { formatLecturePresentationReference } from '@/lib/openmaic/generation/lecture-presentation-reference';
-import { isLectureOnlyMode, projectInteractivePageToLecture, usesUpfrontInteractionPlanning, usesContinuousLecturePolicy, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from "@/lib/openmaic/generation/interaction-mode-policy";
+import { bestDemoInteraction, isLectureOnlyMode, projectInteractivePageToLecture, usesUpfrontInteractionPlanning, usesContinuousLecturePolicy, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from "@/lib/openmaic/generation/interaction-mode-policy";
 import { spokenBlueprintCoverageDiagnostics, spokenBlueprintIssues } from './teaching-section-authoring';
 import { PPT_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
 import { normalizePageDisplayGroups, projectPageDisplayGroups } from './page-display-groups';
@@ -97,8 +98,10 @@ function plannedAssessmentDurationSec(
 }
 
 export type TeachingBlueprintInput = {
+  /** null explicitly selects a PPT-only demonstration course. */
+  demoInteractionTarget?: { knowledgePointId: string; reason: string } | null;
   sectionLecturePolicy?: TeachingBlueprintSection['sectionLecturePolicy'];
-  manuscriptPptCues?: true | 'native-targets-v1';
+  manuscriptPptCues?: true | 'native-targets-v1' | 'planned-ppt-v1';
   firstPassMicrocourse?: {
     speechTarget?: TeacherSpeechTarget;
     manuscriptAssembly?: { parts: TeacherSpeechPart[]; preferTargetLength?: true };
@@ -128,6 +131,7 @@ export type TeachingBlueprintInput = {
   knowledgeGraph?: KnowledgeGraph;
   teachingOrder?: TextbookTeachingOrder;
   totalDurationSec: number;
+  assessmentPlacement?: "lecture-end";
   /** Full classroom slot and protected student reserve; totalDurationSec is already the content share. */
   classroomTimeBudget?: ReturnType<typeof knowledgeLectureContentBudget>;
   studentTimeReservePercent?: number;
@@ -504,6 +508,37 @@ type BlueprintAssessmentTarget = {
   learningOutcome: string;
 };
 
+/** The final quiz uses the adopted teaching from every section. Only its owner
+ * stores the editable quiz settings and pays the assessment workload. */
+function lectureAssessmentSection(blueprint: TeachingBlueprint): TeachingBlueprintSection | undefined {
+  const sections = blueprint.sections;
+  const owner = sections.find(section => section.id === blueprint.lectureEndAssessmentSectionId);
+  if (!owner) return undefined; // The confirmed trial may contain just the teaching prefix.
+  const goals = sections.flatMap(section => section.understandingCriteria.goals);
+  return {
+    ...owner, id: LECTURE_ASSESSMENT_ID, title: '知识讲授综合检测', quizOutlineId: LECTURE_ASSESSMENT_ID,
+    learningObjective: goals.join('；'),
+    knowledgePointIds: [...new Set(sections.flatMap(section => section.knowledgePointIds))],
+    pages: sections.flatMap(section => section.pages),
+    units: sections.flatMap(section => section.units),
+    assessmentFocus: sections.flatMap(section => section.assessmentFocus),
+    referenceSourceIds: [...new Set(sections.flatMap(section => section.referenceSourceIds ?? []))],
+    sharedContext: {
+      learningPurpose: goals.join('；'), caseId: '',
+      caseFacts: sections.flatMap(section => section.sharedContext.caseFacts),
+      stableTerms: sections.flatMap(section => section.sharedContext.stableTerms),
+      fixedWording: sections.flatMap(section => section.sharedContext.fixedWording),
+      conceptBoundaries: sections.flatMap(section => section.sharedContext.conceptBoundaries),
+    },
+    understandingCriteria: {
+      goals,
+      answerEssentials: sections.flatMap(section => section.understandingCriteria.answerEssentials),
+      misconceptions: sections.flatMap(section => section.understandingCriteria.misconceptions),
+      supportingUnitIds: sections.flatMap(section => section.understandingCriteria.supportingUnitIds),
+    },
+  };
+}
+
 function sectionAssessmentTargets(section: TeachingBlueprintSection): BlueprintAssessmentTarget[] {
   return section.units.flatMap((unit) => unit.knowledgePointIds.map((knowledgePointId) => ({
     unitId: unit.id,
@@ -551,6 +586,7 @@ function blueprintFingerprint(
     ...(input.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: input.whiteboardDemonstrationPolicy } : {}),
     ...(input.teachingAnimationPolicy ? { teachingAnimationPolicy: input.teachingAnimationPolicy } : {}),
     ...(input.sectionLecturePolicy ? { sectionLecturePolicy: input.sectionLecturePolicy } : {}),
+    ...(input.demoInteractionTarget !== undefined ? { demoInteractionTarget: input.demoInteractionTarget } : {}),
     ...(input.manuscriptPptCues ? { manuscriptPptCues: input.manuscriptPptCues } : {}),
     ...(input.firstPassMicrocourse ? { firstPassMicrocourse: input.firstPassMicrocourse } : {}),
     budgetPolicy: {
@@ -569,6 +605,7 @@ function blueprintFingerprint(
     knowledgeGraph: input.knowledgeGraph,
     teachingOrder: input.teachingOrder,
     totalDurationSec: input.totalDurationSec,
+    ...(input.assessmentPlacement ? { assessmentPlacement: input.assessmentPlacement } : {}),
     ...(input.classroomTimeBudget ? { classroomTimeBudget: input.classroomTimeBudget } : {}),
     ...(input.studentTimeReservePercent !== undefined ? { studentTimeReservePercent: input.studentTimeReservePercent } : {}),
     assessmentMode: input.assessmentMode,
@@ -1445,6 +1482,13 @@ function normalizeEntryFactBasis(raw: unknown, context: ContributionContext): Te
 export function buildTeachingBlueprintPrompt(
   input: TeachingBlueprintInput,
 ): { system: string; user: string } {
+  if (input.demoInteractionTarget !== undefined) {
+    const base = buildTeachingBlueprintPrompt({ ...input, demoInteractionTarget: undefined });
+    const target = input.demoInteractionTarget;
+    const instruction = target ? `全课至多一页互动，仅在讲授知识点 ${target.knowledgePointId} 时安排。选题依据：${target.reason}。`
+      : '全部讲授页采用 PPT。';
+    return { ...base, system: base.system + '\n演示模式。' + instruction + '其余教学页以 PPT 讲清原始材料、示范与比较，讲稿不引用未生成的控件，保留既定小测。' };
+  }
   const baselineInteraction = input.generationMode === 'deep-interaction'
     && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy);
   const exploratoryInteraction = baselineInteraction && input.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY;
@@ -2237,7 +2281,15 @@ function normalizeRawBlueprint(
       && isEmptyTerminalQuizPlaceholder(terminal, rawSection) ? terminal : undefined;
     // Section assessments are compiled separately into one formal quiz. This
     // empty placeholder has no lesson body or question to rewrite or discard.
-    const rawPages = terminalQuiz ? authoredPages.slice(0, -1) : authoredPages;
+    const teachingPages = terminalQuiz ? authoredPages.slice(0, -1) : authoredPages;
+    const target = input.demoInteractionTarget;
+    const selectedSection = target && (input.sectionPlans ?? rawSections).findIndex(section =>
+      Array.isArray(section.knowledgePointIds) && section.knowledgePointIds.includes(target.knowledgePointId)) === sectionIndex;
+    const selectedPage = selectedSection ? bestDemoInteraction(teachingPages.map(page =>
+      Array.isArray(page.knowledgePointIds) && page.knowledgePointIds.length && !page.knowledgePointIds.includes(target.knowledgePointId)
+        ? undefined : page)) : -1;
+    const rawPages = target === undefined ? teachingPages : teachingPages.map((page, index) =>
+      index === selectedPage ? page : projectInteractivePageToLecture(page, true).page);
     if (acceptedSection?.pages.some((page) => page.sectionPlanVersion)
       && JSON.stringify(rawPages.map((page) => clean(page.id, 160))) !== JSON.stringify(acceptedSection.pages.map((page) => page.id))) {
       structuralIssues.push(`第 ${sectionIndex + 1} 节已采用测量计划的页面身份或顺序变化，须审查重规划；不得丢弃已有测量与时长分工`);
@@ -3555,6 +3607,33 @@ function compilePageLearningBoundaries(
   return result;
 }
 
+function applyReviewedQuizConfig(section: TeachingBlueprintSection, quiz: SceneOutline | undefined, assessmentMode: AssessmentMode) {
+  if (quiz?.type !== "quiz" || !quiz.quizConfig) {
+    throw new Error(`小节“${section.title}”缺少可确认的节末检测设置。`);
+  }
+  const config = quiz.quizConfig;
+  const count = config.questionCount;
+  const range = config.questionCountRange;
+  const constructed = assessmentMode === "constructed-response";
+  const dynamic = range?.min === 2 && range.max === 4;
+  const fixed = range?.min === count && range.max === count;
+  if (!Number.isInteger(count) || (constructed ? count !== 1 : count < 2 || count > 4)
+    || (constructed ? range !== undefined : !dynamic && !fixed)
+    || !["easy", "medium", "hard"].includes(config.difficulty)
+    || !config.questionTypes.length
+    || (constructed && (config.questionTypes.length !== 1 || config.questionTypes[0] !== "short_answer"))
+    || (!constructed && config.questionTypes.some((type) => !(SECTION_QUIZ_FORMATS as readonly string[]).includes(type)))) {
+    throw new Error(`小节“${section.title}”的测验题量或题型设置无效。`);
+  }
+  section.reviewedQuizConfig = {
+    questionCount: count,
+    ...(range ? { questionCountRange: { ...range } } : {}),
+    difficulty: config.difficulty,
+    questionTypes: [...config.questionTypes],
+  };
+  if (section.assessmentPlan) section.assessmentPlan = alignSectionAssessmentPlan(section.assessmentPlan, config);
+}
+
 /**
  * Apply the bounded fields exposed by the outline review UI back to the
  * teacher-private design, then let callers compile resources from that single
@@ -3568,7 +3647,9 @@ export function applyReviewedOutlinesToTeachingBlueprint(
   if (blueprint.schemaVersion < 2) return blueprint;
   const expectedIds = new Set(blueprint.sections.flatMap((section) => [
     ...section.pages.map((page) => page.outlineId ?? page.id),
-    ...(section.quizOutlineId ? [section.quizOutlineId] : []),
+    ...(blueprint.lectureEndAssessmentSectionId
+      ? section.id === blueprint.lectureEndAssessmentSectionId ? [LECTURE_ASSESSMENT_ID] : []
+      : section.quizOutlineId ? [section.quizOutlineId] : []),
   ]));
   const reviewedById = new Map(reviewedOutlines.map((outline) => [outline.id, outline]));
   const unexpected = reviewedOutlines.filter((outline) => !expectedIds.has(outline.id));
@@ -3579,31 +3660,10 @@ export function applyReviewedOutlinesToTeachingBlueprint(
 
   const next = structuredClone(blueprint);
   next.sections.forEach((section) => {
-    const quiz = section.quizOutlineId ? reviewedById.get(section.quizOutlineId) : undefined;
-    if (quiz?.type !== "quiz" || !quiz.quizConfig) {
-      throw new Error(`小节“${section.title}”缺少可确认的节末检测设置。`);
+    if (!next.lectureEndAssessmentSectionId || section.id === next.lectureEndAssessmentSectionId) {
+      applyReviewedQuizConfig(section, reviewedById.get(next.lectureEndAssessmentSectionId
+        ? LECTURE_ASSESSMENT_ID : section.quizOutlineId ?? `${section.id}-check`), next.assessmentMode);
     }
-    const config = quiz.quizConfig;
-    const count = config.questionCount;
-    const range = config.questionCountRange;
-    const constructed = blueprint.assessmentMode === "constructed-response";
-    const dynamic = range?.min === 2 && range.max === 4;
-    const fixed = range?.min === count && range.max === count;
-    if (!Number.isInteger(count) || (constructed ? count !== 1 : count < 2 || count > 4)
-      || (constructed ? range !== undefined : !dynamic && !fixed)
-      || !["easy", "medium", "hard"].includes(config.difficulty)
-      || !config.questionTypes.length
-      || (constructed && (config.questionTypes.length !== 1 || config.questionTypes[0] !== "short_answer"))
-      || (!constructed && config.questionTypes.some((type) => !(SECTION_QUIZ_FORMATS as readonly string[]).includes(type)))) {
-      throw new Error(`小节“${section.title}”的测验题量或题型设置无效。`);
-    }
-    section.reviewedQuizConfig = {
-      questionCount: count,
-      ...(range ? { questionCountRange: { ...range } } : {}),
-      difficulty: config.difficulty,
-      questionTypes: [...config.questionTypes],
-    };
-    if (section.assessmentPlan) section.assessmentPlan = alignSectionAssessmentPlan(section.assessmentPlan, config);
     section.pages.sort((left, right) => (
       (reviewedById.get(left.outlineId ?? left.id)?.order ?? 0)
       - (reviewedById.get(right.outlineId ?? right.id)?.order ?? 0)
@@ -3752,7 +3812,6 @@ export function teachingBlueprintToOutlines(
       return position < 0 ? 0 : operationDurations[position] ?? 0;
     }) : allocateExact(learnerTotal, section.pages.map((page) => page.type === "interactive" ? 2 : 1));
     const transitions = allocateExact(transitionTotal, section.pages.map(() => 1));
-    const pageOutlineIds: string[] = [];
     section.pages.forEach((page, pageIndex) => {
       const adoptedTiming = page.sectionPlanVersion ? page.plannedTiming : undefined;
       const targetDurationSec = adoptedTiming
@@ -3760,7 +3819,6 @@ export function teachingBlueprintToOutlines(
         : teachingDurations[pageIndex]! + learnerDurations[pageIndex]! + transitions[pageIndex]!;
       const outlineId = page.id;
       page.outlineId = outlineId;
-      pageOutlineIds.push(outlineId);
       const teachingBrief = section.contentMode !== 'spoken' && page.sectionPlanVersion && page.teachingBrief
         ? compileAcceptedPagePresentation(page)! : sectionTeachingBrief(section, page, learningBoundaries.get(outlineId), blueprint.knowledgeAuthoring, priorNodes);
       // The review UI edits keyPoints and writes them back to the blueprint.
@@ -3854,6 +3912,7 @@ export function teachingBlueprintToOutlines(
       };
       result.push({
         id: outlineId,
+        ...(blueprint.lectureEndAssessmentSectionId ? { assessmentPlacement: "lecture-end" as const } : {}),
         ...(page.sourcePageIds ? { sourcePageIds: page.sourcePageIds } : {}),
         ...(page.sectionPlanVersion ? { sectionPlanVersion: page.sectionPlanVersion } : {}),
         type: page.type,
@@ -3901,6 +3960,17 @@ export function teachingBlueprintToOutlines(
         } : {}),
       });
     });
+    const taught = new Set(section.pages.flatMap((page) => [...pageIntroduces(page), ...pageDeepens(page)]));
+    if (blueprint.lectureEndAssessmentSectionId) {
+      if (section === blueprint.sections.at(-1)) {
+        const combined = lectureAssessmentSection(blueprint);
+        if (combined) appendAssessment(combined, learningBoundaries.get(section.quizOutlineId ?? `${section.id}-check`));
+      }
+    } else appendAssessment(section, learningBoundaries.get(section.quizOutlineId ?? `${section.id}-check`));
+    priorNodes.push(...section.units.flatMap(unitExplanationNodes).filter((node) => taught.has(node.id)));
+  });
+
+  function appendAssessment(section: TeachingBlueprintSection, boundary?: TeachingLearningBoundary) {
     const assessmentTargets = sectionAssessmentTargets(section);
     const assessmentPlan = section.assessmentPlan && section.reviewedQuizConfig
       ? alignSectionAssessmentPlan(section.assessmentPlan, section.reviewedQuizConfig)
@@ -3932,8 +4002,11 @@ export function teachingBlueprintToOutlines(
     result.push({
       id: quizOutlineId,
       type: "quiz",
-      title: `${section.title} · 节末小测`,
-      description: blueprint.assessmentMode === "constructed-response"
+      title: blueprint.lectureEndAssessmentSectionId ? section.title : `${section.title} · 节末小测`,
+      ...(blueprint.lectureEndAssessmentSectionId ? { assessmentPlacement: "lecture-end" as const } : {}),
+      description: blueprint.lectureEndAssessmentSectionId
+        ? `全部小节讲授完成后，用 ${questionCountLabel} 道题综合检测前面各节所学知识，覆盖所有已讲授单元。`
+        : blueprint.assessmentMode === "constructed-response"
         ? "依据预定理解标准，使用未在讲授示例中直接公布答案的新情境设置 1 道综合简答题，要求学生运用本小节全部知识给出结论和理由。"
         : `依据预定理解标准设置 ${questionCountLabel} 道题，只使用单选、多选、判断、填空或拖拽配对，不出简答题；按考查目标选择题型，题目合计覆盖本小节全部知识点。直接考查已学知识；只有考查迁移或确实有助于判断时才使用简短新情境。`,
       keyPoints: assessmentIntents,
@@ -3941,7 +4014,7 @@ export function teachingBlueprintToOutlines(
       teachingBrief: sectionTeachingBrief(
         section,
         undefined,
-        learningBoundaries.get(quizOutlineId),
+        boundary,
         blueprint.knowledgeAuthoring,
         priorNodes,
       ),
@@ -3992,10 +4065,7 @@ export function teachingBlueprintToOutlines(
         ...section.reviewedQuizConfig,
       },
     });
-    const taught = new Set(section.pages.flatMap((page) => [...pageIntroduces(page), ...pageDeepens(page)]));
-    priorNodes.push(...section.units.flatMap(unitExplanationNodes).filter((node) => taught.has(node.id)));
-    void pageOutlineIds;
-  });
+  }
   return result.map((outline, index) => ({ ...outline, order: index }));
 }
 
@@ -4027,7 +4097,6 @@ export function validateTeachingBlueprintBudget(
     blueprintActivity += section.learnerActivityDurationSec;
     blueprintAssessment += section.assessmentDurationSec;
     blueprintTransitions += section.transitionDurationSec ?? 0;
-    const unitIds = section.units.map((unit) => unit.id);
     let sectionTeachingNarration = 0;
     let sectionPageActivity = 0;
     let sectionPageTransitions = 0;
@@ -4051,6 +4120,20 @@ export function validateTeachingBlueprintBudget(
         sectionPageTransitions += outline.plannedTiming.transitionSec;
       }
     }
+    const activityMatches = section.timingPolicy === 'separate-operation-v1'
+      ? sectionPageActivity === section.learnerActivityDurationSec && sectionPageTransitions === (section.transitionDurationSec ?? 0)
+      : sectionPageActivity + sectionPageTransitions === section.learnerActivityDurationSec;
+    if (sectionTeachingNarration !== section.teachingDurationSec
+      || !activityMatches) {
+      issues.push(`小节“${section.title}”页面计时与蓝图预算不一致`);
+    }
+  }
+  const combined = lectureAssessmentSection(blueprint);
+  const assessments = blueprint.lectureEndAssessmentSectionId ? (combined ? [combined] : []) : blueprint.sections;
+  if (combined && [...outlines].sort((a, b) => a.order - b.order).at(-1)?.id !== LECTURE_ASSESSMENT_ID)
+    issues.push('综合检测必须位于全部小节讲授之后');
+  for (const section of assessments) {
+    const unitIds = section.units.map(unit => unit.id);
     const quizId = section.quizOutlineId ?? `${section.id}-check`;
     expectedOutlineIds.add(quizId);
     const quiz = outlineById.get(quizId);
@@ -4066,14 +4149,7 @@ export function validateTeachingBlueprintBudget(
       const plannedTotal = quiz.plannedTiming.narrationSec + quiz.plannedTiming.learnerActivitySec + quiz.plannedTiming.transitionSec;
       if (plannedTotal !== quiz.targetDurationSec) issues.push(`小节“${section.title}”测验计时分项不守恒`);
     }
-    const activityMatches = section.timingPolicy === 'separate-operation-v1'
-      ? sectionPageActivity === section.learnerActivityDurationSec && sectionPageTransitions === (section.transitionDurationSec ?? 0)
-      : sectionPageActivity + sectionPageTransitions === section.learnerActivityDurationSec;
-    if (sectionTeachingNarration !== section.teachingDurationSec
-      || !activityMatches
-      || quiz.targetDurationSec !== section.assessmentDurationSec) {
-      issues.push(`小节“${section.title}”页面计时与蓝图预算不一致`);
-    }
+    if (quiz.targetDurationSec !== section.assessmentDurationSec) issues.push(`小节“${section.title}”页面计时与蓝图预算不一致`);
     const questionCount = Math.round(quiz.quizConfig?.questionCount ?? 0);
     const questionTypes = quiz.quizConfig?.questionTypes ?? [];
     const minShortAnswers = Math.max(0, Math.round(quiz.quizConfig?.minShortAnswerQuestions ?? 0));

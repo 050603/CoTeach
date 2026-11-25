@@ -29,6 +29,7 @@ export type NewSystemAiDurationInput = {
   knowledgePoints: readonly KnowledgePoint[];
   knowledgeGraph?: KnowledgeGraph;
   knowledgeScopePlan?: KnowledgeScopePlan;
+  demoInteractionPolicy?: 'single-best-page-v1';
   generationMode: CourseGenerationMode;
   assessmentMode?: AssessmentMode;
   teacherBrief: string;
@@ -194,10 +195,10 @@ export function buildNewSystemAiDurationMessages(input: NewSystemAiDurationInput
 8. learningBoundary 是该知识簇开讲时的权威学习边界。masteryBoundary 描述课程完成后的达成表现，绝不代表学生在开课时已经掌握。用于判断投入的教学例子、比较、分类与练习只能依赖 prerequisiteKnowledge、previouslyTaughtKnowledge，或先在本簇 currentKnowledge 中完整建立再使用的概念。futureKnowledge 只可在目录或学习目标中预告名称，不得作为当前理解前提、例子对象、判断选项或练习材料。跨概念综合判断必须安排到相关概念都进入 previouslyTaughtKnowledge/currentKnowledge 之后；若当前重点或难点原文使用了未来概念，应换成学生熟悉的具体行为、现象或课堂片段，不得据此提前搬入未来概念。
 9. ${input.studentTimeReservePercent === undefined ? '时间校准依据：原计划 45 分钟的内容在学生提问、答题和操作后约需 60 分钟，因此内容设计预算=课堂阶段总时长×75%。这 75% 共同容纳预设讲授、必要互动与小节检测，不是只缩短语音；其余 25% 是学生提问、操作、答题延长和自主发挥的机动余量，不用额外页面、讲稿或题目填满。' : `教师已选择学生机动时间预留 ${reservePercent}%，因此内容设计预算=课堂阶段总时长×${contentPercent}%。这 ${contentPercent}% 共同容纳预设讲授、必要互动与小节检测，不是只缩短语音；其余 ${reservePercent}% 是学生提问、操作、答题延长和自主发挥的机动余量，不用额外页面、讲稿或题目填满。`}durationMin 及知识簇分钟数仍表示名义阶段份额，后续系统统一折算一次，不在返回值里重复打折。保留全部必教知识、推理、案例前提和严谨条件，先减少重复铺垫与可选拓展；不能通过加速或截断必要讲解满足时间。
 
-${input.stagePlan?.lectureSections?.length ? "10. teachingClusters 中的 teacherDurationMin 为教师给定的分段名义分钟。系统保留这些时长，仅用未指定分段的 relativeWeight 分配剩余名义时间。教学理由也须采用教师已指定的分段与投入。\n" : ""}只返回 JSON：{
+${input.demoInteractionPolicy ? '在根对象输出 demoInteractionTarget。比较整课所有知识点，只选一项最能通过实际操作、改变条件和观察反馈讲清关键关系的内容。填写 {knowledgePointId,reason}，使用确切知识点 ID，reason 说明操作和可观察的结果。没有合适内容填 null。其他知识点按 PPT 讲授分配时间。\n' : ''}${input.stagePlan?.lectureSections?.length ? "10. teachingClusters 中的 teacherDurationMin 为教师给定的分段名义分钟。系统保留这些时长，仅用未指定分段的 relativeWeight 分配剩余名义时间。教学理由也须采用教师已指定的分段与投入。\n" : ""}只返回 JSON：{
   "authoringContract": "duration-v1",
   ${fixed ? "" : `"durationMin": ${Math.round((minMinutes + maxMinutes) / 2)},`}
-  "rationale": "为何这样分配参考投入，是否需要更多实际时间讲清，避免无意义重复",
+${input.demoInteractionPolicy ? '  "demoInteractionTarget": null,\n' : ''}  "rationale": "为何这样分配参考投入，是否需要更多实际时间讲清，避免无意义重复",
   "confidence": "low|medium|high",
   "teachingClusterBudgets": [
     { "clusterId": "精确知识簇ID", "relativeWeight": 1, "rationale": "共同解释和重点难点为何需要这些投入", "requirementIds": ["本簇实际承担的 applicableRequirementIds"] }
@@ -254,6 +255,13 @@ ${input.stagePlan?.lectureSections?.length ? "10. teachingClusters 中的 teache
       }),
     },
   ];
+}
+
+function readDemoInteractionTarget(value: unknown, points: readonly KnowledgePoint[]) {
+  const candidate = asRecord(value);
+  if (typeof candidate.knowledgePointId !== 'string' || !points.some(point => point.id === candidate.knowledgePointId)
+    || typeof candidate.reason !== 'string' || !candidate.reason.trim()) return null;
+  return { knowledgePointId: candidate.knowledgePointId, reason: candidate.reason.trim() };
 }
 
 export function normalizeNewSystemAiDurationRecommendation(
@@ -437,6 +445,7 @@ export function normalizeNewSystemAiDurationRecommendation(
 
   return {
     ...(qualityDiagnostics.length ? { qualityDiagnostics: [...new Set(qualityDiagnostics)] } : {}),
+    ...(input.demoInteractionPolicy ? { demoInteractionTarget: readDemoInteractionTarget(raw.demoInteractionTarget, input.knowledgePoints) } : {}),
     ...(singleAuthoring ? { normalizationVersion: "duration-v1" as const } : {}),
     durationMin,
     rationale,
@@ -480,9 +489,33 @@ export async function generateNewSystemAiDurationRecommendation(
   return parseNewSystemAiDurationResponse(raw, input);
 }
 
+function parseDurationPlanObject(raw: string): unknown {
+  try {
+    return parseLLMJson<unknown>(raw);
+  } catch (error) {
+    // A finished duration-v1 response can omit the outer brace after the
+    // complete capacityConflict object. Require its final field and all
+    // authoring sections before accepting that single punctuation change.
+    const text = raw.trim();
+    if (text.startsWith('{') && text.endsWith('}')) {
+      try {
+        const plan = JSON.parse(text + '}') as Record<string, unknown>;
+        const conflict = asRecord(plan.capacityConflict);
+        if (plan.authoringContract === 'duration-v1' && typeof plan.rationale === 'string'
+          && Array.isArray(plan.teachingClusterBudgets) && plan.teachingClusterBudgets.length > 0
+          && Array.isArray(plan.evidence) && Array.isArray(plan.assumptions)
+          && Object.keys(plan).at(-1) === 'capacityConflict'
+          && Array.isArray(conflict.unresolvedClusterIds) && typeof conflict.reason === 'string'
+          && typeof conflict.compressionTried === 'string') return plan;
+      } catch { /* Incomplete strings, arrays and nested objects stay invalid. */ }
+    }
+    throw error;
+  }
+}
+
 export function parseNewSystemAiDurationResponse(raw: string, input: NewSystemAiDurationInput) {
   try {
-    return normalizeNewSystemAiDurationRecommendation(parseLLMJson<unknown>(raw), input, { qualityMode: 'diagnostic' });
+    return normalizeNewSystemAiDurationRecommendation(parseDurationPlanObject(raw), input, { qualityMode: 'diagnostic' });
   } catch (error) {
     throw invalidGeneratedOutput(error, "知识讲授时长结果无法解析或缺少必要字段");
   }

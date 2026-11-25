@@ -5,14 +5,15 @@ const ruleSchema = z.object({
   modelId: z.string().trim().min(1).max(240),
   windowMs: z.number().int().min(100).max(60_000),
   requests: z.number().int().min(1).max(100_000).optional(),
+  maxInFlight: z.number().int().min(1).max(1024).optional(),
   tokens: z.number().int().min(1).max(100_000_000).optional(),
   outputTokensPerSecond: z.number().int().min(1).max(100_000).optional(),
-}).strict().refine(rule => (rule.requests !== undefined || rule.tokens !== undefined)
+}).strict().refine(rule => (rule.requests !== undefined || rule.tokens !== undefined || rule.maxInFlight !== undefined)
   && (rule.tokens === undefined
     ? rule.outputTokensPerSecond === undefined
     : rule.kind === 'llm' && rule.outputTokensPerSecond !== undefined
       && Math.ceil(rule.outputTokensPerSecond * rule.windowMs / 1_000) < rule.tokens),
-'A short window needs a request budget or a text token budget with an output rate.');
+'A pacing rule needs a live concurrency limit, request budget, or text token budget with an output rate.');
 
 type Rule = z.infer<typeof ruleSchema>;
 const key = (kind: Rule['kind'], modelId: string) => JSON.stringify([kind, modelId]);

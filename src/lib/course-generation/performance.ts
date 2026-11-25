@@ -1,21 +1,68 @@
+import { currentGenerationExecution } from './execution-context';
+import type { GenerationResourceKind } from './scheduling-config';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-export type GenerationTimingPhase = 'resource-queue' | 'model' | 'compile' | 'browser' | 'image' | 'video' | 'tts' | 'alignment' | 'static-guidance' | 'download' | 'persist';
+export type GenerationTimingPhase = 'resource-queue' | 'model' | 'quota-store' | 'compile' | 'browser' | 'image' | 'video' | 'tts' | 'alignment' | 'static-guidance' | 'model-guidance' | 'preparation' | `wait-${import('./scheduling-config').GenerationResourceKind}` | 'download' | 'persist';
+export type GenerationCallTiming = {
+  callId: string; source: string; pageId?: string; sectionId?: string; queuedAt: number;
+  admittedAt?: number; startedAt?: number; firstOutputAt?: number; finishedAt?: number; savedAt?: number;
+  outcome?: 'response' | 'quota-store' | 'model-queue' | 'provider-429' | 'failed';
+};
 export type GenerationPerformanceSnapshot = {
   schemaVersion: 1; executionId: string; queuedAt: number; startedAt: number; updatedAt: number;
   /** Sum of concurrent work is not course wall time. */
   phases: Partial<Record<GenerationTimingPhase, { count: number; totalMs: number; maxMs: number }>>;
-  milestones: Partial<Record<'first-resource' | 'core-prepared' | 'core-complete' | 'all-complete', number>>;
+  waiting?: Partial<Record<GenerationResourceKind, number>>;
+  pages?: Array<{ pageId: string; phases: GenerationPerformanceSnapshot['phases'] }>;
+  calls?: GenerationCallTiming[];
+  milestones: Partial<Record<'first-preview' | 'first-resource' | 'core-prepared' | 'core-complete' | 'all-complete', number>>;
   courseQueueMs: number; wallMs: number; settled: boolean;
 };
 type Store = { snapshot: GenerationPerformanceSnapshot; now: () => number };
 const performanceContext = new AsyncLocalStorage<Store>();
 
+export function trackGenerationCall(call: GenerationCallTiming): GenerationCallTiming {
+  const snapshot = performanceContext.getStore()?.snapshot;
+  if (snapshot) {
+    const calls = snapshot.calls ??= [];
+    if (calls.length >= 80) {
+      const settled = calls.findIndex(item => item.finishedAt !== undefined);
+      if (settled >= 0) calls.splice(settled, 1);
+    }
+    calls.push(call);
+  }
+  return call;
+}
+
+export function trackResourceWait(kind: GenerationResourceKind) {
+  const snapshot = performanceContext.getStore()?.snapshot;
+  if (!snapshot) return () => {};
+  const waiting = snapshot.waiting ??= {};
+  waiting[kind] = (waiting[kind] ?? 0) + 1;
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    const remaining = (waiting[kind] ?? 1) - 1;
+    if (remaining) waiting[kind] = remaining;
+    else delete waiting[kind];
+  };
+}
+
 export function recordGenerationTiming(phase: GenerationTimingPhase, durationMs: number): void {
   const store = performanceContext.getStore();
   if (!store || !Number.isFinite(durationMs) || durationMs < 0) return;
-  const aggregate = store.snapshot.phases[phase] ??= { count: 0, totalMs: 0, maxMs: 0 };
-  aggregate.count++; aggregate.totalMs += durationMs; aggregate.maxMs = Math.max(aggregate.maxMs, durationMs);
+  const add = (phases: GenerationPerformanceSnapshot['phases']) => {
+    const aggregate = phases[phase] ??= { count: 0, totalMs: 0, maxMs: 0 };
+    aggregate.count++; aggregate.totalMs += durationMs; aggregate.maxMs = Math.max(aggregate.maxMs, durationMs);
+  };
+  add(store.snapshot.phases);
+  const pageId = currentGenerationExecution()?.pageId;
+  if (!pageId) return;
+  const pages = store.snapshot.pages ??= [];
+  let page = pages.find(value => value.pageId === pageId);
+  if (!page) { page = { pageId, phases: {} }; pages.push(page); }
+  add(page.phases);
 }
 
 export function markGenerationMilestone(milestone: keyof GenerationPerformanceSnapshot['milestones'],

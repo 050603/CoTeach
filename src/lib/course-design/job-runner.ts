@@ -1,3 +1,6 @@
+import { deferUnsentCourseGeneration } from '@/lib/course-generation/admission-requeue';
+import { bestDemoInteraction } from '@/lib/openmaic/generation/interaction-mode-policy';
+import { usesLectureEndAssessment, type LectureAssessmentPolicy } from './lecture-assessment';
 import { withTeacherOrganizationAi } from '@/lib/organizations/ai-context';
 import { withOrganizationMediaPermissions } from '@/lib/organizations/media-policy';
 import { teachingInteractionCapabilities, usesUpfrontInteractionPlanning } from '@/lib/openmaic/generation/interaction-mode-policy';
@@ -20,7 +23,7 @@ import {
 } from "@/lib/llm/client";
 import { generateProjectSkeleton } from "@/lib/teaching-ai/support-engine";
 import { createCourseOutputBudget, resolveCourseExecutionBudgetOptions, COURSE_EXECUTION_BUDGET_VERSION } from "@/lib/openmaic/generation/course-output-budget";
-import { INTERACTIVE_HOST_MICROCOURSE_POLICY, resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy, knowledgeInstructionalDesignPolicy, usesConciseKnowledgeTopicNamingPolicy, usesConfirmedMicrocourseBudget, usesFirstPassInteractiveMicrocourse, usesMicrocourseManuscriptAssembly, usesPlayerManagedInteractiveMicrocourse, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { INTERACTIVE_HOST_MICROCOURSE_POLICY, resolveCourseGenerationPolicyPins, nativePromptVersionForPolicy, adoptedDisplayTextForPolicy, knowledgeInstructionalDesignPolicy, usesConciseKnowledgeTopicNamingPolicy, usesConfirmedMicrocourseBudget, usesFirstPassInteractiveMicrocourse, usesMicrocourseManuscriptAssembly, usesPlayerManagedInteractiveMicrocourse, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { readTeacherSpeechParts, readTeacherSpeechTarget } from './teaching-speech-budget';
 import type { HostMicrocoursePolicy } from '@/lib/openmaic/generation/course-generation-policy';
 import { buildCourseGenerationInput } from "@/lib/teacher/course-generation-input";
@@ -73,7 +76,7 @@ import type { SceneOutline } from "@/lib/openmaic/types/generation";
 import { refreshSectionQuizForGeneration } from "@/lib/openmaic/generation/terminal-mastery-assessment-policy";
 import type { AICallFn } from "@/lib/openmaic/generation/pipeline-types";
 import { invalidGeneratedOutput } from "@/lib/openmaic/generation/generated-output-retry";
-import { prepareTeachingPageCapacity, TeachingPagePreflightError, usesFullPageTeachingAnimation } from '@/lib/openmaic/generation/teaching-page-preflight';
+import { nativeCapacityTypography, prepareTeachingPageCapacity, TeachingPagePreflightError, usesFullPageTeachingAnimation } from '@/lib/openmaic/generation/teaching-page-preflight';
 import { scopeCourseTextbookFigures } from '@/lib/textbook/figure-use';
 import { COURSE_FIRST_PASS_CONTRACT_VERSION } from '@/lib/course-generation/first-pass-policy';
 import { generateOpenMaicBaselineOutlines } from "@/lib/openmaic/generation/openmaic-baseline";
@@ -202,6 +205,7 @@ const log = createLogger("CourseDesign");
 export type QuickDesignReviewKind = "knowledge" | "capacity" | "outline";
 
 export type QuickDesignRequest = CourseGenerationPolicyPins & {
+  lectureAssessmentPolicy?: LectureAssessmentPolicy;
   hostMicrocoursePolicy?: HostMicrocoursePolicy;
   /** Pin only at fresh submission, never infer it for saved v70 requests. */
   learningEntryPolicy?: KnowledgeStructureGenerationContext['learningEntryPolicy'];
@@ -1951,7 +1955,7 @@ function stageSummaryInput(
         : "",
       referenceContext,
       includeReferenceMaterials ? textbookTeachingSourceContext(request) : "",
-      `按学习目标和先决依赖组织知识，区分主题分组与可教可测的知识点；保留${request.confirmedPreparation ? '教师确认方案' : '资源包'}指定知识，不把同义表述拆成重复节点。先讲清概念与适用条件，用例证及必要操作巩固，再按知识小节检测理解。`,
+      `按学习目标和先决依赖组织知识，区分主题分组与可教可测的知识点；保留${request.confirmedPreparation ? '教师确认方案' : '资源包'}指定知识，不把同义表述拆成重复节点。先讲清概念与适用条件，用例证及必要操作巩固，再${request.lectureAssessmentPolicy ? "按知识讲授阶段预算安排集中或分节检测" : "按知识小节检测理解"}。`,
     ].filter(Boolean).join("\n"),
   });
 }
@@ -2558,6 +2562,19 @@ export function collectPriorSourceExamples(
   return examples;
 }
 
+/** A previously confirmed timing plan may predate the org setting. Adopt
+ * an existing meaningful activity from its full outline without repurchasing planning. */
+function demoTargetForCourse(content: CourseContent, request: QuickDesignRequest) {
+  if (!request.demoInteractionPolicy) return undefined;
+  if (request.generationMode !== 'deep-interaction') return null;
+  const planned = content.moduleTimingPlan?.demoInteractionTarget;
+  if (planned !== undefined) return planned;
+  const existing = content._openmaicSceneOutlines ?? [];
+  const chosen = existing[bestDemoInteraction(existing)];
+  const point = chosen?.knowledgePointIds?.find(id => content.knowledgePoints.some(item => item.id === id));
+  return point ? { knowledgePointId: point, reason: chosen!.teachingObjective || chosen!.title } : null;
+}
+
 export function buildTeachingBlueprintInput(
   course: Course,
   content: CourseContent,
@@ -2583,14 +2600,16 @@ export function buildTeachingBlueprintInput(
     : sourceContext;
   const speechTiming = resolveServerTtsTimingSelection({ language: 'zh-CN' });
   return {
+    ...(request.demoInteractionPolicy ? { demoInteractionTarget: demoTargetForCourse(content, request) } : {}),
     ...(request.sectionLecturePolicy ? { sectionLecturePolicy: request.sectionLecturePolicy } : {}),
-    ...(request.options?.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: request.options.enableInteractiveWhiteboard } : {}),
-    ...(request.options?.enableInteractiveWhiteboard !== false && request.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: request.whiteboardTeachingPolicy } : {}),
-    ...(request.options?.enableInteractiveWhiteboard !== false && request.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: request.whiteboardDemonstrationPolicy } : {}),
-    ...(request.options?.enableInteractiveWhiteboard !== false && request.teachingAnimationPolicy ? { teachingAnimationPolicy: request.teachingAnimationPolicy } : {}),
+    ...(request.demoInteractionPolicy ? { enableInteractiveWhiteboard: false } : request.options?.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: request.options.enableInteractiveWhiteboard } : {}),
+    ...(!request.demoInteractionPolicy && request.options?.enableInteractiveWhiteboard !== false && request.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: request.whiteboardTeachingPolicy } : {}),
+    ...(!request.demoInteractionPolicy && request.options?.enableInteractiveWhiteboard !== false && request.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: request.whiteboardDemonstrationPolicy } : {}),
+    ...(!request.demoInteractionPolicy && request.options?.enableInteractiveWhiteboard !== false && request.teachingAnimationPolicy ? { teachingAnimationPolicy: request.teachingAnimationPolicy } : {}),
     ...(usesPlayerManagedInteractiveMicrocourse(request.hostMicrocoursePolicy) ? { manuscriptPptCues: 'native-targets-v1' as const }
       : request.hostMicrocoursePolicy === 'single-inquiry-v3' || request.hostMicrocoursePolicy === 'single-inquiry-v4'
-        ? { manuscriptPptCues: true } : {}),
+        ? { manuscriptPptCues: true }
+        : request.pageGuidancePolicy === 'bound-page-guidance-v1' ? { manuscriptPptCues: 'planned-ppt-v1' as const } : {}),
     ...(usesFirstPassInteractiveMicrocourse(request.hostMicrocoursePolicy) ? {
       firstPassMicrocourse: { speechTarget: readTeacherSpeechTarget(teacherBrief),
         ...(usesMicrocourseManuscriptAssembly(request.hostMicrocoursePolicy) ? { manuscriptAssembly: {
@@ -2612,6 +2631,7 @@ export function buildTeachingBlueprintInput(
     knowledgeGraph: content.knowledgeGraph,
     teachingOrder: content.knowledgeScopePlan?.teachingOrder,
     totalDurationSec,
+    ...(usesLectureEndAssessment(request.lectureAssessmentPolicy, aiDurationMin) ? { assessmentPlacement: "lecture-end" as const } : {}),
     ...(timingBudget ? { classroomTimeBudget: timingBudget } : {}),
     ...(request.studentTimeReservePercent !== undefined ? { studentTimeReservePercent: request.studentTimeReservePercent } : {}),
     speechTiming: { providerId: speechTiming.providerId, modelId: speechTiming.modelId,
@@ -3069,9 +3089,11 @@ async function generateNewSystemTeachingBlueprintOutlines(
     ...outlines.filter((outline) => !retainedSectionIds.has(outline.lectureSectionId ?? ''))
       .map((outline, index) => ({ ...outline, order: retainedOutlines.length + index }))];
   try {
+    const { generationPolicyVersion } = resolveCourseGenerationPolicyPins(request, 'saved-job');
     const prepared = await prepareTeachingPageCapacity(outlines, {
       nativeLectureAuthoring: true,
-      adoptedDisplayText: adoptedDisplayTextForPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion),
+      ...nativeCapacityTypography(nativePromptVersionForPolicy(generationPolicyVersion)),
+      adoptedDisplayText: adoptedDisplayTextForPolicy(generationPolicyVersion),
       nonPptOutlineIds: outlines.filter((page) => usesFullPageTeachingAnimation(page, {
         enableInteractiveWhiteboard: request.options?.enableInteractiveWhiteboard,
         teachingAnimationPolicy: request.teachingAnimationPolicy,
@@ -3319,6 +3341,7 @@ export function courseDesignHandoffIdentity(job: CourseDesignGenerationJob, scop
 
 async function enqueueClassroomGeneration(
   course: Course,
+  requestedBy: string | null,
   options?: QuickDesignRequest["options"],
   systemMode: NonNullable<QuickDesignRequest["systemMode"]> = "new",
   generationMode: CourseGenerationMode = "standard",
@@ -3389,10 +3412,10 @@ async function enqueueClassroomGeneration(
     ...(imageGuidanceVersion ? { imageGuidanceVersion } : {}),
     resourcePipelineVersion: 'section-resource-pipeline-v1',
     ...(designHandoffId ? { designHandoffId } : {}),
-    ...(whiteboardTeachingPolicy ? { whiteboardTeachingPolicy } : {}),
-    ...(whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy } : {}),
-    ...(teachingAnimationPolicy ? { teachingAnimationPolicy } : {}),
-    ...(teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion } : {}),
+    ...(!policyPins?.demoInteractionPolicy && whiteboardTeachingPolicy ? { whiteboardTeachingPolicy } : {}),
+    ...(!policyPins?.demoInteractionPolicy && whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy } : {}),
+    ...(!policyPins?.demoInteractionPolicy && teachingAnimationPolicy ? { teachingAnimationPolicy } : {}),
+    ...(!policyPins?.demoInteractionPolicy && teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion } : {}),
     courseId: course.id,
     generationScope: selection.scope,
     ...(testLessonPlanning ? { testLessonPlanning } : {}),
@@ -3435,7 +3458,7 @@ async function enqueueClassroomGeneration(
     enableWebSearch: false,
     enableImageGeneration: options?.enableImageGeneration ?? true,
     enableVideoGeneration: options?.enableVideoGeneration ?? false,
-    ...(options?.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: options.enableInteractiveWhiteboard } : {}),
+    ...(policyPins?.demoInteractionPolicy ? { enableInteractiveWhiteboard: false } : options?.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: options.enableInteractiveWhiteboard } : {}),
     enableTTS: options?.enableTTS ?? true,
     languageDirective: generatedLanguageDirective || ZH_CN_COURSE_LANGUAGE_DIRECTIVE,
     ttsLanguage: "zh-CN",
@@ -3451,6 +3474,7 @@ async function enqueueClassroomGeneration(
   });
   const checkpointPolicy = classroomCheckpointPolicyAfterDesign(existingGenerationJob, selection.scope, sourceContractRepair);
   const queuedUpdate = {
+    ...(requestedBy ? { requestedBy } : {}),
     status: "queued",
     step: "queued",
     progress: 0,
@@ -3487,6 +3511,7 @@ async function enqueueClassroomGeneration(
     ...(designHandoffId ? { handoff: { courseId: course.id, identity: designHandoffId } } : {}),
     data: {
       courseId: course.id,
+      requestedBy,
       request: request as unknown as Prisma.InputJsonValue,
       totalScenes,
       estimatedRemainingSeconds: initialEstimate,
@@ -3670,6 +3695,7 @@ export async function promoteTestLessonToFullCourse(
 
   await enqueueClassroomGeneration(
     promotionCourse,
+    designJob.requestedBy,
     designRequest.options,
     "new",
     designRequest.generationMode ?? "standard",
@@ -3779,7 +3805,7 @@ export async function runCourseDesignJob(job: CourseDesignGenerationJob): Promis
   if (running) return running;
   const usageRecorder = createCourseGenerationUsageRecorder({ jobId: claimed.id, executionId: claimed.executionId ?? '' });
   const execution = runWithCourseGenerationLlmContext(
-    () => runWithGenerationExecution({ jobId: claimed.id, courseId: claimed.courseId, executionId: claimed.executionId!,
+    () => runWithGenerationExecution({ jobId: claimed.id, queueTicketId: claimed.queueTicketId, courseId: claimed.courseId, executionId: claimed.executionId!,
       recovery: (claimed.request as unknown as QuickDesignRequest).generationRecovery?.current },
       () => runWithGenerationPerformance(() => runCourseDesignJobWithGenerationContext(claimed), {
         executionId: claimed.executionId!, queuedAt: claimed.createdAt.getTime(),
@@ -3792,11 +3818,9 @@ export async function runCourseDesignJob(job: CourseDesignGenerationJob): Promis
   runningDesignExecutions.set(identity, execution);
   await execution.finally(async () => {
     await usageRecorder.flush(); activeRuns.delete(execution); runningDesignExecutions.delete(identity);
-    if ((claimed.request as unknown as QuickDesignRequest).generationRecovery?.current) {
-      await withTeacherOrganizationAi(claimed.requestedBy, () =>
-        import('@/lib/course-generation/recovery').then(({ continueAuthorizedGenerationRecovery }) => continueAuthorizedGenerationRecovery('design', claimed.courseId)))
-        .catch((error) => log.warn('Automatic local recovery could not be queued; saved failure remains available', error));
-    }
+    await withTeacherOrganizationAi(claimed.requestedBy, () =>
+      import('@/lib/course-generation/recovery').then(({ continueAuthorizedGenerationRecovery }) => continueAuthorizedGenerationRecovery('design', claimed.courseId, claimed.id, claimed.attempt)))
+      .catch((error) => log.warn('Automatic local recovery could not be queued; saved failure remains available', error));
   });
 }
 
@@ -4275,8 +4299,12 @@ async function runNewSystemCourseDesign(
   let timingPlan = isNewSystemAiTimingPlan(course.content.moduleTimingPlan, course.hours, course.content.stagePlan)
     ? course.content.moduleTimingPlan
     : undefined;
-  if (timingPlan && request.studentTimeReservePercent !== undefined) {
-    const adoptedTimingPlan = applyKnowledgeLectureStudentTimeReserve(timingPlan, request.studentTimeReservePercent);
+  if (timingPlan) {
+    let adoptedTimingPlan = request.studentTimeReservePercent === undefined ? timingPlan
+      : applyKnowledgeLectureStudentTimeReserve(timingPlan, request.studentTimeReservePercent);
+    if (request.demoInteractionPolicy && adoptedTimingPlan.demoInteractionTarget === undefined) {
+      adoptedTimingPlan = { ...adoptedTimingPlan, demoInteractionTarget: demoTargetForCourse(course.content, request) };
+    }
     if (adoptedTimingPlan !== timingPlan) {
       timingPlan = adoptedTimingPlan;
       await updateCourseForDesignExecution(job, request.courseId, (current) => ({
@@ -4295,6 +4323,7 @@ async function runNewSystemCourseDesign(
       knowledgePoints: course.content.knowledgePoints,
       knowledgeGraph: course.content.knowledgeGraph,
       knowledgeScopePlan: course.content.knowledgeScopePlan,
+      ...(request.demoInteractionPolicy && request.generationMode === 'deep-interaction' ? { demoInteractionPolicy: request.demoInteractionPolicy } : {}),
       generationMode: request.generationMode ?? "standard",
       assessmentMode: request.assessmentMode ?? "adaptive",
       teacherBrief: [teacherGenerationBrief(request), textbookTeachingSourceContext(request)].filter(Boolean).join("\n\n"),
@@ -4682,6 +4711,7 @@ async function runNewSystemCourseDesign(
   await assertCourseDesignExecution(job);
   await enqueueClassroomGeneration(
     completedCourse,
+    job.requestedBy,
     request.options,
     "new",
     request.generationMode ?? "standard",
@@ -4743,14 +4773,9 @@ async function runCourseDesignJobWithGenerationContext(job: CourseDesignGenerati
   const stopWatching = watchGenerationCancellation(job, controller);
   const heartbeatTimer = setInterval(() => {
     const now = new Date();
-    void assertGenerationCourseActive(job.courseId).then(() => designGenerationJobs.updateMany({
-      where: {
-        id: job.id,
-        status: { in: ["running", "review_available", "paused"] },
-        executionId,
-      },
-      data: { lastHeartbeatAt: now, leaseExpiresAt: designLeaseDeadline(now.getTime()) },
-    })).then(({ count }) => {
+    void assertGenerationCourseActive(job.courseId).then(() =>
+      designGenerationJobs.renewLease(job.id, executionId, now, designLeaseDeadline(now.getTime()), ["RUNNING", "REVIEW_AVAILABLE", "PAUSED"])
+    ).then((count) => {
       if (count === 0 && !controller.signal.aborted) {
         controller.abort(new CourseDesignExecutionLostError());
       }
@@ -4819,6 +4844,7 @@ async function runCourseDesignJobWithGenerationContext(job: CourseDesignGenerati
       });
       return;
     }
+    if (await deferUnsentCourseGeneration('design', job, error)) return;
     const transientRecoveryRequest = createTransientInfrastructureRecoveryRequest(request, error);
     if (transientRecoveryRequest) {
       const recoveryCount = transientRecoveryRequest.transientRecoveryCount ?? 1;
@@ -4933,7 +4959,7 @@ async function claimNextJob(exclusions: import("@/lib/course-generation/job-stor
     orderBy: { createdAt: "asc" },
   });
   if (!candidate) return null;
-  const isInfrastructureRecovery = candidate.step === "infrastructure_retry";
+  const isInfrastructureRecovery = candidate.step === "infrastructure_retry" || candidate.step === "waiting_for_admission";
   const recovering = candidate.status !== "queued";
   const executionId = randomUUID();
   const claimed = await designGenerationJobs.updateMany({

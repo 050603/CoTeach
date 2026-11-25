@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SceneOutline } from '@openmaic/lib/types/generation';
-import { buildAssessmentContext, buildQuizNarrationContext, type CompletedTeachingEvidence } from './assessment-dependencies';
+import { buildAssessmentContext, buildQuizNarrationContext, lectureAssessmentEvidence, type CompletedTeachingEvidence } from './assessment-dependencies';
 
 function page(id: string, patch: Partial<SceneOutline> = {}): SceneOutline {
   return { id, type: 'slide', title: id, description: 'planned but not taught', keyPoints: [], order: 0, ...patch };
@@ -76,6 +76,19 @@ describe('assessment teaching dependencies', () => {
     expect(JSON.parse(buildAssessmentContext(finalQuiz, [first, second])).pages).toHaveLength(2);
     expect(() => buildAssessmentContext(finalQuiz, [first])).toThrow('不能降低题目标准');
     expect(() => buildAssessmentContext({ ...finalQuiz, assessmentUnitIds: [] }, [first, second])).toThrow('缺少');
+  });
+
+  it('uses retained and regenerated speech in teaching order for a partial lecture-end quiz update', () => {
+    const check = page('final', { type: 'quiz', order: 2, assessmentPlacement: 'lecture-end',
+      lectureSectionId: 'final', assessmentUnitIds: ['u1', 'u2', 'u3'] });
+    const completed = (unit: string, order: number) =>
+      taught(page(unit, { order, lectureSectionId: unit, teachingUnitIds: [unit] }), unit);
+    const generated = [completed('u2', 0)];
+    const retained = [completed('u3', 7), completed('other', 3), completed('u1', 2)];
+    const evidence = lectureAssessmentEvidence(check, generated, retained);
+    expect(JSON.parse(buildAssessmentContext(check, evidence)).pages.map((item: { pageId: string }) => item.pageId))
+      .toEqual(['u1', 'u2', 'u3']);
+    expect(lectureAssessmentEvidence(quiz, generated, retained)).toBe(generated);
   });
 
   it('merges current-section teaching with explicitly referenced prior teaching', () => {

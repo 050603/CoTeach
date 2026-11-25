@@ -19,6 +19,20 @@ describe("collaborative preparation contracts", () => {
   it("cannot confirm missing essentials merely because the model says ready", () => {
     expect(() => normalizePreparationResult({ message: "可以生成。", plan: { courseName: "蒸发" }, question: null, readyToConfirm: true })).toThrow("下一步问题");
   });
+  it.each(["是否可以取消成果展示？", "取消成果展示？", "取消成果展示，恢复成果展示", "请保留成果展示", undefined])(
+    "does not infer an omitted stage mode without a clear teacher decision (%s)",
+    (teacherMessage) => {
+      const previous = preparationPlanFixture();
+      const stages = previous.stagePlan.stages.filter(({ key }) => key !== "showcase");
+      const totalMinutes = stages.reduce((sum, { durationMin }) => sum + (durationMin ?? 0), 0);
+      const stagePlan = { ...previous.stagePlan, stages, totalMinutes, minutesPerLesson: totalMinutes };
+      const plan = { ...previous, totalMinutes, stagePlan };
+      const answer = { message: "建议确认。", question: null, readyToConfirm: true, plan };
+      expect(() => normalizePreparationResult(answer, {
+        previous: { plan: previous, fieldOrigins: {} }, teacherMessage,
+      })).toThrow("下一步问题");
+    },
+  );
   it("recovers response fields misplaced inside a complete plan without changing teaching content", () => {
     const plan = preparationPlanFixture();
     const result = normalizePreparationResult({

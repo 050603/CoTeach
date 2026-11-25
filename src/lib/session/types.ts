@@ -838,6 +838,7 @@ export type OpenMaicSceneOutlineSnapshot = {
   detailKind?: PblDetailKind;
   knowledgePointIds?: string[];
   teachingUnitIds?: string[];
+  assessmentPlacement?: "lecture-end";
   assessmentUnitIds?: string[];
   assessmentUnitMap?: Array<{ unitId: string; knowledgePointIds: string[] }>;
   assessmentTargets?: Array<{
@@ -916,7 +917,8 @@ export type KnowledgeLectureSection = {
   knowledgePointIds: string[];
   /** Stable generation-outline ids, not runtime scene ids. */
   sceneOutlineIds: string[];
-  quizOutlineId: string;
+  /** Absent when this teaching section is assessed by the shared final quiz. */
+  quizOutlineId?: string;
   estimatedMinutes: number;
 };
 
@@ -1122,6 +1124,8 @@ export type TeachingBlueprintSection = {
 
 /** Teacher-private, versioned intermediate artifact used to make classroom pages. */
 export type TeachingBlueprint = {
+  /** Section that budgets the shared assessment, including when only a trial prefix exists. */
+  lectureEndAssessmentSectionId?: string;
   /** First-draft interaction method pin, absent on historical blueprints. */
   interactiveGenerationPolicy?: import('@openmaic/generation').InteractiveGenerationPolicy;
   /** Nonblocking review findings; never substitute for actual teaching content. */
@@ -1830,6 +1834,7 @@ export type CourseDesignWorkspaceRevision = {
     /** Present on animation-only candidates; protects direct classroom edits. */
     baseClassroomRevision?: number;
     baseSourceFingerprint?: string;
+    supplementalPage?: { after: string; outline: OpenMaicSceneOutlineSnapshot };
     baseRevision: number;
     affectedSectionIds: string[];
     affectedOutlineIds: string[];

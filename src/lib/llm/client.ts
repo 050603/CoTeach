@@ -34,7 +34,7 @@ import { DEFAULT_EVALUATION_FLOWS, TEACHER_FINAL_EVALUATION_FLOWS } from "../ses
 import { getActiveAiSettings } from "./settings";
 import { isOpenAIReasoningChatModel, shouldUseOpenAIResponsesApi } from "./openai-chat";
 import { normalizeOpenAIResponse, normalizeOpenAIResponseStream, openAIResponsesBody } from "./openai-responses";
-import { getCanonicalModelId } from "@openmaic/lib/ai/model-aliases";
+import { getCanonicalModelId, getDeepSeekApiModelId } from "@openmaic/lib/ai/model-aliases";
 import {
   thinkingConfigFromPreset,
   type LlmThinkingScenarioId,
@@ -90,6 +90,12 @@ function legacyConnection(settings: Awaited<ReturnType<typeof getActiveAiSetting
     apiKey: settings.apiKey || env("OPENPBL_LLM_API_KEY"),
     configuredModel: settings.model || env("OPENPBL_LLM_MODEL"),
   };
+}
+
+function legacyRequestModelId(modelId: string | undefined, providerId: string | undefined, endpoint: string | undefined) {
+  if (!modelId) return undefined;
+  if (providerId === "deepseek") return getDeepSeekApiModelId(modelId, endpoint);
+  return shouldUseOpenAIResponsesApi(providerId, modelId, endpoint) ? getCanonicalModelId("openai", modelId) : modelId;
 }
 
 export function isLlmConfigured(): boolean {
@@ -234,12 +240,12 @@ async function* callLLMStreamWithoutCapacity(
 
   const settings = await getActiveAiSettings();
   const { endpoint, apiKey, configuredModel } = legacyConnection(settings);
-  const model = configuredModel && shouldUseOpenAIResponsesApi(settings.providerId, configuredModel, endpoint)
-    ? getCanonicalModelId('openai', configuredModel) : configuredModel;
+  const model = legacyRequestModelId(configuredModel, settings.providerId, endpoint);
 
   if (!endpoint || !apiKey || !model) throw new LlmNotConfiguredError();
 
-  const thinkingBody = await legacyScenarioThinkingBody(settings, opts.thinkingScenario, model, endpoint);
+  const thinkingBody = await legacyScenarioThinkingBody(settings, opts.thinkingScenario,
+    settings.providerId === "deepseek" ? configuredModel ?? model : model, endpoint);
   const responsesApi = shouldUseOpenAIResponsesApi(settings.providerId, model, endpoint);
   const observe = startClassroomAiCall("legacy-chat-stream", responsesApi ? "openai.responses" : "openai.chat", model);
   let outcome: "response" | "failed" | "aborted" = "aborted";
@@ -467,8 +473,7 @@ async function callChatCompletionsWithoutCourseLimit(
 
   const settings = (!getOrganizationAi() && opts.settings) || await getActiveAiSettings();
   const { endpoint, apiKey, configuredModel } = legacyConnection(settings);
-  const model = configuredModel && shouldUseOpenAIResponsesApi(settings.providerId, configuredModel, endpoint)
-    ? getCanonicalModelId('openai', configuredModel) : configuredModel;
+  const model = legacyRequestModelId(configuredModel, settings.providerId, endpoint);
 
   if (!endpoint || !apiKey || !model) throw new LlmNotConfiguredError();
 
@@ -478,9 +483,10 @@ async function callChatCompletionsWithoutCourseLimit(
   const reasoningChatModel = isOpenAIReasoningChatModel(model);
   const { signal, timeoutSignal } = withTimeout(opts.abortSignal, opts.timeoutMs);
   const courseGeneration = isCourseGenerationLlmContext();
+  const thinkingModel = settings.providerId === "deepseek" ? configuredModel ?? model : model;
   const thinkingBody = opts.lightweightScreening
-    ? (await import("./screening-request")).screeningThinkingBody(model, endpoint)
-    : await legacyScenarioThinkingBody(settings, opts.thinkingScenario, model, endpoint);
+    ? (await import("./screening-request")).screeningThinkingBody(thinkingModel, endpoint)
+    : await legacyScenarioThinkingBody(settings, opts.thinkingScenario, thinkingModel, endpoint);
   opts.abortSignal?.throwIfAborted();
   // Reserve before starting usage observation: a deferred job has sent no provider request.
   await opts.beforeRequest?.();

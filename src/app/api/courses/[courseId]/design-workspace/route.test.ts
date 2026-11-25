@@ -171,6 +171,64 @@ describe("course design workspace route", () => {
     expect(course.content.knowledgePoints[0]!.teachingSelection?.purpose).toBe('解释原范围');
   });
 
+  it('queues one licensed simulation after the selected page, without editing the existing classroom', async () => {
+    const { selected } = testLessonCourse();
+    const anchor = selected.find(page => page.type === 'slide')!;
+    const source = { requirement: '原课程', generationModelString: 'test:model', generationMode: 'standard', enableTTS: false };
+    mocks.contentJob.mockResolvedValue({ id: 'job', version: 5, status: 'completed', request: source });
+    vi.mocked(readClassroom).mockResolvedValue({ id: 'classroom-1', revision: 3,
+      scenes: [{ id: 'original', outlineId: anchor.id }] } as never);
+    const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
+      method: 'PATCH', body: JSON.stringify({ action: 'generate-interactive-supplement', expectedVersion: 10, anchorId: anchor.id }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(202);
+    expect(contentGenerationJobs.replace).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'job', version: 5, status: 'completed' },
+      data: expect.objectContaining({ totalScenes: 1, request: expect.objectContaining({ generationModelString: 'test:model',
+        updateTarget: expect.objectContaining({ insertAfterOutlineId: anchor.id, baseClassroomRevision: 3, affectedOutlineIds: [expect.stringMatching(/^explore-/)] }) }) }) }));
+    expect(updatePersistedClassroomForEditing).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('adopts a single simulation only with complete narration (voiced=%s)', async voiced => {
+    const { selected } = testLessonCourse();
+    const anchor = selected.find(page => page.type === 'slide')!;
+    const outline = { ...anchor, id: 'explore-page', type: 'interactive' as const, targetDurationSec: 60 };
+    const originalIds = selected.map(page => page.id);
+    const expectedIds = [...originalIds];
+    expectedIds.splice(originalIds.indexOf(anchor.id) + 1, 0, outline.id);
+    course.content.designWorkspaceRevision!.candidateUpdates = [{ id: 'candidate', target: 'classroom',
+      classroomId: 'candidate-room', baseClassroomId: 'classroom-1', baseClassroomRevision: 3, baseRevision: 2,
+      affectedSectionIds: ['section-1'], affectedOutlineIds: [outline.id], generatedAt: '2026-11-25',
+      baseSourceFingerprint: fingerprintGenerationValue(anchor), supplementalPage: { after: anchor.id, outline } }];
+    const base = { id: 'classroom-1', revision: 3, stage: { id: 'classroom-1' },
+      scenes: selected.map(page => ({ id: 'old-' + page.id, outlineId: page.id, stageId: 'classroom-1' })) };
+    const addition = { id: 'simulation', outlineId: outline.id, content: { type: 'interactive',
+      widgetType: 'simulation', html: '<canvas></canvas>' }, actions: [{ type: 'speech', id: 'voice', text: '观察。',
+      ...(voiced ? { audioUrl: '/api/openmaic/classroom-media/candidate-room/audio/voice.wav' } : {}) },
+      { type: 'speech', id: 'learner-turn', text: '' }] };
+    const generated = { id: 'candidate-room', revision: 1, scenes: [addition] };
+    vi.mocked(readClassroom).mockImplementation(async id => (id === base.id ? base : generated) as never);
+    vi.mocked(updatePersistedClassroomForEditing).mockResolvedValue({ ...generated, revision: 2 } as never);
+    const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
+      method: 'PATCH', body: JSON.stringify({ action: 'adopt-classroom-candidate', candidateId: 'candidate', expectedVersion: 10 }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    if (!voiced) {
+      expect(await response.json()).toMatchObject({ error: 'CANDIDATE_INCOMPLETE' });
+      expect(response.status).toBe(409);
+      expect(updatePersistedClassroomForEditing).not.toHaveBeenCalled();
+      expect(course.aiLearningClassroomId).toBe(base.id);
+      return;
+    }
+    expect(response.status).toBe(200);
+    expect(course.aiLearningClassroomId).toBe(generated.id);
+    expect(course.content._openmaicSceneOutlines!.map(page => page.id)).toEqual(expectedIds);
+    expect(course.content.classroomGenerationRun).toMatchObject({ generatedOutlineIds: expectedIds,
+      fullOutlineCount: 51, testLesson: { sceneOutlineIds: expectedIds, durationSeconds: 960 } });
+    const merged = vi.mocked(updatePersistedClassroomForEditing).mock.calls[0]![1].scenes!;
+    expect(merged.map(scene => scene.outlineId)).toEqual(expectedIds);
+    expect(merged.find(scene => scene.outlineId === outline.id)).toMatchObject(addition);
+    expect(merged.filter(scene => scene.outlineId !== outline.id).map(scene => scene.id)).toEqual(base.scenes.map(scene => scene.id));
+  });
+
   it('queues the adopted section with its original budget while retiring copied experimental pins', async () => {
     const { selected } = testLessonCourse();
     const previous = { requirement: '原要求', generationModelString: 'provider:original-model',

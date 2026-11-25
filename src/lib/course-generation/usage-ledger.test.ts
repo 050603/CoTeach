@@ -30,7 +30,7 @@ function deferred<T>() {
  * advisory locks. The domain read/merge/write still runs in real job-storage. */
 function interleavedDatabase(kind: 'COURSE_CONTENT' | 'COURSE_DESIGN', first: 'progress' | 'usage') {
   const now = new Date('2026-11-04T00:00:00Z');
-  let row: GenerationJob = { id: jobId, jobType: kind, targetType: 'CLASSROOM_TEMPLATE', targetId: 'synthetic-template',
+  let row: GenerationJob = { queueTicketId: null, id: jobId, jobType: kind, targetType: 'CLASSROOM_TEMPLATE', targetId: 'synthetic-template',
     status: 'RUNNING', step: 'content', progress: 12, attempt: 0, trace: structuredClone(trace), request: {},
     result: null, qualityReport: null, error: null, startedAt: now, completedAt: null, heartbeatAt: now,
     retryAt: null, createdAt: now, updatedAt: now };

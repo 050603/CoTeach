@@ -67,7 +67,7 @@ export function QuickOutlineReviewDialog({
         pages,
         stage: pages[0]?.stageLabel,
         selectable: pages.every((page) => page.lectureSectionId?.trim() === id)
-          && pages.some((page) => page.type === "quiz")
+          && (pages.some((page) => page.type === "quiz") || teaching.every(page => page.assessmentPlacement === "lecture-end"))
           && teaching.length > 0
           && pages.every((page) => (page.targetDurationSec ?? page.estimatedDuration ?? 0) > 0),
         minutes: Math.max(1, Math.round(pages.reduce((sum, page) => sum + (page.targetDurationSec ?? page.estimatedDuration ?? 0), 0) / 60)),

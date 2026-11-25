@@ -323,6 +323,22 @@ describe("course library lifecycle", () => {
     }));
   });
 
+  it("reports an active course as open when an earlier published version is shared", async () => {
+    const shared = { status: "published", librarySharedAt: new Date("2026-09-10T00:00:00Z") };
+    mocks.tx.classroomTemplate.findMany.mockResolvedValue([
+      { id: "open", status: "active", versions: [{ status: "DRAFT", librarySharedAt: null }, shared] },
+      { id: "private", status: "ACTIVE", versions: [{ status: "PUBLISHED", librarySharedAt: null }] },
+      { id: "archived", status: "ARCHIVED", versions: [shared] },
+    ]);
+    mocks.tx.generationJob.findMany.mockResolvedValue([]);
+
+    await expect(listPrivateTemplates(teacherClaims)).resolves.toMatchObject([
+      { id: "open", opened: true },
+      { id: "private", opened: false },
+      { id: "archived", opened: false },
+    ]);
+  });
+
   it("restores archived templates and logically deletes only archived templates", async () => {
     mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "ARCHIVED" }]).mockResolvedValueOnce([{ status: "archived" }]).mockResolvedValueOnce([{ status: "ACTIVE" }]);
     const updated = mocks.tx.classroomTemplate.updateManyAndReturn;

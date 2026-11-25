@@ -347,6 +347,24 @@ describe("teacher and student LLM network transport", () => {
     expect(init.signal.aborted).toBe(true);
   });
 
+  it("maps both legacy DeepSeek request modes to the official API model without changing thinking depth", async () => {
+    mocks.settings.providerId = "deepseek";
+    mocks.settings.model = "deepseek-v4.1-flash-1017";
+    mocks.settings.thinkingScenarioConfigs = { "course-planning": "low" };
+    const messages = [{ role: "user" as const, content: "课程方案" }];
+    mocks.transport.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "方案" } }] }));
+    await expect(callLLM(messages, { thinkingScenario: "course-planning" })).resolves.toBe("方案");
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).toMatchObject({ model: "deepseek-flash", reasoning_effort: "low" });
+    mocks.transport.mockResolvedValueOnce(new Response(
+      'data: {"choices":[{"delta":{"content":"方案"}}]}\n\ndata: [DONE]\n\n',
+      { headers: { "content-type": "text/event-stream" } },
+    ));
+    const chunks: string[] = [];
+    for await (const chunk of callLLMStream(messages, { thinkingScenario: "course-planning" })) chunks.push(chunk);
+    expect(chunks.join("")).toBe("方案");
+    expect(JSON.parse(mocks.transport.mock.calls[1][1].body)).toMatchObject({ model: "deepseek-flash", stream: true, reasoning_effort: "low" });
+  });
+
   it("bounds screening output and reserves the actual request before transport", async () => {
     mocks.transport.mockResolvedValue(Response.json({ choices: [{ message: { content: "初筛" } }] }));
     mocks.settings.endpoint = "https://deployment.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
