@@ -33,7 +33,11 @@ beforeEach(() => {
     expect(where.jobId_step.jobId).toBe('canonical-content-job');
     mocks.checkpoints.set(where.jobId_step.step, structuredClone(create.state));
   });
-  mocks.transaction.mockImplementation(async fn => fn({ $queryRaw: vi.fn(), generationJob: { findUnique: mocks.findJob }, generationCheckpoint: { upsert: mocks.save } }));
+  mocks.transaction.mockImplementation(async fn => fn({
+    $queryRaw: async (_query: TemplateStringsArray, jobId: string, courseId: string, executionId: string) =>
+      jobId === 'job' && courseId === course.id && executionId === mocks.executionId ? [{ id: jobId }] : [],
+    generationCheckpoint: { upsert: mocks.save },
+  }));
 });
 describe('adaptive resources share durable stage identities in all production callers', () => {
   it.each(['standard', 'deep-interaction'] as const)('pins original course mode %s rather than repair defaults and retains it on restart', async generationMode => {

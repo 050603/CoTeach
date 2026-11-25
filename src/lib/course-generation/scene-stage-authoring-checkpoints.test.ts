@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LanguageModel } from 'ai';
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
-const mocks = vi.hoisted(() => ({ transaction: vi.fn(), upsert: vi.fn(), find: vi.fn(), read: vi.fn(), query: vi.fn(), provider: vi.fn() }));
-vi.mock('@/lib/db/client', () => ({ prisma: { $transaction: mocks.transaction,
-  $queryRaw: mocks.query, generationCheckpoint: { findMany: mocks.find, findUnique: mocks.read, upsert: mocks.upsert } } }));
+const mocks = vi.hoisted(() => ({ write: vi.fn(), find: vi.fn(), read: vi.fn(), query: vi.fn(), provider: vi.fn() }));
+vi.mock('@/lib/db/client', () => ({ prisma: { $executeRaw: mocks.write,
+  $queryRaw: mocks.query, generationCheckpoint: { findMany: mocks.find, findUnique: mocks.read } } }));
 vi.mock('@openmaic/lib/ai/llm', () => ({ callLLM: mocks.provider, callStreamingLLMText: vi.fn() }));
 import { loadGenerationCheckpoints, saveGenerationCheckpoint } from './checkpoint-storage';
 import { sceneStageAuthoringCheckpointCallbacks } from './job-runner';
@@ -28,13 +28,11 @@ beforeEach(() => {
     const request = { ...value as Record<string, unknown>, text: undefined, rawResponse: undefined };
     return [{ state: structuredClone(request) }];
   });
-  mocks.upsert.mockImplementation(async ({ create, update }) => {
-    const value = rows.has(create.step) ? update.state ?? rows.get(create.step) : create.state;
-    rows.set(create.step, structuredClone(value)); return { step: create.step, state: value };
+  mocks.write.mockImplementation(async (_query: TemplateStringsArray, jobId: string, lease: string, step: string, state: string) => {
+    if (jobId !== 'job' || lease !== executionId) return 0;
+    rows.set(step, JSON.parse(state));
+    return 1;
   });
-  mocks.transaction.mockImplementation(async (operation) => operation({ $queryRaw: vi.fn(),
-    generationJob: { findUnique: async () => ({ status: 'RUNNING', trace: { state: { executionId } } }) },
-    generationCheckpoint: { upsert: mocks.upsert } }));
 });
 async function callbacks(worker = 'worker') {
   executionId = worker;
@@ -179,10 +177,10 @@ describe('production stage authoring request persistence', () => {
   it('preserves the original response when publishing the repair response fails', async () => {
     mocks.provider.mockResolvedValueOnce({ text: 'original bytes' }).mockResolvedValueOnce({ text: 'repair bytes' });
     const cb = await callbacks(); await request(cb, 'first');
-    const upsert = mocks.upsert.getMockImplementation()!;
-    mocks.upsert.mockImplementation(async (args) => {
-      if (args.create.step.startsWith('authoring-response:') && args.create.state.text === 'repair bytes') throw new Error('disk unavailable');
-      return upsert(args);
+    const write = mocks.write.getMockImplementation()!;
+    mocks.write.mockImplementation(async (query, jobId, lease, step: string, state: string) => {
+      if (step.startsWith('authoring-response:') && JSON.parse(state).text === 'repair bytes') throw new Error('disk unavailable');
+      return write(query, jobId, lease, step, state);
     });
     await expect(request(cb, 'repair', repair)).rejects.toMatchObject({ code: 'LLM_RESPONSE_PERSISTENCE_FAILED' });
     mocks.provider.mockClear();
