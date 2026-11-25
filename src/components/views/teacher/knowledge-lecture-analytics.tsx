@@ -108,7 +108,7 @@ export function KnowledgeLectureAnalytics({
 }) {
   const progress = progressOverride ?? course.aiLearningProgress ?? {};
   const studentCount = studentCountOverride ?? course.students.length;
-  const sections = course.content.knowledgeLectureSections ?? [];
+  const sections = (course.content.knowledgeLectureSections ?? []).filter(section => section.quizOutlineId);
   const rows = aggregateKnowledgePointMastery(course, progress);
   const questionRows = aggregateQuestionAnalytics(course, progress);
   const currentStudentIds = new Set(course.students.map((student) => student.id));

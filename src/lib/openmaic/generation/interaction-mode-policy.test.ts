@@ -16,6 +16,20 @@ const interactive: SceneOutline = {
     { tool: 'interactive-widget', trigger: '操作', purpose: '操作', content: ['选择'] }],
 };
 
+it('keeps at most the best actionable comparison in a demo and keeps ordinary quizzes', () => {
+  const pages = [
+    { id: 'simple', type: 'interactive', widgetOutline: { controls: ['条目'], readouts: ['名称'] } },
+    { id: 'comparison', type: 'interactive', widgetOutline: { controls: ['焦距', '物距'], readouts: ['方向', '大小'] },
+      interactionPlan: { stages: [{ operation: '改变物距', feedback: '对照成像' }] } },
+    { id: 'quiz', type: 'quiz' },
+  ] as unknown as SceneOutline[];
+  const demo = { generationMode: 'deep-interaction' as const, demoInteractionPolicy: 'single-best-page-v1' as const };
+  expect(applyInteractionModeToOutlines(pages, demo).map(p => p.type)).toEqual(['slide', 'interactive', 'quiz']);
+  expect(applyInteractionModeToOutlines(pages, { generationMode: 'deep-interaction' })).toEqual(pages);
+  expect(applyInteractionModeToOutlines(pages, { ...demo, generationMode: 'standard' }).map(p => p.type)).toEqual(['slide','slide','quiz']);
+  expect(applyInteractionModeToOutlines([{ id: 'only', type: 'interactive' } as SceneOutline], demo)[0].type).toBe('slide');
+});
+
 describe('explicit interaction opt-in', () => {
   it.each((['standard', 'deep-interaction'] as const).flatMap(generationMode =>
     (['course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry'] as const)

@@ -48,13 +48,13 @@ function equalUsage(stored: unknown, entry: Entry): boolean {
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const stringList = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 
-/** Match job-storage's kind advisory -> row lock order before reading trace.
- * A row lock alone cannot protect its nonlocking progress reads from stale
- * whole-envelope writes. Accounting never changes generation execution state. */
+/** Job storage takes this kind lock exclusively before reading progress. Usage
+ * writers can share it because they lock their individual job row before
+ * reading trace. This preserves lock order and prevents stale envelope writes. */
 async function transact<T>(jobId: string, operation: (tx: Prisma.TransactionClient, trace: Record<string, unknown>) => Promise<T>) {
   return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SET LOCAL lock_timeout = '250ms'`;
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('generation-jobs:' || "jobType"::text, 0))
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended('generation-jobs:' || "jobType"::text, 0))
       FROM "GenerationJob" WHERE id = ${jobId}`;
     await tx.$queryRaw`SELECT id FROM "GenerationJob" WHERE id = ${jobId} FOR UPDATE`;
     const job = await tx.generationJob.findUnique({ where: { id: jobId }, select: { trace: true } });

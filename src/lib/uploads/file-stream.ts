@@ -32,8 +32,12 @@ export async function streamFileBytes(
   filePath: string,
   options: { start?: number; end?: number; signal?: AbortSignal } = {},
 ): Promise<ReadableStream<Uint8Array>> {
+  options.signal?.throwIfAborted();
   const file = await open(/* turbopackIgnore: true */ filePath, "r");
   try {
+    // open() can finish after a disconnect. Passing an already-aborted signal
+    // to createReadStream destroys the source before toWeb can attach its error listener.
+    options.signal?.throwIfAborted();
     const source = file.createReadStream({ ...options, autoClose: true, highWaterMark: BUFFER_BYTES });
     active.inc();
     source.once("close", () => active.dec());

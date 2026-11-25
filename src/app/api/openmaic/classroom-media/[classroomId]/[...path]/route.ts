@@ -148,15 +148,15 @@ async function getClassroomMedia(
     }
     throw new Error('Classroom media remained unstable');
   } catch (error) {
-    // readFile observes the request signal before response headers are sent.
-    // A client disconnect is not a server failure; unrelated I/O errors retain
-    // their real status even if the request also happened to be cancelled.
+    // File streams propagate the request's reason. Buffered reads can also
+    // surface a native abort error before headers are sent.
     const readError = error as NodeJS.ErrnoException;
-    if ((path.extname(filePath).toLowerCase() === '.wav' || _request.headers.get(CLASSROOM_RESOURCE_PREPARE_HEADER) === '1') && _request.signal.aborted
-      && (error === _request.signal.reason || readError.name === 'AbortError' || readError.code === 'ABORT_ERR')) {
+    const bufferedRead = path.extname(filePath).toLowerCase() === '.wav' || _request.headers.get(CLASSROOM_RESOURCE_PREPARE_HEADER) === '1';
+    if (_request.signal.aborted && (error === _request.signal.reason
+      || (bufferedRead && (readError?.name === 'AbortError' || readError?.code === 'ABORT_ERR')))) {
       return new Response(null, { status: 499, headers: { 'Cache-Control': 'private, no-store' } });
     }
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+    if (readError?.code === 'ENOENT') {
       return new Response('Classroom media not found', { status: 404 });
     }
     return new Response('Failed to read classroom media', { status: 500 });

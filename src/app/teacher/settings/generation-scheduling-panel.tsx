@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { generationSchedulingConfigSchema, type GenerationSchedulingConfig, type GenerationSchedulingConstraints, type ProviderQuotaGroup } from '@/lib/course-generation/scheduling-config';
+import type { CourseDispatchActivity } from '@/lib/course-generation/dispatch-activity';
 import type { RuntimeCapacitySnapshot } from '@/lib/course-generation/scheduling-controller';
 
 const labels = { llm: '模型', browser: '动画检查', image: '图片', video: '视频', tts: '语音', download: '下载', preparation: '资料装载' } as const;
@@ -13,6 +14,7 @@ export function GenerationSchedulingPanel() {
   const [settings, setSettings] = useState<GenerationSchedulingConfig | null>(null);
   const [constraints, setConstraints] = useState<GenerationSchedulingConstraints | null>(null);
   const [capacity, setCapacity] = useState<RuntimeCapacitySnapshot[]>([]);
+  const [activity, setActivity] = useState<CourseDispatchActivity[] | null>([]);
   const [serverRevision, setServerRevision] = useState<number | null>(null);
   const [reloadNeeded, setReloadNeeded] = useState(false);
   const [message, setMessage] = useState('');
@@ -30,7 +32,7 @@ export function GenerationSchedulingPanel() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.message ?? '无法读取课程生成调度');
       if (controller.signal.aborted) return;
-      setSettings(data.settings); setCapacity(data.capacity ?? []); setConstraints(data.constraints ?? null);
+      setSettings(data.settings); setCapacity(data.capacity ?? []); setActivity(data.activity === null ? null : data.activity ?? []); setConstraints(data.constraints ?? null);
       setServerRevision(data.settings.revision);
       setActivationMessage(data.activation?.state === 'pending' ? data.activation.message : '');
       capacityTimer = setInterval(() => {
@@ -38,7 +40,7 @@ export function GenerationSchedulingPanel() {
           .then(async response => { if (!response.ok) throw new Error('运行状态刷新失败，显示上次结果。'); return response.json(); })
           .then(latest => { if (!controller.signal.aborted) {
             // Refresh live state without replacing the administrator's draft.
-            setCapacity(latest.capacity ?? []); setConstraints(latest.constraints ?? null); setCapacityError('');
+            setCapacity(latest.capacity ?? []); setActivity(latest.activity === null ? null : latest.activity ?? []); setConstraints(latest.constraints ?? null); setCapacityError('');
             setServerRevision(current => Math.max(current ?? 0, latest.settings.revision));
             setActivationMessage(latest.activation?.state === 'pending' ? latest.activation.message : '');
           } })
@@ -76,7 +78,7 @@ export function GenerationSchedulingPanel() {
       const response = await fetch('/api/admin/generation-scheduling', { cache: 'no-store' });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message ?? '无法重新读取配置');
-      setSettings(data.settings); setServerRevision(data.settings.revision); setCapacity(data.capacity ?? []);
+      setSettings(data.settings); setServerRevision(data.settings.revision); setCapacity(data.capacity ?? []); setActivity(data.activity === null ? null : data.activity ?? []);
       setConstraints(data.constraints ?? null); setReloadNeeded(false); setCapacityError('');
       setActivationMessage(data.activation?.state === 'pending' ? data.activation.message : '');
     } catch (error) { setMessage(error instanceof Error ? error.message : '重新读取失败'); }
@@ -155,7 +157,7 @@ export function GenerationSchedulingPanel() {
           <dd className="mt-1 break-all text-[var(--pbl-text-muted)]">COURSE_GENERATION_{kind.toUpperCase()}_VERIFIED_MAX_CONCURRENCY</dd>
         </div>)}</dl></details>
       </> : <p className="mt-3 text-sm text-[var(--pbl-text-muted)]">部署限制尚未读取，不能将当前调度值当作部署上限。</p>}
-      <p className="mt-3 text-xs leading-5 text-[var(--pbl-text-muted)]">每位教师同时执行一门课程，按教师公平调度；结果未知的已发送请求不会自动重发。调度不会自动降低模型、思考配置、输出预算或教学内容要求。</p>
+      <p className="mt-3 text-xs leading-5 text-[var(--pbl-text-muted)]">各门课程按提交顺序领取空闲资源。同一位教师可以同时生成多门课。已发送且结果未知的请求会保留原许可。调度不会自动降低模型、思考配置、输出预算或教学内容要求。</p>
       <Link href="/teacher/settings?section=ai&tab=llm" className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-[var(--pbl-teacher)]">查看模型与思考配置</Link>
     </section>
     <section aria-labelledby="generation-runtime-title" className="mt-5 border-t border-[var(--pbl-border)] pt-5">
@@ -166,12 +168,33 @@ export function GenerationSchedulingPanel() {
       {capacity.map(item => <div key={item.instanceId ?? item.processId} className="mt-4 rounded-[8px] bg-[var(--pbl-surface-soft)] p-3 text-xs">
         <p className="mb-2 break-all font-medium">运行实例 {item.instanceId ?? item.processId} · 配置版本 {item.revision}</p>{item.configurationError ? <p className="mb-2 text-[var(--pbl-danger)]">{item.configurationError}</p> : null}
         <div className="flex flex-wrap gap-x-5 gap-y-2">{kinds.map(kind => <span key={kind}>{labels[kind]} {item.pools[kind].active}/{item.pools[kind].limit} · 等待 {item.pools[kind].queued} · {capacityReason(item.pools[kind].reason)}{item.deploymentCaps ? ` · 部署上限 ${item.deploymentCaps[kind]}` : ''}</span>)}</div>
+        {item.observedModels && <p className="mt-2">本次 worker 启动以来，模型在途峰值 {item.observedModels.peak} 路。{item.observedModels.sustained
+          ? `连续健康运行至少 60 秒的最高观测区间为 ${item.observedModels.sustained.low}–${item.observedModels.sustained.high} 路，期间完成 ${item.observedModels.sustained.completed} 次响应（配置版本 ${item.observedModels.sustained.revision}）。`
+          : '持续并发区间尚待真实样本。'}</p>}
         {item.llmDispatch ? <p className="mt-2 text-[var(--pbl-text-muted)]">核心在途 {item.llmDispatch.activeCore} · 等待 {item.llmDispatch.queuedCore}；动画在途 {item.llmDispatch.activeAnimation} · 等待 {item.llmDispatch.queuedAnimation}；实际预留 {item.llmDispatch.effectiveCoreReserved}</p> : null}
       </div>)}
       {capacity.flatMap(item => item.providerQuotaError ? [<p key={item.instanceId ?? item.processId} role="alert" className="mt-3 text-sm text-[var(--pbl-danger)]">{item.providerQuotaError}</p>] : [])}
       {capacity.some(item => item.providerQuotas?.length) ? <div className="mt-4 overflow-x-auto"><table className="w-full min-w-[540px] text-left text-xs"><caption className="mb-2 text-left font-medium">供应商共享额度（包含结果未知的在途请求）</caption><thead><tr><th className="py-2">账号 / 服务商</th><th>在途 / 当前目标</th><th>等待</th><th>退让状态</th></tr></thead><tbody>
-        {[...new Map(capacity.flatMap(item => item.providerQuotas ?? []).map(quota => [quota.account, quota])).values()].map(quota => <tr key={quota.account} className="border-t border-[var(--pbl-border)]"><td className="py-2">{(quota.groupId ?? quota.providerId) || quota.account.slice(0, 12)}</td><td>{quota.active} / {quota.target ?? '待核实'}</td><td>{quota.queued}</td><td>{capacityReason(quota.reason)}{quota.cooldownUntil ? ` · 至 ${new Date(quota.cooldownUntil).toLocaleTimeString('zh-CN', { hour12: false })}` : ''}</td></tr>)}
+        {[...new Map(capacity.flatMap(item => item.providerQuotas ?? []).map(quota => [quota.account, quota])).values()].map(quota => <tr key={quota.account} className="border-t border-[var(--pbl-border)]"><td className="py-2">{(quota.groupId ?? quota.providerId) || quota.account.slice(0, 12)}
+          {quota.models?.map(model => <div key={model.name} className="mt-1 text-[var(--pbl-text-muted)]">{model.name} · 在途 {model.active} / 型号上限 {model.limit} · 等待 {model.queued}
+            {model.maxInFlight > 0 && ` · 传输上限 ${model.maxInFlight}`}{model.windowTokens > 0 && ` · 每 ${model.windowMs / 1000} 秒 ${model.windowTokens} token`}</div>)}</td><td>{quota.active} / {quota.target ?? '待核实'}</td><td>{quota.queued}</td><td>{capacityReason(quota.reason)}{quota.cooldownUntil ? ` · 至 ${new Date(quota.cooldownUntil).toLocaleTimeString('zh-CN', { hour12: false })}` : ''}</td></tr>)}
       </tbody></table></div> : null}
+      {activity === null ? <p role="status">课程派发明细暂不可用。</p> : activity.length > 0 ? <details className="mt-4">
+        <summary className="min-h-11 cursor-pointer py-2 font-bold">近期课程派发明细</summary>
+        {activity.map(job => <details key={job.jobId} className="border-t py-2 text-sm">
+          <summary className="cursor-pointer">{job.title} · {job.kind === 'COURSE_DESIGN' ? '设计' : '课堂'} · {job.step === 'waiting_for_admission' ? '等待名额，自动续排' : job.step}</summary>
+          {job.submittedAt && job.completedAt && <p>提交至完成 {Math.round((new Date(job.completedAt).getTime() - new Date(job.submittedAt).getTime()) / 1000)} 秒</p>}
+          {job.retryAt && <p>下次派发检查 {new Date(job.retryAt).toLocaleTimeString()}</p>}
+          {job.firstPreviewAt && <p>首个可预览页面 {new Date(job.firstPreviewAt).toLocaleTimeString()}</p>}
+          <ul>{job.calls.map(call => <li key={call.callId} className="mt-1 break-words">
+            {call.pageId ?? call.sectionId ?? '课程'} · {call.source} · {new Date(call.queuedAt).toLocaleTimeString()} 入队 ·
+            等待 {Math.max(0, Math.round(((call.admittedAt ?? call.finishedAt ?? Date.now()) - call.queuedAt) / 1000))} 秒
+            {call.firstOutputAt ? ` · 首段输出 ${new Date(call.firstOutputAt).toLocaleTimeString()}` : ''}
+            {call.savedAt ? ` · 已保存 ${new Date(call.savedAt).toLocaleTimeString()}` : ''}
+            {call.outcome ? ` · ${({ response: '响应完成', 'quota-store': '共享配额命令超时', 'model-queue': '等待模型名额超时', 'provider-429': '供应商限流', failed: '请求失败' })[call.outcome]}` : call.startedAt ? ' · 请求执行中' : ' · 等待派发'}
+          </li>)}</ul>
+        </details>)}
+      </details> : null}
     </section>
   </section>;
 }

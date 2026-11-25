@@ -4,8 +4,8 @@ import {
   applicationErrorResponse, applicationRateLimit, isTeacherUsernameAvailable, readTeacherApplicationBody, teacherApplicationHeaders,
 } from "@/lib/auth/teacher-applications";
 import { TeacherRegistrationCheckSchema } from "@/lib/auth/teacher-registration";
-import { isDatabaseConfigured, prisma } from "@/lib/db/client";
-import { resolveOrganizationRegistration } from "@/lib/organizations/service";
+import { isDatabaseConfigured } from "@/lib/db/client";
+import { checkOrganizationRegistration } from "@/lib/organizations/service";
 
 export const runtime = "nodejs";
 
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
       const keyLimited = await applicationRateLimit(request, "teacher-register-key");
       if (keyLimited) return keyLimited;
     }
-    await prisma.$transaction((tx) => resolveOrganizationRegistration(tx, input.organizationId, input.joinKey));
+    await checkOrganizationRegistration(input.organizationId, input.joinKey);
     return Response.json({ ok: true }, { headers: teacherApplicationHeaders });
   } catch (error) {
     return applicationErrorResponse(error);

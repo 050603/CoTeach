@@ -60,7 +60,7 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
       'mixed:{account}:waiter-metadata','mixed:{account}:waiter-arrival','mixed:{account}:active-teachers',
       'mixed:{account}:teacher-turn','mixed:{account}:dispatch-sequence'];
   };
-  type PriorityOptions={account?:number;model?:number;revision?:number;kind?:'llm'|'image'|'tts';kindLimit?:number;reserve?:number;
+  type PriorityOptions={ticket?:number;account?:number;model?:number;revision?:number;kind?:'llm'|'image'|'tts';kindLimit?:number;reserve?:number;
     class?:'core'|'animation'|'other';modelId?:string;teacher?:string;rpm?:number;tpm?:number;modelRpm?:number;modelTpm?:number;tokens?:number};
   const priorityAcquire=async(id:string,options:PriorityOptions={},caller=client)=>{
     const kind=options.kind??'llm';const model=options.modelId??kind;
@@ -68,12 +68,22 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     return caller.eval(ACQUIRE_PROVIDER_QUOTA_SCRIPT,{keys:priorityKeys(model),arguments:[id,String(options.account??6),String(options.model??6),
       String(options.rpm??0),String(options.tpm??0),String(options.modelRpm??0),String(options.modelTpm??0),String(options.tokens??0),
       '0','epoch','account',`${kind}-alias`,'',kind,'binding',kind,String(options.kindLimit??6),String(options.revision??1),
-      options.class??(kind==='llm'?'core':'other'),String(options.reserve??1),teacherHash(options.teacher??id)]});
+      options.class??(kind==='llm'?'core':'other'),String(options.reserve??1),teacherHash(options.teacher??id),
+      ...(options.ticket ? ['0','0','0','0','0','0',priorityKeys(model)[1]!,String(options.ticket)] : [])]});
   };
   const priorityRelease=(id:string,model='llm')=>{
     const all=priorityKeys(model);
     return client.eval(RELEASE_PROVIDER_QUOTA_SCRIPT,{keys:[all[0]!,all[1]!,all[8]!,all[9]!,...all.slice(16,22),all[24]!,all[13]!,all[22]!,all[23]!,all[25]!,all[26]!],arguments:[id,'1']});
   };
+  it('returns the next available model permit to the earliest runnable course', async () => {
+    const opts = { account: 1, model: 1, reserve: 0 };
+    expect(await priorityAcquire('executing', { ...opts, ticket: 2 })).toEqual([1, 0]);
+    expect((await priorityAcquire('next-course', { ...opts, ticket: 3 }) as number[])[0]).toBe(0);
+    expect((await priorityAcquire('returning-course', { ...opts, ticket: 1 }) as number[])[0]).toBe(0);
+    await priorityRelease('executing');
+    expect((await priorityAcquire('next-course', { ...opts, ticket: 3 }) as number[])[0]).toBe(0);
+    expect(await priorityAcquire('returning-course', { ...opts, ticket: 1 })).toEqual([1, 0]);
+  });
   it('admits twenty animation owners plus four core requests under a 24-slot account across independent callers', async () => {
     const peer = client.duplicate(); await peer.connect();
     const options = { account: 24, model: 24, kindLimit: 24, reserve: 4 };
@@ -81,13 +91,13 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
       const animations = await Promise.all(Array.from({ length: 20 }, (_, index) =>
         priorityAcquire(`animation-${index}`, { ...options, class: 'animation', teacher: `teacher-${index}` }, index % 2 ? peer : client)));
       expect(animations).toEqual(Array.from({ length: 20 }, () => [1, 0]));
-      expect(await priorityAcquire('animation-overflow', { ...options, class: 'animation' }, peer)).toEqual([0, 250]);
+      expect(await priorityAcquire('animation-overflow', { ...options, class: 'animation' }, peer)).toEqual([0, 250, 20]);
       for (let index = 0; index < 4; index++) expect(await priorityAcquire(`core-${index}`, { ...options, teacher: `teacher-${index}` }, peer)).toEqual([1, 0]);
       expect(await client.zCard('mixed:{account}:active')).toBe(24);
       expect(await client.zCard('mixed:{account}:llm-core:active')).toBe(4);
       const before = await client.zRangeWithScores('mixed:{account}:active', 0, -1);
-      expect(await priorityAcquire('core-overflow', options)).toEqual([0, 250]);
-      expect(await priorityAcquire('after-lowering', { ...options, account: 12, model: 12, kindLimit: 12, revision: 2 })).toEqual([0, 250]);
+      expect(await priorityAcquire('core-overflow', options)).toEqual([0, 250, 24]);
+      expect(await priorityAcquire('after-lowering', { ...options, account: 12, model: 12, kindLimit: 12, revision: 2 })).toEqual([0, 250, 24]);
       expect(await client.zRangeWithScores('mixed:{account}:active', 0, -1)).toEqual(before);
       await Promise.all([...Array.from({ length: 20 }, (_, index) => `animation-${index}`), ...Array.from({ length: 4 }, (_, index) => `core-${index}`)].map(id => priorityRelease(id)));
       expect(await client.zCard('mixed:{account}:active')).toBe(0);
@@ -96,7 +106,7 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
   it('keeps a core slot despite two old unknown calls and animation saturation, without expiring either unknown',async()=>{
     for(const id of ['unknown-one','unknown-two'])for(const key of [priorityKeys('llm')[0]!,priorityKeys('llm')[1]!])await client.zAdd(key,{score:0,value:id});
     for(const id of ['animation-one','animation-two','animation-three'])expect(await priorityAcquire(id,{class:'animation'})).toEqual([1,0]);
-    expect(await priorityAcquire('animation-four',{class:'animation'})).toEqual([0,250]);
+    expect(await priorityAcquire('animation-four',{class:'animation'})).toEqual([0, 250, expect.any(Number)]);
     expect(await priorityAcquire('core-ready')).toEqual([1,0]);
     expect(await client.zCard('mixed:{account}:active')).toBe(6);
     expect(await client.zCard('mixed:{account}:llm-core:active')).toBe(1);
@@ -104,11 +114,11 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     expect(await client.zScore('mixed:{account}:active','unknown-two')).toBe(0);
     expect(await client.pTTL('mixed:{account}:active')).toBe(-1);
     await priorityRelease('core-ready');
-    expect(await priorityAcquire('animation-four',{class:'animation'})).toEqual([0,250]);
+    expect(await priorityAcquire('animation-four',{class:'animation'})).toEqual([0, 250, expect.any(Number)]);
   });
   it('reserves model capacity independently and does not charge known core work to the animation subquota',async()=>{
     for(const id of ['animation-one','animation-two','animation-three'])expect(await priorityAcquire(id,{account:8,model:4,class:'animation'})).toEqual([1,0]);
-    expect(await priorityAcquire('animation-four',{account:8,model:4,class:'animation'})).toEqual([0,250]);
+    expect(await priorityAcquire('animation-four',{account:8,model:4,class:'animation'})).toEqual([0, 250, expect.any(Number)]);
     expect(await priorityAcquire('core-ready',{account:8,model:4})).toEqual([1,0]);
     await priorityRelease('animation-one');
     expect(await priorityAcquire('animation-four',{account:8,model:4,class:'animation'})).toEqual([1,0]);
@@ -117,7 +127,7 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
   });
   it('protects a shared account core slot from media while allowing explicit media-only pools to waive it',async()=>{
     for(const id of ['image-one','image-two','image-three'])expect(await priorityAcquire(id,{account:4,kind:'image'})).toEqual([1,0]);
-    expect(await priorityAcquire('image-four',{account:4,kind:'image'})).toEqual([0,250]);
+    expect(await priorityAcquire('image-four',{account:4,kind:'image'})).toEqual([0, 250, expect.any(Number)]);
     expect(await priorityAcquire('core-ready',{account:4})).toEqual([1,0]);
     await priorityRelease('core-ready');
     expect(await priorityAcquire('image-four',{account:4,kind:'image',reserve:0})).toEqual([1,0]);
@@ -126,7 +136,7 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     expect(await priorityAcquire('single-animation',{account:1,model:1,class:'animation',reserve:3})).toEqual([1,0]);
     expect(await client.zCard('mixed:{account}:active')).toBe(1);await priorityRelease('single-animation');
     for(const id of ['one','two','three'])expect(await priorityAcquire(id,{account:6,revision:2,class:'animation'})).toEqual([1,0]);
-    expect(await priorityAcquire('lowered',{account:2,model:2,revision:3})).toEqual([0,250]);
+    expect(await priorityAcquire('lowered',{account:2,model:2,revision:3})).toEqual([0, 250, expect.any(Number)]);
     expect(await client.zCard('mixed:{account}:active')).toBe(3);
     expect(await client.zCard('mixed:{account}:llm-core:active')).toBe(0);
     for(const id of ['one','two','three'])expect(await client.zScore('mixed:{account}:active',id)).not.toBeNull();
@@ -137,14 +147,14 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
       expect(await priorityAcquire('a-one',{account:3,teacher:'teacher-a'})).toEqual([1,0]);
       expect(await priorityAcquire('a-two',{account:3,teacher:'teacher-a'})).toEqual([1,0]);
       expect(await priorityAcquire('d-one',{account:3,teacher:'teacher-d'},peer)).toEqual([1,0]);
-      expect(await priorityAcquire('a-three',{account:3,teacher:'teacher-a'})).toEqual([0,250]);
-      expect(await priorityAcquire('b-one',{account:3,teacher:'teacher-b'},peer)).toEqual([0,250]);
-      expect(await priorityAcquire('c-one',{account:3,teacher:'teacher-c'})).toEqual([0,250]);
+      expect(await priorityAcquire('a-three',{account:3,teacher:'teacher-a'})).toEqual([0, 250, expect.any(Number)]);
+      expect(await priorityAcquire('b-one',{account:3,teacher:'teacher-b'},peer)).toEqual([0, 250, expect.any(Number)]);
+      expect(await priorityAcquire('c-one',{account:3,teacher:'teacher-c'})).toEqual([0, 250, expect.any(Number)]);
       await priorityRelease('d-one');
-      expect(await priorityAcquire('a-three',{account:3,teacher:'teacher-a'})).toEqual([0,250]);
+      expect(await priorityAcquire('a-three',{account:3,teacher:'teacher-a'})).toEqual([0, 250, expect.any(Number)]);
       expect(await priorityAcquire('b-one',{account:3,teacher:'teacher-b'},peer)).toEqual([1,0]);
       await priorityRelease('a-one');
-      expect(await priorityAcquire('a-three',{account:3,teacher:'teacher-a'})).toEqual([0,250]);
+      expect(await priorityAcquire('a-three',{account:3,teacher:'teacher-a'})).toEqual([0, 250, expect.any(Number)]);
       expect(await priorityAcquire('c-one',{account:3,teacher:'teacher-c'})).toEqual([1,0]);
       await priorityRelease('a-two');
       expect(await priorityAcquire('a-three',{account:3,teacher:'teacher-a'})).toEqual([1,0]);
@@ -156,36 +166,36 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
   it('rotates continuously waiting teachers instead of allowing a fast caller to starve them',async()=>{
     const options={account:1,model:1,reserve:0};
     expect(await priorityAcquire('a-one',{...options,teacher:'a'})).toEqual([1,0]);
-    for(const [id,teacher]of [['a-two','a'],['b-one','b'],['c-one','c']])expect(await priorityAcquire(id!,{...options,teacher})).toEqual([0,250]);
+    for(const [id,teacher]of [['a-two','a'],['b-one','b'],['c-one','c']])expect(await priorityAcquire(id!,{...options,teacher})).toEqual([0, 250, expect.any(Number)]);
     await priorityRelease('a-one');
-    expect(await priorityAcquire('a-two',{...options,teacher:'a'})).toEqual([0,250]);
+    expect(await priorityAcquire('a-two',{...options,teacher:'a'})).toEqual([0, 250, expect.any(Number)]);
     expect(await priorityAcquire('b-one',{...options,teacher:'b'})).toEqual([1,0]);
-    expect(await priorityAcquire('b-two',{...options,teacher:'b'})).toEqual([0,250]);await priorityRelease('b-one');
-    expect(await priorityAcquire('a-two',{...options,teacher:'a'})).toEqual([0,250]);
+    expect(await priorityAcquire('b-two',{...options,teacher:'b'})).toEqual([0, 250, expect.any(Number)]);await priorityRelease('b-one');
+    expect(await priorityAcquire('a-two',{...options,teacher:'a'})).toEqual([0, 250, expect.any(Number)]);
     expect(await priorityAcquire('c-one',{...options,teacher:'c'})).toEqual([1,0]);await priorityRelease('c-one');
-    expect(await priorityAcquire('b-two',{...options,teacher:'b'})).toEqual([0,250]);
+    expect(await priorityAcquire('b-two',{...options,teacher:'b'})).toEqual([0, 250, expect.any(Number)]);
     expect(await priorityAcquire('a-two',{...options,teacher:'a'})).toEqual([1,0]);
   });
   it('skips waiters blocked by model, kind, and animation sublimits instead of blocking an eligible teacher',async()=>{
     expect(await priorityAcquire('model-full',{model:1,modelId:'limited'})).toEqual([1,0]);
-    expect(await priorityAcquire('blocked-model',{model:1,modelId:'limited',teacher:'blocked'})).toEqual([0,250]);
+    expect(await priorityAcquire('blocked-model',{model:1,modelId:'limited',teacher:'blocked'})).toEqual([0, 250, expect.any(Number)]);
     expect(await priorityAcquire('other-model',{modelId:'free',teacher:'free'})).toEqual([1,0]);
     await client.flushDb();
     expect(await priorityAcquire('image-full',{kind:'image',kindLimit:1})).toEqual([1,0]);
-    expect(await priorityAcquire('blocked-image',{kind:'image',kindLimit:1,teacher:'blocked'})).toEqual([0,250]);
+    expect(await priorityAcquire('blocked-image',{kind:'image',kindLimit:1,teacher:'blocked'})).toEqual([0, 250, expect.any(Number)]);
     expect(await priorityAcquire('core-ready',{teacher:'free'})).toEqual([1,0]);
     await client.flushDb();
     for(const id of ['animation-one','animation-two','animation-three'])expect(await priorityAcquire(id,{account:4,class:'animation'})).toEqual([1,0]);
-    expect(await priorityAcquire('blocked-animation',{account:4,class:'animation',teacher:'blocked'})).toEqual([0,250]);
+    expect(await priorityAcquire('blocked-animation',{account:4,class:'animation',teacher:'blocked'})).toEqual([0, 250, expect.any(Number)]);
     expect(await priorityAcquire('core-ready',{account:4,teacher:'free'})).toEqual([1,0]);
   });
   it('skips a waiter blocked by model RPM or account TPM while preserving both budgets',async()=>{
     expect(await priorityAcquire('rate-used',{modelId:'limited',modelRpm:1})).toEqual([1,0]);await priorityRelease('rate-used','limited');
-    expect(await priorityAcquire('blocked-rate',{modelId:'limited',modelRpm:1,teacher:'blocked'})).toEqual([0,250]);
+    expect(await priorityAcquire('blocked-rate',{modelId:'limited',modelRpm:1,teacher:'blocked'})).toEqual([0, 250, expect.any(Number)]);
     expect(await priorityAcquire('free-rate',{modelId:'free',teacher:'free'})).toEqual([1,0]);
     await client.flushDb();
     expect(await priorityAcquire('tokens-used',{tpm:50,tokens:40})).toEqual([1,0]);await priorityRelease('tokens-used');
-    expect(await priorityAcquire('blocked-tokens',{tpm:50,tokens:20,teacher:'blocked'})).toEqual([0,250]);
+    expect(await priorityAcquire('blocked-tokens',{tpm:50,tokens:20,teacher:'blocked'})).toEqual([0, 250, expect.any(Number)]);
     expect(await priorityAcquire('small-tokens',{tpm:50,tokens:5,teacher:'free'})).toEqual([1,0]);
     expect(await client.zCard('mixed:{account}:requests')).toBe(2);
     expect(Object.values(await client.hGetAll('mixed:{account}:tokens')).reduce((sum,value)=>sum+Number(value),0)).toBe(45);
@@ -200,7 +210,7 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     expect(await client.hLen(`${prefix}:active-teachers`)).toBe(0);
     await priorityAcquire('stale-waiter',{account:1,model:1,teacher:'gone'});
     await client.zAdd('mixed:{account}:waiters',{score:0,value:'stale-waiter'});
-    expect(await priorityAcquire('new-waiter',{account:1,model:1,teacher:'new'})).toEqual([0,250]);
+    expect(await priorityAcquire('new-waiter',{account:1,model:1,teacher:'new'})).toEqual([0, 250, expect.any(Number)]);
     expect(await client.hGet('mixed:{account}:waiter-metadata','stale-waiter')).toBeNull();
     expect(await client.zScore('mixed:{account}:waiter-arrival','stale-waiter')).toBeNull();
     expect(await client.zScore('mixed:{account}:active','core')).not.toBeNull();
@@ -442,6 +452,23 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     } finally { clearTimeout(timer); }
     expect(pending).not.toHaveBeenCalled();
   });
+  it.each(['long-stream', 'release-alias'])('shares live stream slots across configured names of the same wire model (%s)', async modelId => {
+    vi.stubEnv('COURSE_GENERATION_PROVIDER_SHORT_WINDOWS', JSON.stringify([
+      { kind: 'llm', modelId: 'long-stream', windowMs: 1000, maxInFlight: 1 },
+    ]));
+    const request = { kind: 'llm', providerId: 'paced', modelId: 'long-stream' } as const;
+    const started = gate(), finish = gate();
+    const first = withScheduledProviderCall(request, async () => { started.release(); await finish.promise; });
+    await started.promise;
+    const submit = vi.fn(async () => 'second');
+    const second = withScheduledProviderCall({ ...request, modelId, wireModelId: 'long-stream' }, submit);
+    try {
+      await expect(withScheduledProviderCall({ ...request, modelId: 'independent' }, async () => 1)).resolves.toBe(1);
+      expect(submit).not.toHaveBeenCalled();
+    } finally { finish.release(); await first; }
+    await expect(second).resolves.toBe('second');
+  });
+
   it('lets an oversized estimate start on a drained model without truncating the request', async () => {
     vi.stubEnv('COURSE_GENERATION_PROVIDER_SHORT_WINDOWS', JSON.stringify([
       { kind: 'llm', modelId: 'large-input', windowMs: 1000, tokens: 100, outputTokensPerSecond: 2 },
@@ -506,7 +533,9 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
       expect(await client.zCard(`${account}:${receipt.model}:active`)).toBe(0);
       expect(await client.zCard(`${account}:kind:llm:active`)).toBe(0);
       resolvingLease.release();
-      await expect(waiting).rejects.toMatchObject({ code: 'PROVIDER_QUOTA_UNAVAILABLE' });
+      await expect(waiting).rejects.toMatchObject({
+        code: 'PROVIDER_QUOTA_UNAVAILABLE', message: expect.stringContaining('发送前许可已失效'),
+      });
       expect(provider).not.toHaveBeenCalled();
       expect(settled).toHaveBeenCalledWith(receipt, 'not-sent');
     } finally { resolvingLease.release(); await Promise.allSettled([waiting]); }
@@ -550,8 +579,44 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     await releaseProviderQuotaReceipt(receipt);
     expect(await client.zCard(`openpbl:provider-quota:v1:{${receipt.account}}:active`)).toBe(0);
     const operation=vi.fn(async()=>42);mocks.client=null;
-    await expect(withScheduledProviderCall({kind:'llm',providerId:'outage'},operation)).rejects.toMatchObject({code:'PROVIDER_QUOTA_UNAVAILABLE'});
+    await expect(withScheduledProviderCall({kind:'llm',providerId:'outage'},operation)).rejects.toMatchObject({
+      code:'PROVIDER_QUOTA_UNAVAILABLE',message:expect.stringContaining('连接额度服务'),
+    });
     expect(operation).not.toHaveBeenCalled();
+  });
+  it('reconciles an acknowledged lost permit before retrying an unsent durable page', async () => {
+    const acquireIds: string[] = [];
+    const released: string[] = [];
+    mocks.client = { eval: async (script: string, options: { arguments: string[] }) => {
+      if (script === ACQUIRE_PROVIDER_QUOTA_SCRIPT) {
+        acquireIds.push(options.arguments[0]);
+        if (acquireIds.length === 1) throw Object.assign(new Error('response lost'), { code: 'REDIS_COMMAND_TIMEOUT' });
+        expect(released).toContain(acquireIds[0]);
+        return [1, 0];
+      }
+      if (script === RELEASE_PROVIDER_QUOTA_SCRIPT) released.push(options.arguments[0]);
+      return 1;
+    } };
+    const operation = vi.fn(async () => 42);
+    const settled = vi.fn();
+    await expect(withScheduledProviderCall({ providerId: 'requeue', kind: 'llm', durableLedger: 'postgres', onSettled: settled }, operation)).resolves.toBe(42);
+    expect(new Set(acquireIds).size).toBe(2);
+    expect(operation).toHaveBeenCalledOnce();
+    expect(settled.mock.calls.map(([, outcome]) => outcome)).toEqual(['not-sent', 'response']);
+  });
+  it('records the failed admission operation and public error code before any provider dispatch', async () => {
+    const failure = Object.assign(new Error('internal endpoint details'), { code: 'REDIS_COMMAND_TIMEOUT' });
+    mocks.client = { eval: async (script: string) => {
+      if (script === ACQUIRE_PROVIDER_QUOTA_SCRIPT) throw failure;
+      return 1;
+    } };
+    const provider = vi.fn();
+    const settled = vi.fn();
+    await expect(withScheduledProviderCall({ kind: 'llm', providerId: 'admission-timeout', onSettled: settled }, provider))
+      .rejects.toMatchObject({ code: 'PROVIDER_QUOTA_UNAVAILABLE', cause: failure,
+        message: '共享供应商额度暂不可用，尚未发送新的生成请求（领取派发名额，REDIS_COMMAND_TIMEOUT）' });
+    expect(provider).not.toHaveBeenCalled();
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ kind: 'llm' }), 'not-sent');
   });
   it('drains cancelled durable calls whose transport or post-response work never exits on its own', async () => {
     const controller = new AbortController();
@@ -782,4 +847,31 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     expect(operation).not.toHaveBeenCalled();expect(snapshot.phases['resource-queue']).toMatchObject({count:1});
     expect(snapshot.phases['resource-queue']!.totalMs).toBeGreaterThanOrEqual(10);expect(snapshot.phases.model).toBeUndefined();
   });
+  it('dispatches 64 ready course calls through the worker and shared account while the 65th waits', async () => {
+    vi.resetModules();
+    vi.stubEnv('COURSE_GENERATION_LLM_VERIFIED_MAX_CONCURRENCY', '64');
+    const scheduler = await import('./scheduling-controller');
+    const provider = await import('./shared-provider-quota');
+    const config = defaultGenerationSchedulingConfig();
+    config.revision = 9;
+    config.pools.llm = { min: 1, initial: 64, max: 64 };
+    config.providerQuotas = [{ id: 'fixture', verified: true, providerIds: ['offline'], kinds: ['llm'],
+      concurrency: 64, models: { flash: { concurrency: 64 } } }];
+    mocks.config = config;
+    await scheduler.refreshGenerationScheduling(true);
+    const held = gate();
+    let started = 0;
+    const calls = Array.from({ length: 65 }, () => provider.withScheduledProviderCall(
+      { providerId: 'offline', kind: 'llm', modelId: 'flash' }, async () => { started++; await held.promise; }));
+    try {
+      await vi.waitFor(() => expect(started).toBe(64), { timeout: 8_000 });
+      expect(scheduler.generationCapacitySnapshot().pools.llm).toMatchObject({ limit: 64, active: 64, queued: 1 });
+      expect((await provider.readSharedProviderQuotaSnapshots())[0]).toMatchObject({ active: 64, models: [{ name: 'flash', active: 64, limit: 64 }] });
+    } finally {
+      held.release(); await Promise.all(calls);
+      mocks.config = undefined; await scheduler.stopGenerationScheduling();
+    }
+    expect(started).toBe(65);
+  });
+
 });

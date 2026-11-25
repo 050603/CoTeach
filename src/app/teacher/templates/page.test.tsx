@@ -10,7 +10,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams({ scope: navigation.scope }),
 }));
 const content = { schemaVersion: 1, title: "雨水收集", subject: "科学", grade: "七年级", durationMinutes: 45, summary: "设计校园雨水收集装置。", learningObjectives: ["计算集水面积"], outline: [{ title: "调查与设计", durationMinutes: 45, description: "测量集水区并提出方案。" }], resources: [] };
-const template = { id: "template-1", title: content.title, description: content.summary, status: "ACTIVE", createdAt: "2026-09-20T01:02:03.000Z", updatedAt: "2026-09-21T04:05:06.000Z", versions: [{ id: "version-1", version: 1, status: "PUBLISHED", snapshot: content }] };
+const template = { id: "template-1", title: content.title, description: content.summary, status: "ACTIVE", opened: false, createdAt: "2026-09-20T01:02:03.000Z", updatedAt: "2026-09-21T04:05:06.000Z", versions: [{ id: "version-1", version: 1, status: "PUBLISHED", snapshot: content }] };
 const fetchMock = vi.fn();
 
 function completedPblSnapshot(id: string, input: { name: string; coverImageUrl?: string }) {
@@ -128,14 +128,15 @@ describe("teacher course library", () => {
   it("browses opened courses by author and links a saved version from my library", async () => {
     const shared = {
       templateId: "shared", version: { id: "published", number: 2 }, title: "土壤观察",
-      summary: "比较不同土壤", subject: "科学", grade: "三年级", minutes: 40, stageCount: 3, author: "林老师", added: true,
+      summary: "比较不同土壤", subject: "科学", grade: "三年级", minutes: 40, stageCount: 3, author: "林老师", added: true, opened: true,
     };
     fetchMock.mockImplementation(async (url: string) => Response.json(url.endsWith("mine")
-      ? { templates: [template], sharedCourses: [shared] }
+      ? { templates: [template], sharedCourses: [{ ...shared, opened: false }] }
       : { sharedCourses: [shared] }));
     navigation.scope = "site";
     const { rerender } = render(<TeacherTemplatesPage />);
     expect(await screen.findByRole("link", { name: "浏览课程 土壤观察" })).toHaveAttribute("href", "/teacher/templates/shared/shared");
+    expect(screen.getByRole("img", { name: "已开放全站浏览" })).toBeVisible();
     expect(screen.getByText("3 阶段")).toBeVisible();
     fireEvent.change(screen.getByRole("textbox", { name: "搜索课程" }), { target: { value: "林老师" } });
     expect(screen.getByRole("heading", { name: "土壤观察" })).toBeVisible();
@@ -143,8 +144,31 @@ describe("teacher course library", () => {
     navigation.scope = "mine";
     rerender(<TeacherTemplatesPage />);
     expect(await screen.findByRole("link", { name: "浏览课程 土壤观察" })).toHaveAttribute("href", "/teacher/templates/shared/shared?scope=mine");
+    expect(screen.getByRole("link", { name: "浏览课程 土壤观察" })).toHaveAccessibleDescription("未开放全站浏览");
     expect(screen.getByText("3 阶段")).toBeVisible();
     expect(screen.getByRole("heading", { name: "雨水收集" })).toBeVisible();
+  });
+  it("refreshes the course card visibility after changing sharing in the preview", async () => {
+    let opened = false;
+    const published = { id: "version-1", number: 1 };
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/visibility")) {
+        if (init?.method === "PATCH") opened = JSON.parse(String(init.body)).open;
+        return Response.json({ allowed: true, published, shared: opened ? published : null });
+      }
+      return Response.json({ templates: [{ ...template, opened }] });
+    });
+    render(<TeacherTemplatesPage />);
+    const cardName = /^打开课程 雨水收集/;
+    await screen.findByRole("heading", { name: "雨水收集" });
+    expect(screen.getByRole("button", { name: cardName })).toHaveAccessibleDescription("未开放全站浏览");
+    fireEvent.click(screen.getByRole("button", { name: cardName }));
+    fireEvent.click(screen.getByRole("button", { name: "课程开放" }));
+    fireEvent.click(await screen.findByRole("button", { name: "开放到全站课程库" }));
+    await screen.findByText("已开放第 1 版");
+    fireEvent.click(within(screen.getByRole("dialog", { name: "课程开放" })).getByRole("button", { name: /^关闭$/ }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "雨水收集" })).getByRole("button", { name: /^关闭$/ }));
+    expect(await screen.findByRole("button", { name: cardName })).toHaveAccessibleDescription("已开放全站浏览");
   });
   it("shows course contents and keeps the existing published version when editing", async () => {
     render(<TeacherTemplatesPage />);

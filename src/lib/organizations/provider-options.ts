@@ -1,3 +1,4 @@
+import { getDeepSeekApiModelId } from "@openmaic/lib/ai/model-aliases";
 import { PROVIDERS } from "@openmaic/lib/ai/providers";
 import { ASR_PROVIDERS, TTS_PROVIDERS, DEFAULT_TTS_MODELS, DEFAULT_TTS_VOICES, getTTSVoices } from "@openmaic/lib/audio/constants";
 import { IMAGE_PROVIDERS } from "@openmaic/lib/media/image-provider-config";
@@ -7,6 +8,10 @@ import { WEB_SEARCH_PROVIDERS } from "@openmaic/lib/web-search/constants";
 import { qwenAudioTtsModelForVoice } from "@openmaic/lib/audio/qwen-audio-tts-catalog";
 import { VOXCPM_AUTO_VOICE_ID } from "@openmaic/lib/audio/voxcpm";
 import type { OrganizationAiSection } from "./ai-policy";
+
+export function organizationConnectionModel(section: OrganizationAiSection, providerId: string, model: string, baseUrl?: string) {
+  return section === "providers" && providerId === "deepseek" ? getDeepSeekApiModelId(model, baseUrl) : model;
+}
 
 type Option = {
   id: string;
@@ -35,7 +40,8 @@ export const organizationProviderOptions = Object.fromEntries(
       requiresApiKey: provider.requiresApiKey,
       defaultBaseUrl: "defaultBaseUrl" in provider ? provider.defaultBaseUrl
         : provider.id === "mineru-cloud" ? MINERU_CLOUD_DEFAULT_BASE : undefined,
-      defaultModel: "defaultModelId" in provider ? provider.defaultModelId
+      defaultModel: section === "providers" && provider.id === "deepseek" ? "deepseek-flash"
+        : "defaultModelId" in provider ? provider.defaultModelId
         : section === "tts" ? DEFAULT_TTS_MODELS[provider.id as keyof typeof DEFAULT_TTS_MODELS]
         : "models" in provider ? provider.models[0]?.id : undefined,
     })),

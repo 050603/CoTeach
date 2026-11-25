@@ -667,6 +667,9 @@ export async function listPrivateTemplates(claims: AuthClaims, scope?: "mine") {
   return templates.map((template) => ({
     ...template,
     generationStatus: generationStatusByTemplate.get(template.id) ?? null,
+    opened: LIBRARY_ACTIVE_STATUSES.includes(template.status) && template.versions.some(
+      (version) => version.librarySharedAt && LIBRARY_PUBLISHED_STATUSES.includes(version.status),
+    ),
   }));
 }
 

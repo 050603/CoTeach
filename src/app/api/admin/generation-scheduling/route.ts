@@ -1,3 +1,4 @@
+import { readCourseDispatchActivity } from '@/lib/course-generation/dispatch-activity';
 import { authenticateRequest, requireSameOrigin } from '@/lib/auth/request-guards';
 import { generationSchedulingConfigSchema, generationSchedulingConstraints } from '@/lib/course-generation/scheduling-config';
 import { getGenerationSchedulingSettings, getGenerationSchedulingActivationStatus, saveGenerationSchedulingSettings,
@@ -11,11 +12,11 @@ export async function GET(request: Request) {
   const auth = await authenticateRequest(request, 'admin');
   if ('response' in auth) return auth.response;
   // Config remains editable during a quota-service outage; no dispatch fallback.
-  const [settings, capacity] = await Promise.all([
-    getGenerationSchedulingSettings(), readGenerationCapacitySnapshots().catch(() => []),
+  const [settings, capacity, activity] = await Promise.all([
+    getGenerationSchedulingSettings(), readGenerationCapacitySnapshots().catch(() => []), readCourseDispatchActivity().catch(() => null),
   ]);
   const activation = await getGenerationSchedulingActivationStatus();
-  return Response.json({ settings, capacity, activation, constraints: generationSchedulingConstraints() }, { headers });
+  return Response.json({ settings, capacity, activity, activation, constraints: generationSchedulingConstraints() }, { headers });
 }
 export async function PUT(request: Request) {
   const csrf = requireSameOrigin(request); if (csrf) return csrf;

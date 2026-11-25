@@ -47,6 +47,8 @@ export function organizationSecretContext(id: string, section: string, providerI
 }
 
 export const organizationAiSchema = z.object({
+  whiteboardAllowed: z.boolean().default(true),
+  demoMode: z.boolean().default(false),
   providers: z.partialRecord(z.enum(organizationAiSections), storedProviderSchema).default({}),
   speechPermissions: speechPermissionsSchema.default({ voice: false, speed: false, pitch: false }),
 });

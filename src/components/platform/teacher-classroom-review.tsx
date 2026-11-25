@@ -111,7 +111,7 @@ export function TeacherClassroomReview({ record }: { record: TeacherClassroomRev
             })}</ol><p className={styles.note}>阶段进度表示完成情况，不能代替知识掌握程度或评价分数。</p>
           </section>
           <section className={styles.section} aria-label="课堂知识学习"><div className={styles.sectionHeading}><div><h2>课堂知识学习</h2><p>已保存 {attempts.length} 个小节的首次作答。</p></div><button className={styles.button} type="button" onClick={() => setTab("answers")}>查看课堂作答</button></div>
-            {course.content.knowledgeLectureSections?.length ? <ul className={styles.sectionList}>{course.content.knowledgeLectureSections.map(section => <li key={section.id}><span>{section.title}</span><span>{attempts.some(item => item.sectionId === section.id || item.quizOutlineId === section.quizOutlineId) ? "已保存作答" : "暂无作答记录"}</span></li>)}</ul> : <p className={styles.note}>本场未保存知识讲授小节目录。</p>}
+            {course.content.knowledgeLectureSections?.length ? <ul className={styles.sectionList}>{course.content.knowledgeLectureSections.map(section => <li key={section.id}><span>{section.title}</span><span>{!section.quizOutlineId ? "讲授后统一检测" : attempts.some(item => item.sectionId === section.id || item.quizOutlineId === section.quizOutlineId) ? "已保存作答" : "暂无作答记录"}</span></li>)}</ul> : <p className={styles.note}>本场未保存知识讲授小节目录。</p>}
           </section>
           <details className={styles.section} onToggle={event => setCollaborationOpen(event.currentTarget.open)}><summary className={styles.summary}><MessagesSquare size={18} aria-hidden />项目协作记录<span>查看讨论与求助</span></summary>{collaborationOpen ? <ProjectCollaboration key={record.participation.id} participationId={record.participation.id} stages={Object.fromEntries(course.stages.map(stage => [stage.key, stage.label]))} /> : null}</details>
         </div>

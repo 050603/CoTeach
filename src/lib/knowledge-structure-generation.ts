@@ -131,6 +131,19 @@ export function parseKnowledgeStructureJson(raw: string): JsonRecord {
     const trimmed = raw.trim();
     const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1]?.trim();
     const candidate = fenced ?? trimmed;
+    // In the planning contract these three fields are siblings. Accept a
+    // missing scope delimiter only at that exact boundary. JSON.parse still
+    // requires every point, graph and enclosing delimiter to be complete.
+    const scopeBoundary = /^(\{\s*"authoringContract"\s*:\s*"knowledge-plan-v1"\s*,\s*"knowledgeScopePlan"\s*:\s*\{\s*"rationale"\s*:\s*"(?:[^"\\]|\\.)*")(\s*,\s*"knowledgePoints"\s*:)/u;
+    const withScopeClosed = candidate.replace(scopeBoundary, '$1}$2');
+    if (withScopeClosed !== candidate) {
+      try {
+        const plan = JSON.parse(withScopeClosed) as JsonRecord;
+        const graph = record(plan.knowledgeGraph);
+        if (Array.isArray(plan.knowledgePoints) && plan.knowledgePoints.length
+          && Array.isArray(graph.nodes) && Array.isArray(graph.edges)) return plan;
+      } catch { /* Any other incomplete structure remains invalid. */ }
+    }
     // jsonrepair can invent a closing structure for a truncated response.
     // A missing beginning or ending must be regenerated instead.
     if (!candidate.startsWith("{") || !candidate.endsWith("}")

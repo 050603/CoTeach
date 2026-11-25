@@ -122,6 +122,11 @@ function courseErrorChain(error: unknown): Record<string, unknown>[] {
   return chain;
 }
 
+export function isModelHeadersTimeout(error: unknown): boolean {
+  return courseErrorChain(error).some(item => item.code === 'UND_ERR_HEADERS_TIMEOUT'
+    || /(?:^|: )Headers Timeout Error$/u.test(String(item.message ?? '')));
+}
+
 export function findCourseContextCapacityFailure(error: unknown): Record<string, unknown> | undefined {
   return courseErrorChain(error).find((item) => item.code === CONTEXT_CAPACITY_CODE);
 }

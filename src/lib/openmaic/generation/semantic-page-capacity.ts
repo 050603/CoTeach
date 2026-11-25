@@ -1,4 +1,5 @@
 /** Shared visible-content contract and measured, pre-authoring page capacity. */
+import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
 import { createHash } from 'node:crypto';
 import { measureDiagramAllocations, measureNativeTableColumnLayout, validateDiagramPlan, type DiagramAllocation, type TextMeasure, type TextMeasureInput } from '@openmaic/generation';
 import type { TeachingExplanationNode, TeachingPresentationItem } from '@/lib/session/types';
@@ -15,6 +16,7 @@ const BODY = { width: 900, bottom: 512.5 } as const;
 const TITLE = { width: 900, top: 50, height: 128 } as const;
 const GAP = 12;
 const VERTICAL_RESERVE = 10;
+const measuredPages = new Map<string, SemanticPageCapacityAssessment>();
 
 function normalizedClaim(value: string): string {
   return value.trim().toLowerCase()
@@ -803,7 +805,7 @@ async function packedTextHeight(blocks: readonly SemanticCapacityGroup[][], widt
     }
     const memo = new Map<string, Promise<number>>();
     const solve = (start: number, column: number): Promise<number> => {
-      if (column === widths.length) return Promise.resolve(start === blocks.length ? 0 : Infinity);
+      if (column === widths.length - 1) return groupedColumnHeight(blocks.slice(start).flat(), widths[column]!, font, measure);
       const key = `${start}:${column}`;
       let pending = memo.get(key);
       if (!pending) {
@@ -1041,6 +1043,19 @@ export async function evaluateSemanticPageCapacity(
   const base = { schemaVersion: 1 as const, planningVersion: referenceDisplay
     ? ADOPTED_REFERENCE_PAGE_CAPACITY_VERSION : SEMANTIC_PAGE_CAPACITY_VERSION,
     outlineId: outline.id, sourcePageId, groups, ...(measurementNotes.length ? { measurementNotes } : {}) };
+  // Time plans and TTS metadata can change at handoff. Reuse only identical
+  // adopted groups, physical inputs and font policy in this renderer process.
+  const measurementKey = options.measure ? undefined : fingerprintGenerationValue({
+    base, title: outline.title, referenceDisplay, bodyFonts: slideBodyFontSizes(outline, typography),
+    titleFonts: slideTitleFontSizes(outline, typography), reference: hasReferenceLectureTypography(outline),
+    diagramNodeFont: Boolean(options.useReferenceLectureTypography?.(outline)),
+    minimumDiagramFontSize: options.minimumDiagramFontSize,
+    diagram: outline.visualIntent?.diagram, relationship: outline.teachingBrief?.teachingPlan?.visualRelationship,
+    spatialBudget: outline.spatialBudget, regions: outline.visualPlan?.regions,
+    ratios: groups.flatMap(group => group.resourceIds.map(id => [id, mediaRatio(outline, id, options.resourceDimensions)])),
+  });
+  const previous = measurementKey && measuredPages.get(measurementKey);
+  if (previous) return structuredClone(previous);
   const underlyingMeasure = options.measure ?? measureAuthoredSlideText;
   const measurementCache = new Map<string, Promise<Awaited<ReturnType<TextMeasure>>>>();
   const measure: TextMeasure = (input) => {
@@ -1147,12 +1162,17 @@ export async function evaluateSemanticPageCapacity(
       ? (hasReferenceLectureTypography(outline) || best.kind === 'full-width' || best.kind === 'media-side' && best.mediaWidth === 328)
         && (hasReferenceLectureTypography(outline) || best.bodyFontSize === bodyFont) && currentLayoutFits ? 'fits' : 'optimize-layout'
       : titleHeight > TITLE.height && bodyFitsNormalTitleSpace ? 'optimize-layout' : 'page-overflow';
-    return { ...base, decision, reason: best
+    const result: SemanticPageCapacityAssessment = { ...base, decision, reason: best
       ? decision === 'fits' ? '完整屏显内容按现有字体可在一页容纳'
         : '调整栏宽、图文位置或页面局部冲突后可在一页容纳'
       : titleHeight > TITLE.height && bodyFitsNormalTitleSpace ? '标题在既定字号下无法容纳'
         : '完整屏显内容及必需视觉资源在测量的单页候选中均无法容纳',
     measurementMode, titleHeight, layouts, units, ...(best ? { selectedLayout: best } : {}) };
+    if (measurementKey) {
+      if (measuredPages.size >= 128) measuredPages.delete(measuredPages.keys().next().value!);
+      measuredPages.set(measurementKey, structuredClone(result));
+    }
+    return result;
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error;
     const reason = isSpatialMeasurementUnavailableError(error) ? error.message

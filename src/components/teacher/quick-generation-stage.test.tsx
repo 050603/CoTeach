@@ -32,6 +32,18 @@ afterEach(() => {
 });
 
 describe("QuickGenerationStage", () => {
+  it('updates the admission position and leaves the waiting screen when the course starts', () => {
+    const props = { artifacts: [], brief: '课程要求', message: '等待', backgroundEnabled: true, cancelling: false,
+      completed: false, confirmCancel: false, onCancel: vi.fn(), onOpenCourse: vi.fn(), onReview: vi.fn(),
+      paused: false, progress: 0, reviewAvailable: false, startedAt: null };
+    const queue = { reason: 'admission' as const, position: 3, ahead: 2, running: 8, updatedAt: new Date().toISOString() };
+    const view = render(<QuickGenerationStage {...props} queue={queue} />);
+    expect(screen.getByText('当前排第 3 位')).toBeInTheDocument();
+    view.rerender(<QuickGenerationStage {...props} queue={{ ...queue, position: 1, ahead: 0 }} />);
+    expect(screen.getByText('前面有 0 门待开始，另有 8 门正在生成。')).toBeInTheDocument();
+    view.rerender(<QuickGenerationStage {...props} />);
+    expect(screen.queryByText('等待生成课程')).not.toBeInTheDocument();
+  });
   it.each([
     { planning: "first-section-v1" as const, label: "查看首小节大纲", inspectOnly: true },
     { planning: undefined, label: "选择测试小节", inspectOnly: false },

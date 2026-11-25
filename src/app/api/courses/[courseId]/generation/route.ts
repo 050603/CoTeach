@@ -1,4 +1,5 @@
-import { getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
+import { courseQueueMessage, readCourseQueueStatus } from '@/lib/course-generation/course-queue';
+import { templateGenerationPermissions, getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { withOrganizationMediaPermissions } from "@/lib/organizations/media-policy";
 import { newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { newInteractiveGenerationPins } from '@/lib/openmaic/generation/interactive-generation-policy';
@@ -55,6 +56,7 @@ function teachingInputFingerprint(input: PersistedCourseGenerationRequest): stri
 
 async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.findUnique>>) {
   if (!job) return null;
+  const queue = await readCourseQueueStatus(job);
   const recovery = await courseGenerationRecoveryCapability("content", job);
   const error = job.status === "failed" ? teacherGenerationFailureMessage(recovery) : null;
   const persistedRequest = job.request as unknown as Partial<PersistedCourseGenerationRequest>;
@@ -66,12 +68,14 @@ async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.
     : [];
   return {
     id: job.id,
+    queue,
     version: job.version,
     recovery: error && recovery ? { ...recovery, reason: error } : recovery,
     status: job.status,
     step: job.step,
+    retryAt: job.retryAt?.toISOString() ?? null,
     progress: job.progress,
-    message: error ? "课程生成未完成" : job.message,
+    message: error ? "课程生成未完成" : queue?.reason === "resource" ? job.message + " · " + courseQueueMessage(queue) : courseQueueMessage(queue) ?? job.message,
     scenesGenerated: job.scenesGenerated,
     totalScenes: job.totalScenes,
     estimatedRemainingSeconds: job.estimatedRemainingSeconds,
@@ -139,7 +143,7 @@ async function handlePatch(request: NextRequest, context: { params: Promise<{ co
   const { courseId } = await context.params;
   const requestedBy = await authorizeTemplateRequest(request, courseId);
   if (requestedBy instanceof Response) return requestedBy;
-  const body = await request.json().catch(() => null) as { action?: unknown; requestId?: unknown; expectedVersion?: unknown } | null;
+  const body = await request.json().catch(() => null) as { action?: unknown; requestId?: unknown; expectedVersion?: unknown; interruptedPageCycleId?: unknown } | null;
   if (body?.action !== "start-persisted-job" && body?.action !== "resume-from-checkpoints"
     && body?.action !== 'regenerate-failed-stages' && body?.action !== 'recover') {
     return Response.json({ error: "INVALID_GENERATION_ACTION" }, { status: 400 });
@@ -245,9 +249,14 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
   // POST creates a fresh request. Recovery endpoints retain the stored policy,
   // including its absence on legacy jobs.
   const teachingAnimationPolicy = newCourseTeachingAnimationPolicy();
+  const { demoInteractionPolicy, whiteboardAllowed } = await templateGenerationPermissions(courseId);
+  if (!whiteboardAllowed) body.enableInteractiveWhiteboard = false;
   const requestJson = { ...body, ...resolveCourseGenerationPolicyPins(), ...newCourseGenerationExecutionPins(),
-    ...newInteractiveGenerationPins(body),
-    imageGuidanceVersion: IMAGE_GUIDANCE_VERSION, resourcePipelineVersion: 'section-resource-pipeline-v1', enableInteractiveWhiteboard: body.enableInteractiveWhiteboard !== false, whiteboardTeachingPolicy: 'reasoning-board-v1', teachingAnimationPolicy, teachingAnimationAuthoringVersion: teachingAnimationAuthoringVersionForNewRequest(teachingAnimationPolicy) } as unknown as Prisma.InputJsonValue;
+    ...newInteractiveGenerationPins(body), demoInteractionPolicy,
+    imageGuidanceVersion: IMAGE_GUIDANCE_VERSION, resourcePipelineVersion: 'section-resource-pipeline-v1', enableInteractiveWhiteboard: !demoInteractionPolicy && body.enableInteractiveWhiteboard !== false,
+    whiteboardTeachingPolicy: !whiteboardAllowed ? undefined : 'reasoning-board-v1',
+    teachingAnimationPolicy: !whiteboardAllowed ? undefined : teachingAnimationPolicy,
+    teachingAnimationAuthoringVersion: !whiteboardAllowed ? undefined : teachingAnimationAuthoringVersionForNewRequest(teachingAnimationPolicy) } as unknown as Prisma.InputJsonValue;
   let job = await contentGenerationJobs.findUnique({ where: { courseId } });
 
   if (!job) {
@@ -269,7 +278,8 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
     const prior = job.request as unknown as PersistedCourseGenerationRequest;
     // An unchanged legacy POST is a recovery command, never a new allowance
     // to discard saved work or repurchase the same failed method.
-    if (teachingInputFingerprint(prior) === teachingInputFingerprint(body)) {
+    const effectiveSubmission = prior.demoInteractionPolicy ? { ...body, enableInteractiveWhiteboard: false } : body;
+    if (teachingInputFingerprint(prior) === teachingInputFingerprint(effectiveSubmission)) {
       try {
         job = await recoverCourseGeneration('content', courseId, {
           requestId: `legacy-post:${job.id}:${job.version}`, expectedVersion: job.version,
@@ -284,6 +294,7 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
     // prepared from the old facts and outline.
     try {
       job = await contentGenerationJobs.replace({
+        newSubmission: true,
         where: { id: job.id, version: job.version, status: job.status },
         checkpointPolicy: "all",
         data: {

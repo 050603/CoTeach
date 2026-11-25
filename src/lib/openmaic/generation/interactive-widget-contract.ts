@@ -29,7 +29,7 @@ export function resolveInteractiveLearningTaskAlias(input: {
 /** The renderer's widget identities are authoritative. Historical choice names
  * select the existing quiz game without discarding their adopted task data. */
 export function normalizeInteractiveWidgetContract(input: {
-  widgetType: unknown; widgetOutline: unknown; pageId?: string;
+  widgetType: unknown; widgetOutline: unknown; pageId?: string; learningTask?: unknown;
   interactiveGenerationPolicy?: InteractiveGenerationPolicy;
   interactionDecision?: unknown; sectionInteractivePageCount?: number; sourcePageIds?: readonly unknown[];
 }): { widgetType: WidgetType; widgetOutline: WidgetOutline } {
@@ -63,6 +63,23 @@ export function normalizeInteractiveWidgetContract(input: {
       widgetType = decision.widgetType;
     }
   }
+  // A complete variable-controlled simulation can select its executor even
+  // when its author omitted the enum. Keep the actual model, controls and
+  // readings; ambiguous or explicitly conflicting configurations still fail.
+  const hasNamedEntries = (value: unknown, key: string) => Array.isArray(value) && value.length > 0
+    && value.every(entry => entry && typeof entry === 'object' && typeof entry[key] === 'string' && entry[key].trim());
+  const hasLabeledControls = (value: unknown) => Array.isArray(value) && value.length > 0
+    && value.every(entry => typeof entry === 'string' && entry.trim());
+  const hasText = (value: unknown) => typeof value === 'string' && Boolean(value.trim());
+  const explicitSimulation = hasNamedEntries(config.controls, 'id') && hasNamedEntries(config.readouts, 'id')
+    && hasText(config.initialState) && hasText(config.feedback);
+  const describedSimulation = hasLabeledControls(config.controls) && hasLabeledControls(config.readouts)
+    && hasText(input.learningTask ?? config.learningTask) && hasText(config.expectedOutput) && hasText(config.designIdea)
+    && Array.isArray(config.keyVariables) && config.keyVariables.every(variable => variable && variable.range);
+  if (input.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY && widgetType === undefined
+    && config.widgetType === undefined && !['gameType', 'nodes', 'edges', 'language', 'scene3d', 'responseInputs'].some(key => key in config)
+    && !(input.interactionDecision && typeof input.interactionDecision === 'object' && 'widgetType' in input.interactionDecision)
+    && hasNamedEntries(config.keyVariables, 'name') && (explicitSimulation || describedSimulation)) widgetType = 'simulation';
   const choice = widgetType === 'single-choice' || widgetType === 'multiple-choice'
     || widgetType === 'single-choice-quiz';
   if (choice) {

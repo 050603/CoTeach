@@ -75,6 +75,7 @@ function normalizedRequest(value: unknown): {
   interactiveGenerationPolicy?: import('@openmaic/generation').InteractiveGenerationPolicy;
   generationModelString: string | null;
   imageGuidanceVersion: string | null;
+  lectureAssessmentPolicy?: string;
   learningEntryPolicy: string | null;
   sectionLecturePolicy: string | null;
   whiteboardTeachingPolicy: 'reasoning-board-v1' | null;
@@ -113,6 +114,7 @@ function normalizedRequest(value: unknown): {
     courseId: request.courseId,
     ...resolveCourseGenerationPolicyPins(request as CourseGenerationPolicyPins, 'saved-job'),
     imageGuidanceVersion: request.imageGuidanceVersion === 'image-grounded-guidance-v1' ? request.imageGuidanceVersion : null,
+    ...(request.lectureAssessmentPolicy ? { lectureAssessmentPolicy: String(request.lectureAssessmentPolicy) } : {}),
     learningEntryPolicy: request.learningEntryPolicy === 'budgeted-concrete-learning-entry-v1' ? request.learningEntryPolicy : null,
     sectionLecturePolicy: request.sectionLecturePolicy === 'progressive-explanation-v1'
       || usesSourceGroundedLecture(request.sectionLecturePolicy) ? request.sectionLecturePolicy : null,

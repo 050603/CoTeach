@@ -1,15 +1,22 @@
 /** A FIFO counting semaphore: at most `size` `run()` callbacks execute at once. */
-function createSemaphore(size: number) {
+function createSemaphore(size: number, readyCapacity?: (active: number) => number) {
   const max = Math.max(1, Math.floor(size));
   let active = 0;
   const queue: Array<() => void> = [];
 
+  let wake: ReturnType<typeof setTimeout> | undefined;
   const pump = () => {
-    while (active < max && queue.length > 0) {
+    if (wake) clearTimeout(wake);
+    wake = undefined;
+    if (!queue.length) return;
+    const target = readyCapacity ? Math.min(max, Math.max(1, readyCapacity(active))) : max;
+    while (active < target && queue.length > 0) {
       active += 1;
       const start = queue.shift()!;
       start();
     }
+    // Pressure may clear while every already-running page is awaiting a long response.
+    if (readyCapacity && queue.length && active < max) wake = setTimeout(pump, 250);
   };
 
   return {
@@ -48,10 +55,10 @@ export function lazyBoundedMap<T, R>(
   items: readonly T[],
   limit: number,
   fn: (item: T, index: number) => Promise<R>,
-  options?: { shouldContinue?: () => boolean },
+  options?: { shouldContinue?: () => boolean; readyCapacity?: (active: number) => number },
 ): Array<Promise<R | undefined>> {
   const shouldContinue = options?.shouldContinue ?? (() => true);
-  const semaphore = createSemaphore(Math.min(Math.floor(limit), items.length || 1));
+  const semaphore = createSemaphore(Math.min(Math.floor(limit), items.length || 1), options?.readyCapacity);
   return items.map((item, index) =>
     semaphore.run(async () => (shouldContinue() ? fn(item, index) : undefined)),
   );
@@ -69,7 +76,7 @@ export async function mapWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
   fn: (item: T, index: number) => Promise<R>,
-  options?: { shouldContinue?: () => boolean },
+  options?: { shouldContinue?: () => boolean; readyCapacity?: (active: number) => number },
 ): Promise<Array<R | undefined>> {
   return Promise.all(lazyBoundedMap(items, limit, fn, options));
 }
@@ -84,7 +91,7 @@ export async function mapWithConcurrencySettledOnError<T, R>(
   items: readonly T[],
   limit: number,
   fn: (item: T, index: number) => Promise<R>,
-  options?: { shouldContinue?: () => boolean },
+  options?: { shouldContinue?: () => boolean; readyCapacity?: (active: number) => number },
 ): Promise<Array<R | undefined>> {
   let failed = false;
   let firstError: unknown;
@@ -101,6 +108,7 @@ export async function mapWithConcurrencySettledOnError<T, R>(
       }
     },
     {
+      readyCapacity: options?.readyCapacity,
       shouldContinue: () => !failed && (options?.shouldContinue?.() ?? true),
     },
   );

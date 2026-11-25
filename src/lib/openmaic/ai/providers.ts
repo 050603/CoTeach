@@ -57,7 +57,7 @@ import {
   pickThinkingEffort,
 } from './thinking-config';
 import { createLogger } from '@openmaic/lib/logger';
-import { findModelById, getCanonicalModelId } from './model-aliases';
+import { findModelById, getCanonicalModelId, getDeepSeekApiModelId } from './model-aliases';
 import { normalizeAzureBaseUrl } from './azure';
 import { adaptLegacyLanguageModelFileData } from './language-model-compatibility';
 // NOTE: Do NOT import thinking-context.ts here — it uses node:async_hooks
@@ -1679,15 +1679,6 @@ function createBedrockCredentialProvider(): BedrockCredentialProvider {
   };
 }
 
-function usesOfficialDeepSeekEndpoint(providerId: ProviderId, baseUrl?: string): boolean {
-  if (providerId !== 'deepseek') return false;
-  try {
-    return new URL(baseUrl || 'https://api.deepseek.com/v1').hostname === 'api.deepseek.com';
-  } catch {
-    return false;
-  }
-}
-
 function usesAlibabaModelStudioEndpoint(baseUrl?: string): boolean {
   try {
     const host = new URL(baseUrl || '').hostname;
@@ -1935,10 +1926,11 @@ export function getModel(config: ModelConfig): ModelWithInfo {
       }
 
       const openai = createOpenAI(openaiOptions);
-      const apiModelId = (usesOfficialDeepSeekEndpoint(config.providerId, effectiveBaseUrl)
-        || shouldUseOpenAIResponsesApi(config.providerId, config.modelId, effectiveBaseUrl))
-        ? getCanonicalModelId(config.providerId, config.modelId)
-        : config.modelId;
+      const apiModelId = config.providerId === 'deepseek'
+        ? getDeepSeekApiModelId(config.modelId, effectiveBaseUrl)
+        : shouldUseOpenAIResponsesApi(config.providerId, config.modelId, effectiveBaseUrl)
+          ? getCanonicalModelId(config.providerId, config.modelId)
+          : config.modelId;
       model = shouldUseOpenAIResponsesApi(config.providerId, apiModelId, effectiveBaseUrl)
         ? openai.responses(apiModelId)
         : openai.chat(apiModelId);
@@ -2052,7 +2044,7 @@ export function getModel(config: ModelConfig): ModelWithInfo {
   const modelInfo = findModelById(config.providerId, provider?.models, config.modelId) || null;
 
   model = adaptLegacyLanguageModelFileData(model);
-  registerModelProviderIdentity(model, { ...config, baseUrl: config.baseUrl || provider?.defaultBaseUrl,
+  registerModelProviderIdentity(model, { ...config, wireModelId: model.modelId, baseUrl: config.baseUrl || provider?.defaultBaseUrl,
     outputTokenCeiling: modelInfo?.outputWindow, contextTokenCeiling: modelInfo?.contextWindow });
   return { model, modelInfo };
 }

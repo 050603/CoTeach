@@ -4,6 +4,7 @@ import { hasCompatibleOutlinePlan, isOutlineWithinSourceSelection } from '@/lib/
 import { evaluateSemanticPageCapacity, SEMANTIC_PAGE_CAPACITY_VERSION, ADOPTED_REFERENCE_PAGE_CAPACITY_VERSION, type SemanticPageCapacityAssessment, type SemanticPageCapacityOptions } from './semantic-page-capacity';
 import { replanMeasuredTeachingSection } from './section-capacity-replanner';
 import { usesRestoredSlideAuthoring } from './restored-slide-authoring';
+import { OBSERVATION_LED_LECTURE_TYPOGRAPHY } from './slide-presentation-typography';
 import { isTeachingAnimationPolicy } from '../teaching-animation/policy';
 
 /** All design, recovery and page-production entries share this surface gate. */
@@ -12,6 +13,13 @@ export function usesFullPageTeachingAnimation(outline: SceneOutline, input: {
 }): boolean {
   return input.enableInteractiveWhiteboard !== false && isTeachingAnimationPolicy(input.teachingAnimationPolicy)
     && outline.type === 'slide' && outline.teachingBrief?.teachingPlan?.teachingSurface === 'animation';
+}
+
+export function nativeCapacityTypography(promptVersion: string): SemanticPageCapacityOptions {
+  return promptVersion === 'v16' || promptVersion === 'v17' ? {
+    minimumDiagramFontSize: OBSERVATION_LED_LECTURE_TYPOGRAPHY.minimumBodyFontSize,
+    referenceLectureTypography: OBSERVATION_LED_LECTURE_TYPOGRAPHY,
+  } : {};
 }
 
 export type TeachingPagePreflightOptions = SemanticPageCapacityOptions & {

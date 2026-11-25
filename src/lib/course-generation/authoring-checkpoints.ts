@@ -33,6 +33,7 @@ export type AuthoringResponseCheckpoint = {
   text: string;
   /** False means an interrupted provider stream, even if its text looks parseable. */
   complete?: boolean;
+  headersTimedOut?: true;
   systemCharacters: number;
   promptCharacters: number;
   /** Optional original published diagram request. Legacy length-only records
@@ -112,6 +113,13 @@ export function restoreAuthoringResponse(input: {
     && saved.modelFingerprint === input.modelFingerprint
     && saved.inputFingerprint === input.inputFingerprint
     && typeof saved.text === 'string';
+  if (matches && saved.complete === false && saved.text === '') {
+    throw Object.assign(new Error(saved.headersTimedOut
+      ? '等待模型接口的响应头超时，本页未收到正文。已保留原请求记录。'
+      : '模型请求中断，本页未收到正文，原请求的执行结果未知。'), {
+      code: saved.headersTimedOut ? 'UND_ERR_HEADERS_TIMEOUT' : 'LLM_STREAM_NO_RESPONSE', isRetryable: false,
+    });
+  }
   if (matches && saved.complete === false) throw Object.assign(new Error('已保存响应来自截断请求，保留首稿并停止，不能将其作为完整输出继续生成。'),
     { code: 'LLM_STREAM_INCOMPLETE', isRetryable: false });
   return matches ? saved.text : null;

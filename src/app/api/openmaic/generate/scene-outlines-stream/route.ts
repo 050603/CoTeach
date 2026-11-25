@@ -1,4 +1,4 @@
-import { withOrganizationAiRequest } from "@/lib/organizations/ai-context";
+import { organizationDemoInteractionPolicy, organizationWhiteboardAllowed, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { withClassroomAiStream } from "@/lib/llm/classroom-capacity";
 /**
  * Scene Outlines Streaming API (SSE)
@@ -335,7 +335,9 @@ async function handlePost(req: NextRequest) {
       researchContext?: string;
       agents?: AgentInfo[];
     };
-    const requirements = { ...submittedRequirements,
+    const demoInteractionPolicy = organizationDemoInteractionPolicy();
+    const requirements = { ...submittedRequirements, demoInteractionPolicy,
+      ...(!organizationWhiteboardAllowed() ? { enableInteractiveWhiteboard: false } : {}),
       ...(!submittedRequirements.generationPolicyVersion || submittedRequirements.generationPolicyVersion === COURSE_GENERATION_POLICY_VERSION
         ? newInteractiveGenerationPins({ generationMode: resolveCourseGenerationMode(submittedRequirements) }) : {}) };
     const interactiveGenerationPolicy = activeInteractiveGenerationPolicy({ ...requirements,
@@ -605,8 +607,10 @@ async function handlePost(req: NextRequest) {
                     ? normalizeTaskEngineOutline(enrichedBase, requirements.requirement)
                     : sanitizeNonTaskEngineOutline(enrichedBase);
                   const enriched = ensureUniqueOutlineId(withInteractiveGenerationPolicy(
-                    applyInteractionModeToOutlines([normalized], requirements)[0]!, interactiveGenerationPolicy), usedOutlineIds);
+                    applyInteractionModeToOutlines([normalized], { ...requirements, demoInteractionPolicy: undefined })[0]!, interactiveGenerationPolicy), usedOutlineIds);
                   parsedOutlines.push(enriched);
+                  // Selection needs all candidates; emit only the final adopted outlines in demo mode.
+                  if (requirements.demoInteractionPolicy) continue;
 
                   const event = JSON.stringify({
                     type: 'outline',
@@ -687,6 +691,9 @@ async function handlePost(req: NextRequest) {
               ? modeOutlines
               : normalizeSceneOutlinesForDuration(splitLongStudentSlides(modeOutlines));
             const uniquifiedOutlines = uniquifyMediaElementIds(normalizedOutlines);
+            if (requirements.demoInteractionPolicy) uniquifiedOutlines.forEach((data, index) => {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'outline', data, index })}\n\n`));
+            });
             // Send done event with all outlines
             const doneEvent = JSON.stringify({
               type: 'done',

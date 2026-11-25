@@ -8,7 +8,7 @@ import { teacherPlatformFetch } from "@/lib/platform/client";
 import type { CourseLibraryVisibility as Visibility } from "@/lib/platform/course-library-types";
 import { preparationThemeClassName } from "./preparation-shell";
 
-export function CourseLibraryVisibility({ templateId }: { templateId: string }) {
+export function CourseLibraryVisibility({ templateId, onVisibilityChange }: { templateId: string; onVisibilityChange?: () => void }) {
   const [settings, setSettings] = useState<Visibility | null>(null);
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -25,6 +25,7 @@ export function CourseLibraryVisibility({ templateId }: { templateId: string }) 
       const data = await response.json();
       if (!response.ok) throw new Error(data.message ?? "课程开放设置暂不可用。");
       setSettings(data);
+      if (change) onVisibilityChange?.();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "读取课程开放设置失败，请重试。");
     } finally {
@@ -48,8 +49,8 @@ export function CourseLibraryVisibility({ templateId }: { templateId: string }) 
       </DialogHeader>
       {error ? <p className="text-sm text-[var(--pbl-danger)]" role="alert">{error}</p> : null}
       {settings ? <div className="space-y-2 text-sm leading-6" role="status">
-        {!settings.allowed ? <p>只有课程作者可以设置开放状态。</p> : <>
-          <p className="font-medium">{shared ? `已开放第 ${shared.number} 版` : "仅自己可见"}</p>
+        {!settings.allowed ? <p>当前无法更改这门课程的开放状态。</p> : <>
+          <p className="font-medium">{shared ? `已开放第 ${shared.number} 版` : "未在全站课程库开放"}</p>
           {!published ? <p>发布课程后即可开放。</p>
             : canUpdate ? <p>第 {published.number} 版已发布，可以更新开放版本。已加入的教师会保留原版本。</p>
               : shared ? <p>关闭后，已加入的教师仍可使用保存的版本。</p>

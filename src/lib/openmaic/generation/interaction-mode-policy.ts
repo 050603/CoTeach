@@ -1,7 +1,7 @@
 import type { SceneOutline, UserRequirements } from '../types/generation';
 import { resolveCourseGenerationMode } from './outline-prompt-plan';
 
-type InteractionRequirements = Pick<UserRequirements, 'generationMode' | 'interactiveMode' | 'generationPolicyVersion'>;
+type InteractionRequirements = Pick<UserRequirements, 'generationMode' | 'interactiveMode' | 'generationPolicyVersion' | 'demoInteractionPolicy'>;
 
 /** Only the live contract retires guided questioning; saved prompts keep identity. */
 export function usesContinuousLecturePolicy(requirements: Pick<InteractionRequirements, 'generationPolicyVersion'>): boolean {
@@ -134,6 +134,9 @@ export function isLectureOnlyMode(requirements: InteractionRequirements): boolea
 }
 
 export function interactionModePrompt(requirements: InteractionRequirements): string {
+  if (requirements.demoInteractionPolicy && resolveCourseGenerationMode(requirements) === 'deep-interaction') {
+    return 'Compare the teaching value of hands-on exploration across the whole course. Plan at most one interactive scene for the strongest observable relationship, or none. Specify its controls and feedback. Teach every other topic through complete PPT slides, examples and narration. Keep scheduled quizzes.';
+  }
   const prompt = isLectureOnlyMode(requirements)
     ? 'Teacher-selected lecture mode: do not create interactive scenes or student-operation widgets. Use slide scenes with complete case context, materials and explanation independent of any widget. Natural questions, predictions, comparisons and brief thinking pauses belong in the lecture; they do not require a separate interactive page or a submission/completion gate. Keep section quizzes and separately enabled whiteboard, animation and image resources. Describe only supplied case facts and established results; never invent an operation result to replace a widget.'
     : '';
@@ -147,14 +150,51 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
+/** Rank authored teaching activities by the relationship students can explore.
+ * A multi-control widget earns priority only when it also shows an outcome.
+ * Stable input order resolves ties across sections or within one manuscript. */
+export function bestDemoInteraction(pages: readonly unknown[]): number {
+  let selected = -1;
+  let best = 0;
+  for (const [index, value] of pages.entries()) {
+    const page = record(value);
+    if (page?.type !== 'interactive') continue;
+    const widget = record(page.widgetOutline);
+    const task = record(page.learningTask) ?? record(record(page.teachingBrief)?.pageTask);
+    const plan = record(page.interactionPlan) ?? record(record(page.teachingBrief)?.interactionPlan);
+    const count = (items: unknown) => Array.isArray(items) ? Math.min(3, items.filter(Boolean).length) : 0;
+    const controls = count(widget?.controls) + count(widget?.keyVariables) + count(widget?.interactions) + count(widget?.playerControls);
+    const feedback = count(widget?.readouts) + count(widget?.successCriteria) + count(widget?.errorConsequences);
+    const stages = Array.isArray(plan?.stages) ? plan.stages.filter(step => {
+      const action = record(step);
+      return action?.operation && action.feedback;
+    }).length : 0;
+    const evidence = Boolean(widget?.expectedOutput || task?.expectedOutput || feedback || stages
+      || (widget?.visualizationType && count(widget.objects)) || (widget?.diagramType && count(widget.nodes)));
+    const operation = Boolean(controls || stages || count(task?.steps) || count(widget?.steps));
+    if (!evidence || !operation) continue;
+    const score = (controls > 0 && feedback > 0 ? 8 : 0) + Math.min(3, stages) * 2 + Math.min(3, controls) + feedback;
+    if (selected < 0 || score > best) { selected = index; best = score; }
+  }
+  return selected;
+}
+
 /** Reuse the already authored lecture without an extra model call. Source
  * responses retain the original widget; this projection never invents its
  * results or interprets executor configuration as student-facing facts. */
-export function projectInteractivePageToLecture<T extends object>(input: T): { page: T; diagnostic?: string } {
+export function projectInteractivePageToLecture<T extends object>(input: T, demo = false): { page: T; diagnostic?: string } {
   const source = input as Record<string, unknown>;
   if (source.type !== 'interactive') return { page: input };
   const page: Record<string, unknown> = { ...source, type: 'slide' };
   for (const key of ['widgetType', 'widgetOutline', 'interactiveConfig', 'interactionPlan', 'learningTask', 'responseInputs', 'widgetOutlineResponseInputs']) delete page[key];
+  if (demo) {
+    delete page.interactiveGenerationPolicy;
+    // Some instrument pages use their labeled readings as the visible material.
+    const readouts = record(source.widgetOutline)?.readouts;
+    if (!(Array.isArray(page.displayGroups) && page.displayGroups.length) && !(Array.isArray(page.keyPoints) && page.keyPoints.length) && Array.isArray(readouts)) {
+      page.keyPoints = readouts.filter((entry): entry is string => typeof entry === 'string' && Boolean(entry.trim()));
+    }
+  }
   if (page.detailKind === 'interactive-practice') page.detailKind = 'knowledge-explanation';
   if (Array.isArray(page.teachingToolPlan)) page.teachingToolPlan = page.teachingToolPlan.filter((plan) => record(plan)?.tool !== 'interactive-widget');
   if (Array.isArray(page.resourceTypes)) page.resourceTypes = [...new Set(['ppt', ...page.resourceTypes.filter((type) => !['interactive-demo', 'code-interactive'].includes(String(type)))])];
@@ -182,14 +222,17 @@ export function projectInteractivePageToLecture<T extends object>(input: T): { p
     for (const key of ['recommendedStudentActivitySec', 'taskComplexity', 'taskFitsBudget']) delete next[key];
     page.timingPlan = next;
   }
-  const diagnostic = `${typeof page.title === 'string' ? page.title : '页面'}：未开启深度交互，已保留现有正文、案例与显示材料并转为讲授页；已移除操作提交与完成门槛，未补造操作结果。`;
+  const diagnostic = demo ? `${page.title || '页面'}：演示模式采用 PPT 讲授。` : `${typeof page.title === 'string' ? page.title : '页面'}：未开启深度交互，已保留现有正文、案例与显示材料并转为讲授页；已移除操作提交与完成门槛，未补造操作结果。`;
   return { page: page as T, diagnostic };
 }
 
 export function applyInteractionModeToOutlines(outlines: readonly SceneOutline[], requirements: InteractionRequirements): SceneOutline[] {
-  if (!isLectureOnlyMode(requirements)) return [...outlines];
-  return outlines.map((outline) => {
-    const { page, diagnostic } = projectInteractivePageToLecture(outline);
+  const demo = requirements.demoInteractionPolicy === 'single-best-page-v1';
+  if (!demo && !isLectureOnlyMode(requirements)) return [...outlines];
+  const selected = demo && resolveCourseGenerationMode(requirements) === 'deep-interaction' ? bestDemoInteraction(outlines) : -1;
+  return outlines.map((outline, index) => {
+    if (index === selected) return outline;
+    const { page, diagnostic } = projectInteractivePageToLecture(outline, demo);
     return diagnostic ? { ...page, qualityDiagnostics: [...new Set([...(page.qualityDiagnostics ?? []), diagnostic])] } : page;
   });
 }

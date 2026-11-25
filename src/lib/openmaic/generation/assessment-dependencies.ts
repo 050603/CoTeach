@@ -9,6 +9,21 @@ export type CompletedTeachingEvidence = {
   speech: readonly { text: string }[];
 };
 
+/** A local quiz update can use the accepted classroom speech for unedited
+ * sections. Restore the full teaching order before checking quiz dependencies. */
+export function lectureAssessmentEvidence(quiz: SceneOutline, generated: readonly CompletedTeachingEvidence[],
+  retained?: readonly CompletedTeachingEvidence[]): readonly CompletedTeachingEvidence[] {
+  if (quiz.assessmentPlacement !== 'lecture-end' || !retained?.length) return generated;
+  const units = quiz.assessmentUnitIds ?? [];
+  const position = (page: SceneOutline) => units.findIndex(id => page.teachingUnitIds?.includes(id));
+  const ordered = [...retained, ...generated].filter(entry => position(entry.outline) >= 0)
+    .sort((left, right) => position(left.outline) - position(right.outline) || left.outline.order - right.outline.order);
+  // A candidate's page numbers are local. Give its evidence consecutive
+  // positions ending immediately before the quiz in this context only.
+  return ordered.map((entry, index) => ({ ...entry,
+    outline: { ...entry.outline, order: quiz.order - ordered.length + index } }));
+}
+
 function sectionIdentity(outline: SceneOutline): string {
   return outline.lectureSectionId?.trim()
     || outline.parentActivityId?.trim()
@@ -116,7 +131,8 @@ export function buildQuizNarrationContext(
       && outline.audience !== 'teacher'
       && outline.generationPurpose !== 'teacher-resource'
       && outline.order < assessment.order
-      && sectionIdentity(outline) === sectionIdentity(assessment)
+      && (sectionIdentity(outline) === sectionIdentity(assessment) || assessment.assessmentPlacement === 'lecture-end'
+        && outline.teachingUnitIds?.some(id => assessment.assessmentUnitIds?.includes(id)))
       && speech.some(({ text }) => text.trim()))
     .sort((left, right) => left.outline.order - right.outline.order)
     .map(({ outline, speech }) => ({

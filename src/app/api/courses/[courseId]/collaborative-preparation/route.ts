@@ -1,3 +1,4 @@
+import { templateGenerationPermissions } from "@/lib/organizations/ai-context";
 import { after } from "next/server";
 import { authorizeTemplateRequest } from "@/lib/platform/template-access";
 import { checkDistributedRateLimit } from "@/lib/auth/distributed-rate-limit";
@@ -23,6 +24,10 @@ async function guarded(request: Request, context: Context, mutate: boolean): Pro
     if ((request.method === "POST" && parsed.data.action) || (request.method === "PATCH" && !parsed.data.action)) return Response.json({ error: "PREPARATION_INVALID", detail: "备课操作与请求方式不一致。" }, { status: 400, headers });
     const limit = await checkDistributedRateLimit({ namespace: "collaborative-preparation", key: ownerId, limit: 20, windowSeconds: 60 });
     if (!limit.allowed) return rateLimitedResponse(limit.retryAfterMs);
+    const settings = parsed.data.generationSettings;
+    if (settings?.options.enableInteractiveWhiteboard && !(await templateGenerationPermissions(courseId)).whiteboardAllowed) {
+      settings.options.enableInteractiveWhiteboard = false;
+    }
     const result = await submitPreparationMutation(courseId, ownerId, parsed.data);
     if (result.turnId) after(() => runPreparationTurn(result.turnId!));
     return Response.json({ session: result.session }, { status: result.session.status === "processing" ? 202 : 200, headers });

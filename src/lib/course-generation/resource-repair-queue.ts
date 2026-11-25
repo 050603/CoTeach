@@ -109,7 +109,7 @@ export async function queueCourseResourceRepair(course: Course, command: { actor
     if (accepted.requestId !== requestId) return { started: false, status: statusOf(created, command.mode) };
     return { started: true, status: statusOf(created, command.mode) };
   }
-  const changed = await jobs.updateMany({ where: { id: existing.id, version: existing.version, status: existing.status },
+  const changed = await jobs.updateMany({ newSubmission: true, where: { id: existing.id, version: existing.version, status: existing.status },
     data: { ...data, version: { increment: 1 } } });
   if (!changed.count) {
     const current = await jobs.findUnique({ where: { courseId: course.id } });
@@ -170,7 +170,7 @@ export async function runCourseResourceRepairJob(job: CourseGenerationJob) {
   }, 10_000); heartbeat.unref?.();
   const usage = createCourseGenerationUsageRecorder({ jobId: job.id, executionId });
   try {
-    const result = await runWithCourseGenerationLlmContext(() => runWithGenerationExecution({ jobId: job.id, courseId: job.courseId, executionId },
+    const result = await runWithCourseGenerationLlmContext(() => runWithGenerationExecution({ jobId: job.id, queueTicketId: job.queueTicketId, courseId: job.courseId, executionId },
       () => withClassroomMutationGuard({ before: async (id, current) => {
         try {
           await assertCurrent();

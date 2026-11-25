@@ -1,9 +1,10 @@
+import { observedModelCapacity } from './model-capacity-observations';
 import { readFileSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { cpus, freemem, totalmem, hostname } from 'node:os';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createFifoConcurrencyLimiter, courseGenerationSchedulingKey, setCourseGenerationLlmConcurrency, type FifoConcurrencyLimiter } from './llm-concurrency';
-import { recordGenerationTiming } from './performance';
+import { recordGenerationTiming, trackResourceWait } from './performance';
 import type { ProviderQuotaRuntimeSnapshot } from './shared-provider-quota';
 import { defaultGenerationSchedulingConfig, GENERATION_RESOURCE_KINDS, GENERATION_PRESSURE_SAMPLING_MS,
   GENERATION_SETTINGS_REFRESH_MS, schedulingDeploymentCaps,
@@ -15,6 +16,7 @@ export type RuntimeCapacitySnapshot = {
   schemaVersion: 1; revision: number; mode: GenerationSchedulingConfig['mode']; timestamp: number;
   processId: number; instanceId?: string; pressure?: PressureSample; configurationError?: string;
   providerQuotas?: ProviderQuotaRuntimeSnapshot[]; providerQuotaError?: string;
+  observedModels?: ReturnType<typeof observedModelCapacity.snapshot>;
   llmDispatch?: ReturnType<FifoConcurrencyLimiter['prioritySnapshot']>;
   deploymentCaps?: Record<GenerationResourceKind, number>;
   pools: Record<GenerationResourceKind, { active: number; queued: number; limit: number; max: number;
@@ -22,7 +24,7 @@ export type RuntimeCapacitySnapshot = {
 };
 
 type State = { limiter: FifoConcurrencyLimiter; reason: string; changedAt: number; healthySince?: number;
-  overloadSince?: number; pausedUntil: number; completions: Completion[];
+  overloadSince?: number; lastPressureCut?: number; readyAt?: number; pressureRecoveryLimit?: number; pausedUntil: number; completions: Completion[];
   probe?: { changedAt: number; throughput: number; serviceMs: number; previous: number } };
 const p95 = (values: number[]) => values.length ? [...values].sort((a,b) => a-b)[Math.ceil(values.length * .95) - 1]! : 0;
 
@@ -40,7 +42,10 @@ export function createGenerationSchedulingController(initial = defaultGeneration
   const maximum = (kind: GenerationResourceKind) => Math.min(config.pools[kind].max, deploymentCaps[kind]);
   const set = (kind: GenerationResourceKind, value: number, reason: string, at = now()) => {
     const state = states[kind];
-    state.limiter.setLimit(Math.max(0, Math.min(maximum(kind), value)), kind === 'llm' ? config.llmCoreReserved : 0);
+    const previous = state.limiter.snapshot().limit;
+    const next = Math.max(0, Math.min(maximum(kind), value));
+    if (previous !== next) console.info('[generation-capacity]', { at, resource: kind, previous, next, reason, revision: config.revision, pressure: lastPressure, externalReadyAt: state.readyAt, ...state.limiter.snapshot() });
+    state.limiter.setLimit(next, kind === 'llm' ? config.llmCoreReserved : 0);
     state.reason = reason; state.changedAt = at; state.healthySince = undefined;
   };
   const stats = (state: State, at: number) => {
@@ -49,13 +54,27 @@ export function createGenerationSchedulingController(initial = defaultGeneration
       serviceMs: p95(state.completions.map(sample => sample.durationMs)) };
   };
   return {
+    readyPageCapacity(ticket: number) {
+      const state = states.llm;
+      const { active, queued, limit } = state.limiter.snapshot();
+      if (active >= limit) state.readyAt = now();
+      return Math.max(1, Math.min(limit, state.limiter.activeForTicket(ticket) + limit - active - queued));
+    },
+    noteReady(kind: GenerationResourceKind) { states[kind].readyAt = now(); },
     configure(next: GenerationSchedulingConfig, options: { initialLoad?: boolean } = {}) {
       if (!options.initialLoad && next.revision === config.revision && next.mode === config.mode) return;
+      const previous = config;
       config = next;
       for (const kind of GENERATION_RESOURCE_KINDS) {
         const state = states[kind]; const current = state.limiter.snapshot().limit;
-        const target = options.initialLoad || config.mode === 'fixed' ? config.pools[kind].initial
+        const baselineEdited = previous.pools[kind].initial !== config.pools[kind].initial;
+        const adoptBaseline = baselineEdited && state.pressureRecoveryLimit === undefined && state.pausedUntil <= now();
+        const target = options.initialLoad || config.mode === 'fixed' || adoptBaseline ? config.pools[kind].initial
           : Math.max(config.pools[kind].min, Math.min(current, maximum(kind)));
+        if (options.initialLoad || config.mode === 'fixed') state.pressureRecoveryLimit = undefined;
+        else if (state.pressureRecoveryLimit !== undefined) {
+          state.pressureRecoveryLimit = Math.min(state.pressureRecoveryLimit, config.pools[kind].initial, maximum(kind));
+        }
         const limit = state.pausedUntil > now() ? 0 : target;
         // A new process adopts its persisted initial target. Later automatic
         // refreshes preserve pressure/backoff history when capacity is unchanged.
@@ -75,21 +94,30 @@ export function createGenerationSchedulingController(initial = defaultGeneration
         if (config.mode === 'fixed') continue;
         if (!valid) { state.healthySince = undefined; continue; }
         const cpuHigh = sample.cpu > config.pressure.cpu;
-        if (cpuHigh) state.overloadSince ??= at; else state.overloadSince = undefined;
-        const overloaded = (state.overloadSince !== undefined && at - state.overloadSince >= config.pressure.overloadMs)
-          || sample.memoryAvailable < config.pressure.memoryAvailable || sample.eventLoopP95Ms > config.pressure.eventLoopP95Ms
+        // One slow SQL acquisition or event-loop interval during a handoff
+        // does not measure sustained saturation. Memory headroom is immediate.
+        const latencyHigh = sample.eventLoopP95Ms > config.pressure.eventLoopP95Ms
           || (sample.databaseWaitP95Ms !== undefined && sample.databaseWaitP95Ms > config.pressure.databaseWaitP95Ms);
+        if (cpuHigh || latencyHigh) state.overloadSince ??= at;
+        else state.overloadSince = undefined;
+        const overloaded = (state.overloadSince !== undefined && at - state.overloadSince >= config.pressure.overloadMs)
+          || sample.memoryAvailable < config.pressure.memoryAvailable;
         const current = state.limiter.snapshot();
         if (overloaded) {
           state.healthySince = undefined;
-          if (at - state.changedAt >= GENERATION_PRESSURE_SAMPLING_MS && current.limit > config.pools[kind].min) {
+          const memoryLow = sample.memoryAvailable < config.pressure.memoryAvailable;
+          const interval = memoryLow ? GENERATION_PRESSURE_SAMPLING_MS : 30_000;
+          if ((state.lastPressureCut === undefined || at - state.lastPressureCut >= interval) && current.limit > config.pools[kind].min) {
+            state.lastPressureCut = at;
+            state.pressureRecoveryLimit = Math.max(state.pressureRecoveryLimit ?? 0, Math.min(
+              state.probe?.previous ?? current.limit, config.pools[kind].initial, maximum(kind)));
             set(kind, Math.max(config.pools[kind].min, Math.floor(current.limit / 2)), 'system-pressure', at);
             state.probe = undefined;
           }
           continue;
         }
         // An absent database metric is not evidence that the database is healthy.
-        if (sample.databaseWaitP95Ms === undefined || !Number.isFinite(sample.databaseWaitP95Ms)) {
+        if (cpuHigh || latencyHigh || sample.databaseWaitP95Ms === undefined || !Number.isFinite(sample.databaseWaitP95Ms)) {
           state.healthySince = undefined; continue;
         }
         state.healthySince ??= at;
@@ -99,8 +127,21 @@ export function createGenerationSchedulingController(initial = defaultGeneration
           }
           state.probe = undefined;
         }
+        const externalDemand = state.readyAt !== undefined && at - state.readyAt <= 2 * GENERATION_PRESSURE_SAMPLING_MS
+          && current.active >= current.limit;
+        if ((!current.queued && !externalDemand) || current.limit >= maximum(kind)) continue;
+        // A local pressure reduction may be reversed up to the previously running
+        // baseline. Long model calls can complete less than three times per minute.
+        const recoveryLimit = state.pressureRecoveryLimit ?? 0;
+        if (current.limit < recoveryLimit) {
+          if (at - state.healthySince < GENERATION_PRESSURE_SAMPLING_MS) continue;
+          const next = Math.min(recoveryLimit, current.limit + Math.max(1, Math.floor(current.limit / 4)));
+          set(kind, next, 'healthy-backlog', at);
+          if (next >= recoveryLimit) state.pressureRecoveryLimit = undefined;
+          continue;
+        }
         if (at - state.healthySince < config.pressure.healthyMs || at - state.changedAt < config.pressure.healthyMs
-          || summary.completed < 3 || !current.queued || current.limit >= maximum(kind)) continue;
+          || summary.completed < 3) continue;
         // Upward provider expansion additionally requires verified account quota.
         if ((kind === 'llm' || kind === 'tts' || kind === 'image' || kind === 'video')
           && !config.providerQuotas.some(group => group.verified && group.kinds.includes(kind) && group.concurrency > current.limit)) continue;
@@ -112,13 +153,19 @@ export function createGenerationSchedulingController(initial = defaultGeneration
       if (status !== 429 && status !== 503) return;
       const state = states[kind];
       state.pausedUntil = Math.max(state.pausedUntil, at + (retryAfterMs ?? (status === 429 ? 30_000 : 5_000)));
+      state.pressureRecoveryLimit = undefined;
       state.probe = undefined; set(kind, 0, `provider-${status}-backoff`, at);
     },
     async run<T>(kind: GenerationResourceKind, work: () => Promise<T>, options: { signal?: AbortSignal; key?: string; llmClass?: 'core' | 'animation'; recordCompletion?: boolean; recordQueue?: boolean } = {}): Promise<T> {
       const queuedAt = now();
+      const endWait = options.recordQueue !== false ? trackResourceWait(kind) : undefined;
       return states[kind].limiter.run(async () => {
+        endWait?.();
         const started = now();
-        if (options.recordQueue !== false) recordGenerationTiming('resource-queue', Math.max(0, started - queuedAt));
+        if (options.recordQueue !== false) {
+          recordGenerationTiming('resource-queue', Math.max(0, started - queuedAt));
+          recordGenerationTiming(`wait-${kind}`, Math.max(0, started - queuedAt));
+        }
         let succeeded = false;
         try { const result = await work(); succeeded = true; return result; }
         finally {
@@ -126,10 +173,10 @@ export function createGenerationSchedulingController(initial = defaultGeneration
           if (options.recordCompletion !== false) {
             if (succeeded) { states[kind].completions.push({ at: now(), durationMs }); stats(states[kind], now()); }
             // Download transfer timing is recorded at the actual transport boundary.
-            if (kind !== 'preparation' && kind !== 'download') recordGenerationTiming(kind === 'llm' ? 'model' : kind, durationMs);
+            if (kind !== 'download') recordGenerationTiming(kind === 'llm' ? 'model' : kind, durationMs);
           }
         }
-      }, options);
+      }, options).finally(endWait);
     },
     recordCompletion(kind: GenerationResourceKind, durationMs: number) {
       if (!Number.isFinite(durationMs) || durationMs < 0) return;
@@ -219,8 +266,11 @@ function readPressure(): PressureSample {
   const delay = eventLoop && eventLoop.count > 0 ? eventLoop.percentile(95) / 1e6 : Number.NaN;
   eventLoop?.reset();
   const waits = databaseWaits.splice(0);
-  return { cpu: usage, memoryAvailable, eventLoopP95Ms: delay,
-    ...(waits.length ? { databaseWaitP95Ms: p95(waits) } : {}) };
+  // A successful worker queue SELECT bounds acquisition plus query time when
+  // long model calls supplied no mutation-transaction samples in this interval.
+  const databaseWaitP95Ms = waits.length ? p95(waits) : lastQueueRead && Date.now() - lastQueueRead.at < 20_000
+    ? lastQueueRead.duration : undefined;
+  return { cpu: usage, memoryAvailable, eventLoopP95Ms: delay, databaseWaitP95Ms };
 }
 function startSampling() {
   if (samplingStopped || timer || process.env.NODE_ENV === 'test') return;
@@ -235,7 +285,15 @@ function sampleAndPublish(): Promise<void> {
   sampling = (async () => {
     await refreshGenerationScheduling(true);
     if (samplingStopped) return;
-    controller.sample(readPressure());
+    const pressure = readPressure();
+    controller.sample(pressure);
+    if (process.env.OPENPBL_PROCESS_ROLE === 'course-generation-worker') {
+      const thresholds = settings.pressure;
+      const healthy = pressure.cpu <= thresholds.cpu && pressure.memoryAvailable >= thresholds.memoryAvailable
+        && pressure.eventLoopP95Ms <= thresholds.eventLoopP95Ms && pressure.databaseWaitP95Ms !== undefined
+        && pressure.databaseWaitP95Ms <= thresholds.databaseWaitP95Ms && controller.snapshot().pools.llm.pausedUntil <= Date.now();
+      observedModelCapacity.sample(Date.now(), healthy, settings.revision);
+    }
     setCourseGenerationLlmConcurrency(controller.snapshot().pools.llm.limit, settings.llmCoreReserved);
     await publishGenerationCapacitySnapshot();
     if (!samplingStopped) initialized = true;
@@ -276,6 +334,10 @@ export async function refreshGenerationScheduling(force = false): Promise<void> 
   })().finally(() => { refreshing = undefined; });
   return refreshing;
 }
+export function readyPageCapacity(ticket: number) { return controller.readyPageCapacity(ticket); }
+let lastQueueRead: { at: number; duration: number } | undefined;
+export function reportSuccessfulQueueRead(duration: number) { lastQueueRead = { at: Date.now(), duration }; }
+export function noteReadyGenerationWork(kind: GenerationResourceKind) { controller.noteReady(kind); }
 export function currentGenerationSchedulingConfig() { return settings; }
 const resourceContext = new AsyncLocalStorage<ReadonlySet<GenerationResourceKind>>();
 export async function withGenerationResource<T>(kind: GenerationResourceKind, work: () => Promise<T>, options: { signal?: AbortSignal; key?: string; llmClass?: 'core' | 'animation'; recordCompletion?: boolean; recordQueue?: boolean } = {}) {
@@ -290,7 +352,10 @@ export function reportSchedulingProviderFailure(kind: GenerationResourceKind, st
   controller.providerFailure(kind, status, retryAfterMs);
   if (kind === 'llm') setCourseGenerationLlmConcurrency(controller.snapshot().pools.llm.limit, settings.llmCoreReserved);
 }
-export function generationCapacitySnapshot(): RuntimeCapacitySnapshot { return { ...controller.snapshot(), configurationError }; }
+export function generationCapacitySnapshot(): RuntimeCapacitySnapshot {
+  return { ...controller.snapshot(), configurationError,
+    ...(process.env.OPENPBL_PROCESS_ROLE === 'course-generation-worker' ? { observedModels: observedModelCapacity.snapshot() } : {}) };
+}
 
 const SNAPSHOTS_KEY = 'openpbl:generation:capacity:v1';
 async function capacityRedisOperation<T>(operation: Promise<T>): Promise<T> {

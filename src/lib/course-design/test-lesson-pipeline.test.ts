@@ -1,3 +1,4 @@
+import { SHORT_LECTURE_ASSESSMENT_POLICY } from './lecture-assessment';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
 import { buildNewSystemAiTimingPlan } from '@/lib/classroom/new-system-course';
@@ -14,7 +15,10 @@ vi.mock('@/lib/course-generation/usage-ledger', () => ({ createCourseGenerationU
   onCallUsage: vi.fn(), flush: async () => {},
 }) }));
 vi.mock('@/lib/course-generation/failure-metadata', () => ({ saveGenerationFailureMetadata: vi.fn() }));
-vi.mock('@/lib/db/client', () => ({ prisma: { classroomTemplate: { findUnique: async () => ({ status: 'DRAFT' }) } } }));
+vi.mock('@/lib/db/client', () => ({
+  isDatabaseConfigured: () => false,
+  prisma: { classroomTemplate: { findUnique: async () => ({ status: 'DRAFT' }) } },
+}));
 vi.mock('@/lib/openmaic/server/resolve-model', () => ({ resolveModel: async () => ({ model: {},
   modelString: 'fixture:course-model', modelInfo: { outputWindow: 32000, contextWindow: 128000 } }) }));
 vi.mock('@/lib/openmaic/generation/teaching-page-preflight', async (original) => ({
@@ -38,21 +42,25 @@ vi.mock('@/lib/openmaic/server/course-generation-ai-call', async (original) => (
 
 afterEach(() => { vi.restoreAllMocks(); calls.author.mockReset(); });
 
-it.each([false, true])('preserves the accepted first section through expansion (concurrent content update: %s)', async (concurrentUpdate) => {
+it.each([
+  { durationMin: 19, concurrentUpdate: false },
+  { durationMin: 20, concurrentUpdate: false },
+  { durationMin: 21, concurrentUpdate: true },
+])('preserves the accepted first section through expansion ($durationMin min, concurrent update: $concurrentUpdate)', async ({ durationMin, concurrentUpdate }) => {
   let course = createPblTemplateCourse('trial-pipeline', { hours: 1 });
   course.content.knowledgePoints = [1, 2].map((index) => ({ id: `k${index}`, name: `知识${index}`,
     description: '', groupId: `g${index}`, groupName: `小节${index}`, level: 'core' }));
-  course.content.moduleTimingPlan = buildNewSystemAiTimingPlan({ durationMin: 20, rationale: '整课共享预算',
+  course.content.moduleTimingPlan = buildNewSystemAiTimingPlan({ durationMin, rationale: '整课共享预算',
     confidence: 'high', evidence: [], assumptions: [], teachingClusterBudgets: [1, 2].map((index) => ({
-      clusterId: `g${index}`, title: `小节${index}`, knowledgePointIds: [`k${index}`], durationMin: 10, rationale: '解释与检测',
+      clusterId: `g${index}`, title: `小节${index}`, knowledgePointIds: [`k${index}`], durationMin: index === 1 ? 10 : durationMin - 10, rationale: '解释与检测',
     })) }, course.content.knowledgePoints);
   const request: QuickDesignRequest = { courseId: course.id, authoringRequestId: 'original-authoring', teacherBrief: '',
-    systemMode: 'new',
+    systemMode: 'new', lectureAssessmentPolicy: SHORT_LECTURE_ASSESSMENT_POLICY,
     generationModelString: 'fixture:course-model', generationScope: 'test-lesson', testLessonPlanning: 'first-section-v1',
     generationContractVersion: 3, generationMode: 'standard', assessmentMode: 'adaptive',
     resumeFromOutlineReview: true, resumeReviewKind: 'knowledge',
     options: { enableImageGeneration: false, enableTTS: false, enableVideoGeneration: false } };
-  let design = { id: 'design-trial', courseId: course.id, request, status: 'running', version: 1,
+  let design = { id: 'design-trial', courseId: course.id, requestedBy: 'fixture-teacher', request, status: 'running', version: 1,
     executionId: 'trial-execution', trace: [], progress: 0, createdAt: new Date(), startedAt: new Date(),
   } as unknown as CourseDesignGenerationJob;
   let content: CourseGenerationJob | null = null;
@@ -103,9 +111,11 @@ it.each([false, true])('preserves the accepted first section through expansion (
   expect(design.status, String(design.error)).toBe('completed');
   expect(calls.author).toHaveBeenCalledTimes(1);
   expect(course.content.teachingBlueprint!.sections).toHaveLength(1);
+  expect(content!.requestedBy).toBe(design.requestedBy);
   expect(content!.request).toMatchObject({ generationScope: 'test-lesson', testLessonPlanning: 'first-section-v1' });
   const firstBlueprint = structuredClone(course.content.teachingBlueprint!.sections[0]);
   const firstOutlines = structuredClone(course.content._openmaicSceneOutlines!);
+  expect(firstOutlines.filter(page => page.type === 'quiz')).toHaveLength(durationMin <= 20 ? 0 : 1);
   const frozenPlan = structuredClone(saved.get(TEST_LESSON_PLAN_STEP));
   const firstResponse = structuredClone(saved.get('design-authoring:spoken-section:1'));
   // Complete the classroom boundary without purchasing page resources in this design regression.
@@ -123,6 +133,9 @@ it.each([false, true])('preserves the accepted first section through expansion (
   expect(calls.author).toHaveBeenCalledTimes(2);
   expect(JSON.parse(calls.author.mock.calls[1]![1]).sectionId).toBe('teaching-section-2');
   expect(course.content.teachingBlueprint!.sections).toHaveLength(2);
+  const quizzes = course.content._openmaicSceneOutlines!.filter(page => page.type === 'quiz');
+  expect(quizzes).toHaveLength(durationMin <= 20 ? 1 : 2);
+  if (durationMin <= 20) expect(quizzes[0]?.knowledgePointIds).toEqual(['k1', 'k2']);
   expect(course.content.teachingBlueprint!.sections[0]).toEqual(firstBlueprint);
   expect(course.content._openmaicSceneOutlines!.slice(0, firstOutlines.length)).toEqual(firstOutlines);
   expect(course.aiLearningClassroomId).toBe('accepted-first-classroom');
@@ -135,7 +148,9 @@ it.each([false, true])('preserves the accepted first section through expansion (
   } else {
     expect(design.status, String(design.error)).toBe('completed');
     expect(content!.request).toMatchObject({ generationScope: 'full-course', testLessonPlanning: 'first-section-v1' });
-    expect(replace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ checkpointPolicy: 'prepared-outlines' }));
+    expect(replace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      checkpointPolicy: 'prepared-outlines', data: expect.objectContaining({ requestedBy: design.requestedBy }),
+    }));
   }
   expect(saved.get(TEST_LESSON_PLAN_STEP)).toEqual(frozenPlan);
   expect(saved.get('design-authoring:spoken-section:1')).toEqual(firstResponse);

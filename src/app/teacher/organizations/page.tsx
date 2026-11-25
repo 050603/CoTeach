@@ -31,6 +31,8 @@ type Member = {
   teacherApplication: { school: string; contact: string } | null;
 };
 type Detail = Summary & {
+  demoMode: boolean;
+  whiteboardAllowed: boolean;
   teachers: Member[]; total: number; page: number; pageSize: number; pending: number;
   speechPermissions: ManagedAiSettings["speechPermissions"];
   providers: Partial<Record<OrganizationAiSection, PublicOrganizationProvider>>;
@@ -296,6 +298,23 @@ function OrganizationDetail({ id, organizations, onLoaded, onTeacherMoved }: {
     </div>}
 
     {tab === "general" && <div className="mt-5 grid gap-5">
+      <label className="flex min-h-11 items-start gap-3">
+        <input type="checkbox" role="switch" aria-label="允许教师开启互动白板" className="mt-1 size-5 shrink-0 accent-[var(--pbl-teacher)]"
+          checked={detail.whiteboardAllowed} disabled={disabled}
+          onChange={(event) => void saveInline({ action: "whiteboard", enabled: event.target.checked }, "互动白板权限已保存。")}/>
+        <span className="grid gap-1"><strong>允许教师开启互动白板</strong>
+          <span className="text-sm text-[var(--pbl-text-muted)]">关闭后，本组织教师生成课程时无法启用互动白板。演示模式始终关闭白板。</span>
+        </span>
+      </label>
+      <label className="flex min-h-11 items-start gap-3">
+        <input type="checkbox" role="switch" aria-label="演示模式" className="mt-1 size-5 shrink-0 accent-[var(--pbl-teacher)]"
+          checked={detail.demoMode === true} disabled={disabled}
+          onChange={(event) => { const enabled = event.target.checked;
+            void saveInline({ action: "demo-mode", enabled }, enabled ? "演示模式已开启。" : "演示模式已关闭。"); }}/>
+        <span className="grid gap-1"><strong>演示模式</strong>
+          <span className="text-sm text-[var(--pbl-text-muted)]">本组织新课最多保留一页适合动手探索的互动，其余内容用 PPT 讲授。小测照常安排。</span>
+        </span>
+      </label>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="max-w-prose whitespace-pre-wrap break-words text-sm">{detail.description || "暂无组织简介。"}</p>
         <button className="pbl-dialog-secondary" type="button" onClick={() => setDialog({ kind: "edit", version: detail.version })} disabled={disabled}>编辑信息</button>

@@ -1,6 +1,6 @@
 import type { CourseGenerationJob } from './job-storage';
 import type { loadGenerationCheckpoints } from './checkpoint-storage';
-import { fingerprintGenerationValue, type SceneGenerationCheckpointStage } from './page-checkpoints';
+import { fingerprintGenerationValue, fingerprintSceneOutline, type SceneGenerationCheckpointStage } from './page-checkpoints';
 import { fingerprintStageAuthoringInput } from './authoring-checkpoints';
 import { INVALID_SPOKEN_SECTION_STRUCTURE, spokenSectionPagesIssue } from '@/lib/course-design/spoken-section-response';
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
@@ -32,6 +32,7 @@ export type GenerationRecoveryCapability = {
   available: boolean; action: 'recover' | 'configure' | 'confirm-source' | 'inspect' | 'wait';
   reason: string; strategy?: RecoveryStrategy; category?: GenerationFailureCategory;
   artifactId?: string; stage?: string; cycleId?: string; remainingContentCalls: number;
+  interruptedPages?: Array<{ artifactId: string; stage: string; cycleId: string; remainingContentCalls: number }>;
   requestState?: 'complete' | 'incomplete' | 'unknown' | 'not-started';
 };
 export type SavedGenerationCheckpoints = Awaited<ReturnType<typeof loadGenerationCheckpoints>>;
@@ -73,8 +74,8 @@ function failureCategoryFromCode(code: unknown): GenerationFailureCategory | und
   if (code === 'COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID') return 'interactive';
   if (code === INVALID_SPOKEN_SECTION_STRUCTURE) return 'invalid-output';
   if (/^(?:LLM_STREAM_(?:INCOMPLETE|TRUNCATED)|INVALID_GENERATED_CONTENT|INVALID_CONTENT)$/u.test(code)) return 'invalid-output';
-  if (/^(?:LLM_RETRY_BUDGET_EXHAUSTED|GENERATION_RECOVERY_BUDGET_EXHAUSTED|REVIEW_AUTHORING_RESULT_UNKNOWN)$/u.test(code)) return 'unknown-result';
-  if (/^(?:SERVICE_BUSY|SERVICE_UNAVAILABLE|COURSE_GENERATION_PROMPT_UNAVAILABLE|LLM_(?:STREAM_IDLE_TIMEOUT|REQUEST_TIMEOUT|EXECUTION_BUDGET_EXCEEDED)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|P1001|P1002|P2024)$/u.test(code)) return 'infrastructure';
+  if (/^(?:LLM_STREAM_NO_RESPONSE|LLM_RETRY_BUDGET_EXHAUSTED|GENERATION_RECOVERY_BUDGET_EXHAUSTED|REVIEW_AUTHORING_RESULT_UNKNOWN)$/u.test(code)) return 'unknown-result';
+  if (/^(?:UND_ERR_HEADERS_TIMEOUT|SERVICE_BUSY|SERVICE_UNAVAILABLE|COURSE_GENERATION_PROMPT_UNAVAILABLE|LLM_(?:STREAM_IDLE_TIMEOUT|REQUEST_TIMEOUT|EXECUTION_BUDGET_EXCEEDED)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|P1001|P1002|P2024)$/u.test(code)) return 'infrastructure';
 }
 
 export function failureIsProviderAdmissionTimeout(error: string | null, code = structuredFailure(error).code): boolean {
@@ -207,10 +208,16 @@ export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGe
     return { available: true, action: 'recover', category: 'infrastructure', strategy: 'resume', cycleId, artifactId: PROVIDER_ADMISSION_STAGE,
       stage: PROVIDER_ADMISSION_STAGE, requestState: 'not-started', remainingContentCalls: 0, reason: PROVIDER_ADMISSION_TIMEOUT_MESSAGE };
   }
-  const category = classifyGenerationRecoveryFailure(job.error, metadata.code);
+  let category = classifyGenerationRecoveryFailure(job.error, metadata.code);
   if (category === 'source-conflict') return { ...unavailable, action: 'confirm-source', category,
     reason: '已确认来源或任务版本发生变化，请先核对并确认当前资料。' };
   const target = unfinishedArtifact(kind, saved, job, metadata);
+  const emptyInterrupted = target.response.complete === false && target.response.text === '';
+  // Historical replay wrapped an empty interrupted receipt as truncated content.
+  // It still proves an attempt, and cannot authorize a free resend.
+  if (emptyInterrupted && failureCode === 'LLM_STREAM_INCOMPLETE') {
+    category = target.response.headersTimedOut ? 'infrastructure' : 'unknown-result';
+  }
   if (kind === 'content' && typeof failureCode === 'string' && DATABASE_FAILURE_CODE.test(failureCode)) {
     // A failed storage operation says nothing about the quality of a paid
     // draft. Resume its exact checkpoints; never reset an authoring identity.
@@ -239,7 +246,7 @@ export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGe
   const complete = (target.response.complete === true || target.response.complete === undefined
     && target.response.status === 'response-complete') && (typeof target.response.text === 'string'
     || typeof target.response.rawResponse === 'string');
-  const requestState = complete ? 'complete' : target.response.complete === false ? 'incomplete'
+  const requestState = complete ? 'complete' : emptyInterrupted ? 'unknown' : target.response.complete === false ? 'incomplete'
     : target.started ? 'unknown' : 'not-started';
   const unexecutableSpokenSection = kind === 'design' && category === 'invalid-output'
     && target.stage === 'teaching-narration' && complete
@@ -260,6 +267,37 @@ export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGe
       ? '优先复用完整首稿并重新编译；必要时只修复失败部分。'
       : strategy === 'resume' ? '复用已保存结果，继续未完成的处理。'
         : '仅修复失败部分，保留已完成的页面、讲稿与媒体。' };
+}
+
+/** Identify other interrupted authoring on this same job before starting the
+ * worker. Inspecting the list grants no replacement permission. */
+export function interruptedPageRecoveries(job: CourseGenerationJob, saved: SavedGenerationCheckpoints,
+  primary: GenerationRecoveryCapability): GenerationRecoveryCapability[] {
+  if (!['failed', 'cancelled'].includes(job.status) || recoveryRecord(job.request).updateTarget
+    || !['unknown-result', 'infrastructure'].includes(primary.category ?? '')) return [];
+  const responses = (saved.authoringResponses ?? []).map(recoveryRecord);
+  const stages = (saved.stages ?? []).map(recoveryRecord);
+  const pages = (saved.pages ?? []).map(recoveryRecord);
+  const requested = recoveryRecord(job.request).sceneOutlines;
+  const outlines = new Map<string, string>();
+  for (const outline of [...(Array.isArray(requested) ? requested : []), ...(Array.isArray(saved.preparedOutlines) ? saved.preparedOutlines : [])]) {
+    if (outline && typeof outline.id === 'string') outlines.set(outline.id, fingerprintSceneOutline(outline));
+  }
+  const plans: GenerationRecoveryCapability[] = [];
+  for (const row of responses) {
+    const { pageKey: artifactId, stage } = row;
+    if (row.complete !== false || row.text !== '' || typeof artifactId !== 'string' || typeof stage !== 'string'
+      || typeof row.inputFingerprint !== 'string' || typeof row.modelFingerprint !== 'string'
+      || typeof row.outlineFingerprint !== 'string' || outlines.get(artifactId) !== row.outlineFingerprint || pages.some(page => page.pageKey === artifactId)
+      || stages.some(item => item.pageKey === artifactId && item.stage === stage)
+      || responses.some(other => other !== row && other.pageKey === artifactId && other.stage === stage)) continue;
+    const failureMetadata = { artifactId, stage, code: row.headersTimedOut ? 'UND_ERR_HEADERS_TIMEOUT' : 'LLM_STREAM_NO_RESPONSE' };
+    const target = unfinishedArtifact('content', saved, job, failureMetadata);
+    if (!target.started || target.response !== row) continue;
+    const capability = planGenerationRecovery('content', { ...job, error: null }, { ...saved, failureMetadata });
+    if (capability.available && capability.requestState === 'unknown') plans.push(capability);
+  }
+  return plans;
 }
 
 export function advanceGenerationRecovery(job: CourseGenerationJob, capability: GenerationRecoveryCapability,

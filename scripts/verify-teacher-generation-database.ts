@@ -421,6 +421,29 @@ async function verifyBrowser(environment: Awaited<ReturnType<typeof verify>>) {
         assert.deepEqual(errors, []);
         fs.writeFileSync(path.join(environment.output, 'browser.json'), JSON.stringify({ mode: 'real-browser-real-disposable-backend', apiInterception: false, passed: true, errors }));
         console.log('PASS real browser teacher login and three-size saved preview');
+        const queueDb = new PrismaClient({ datasourceUrl: environment.env.DATABASE_URL });
+        try {
+            const waiting = await queueDb.generationJob.create({ data: { targetType: 'CLASSROOM_TEMPLATE', targetId: 'isolated-queue-ahead',
+                jobType: 'COURSE_CONTENT', status: 'QUEUED', queueTicket: { create: {} } } });
+            const design = await queueDb.generationJob.findFirstOrThrow({ where: { targetId: environment.courseId, jobType: 'COURSE_DESIGN' } });
+            await queueDb.generationJob.update({ where: { id: design.id }, data: { status: 'QUEUED', step: 'queued', retryAt: null,
+                startedAt: null, completedAt: null, queueTicket: { create: {} } } });
+            await page.goto(`${environment.origin}/teacher/prepare/${environment.courseId}/verify`, { waitUntil: 'domcontentloaded' });
+            const position = page.getByText('当前排第 2 位', { exact: true });
+            await position.waitFor();
+            for (const width of [390, 1280]) {
+                await page.setViewportSize({ width, height: 844 });
+                assert.ok(await position.isVisible());
+                assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false);
+            }
+            await queueDb.generationJob.update({ where: { id: waiting.id }, data: { status: 'CANCELLED' } });
+            await page.getByText('当前排第 1 位', { exact: true }).waitFor();
+            await page.reload();
+            await page.getByText('当前排第 1 位', { exact: true }).waitFor();
+            assert.deepEqual(errors, []);
+            console.log('PASS actual teacher admission rank and live advance after cancellation and refresh at 390 and 1280 px');
+        } finally { await queueDb.$disconnect(); }
+
     }
     finally {
         await browser.close();

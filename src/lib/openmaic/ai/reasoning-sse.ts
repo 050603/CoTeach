@@ -189,9 +189,10 @@ export function wrapResponseWithReasoning(response: Response): Response {
       buffer += decoder.decode(chunk, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? ''; // last (possibly partial) line stays buffered
-      for (const line of lines) controller.enqueue(encoder.encode(rewriteLine(line) + '\n'));
+      if (lines.length) controller.enqueue(encoder.encode(lines.map(rewriteLine).join('\n') + '\n'));
     },
     flush(controller) {
+      buffer += decoder.decode();
       if (buffer) controller.enqueue(encoder.encode(rewriteLine(buffer)));
     },
   });

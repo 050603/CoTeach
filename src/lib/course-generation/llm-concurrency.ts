@@ -1,4 +1,5 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { currentGenerationExecution } from './execution-context';
 import { randomUUID } from "node:crypto";
 
 export type CourseGenerationCallUsage = {
@@ -19,6 +20,7 @@ export type CourseGenerationCallUsage = {
   queueMs?: number;
   durationMs?: number;
   firstOutputMs?: number;
+  lastOutputMs?: number;
   inputTokens?: number;
   outputTokens?: number;
   /** Cache and reasoning counts are subsets, never added to totalTokens. */
@@ -90,7 +92,7 @@ export async function reportCourseGenerationTokenUsage(
     outcome: details.outcome ?? "response",
     totalTokens,
     usageSource,
-    ...Object.fromEntries((["queuedAt", "startedAt", "queueMs", "durationMs", "firstOutputMs"] as const)
+    ...Object.fromEntries((["queuedAt", "startedAt", "queueMs", "durationMs", "firstOutputMs", "lastOutputMs"] as const)
       .flatMap(key => typeof metadata[key] === "number" && Number.isFinite(metadata[key]) && metadata[key]! >= 0 ? [[key, metadata[key]]] : [])),
     inputTokens: inputTokens ?? (providerTotal === undefined && details.inputCharacters !== undefined
       ? estimateCourseGenerationTokens(details.inputCharacters) : undefined),
@@ -130,11 +132,14 @@ type QueuedTask<T> = {
   signal?: AbortSignal;
   key?: string;
   llmClass?: 'core' | 'animation';
+  ticket?: number | null;
+  pagePriority: number;
   removeAbortListener?: () => void;
 };
 
 export type FifoConcurrencyLimiter = {
   run<T>(fn: () => Promise<T>, options?: { signal?: AbortSignal; key?: string; llmClass?: 'core' | 'animation' }): Promise<T>;
+  activeForTicket(ticket: number): number;
   snapshot(): { active: number; queued: number; limit: number };
   prioritySnapshot(): { coreReserved: number; effectiveCoreReserved: number; activeCore: number; activeAnimation: number; queuedCore: number; queuedAnimation: number };
   /** A lower target drains in-flight requests; zero pauses new dispatch. */
@@ -165,6 +170,12 @@ export function createFifoConcurrencyLimiter(rawLimit: number, fair = false, ini
       for (let index = 0; index < queue.length; index += 1) {
         if (queue[index]!.llmClass === 'animation' && activeAnimation >= limit - effectiveCoreReserved()) continue;
         if (next < 0) { next = index; continue; }
+        const ticket = queue[index]!.ticket;
+        const selectedTicket = queue[next]!.ticket;
+        if (ticket != null && selectedTicket != null) {
+          if (ticket < selectedTicket || ticket === selectedTicket && queue[index]!.pagePriority < queue[next]!.pagePriority) next = index;
+          continue;
+        }
         if (fair) {
           // Fewer calls in flight goes first; round-robin history breaks ties.
           // A single teacher may borrow all capacity allowed by core protection.
@@ -209,7 +220,10 @@ export function createFifoConcurrencyLimiter(rawLimit: number, fair = false, ini
       return new Promise<T>((resolve, reject) => {
         // Pump may run when another teacher releases a slot. Bind all async
         // stores now, including execution/recovery identity and usage callbacks.
-        const task: QueuedTask<T> = { fn: AsyncResource.bind(fn), resolve, reject, signal, key: options?.key, llmClass: options?.llmClass };
+        const execution = currentGenerationExecution();
+        const ticket = execution?.queueTicketId;
+        const task: QueuedTask<T> = { fn: AsyncResource.bind(fn), resolve, reject, signal, ticket,
+          pagePriority: execution?.pagePriority ?? 2, key: ticket ? `ticket:${ticket}` : options?.key, llmClass: options?.llmClass };
         if (signal) {
           const onAbort = () => {
             const index = queue.indexOf(task as QueuedTask<unknown>);
@@ -224,6 +238,7 @@ export function createFifoConcurrencyLimiter(rawLimit: number, fair = false, ini
         pump();
       });
     },
+    activeForTicket: ticket => activeByCourse.get(`ticket:${ticket}`) ?? 0,
     snapshot: () => ({ active, queued: queue.length, limit }),
     prioritySnapshot: () => ({ coreReserved, effectiveCoreReserved: effectiveCoreReserved(), activeCore: active - activeAnimation,
       activeAnimation, queuedCore: queue.filter(task => task.llmClass !== 'animation').length,

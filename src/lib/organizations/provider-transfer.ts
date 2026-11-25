@@ -1,6 +1,6 @@
 import type { AiConfigTransfer } from "@/lib/teacher/ai-config-transfer";
 import { organizationAiSections, type OrganizationAiSection, type StoredOrganizationProvider } from "./ai-policy";
-import { organizationProviderOptions, organizationVoiceOptions } from "./provider-options";
+import { organizationConnectionModel, organizationProviderOptions, organizationVoiceOptions } from "./provider-options";
 
 export type OrganizationProviderImport = {
   section: OrganizationAiSection;
@@ -25,7 +25,8 @@ export function planOrganizationProviderImport(configuration: AiConfigTransfer):
     const candidateVoice = entry.defaultVoice || (scenario?.modelId === model ? scenario?.voiceId : undefined);
     const voices = section === "tts" ? organizationVoiceOptions(providerId, model) : [];
     const voice = candidateVoice && (providerId !== "qwen-tts" || voices.some(({ id }) => id === candidateVoice)) ? candidateVoice : undefined;
-    return [{ section, provider: { providerId, apiKey: entry.apiKey, baseUrl: entry.baseUrl ?? "", enabled: entry.enabled !== false, model,
+    return [{ section, provider: { providerId, apiKey: entry.apiKey, baseUrl: entry.baseUrl ?? "", enabled: entry.enabled !== false,
+      model: organizationConnectionModel(section, providerId, model, entry.baseUrl),
       ...(section === "tts" && voice ? { voice } : {}),
     } }];
   });

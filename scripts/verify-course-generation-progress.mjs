@@ -40,7 +40,9 @@ try {
   await db.$executeRaw`INSERT INTO "_OpenpblVerification" VALUES (${marker})`;
   // These are the actual GenerationJob scalar columns. Relations and unrelated
   // application tables are intentionally absent from this persistence test.
+  await db.$executeRaw`CREATE TABLE "GenerationQueueTicket" (id serial PRIMARY KEY, "submittedAt" timestamp(3) NOT NULL DEFAULT now(), "startedAt" timestamp(3))`;
   await db.$executeRaw`CREATE TABLE "GenerationJob" (
+    "queueTicketId" integer REFERENCES "GenerationQueueTicket"(id),
     id text PRIMARY KEY, "targetType" text NOT NULL, "targetId" text NOT NULL,
     "jobType" text NOT NULL, status text NOT NULL DEFAULT 'PENDING', step text,
     progress integer NOT NULL DEFAULT 0, request jsonb, result jsonb, trace jsonb,

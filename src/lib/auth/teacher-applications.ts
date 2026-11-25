@@ -6,7 +6,7 @@ import { TeacherApplicationDetailsSchema, type TeacherRegistrationInput } from "
 import type { AuthClaims } from "./session";
 import { checkDistributedRateLimit } from "./distributed-rate-limit";
 import { getClientIp, rateLimitedResponse } from "./rate-limit";
-import { OrganizationError, resolveOrganizationRegistration } from "@/lib/organizations/service";
+import { checkOrganizationRegistration, confirmOrganizationRegistration, OrganizationError } from "@/lib/organizations/service";
 
 export class TeacherApplicationError extends Error {
   constructor(public code: string, message: string, public status: number) { super(message); }
@@ -90,9 +90,10 @@ export async function isTeacherUsernameAvailable(username: string) {
 }
 
 export async function createTeacherApplication(input: TeacherRegistrationInput) {
+  const verifiedHash = input.joinKey ? await checkOrganizationRegistration(input.organizationId, input.joinKey) : null;
   const passwordHash = await hashPassword(input.password);
   return prisma.$transaction(async tx => {
-    const verified = await resolveOrganizationRegistration(tx, input.organizationId, input.joinKey);
+    const verified = await confirmOrganizationRegistration(tx, input.organizationId, verifiedHash);
     const [user] = await tx.user.createManyAndReturn({
       data: { username: input.username, usernameKey: applicationUsernameKey(input.username), displayName: input.displayName,
         passwordHash, role: "TEACHER", status: verified ? "ACTIVE" : "PENDING", organizationId: input.organizationId },

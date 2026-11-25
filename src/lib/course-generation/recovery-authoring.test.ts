@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWithGenerationExecution } from './execution-context';
 import { isRecoveryAuthoringTarget, prepareAuthorizedRecoveryPrompt } from './recovery-authoring';
 import type { GenerationRecoveryState } from './recovery-policy';
+import { teachingAnimationFirstPassBudgetReference } from '@/lib/openmaic/generation/manuscript-teaching-animations';
 
 const mocks = vi.hoisted(() => ({ history: vi.fn() }));
 vi.mock('@/lib/db/client', () => ({ prisma: { generationCheckpoint: { findMany: mocks.history } } }));
@@ -47,6 +48,18 @@ describe('bounded recovery authoring scope', () => {
     expect(mocks.history).toHaveBeenCalledWith(expect.objectContaining({ where: {
       jobId: 'job', step: { startsWith: 'authoring-history:v8:authoring-response:page-2:content' },
     } }));
+  });
+  it.each(['targeted-repair', 'alternate-generation'] as const)('preserves a budgetable JSON animation request for %s', async strategy => {
+    const request = { pageId: 'page-2', sourceCatalog: [{ id: 'origin', text: '起始读数' }],
+      sourceEvidence: { adoptedOriginalSources: { sourceId: 'origin' } } };
+    const result = await runWithGenerationExecution({
+      jobId: 'job', courseId: 'course', executionId: 'lease', recovery: recovery({ stage: 'actions', strategy }),
+    }, () => prepareAuthorizedRecoveryPrompt('PLANNED_PPT_GUIDANCE_V1: original contract',
+      JSON.stringify(request), 'scene-actions', { pageId: 'page-2' }));
+    expect(JSON.parse(result.prompt)).toMatchObject({ ...request, RECOVERY_DATA: { strategy } });
+    const reference = teachingAnimationFirstPassBudgetReference(result.system, result.prompt);
+    expect(JSON.parse(reference.prompt)).toMatchObject({ sourceEvidence: { adoptedOriginalSources: '起始读数' },
+      RECOVERY_DATA: { priorDrafts: [{ complete: true, text: '完整原稿：事实、条件和例题' }] } });
   });
   it('loads the auxiliary archive and leaves independent calls unchanged', async () => {
     await runWithGenerationExecution({ jobId: 'job', courseId: 'course', executionId: 'lease',

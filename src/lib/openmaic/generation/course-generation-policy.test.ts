@@ -29,6 +29,8 @@ describe('shared first-pass course policy', () => {
 
   it('carries the submitted spotlight scope through handoff without adding it to historical requests', () => {
     const fresh = newCourseGenerationExecutionPins();
+    expect(resolveCourseGenerationPolicyPins(fresh, 'saved-job').pageGuidancePolicy).toBe('bound-page-guidance-v1');
+    expect(resolveCourseGenerationPolicyPins({}, 'saved-job')).not.toHaveProperty('pageGuidancePolicy');
     expect(fresh.spotlightScopeVersion).toBe('spotlight-scope-v1');
     expect(resolveCourseGenerationPolicyPins(fresh, 'saved-job').spotlightScopeVersion).toBe(fresh.spotlightScopeVersion);
     expect(resolveCourseGenerationPolicyPins({}, 'saved-job')).not.toHaveProperty('spotlightScopeVersion');

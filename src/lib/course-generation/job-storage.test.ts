@@ -4,13 +4,13 @@ const mocks = vi.hoisted(() => ({ find: vi.fn(), create: vi.fn(), update: vi.fn(
 vi.mock("@/lib/db/client", () => ({ prisma: { generationJob: { findMany: mocks.find }, $transaction: mocks.transaction } }));
 import { contentGenerationJobs, designGenerationJobs, resourcePackageJobs, projectGenerationJob } from "./job-storage";
 const now = new Date("2026-09-01T00:00:00Z");
-function row(): GenerationJob { return { id: "job", targetId: "template", targetType: "CLASSROOM_TEMPLATE", jobType: "COURSE_CONTENT", status: "QUEUED", step: "queued", progress: 0, request: {}, result: null, trace: null, qualityReport: null, error: null, attempt: 0, startedAt: null, completedAt: null, heartbeatAt: null, retryAt: null, createdAt: now, updatedAt: now }; }
+function row(): GenerationJob { return { queueTicketId: 1, id: "job", targetId: "template", targetType: "CLASSROOM_TEMPLATE", jobType: "COURSE_CONTENT", status: "QUEUED", step: "queued", progress: 0, request: {}, result: null, trace: null, qualityReport: null, error: null, attempt: 0, startedAt: null, completedAt: null, heartbeatAt: null, retryAt: null, createdAt: now, updatedAt: now }; }
 beforeEach(() => {
   vi.resetAllMocks(); mocks.find.mockResolvedValue([row()]); mocks.template.mockResolvedValue({ status: "ACTIVE" });
   mocks.update.mockImplementation(async ({ data }) => ({ ...row(), ...data, updatedAt: now }));
   mocks.create.mockResolvedValue(row());
   mocks.drafts.mockResolvedValue([]);
-  mocks.transaction.mockImplementation((fn) => fn({ $executeRaw: mocks.lock, generationJob: { findMany: mocks.find, create: mocks.create, update: mocks.update }, generationCheckpoint: { findMany: mocks.drafts, deleteMany: mocks.deleteCheckpoints, findUnique: mocks.checkpoint, upsert: mocks.saveCheckpoint }, classroomTemplate: { findUnique: mocks.template } }));
+  mocks.transaction.mockImplementation((fn) => fn({ $executeRaw: mocks.lock, generationQueueTicket: { create: async () => ({ id: 2 }), updateMany: async () => ({ count: 1 }) }, generationJob: { findMany: mocks.find, create: mocks.create, update: mocks.update }, generationCheckpoint: { findMany: mocks.drafts, deleteMany: mocks.deleteCheckpoints, findUnique: mocks.checkpoint, upsert: mocks.saveCheckpoint }, classroomTemplate: { findUnique: mocks.template } }));
 });
 describe("V2 generation job persistence", () => {
   it.each(['ARCHIVED', 'deleted'])('rejects submission and removes a stale claim for a %s course', async (status) => {

@@ -68,6 +68,7 @@ export function QuickGenerationStage({
   artifacts,
   brief,
   message,
+  queue,
   progress,
   startedAt,
   tokenUsage = 0,
@@ -110,6 +111,7 @@ export function QuickGenerationStage({
   artifacts: CourseDesignGenerationArtifact[];
   brief: string;
   message: string;
+  queue?: import('@/lib/course-generation/course-queue').CourseQueueStatus;
   progress: number;
   startedAt: string | null;
   tokenUsage?: number;
@@ -317,6 +319,15 @@ export function QuickGenerationStage({
         </header>
 
         <main className="min-h-0 flex-1">
+          {queue?.reason === 'admission' ? (
+            <section role="status" aria-live="polite" aria-atomic="true" className="mx-auto mt-8 max-w-xl rounded-xl border border-[var(--pbl-border)] bg-white p-6 sm:mt-16">
+              <h2 className="text-lg font-semibold">等待生成课程</h2>
+              <p className="mt-4 text-2xl font-semibold tabular-nums">当前排第 {queue.position} 位</p>
+              <p className="mt-2">前面有 {queue.ahead} 门待开始，另有 {queue.running} 门正在生成。</p>
+              <p className="mt-4 text-sm text-[var(--pbl-text-muted)]">排位会自动更新。你可以先返回课程库，稍后查看进度。</p>
+            </section>
+          ) : <>
+          {queue && <p role="status" className="mb-3 text-sm">{message}</p>}
           <div className={styles.artifacts} data-has-directory={artifacts.length > 0 || undefined}>
             {artifacts.length > 0 ? (
               <nav aria-label="生成记录" className={styles.directory}>
@@ -392,6 +403,7 @@ export function QuickGenerationStage({
               ) : null}
             </section>
           </div>
+          </>}
         </main>
       </div>
     </div>

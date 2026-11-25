@@ -632,31 +632,41 @@ model StudentProjectWorkspace {
   participation ClassroomParticipation @relation(fields: [participationId], references: [id], onDelete: Cascade)
 }
 
+model GenerationQueueTicket {
+  submittedAt DateTime        @default(now())
+  id          Int             @id @default(autoincrement())
+  startedAt   DateTime?
+  jobs        GenerationJob[]
+}
+
 model GenerationJob {
-  id            String    @id @default(uuid())
+  queueTicketId Int?
+  queueTicket   GenerationQueueTicket? @relation(fields: [queueTicketId], references: [id])
+  id            String                 @id @default(uuid())
   targetType    String
   targetId      String
   jobType       String
-  status        String    @default("PENDING")
+  status        String                 @default("PENDING")
   step          String?
-  progress      Int       @default(0)
+  progress      Int                    @default(0)
   request       Json?
   result        Json?
   trace         Json?
   qualityReport Json?
-  error         String?   @db.Text
-  attempt       Int       @default(0)
+  error         String?                @db.Text
+  attempt       Int                    @default(0)
   startedAt     DateTime?
   completedAt   DateTime?
   heartbeatAt   DateTime?
   retryAt       DateTime?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @updatedAt
 
   checkpoints GenerationCheckpoint[]
 
   @@index([targetType, targetId, status])
   @@index([status, heartbeatAt])
+  @@index([status, queueTicketId])
 }
 
 model GenerationCheckpoint {

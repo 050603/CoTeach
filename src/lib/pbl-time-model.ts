@@ -88,6 +88,7 @@ export type PblTimingRecommendationAudit = {
 
 /** The only course-level timing state used by the teacher workflow. */
 export type PblModuleTimingPlan = PblTimingRecommendationAudit & {
+  demoInteractionTarget?: { knowledgePointId: string; reason: string } | null;
   schemaVersion: 1;
   totalMinutes: number;
   /** Nominal AI-stage time and its separate content/student reserve allocation. */

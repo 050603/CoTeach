@@ -79,7 +79,8 @@ export async function loadCourseGenerationPreviewClassroom(
       status: true,
       createdAt: true,
       updatedAt: true,
-      checkpoints: { select: { step: true, state: true } },
+      checkpoints: { where: { OR: [{ step: { in: ['course-finalization', 'prepared-outlines'] } },
+        { step: { startsWith: 'page:' } }] }, select: { step: true, state: true } },
     },
   });
   if (!job) return null;

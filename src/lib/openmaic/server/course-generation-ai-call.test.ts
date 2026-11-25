@@ -672,6 +672,22 @@ describe('course generation model input', () => {
     expect(onRetry).not.toHaveBeenCalled();
   });
 
+  it('records a transport header timeout with its empty receipt and issues a distinct wire ID per call', async () => {
+    const transport = Object.assign(new Error('waiting for headers'), { code: 'UND_ERR_HEADERS_TIMEOUT' });
+    const failure = Object.assign(new Error('fetch failed', { cause: transport }), { rawResponse: '' });
+    mocks.stream.mockReset().mockRejectedValue(failure);
+    const onResponse = vi.fn();
+    const call = createCourseGenerationAiCall({ model: {} as LanguageModel, vision: false, source: 'page-content',
+      streamResponse: true, onResponse, requireResponsePersistence: true });
+    await expect(call('system', 'first')).rejects.toBe(failure);
+    await expect(call('system', 'second')).rejects.toBe(failure);
+    expect(onResponse).toHaveBeenCalledWith(expect.objectContaining({ complete: false, text: '', headersTimedOut: true }));
+    const ids = mocks.stream.mock.calls.map(([request]) => request.headers['X-Client-Request-Id']);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/u);
+  });
+
   it('retains an interrupted draft before propagating its failure', async () => {
     const failure = Object.assign(new Error('stream incomplete'), {
       code: 'LLM_STREAM_TRUNCATED', isRetryable: false, rawResponse: 'partial draft',

@@ -33,8 +33,32 @@ export function getOrganizationAi() {
   return scope.getStore() ?? null;
 }
 
-function readTeacher(id: string) {
-  return prisma.user.findUnique({ where: { id }, select: teacherSelect });
+/** Snapshot this server-owned setting when a teacher starts a new course. */
+export function organizationDemoInteractionPolicy() {
+  return getOrganizationAi()?.settings.demoMode ? 'single-best-page-v1' as const : undefined;
+}
+
+/** The durable routes have already authorized this template. Administrators
+ * can generate for a teacher whose organization differs from their own. */
+export async function templateGenerationPermissions(courseId: string) {
+  const current = getOrganizationAi();
+  if (current || !isDatabaseConfigured() || !isAuthConfigured()) return generationPermissions(current?.settings);
+  const template = await prisma.classroomTemplate.findUnique({ where: { id: courseId },
+    select: { owner: { select: { organization: { select: { aiSettings: true } } } } } });
+  return generationPermissions(template?.owner.organization ? organizationAiSchema.parse(template.owner.organization.aiSettings) : undefined);
+}
+
+function generationPermissions(settings?: OrganizationAiSettings) {
+  return { demoInteractionPolicy: settings?.demoMode ? 'single-best-page-v1' as const : undefined,
+    whiteboardAllowed: settings?.whiteboardAllowed !== false && !settings?.demoMode };
+}
+
+export function organizationWhiteboardAllowed() {
+  return generationPermissions(getOrganizationAi()?.settings).whiteboardAllowed;
+}
+
+function readTeacher(id: string, db: Pick<Prisma.TransactionClient, "user"> = prisma) {
+  return db.user.findUnique({ where: { id }, select: teacherSelect });
 }
 
 function teacherOrganizationAi(teacher: Teacher | null): OrganizationAi | null {
@@ -65,10 +89,10 @@ function visibleSpeech(settings: OrganizationAiSettings, value: unknown): Speech
 }
 
 /** Workers resolve policy from their persisted actor at execution time. */
-export async function withTeacherOrganizationAi<T>(teacherId: string | null | undefined, work: () => T): Promise<Awaited<T>> {
+export async function withTeacherOrganizationAi<T>(teacherId: string | null | undefined, work: () => T, db: Pick<Prisma.TransactionClient, "user"> = prisma): Promise<Awaited<T>> {
   const current = getOrganizationAi();
   if (current && current.teacherId === teacherId) return await work();
-  const teacher = teacherId && isDatabaseConfigured() ? await readTeacher(teacherId) : null;
+  const teacher = teacherId && isDatabaseConfigured() ? await readTeacher(teacherId, db) : null;
   return await scope.run(teacherOrganizationAi(teacher), work);
 }
 

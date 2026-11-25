@@ -425,7 +425,7 @@ describe('classroom media byte ranges', () => {
     expect((await GET(request(undefined, abort.signal), context)).status).toBe(500);
   });
 
-  it.each(['wav', 'preparation'] as const)('recognizes the Next disconnect reason during a %s read', async mode => {
+  it.each(['wav', 'preparation', 'stream'] as const)('recognizes the Next disconnect reason during a %s read', async mode => {
     // Next's node response adapter aborts with an Error named ResponseAborted,
     // rather than the DOM AbortError used by AbortController.abort().
     const reason = Object.assign(new Error('client disconnected'), { name: 'ResponseAborted' });
@@ -434,6 +434,7 @@ describe('classroom media byte ranges', () => {
     const mediaContext = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', mode === 'wav' ? 'voice.wav' : 'voice.mp3'] }) };
     const cancelledRequest = request(undefined, abort.signal);
     if (mode === 'preparation') cancelledRequest.headers.set(CLASSROOM_RESOURCE_PREPARE_HEADER, '1');
+    if (mode === 'stream') mocks.stream.mockRejectedValueOnce(reason);
     const cancelled = await GET(cancelledRequest, mediaContext);
     expect(cancelled.status).toBe(499);
     expect(cancelled.headers.get('cache-control')).toBe('private, no-store');

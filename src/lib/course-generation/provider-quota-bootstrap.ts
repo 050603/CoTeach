@@ -1,3 +1,4 @@
+import { recordGenerationTiming } from './performance';
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import type { ProviderQuotaLeaseReceipt } from './shared-provider-quota';
@@ -23,13 +24,14 @@ export class ProviderQuotaRecoveryRequired extends Error {
 }
 
 export async function boundedQuotaEval(client: RedisQuota, script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown> {
+  const started = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([client.eval(script, options), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('共享供应商额度命令超时，暂停新派发')), 2_500);
+      timer = setTimeout(() => reject(Object.assign(new Error('共享供应商额度命令超时，暂停新派发'), { code: 'REDIS_COMMAND_TIMEOUT' })), 2_500);
       timer.unref?.();
     })]);
-  } finally { if (timer) clearTimeout(timer); }
+  } finally { if (timer) clearTimeout(timer); recordGenerationTiming('quota-store', performance.now() - started); }
 }
 const readEpoch = (client: RedisQuota) => boundedQuotaEval(client, "return redis.call('GET', KEYS[1])", { keys: [PROVIDER_QUOTA_EPOCH_KEY], arguments: [] });
 const RESTORE_SCRIPT = `

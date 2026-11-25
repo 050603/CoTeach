@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { isAdminRole } from "@/lib/auth/roles";
 import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
@@ -6,7 +7,7 @@ import { hasFirstPassCourseDelivery } from "@/lib/course-quality-review/teacher-
 import { assertCourseTeacherReview, CourseReviewError, requiresCourseTeacherReview } from "@/lib/course-quality-review/review-service";
 import { isValidClassroomId, readClassroom } from "@/lib/openmaic/server/classroom-storage";
 import { templateAssetOwnershipFilter } from "@/lib/uploads/scope";
-import { requireTeacherUser, type PlatformDb } from "./access";
+import { requireTeacherUser, type PlatformDb, type PlatformUser } from "./access";
 import { classroomCoverImageUrl } from "./classroom-cover";
 import { generatedMediaOwners, storedClassroomMediaPath } from "./classroom-media-access";
 import { LIBRARY_ACTIVE_STATUSES, LIBRARY_PUBLISHED_STATUSES, openedCourseLibraryVersion, type CourseLibraryAssets } from "./course-library-access";
@@ -27,7 +28,9 @@ function versionIdentity(version: { id: string; version: number }) {
   return { id: version.id, number: version.version };
 }
 
-function sharedSummary(version: SummaryVersion, teacherId: string, added: boolean): SharedCourseSummary {
+type CardVersion = Omit<SummaryVersion, "template"> & { template: Omit<SummaryVersion["template"], "createdAt"> };
+
+function sharedSummary(version: CardVersion, teacherId: string, added: boolean): SharedCourseSummary {
   const pbl = decodePblTemplate(version.snapshot);
   const plan = readTemplateContent(version.snapshot);
   return {
@@ -71,16 +74,29 @@ export async function listAddedTeachingTemplates(teacherId: string) {
 }
 
 export async function listOpenedCourses(teacherId: string) {
-  const [versions, entries] = await Promise.all([
-    prisma.classroomTemplateVersion.findMany({
-      where: openedCourseLibraryVersion,
-      orderBy: [{ librarySharedAt: "desc" }, { id: "asc" }],
-      select: summaryVersionSelect,
-    }),
-    prisma.teacherCourseLibraryEntry.findMany({ where: { teacherId }, select: { templateId: true } }),
-  ]);
-  const added = new Set(entries.map((entry) => entry.templateId));
-  return versions.map((version) => sharedSummary(version, teacherId, added.has(version.templateId)));
+  type OpenVersion = Pick<SummaryVersion, "id" | "templateId" | "version" | "snapshot" | "librarySharedAt"> & {
+    ownerId: string; author: string; templateStatus: string; added: boolean;
+  };
+  // List cards only consume the stage plan from PBL content. Project it before
+  // crossing the database connection, while preserving the legacy plan format.
+  const versions = await prisma.$queryRaw<OpenVersion[]>`
+    SELECT v.id, v."templateId", v.version, v."librarySharedAt", t."ownerId", t.status AS "templateStatus",
+      author."displayName" AS author, entry."teacherId" IS NOT NULL AS added,
+      CASE WHEN v.snapshot @> '{"schemaVersion":2,"kind":"pbl-course"}'::jsonb
+             AND jsonb_typeof(v.snapshot #> '{design,content}') = 'object'
+        THEN jsonb_set(v.snapshot #- '{design,resources}', '{design,content}',
+          jsonb_build_object('stagePlan', v.snapshot #> '{design,content,stagePlan}'))
+        ELSE v.snapshot END AS snapshot
+    FROM "ClassroomTemplateVersion" v
+    JOIN "ClassroomTemplate" t ON t.id = v."templateId"
+    JOIN "User" author ON author.id = t."ownerId"
+    LEFT JOIN "TeacherCourseLibraryEntry" entry ON entry."templateId" = t.id AND entry."teacherId" = ${teacherId}
+    WHERE v.status = ANY(${LIBRARY_PUBLISHED_STATUSES}::text[]) AND v."librarySharedAt" IS NOT NULL
+      AND t.status = ANY(${LIBRARY_ACTIVE_STATUSES}::text[])
+    ORDER BY v."librarySharedAt" DESC, v.id ASC`;
+  return versions.map(version => sharedSummary({
+    ...version, template: { ownerId: version.ownerId, status: version.templateStatus, owner: { displayName: version.author } },
+  }, teacherId, version.added));
 }
 
 export async function readSharedCourse(teacherId: string, templateId: string, scope: "mine" | "site"): Promise<SharedCourseDetail | null> {
@@ -113,12 +129,12 @@ export async function readSharedCourse(teacherId: string, templateId: string, sc
   };
 }
 
-async function readVisibility(templateId: string, teacherId: string, db: PlatformDb = prisma): Promise<CourseLibraryVisibility> {
+async function readVisibility(templateId: string, actor: PlatformUser, db: PlatformDb = prisma): Promise<CourseLibraryVisibility> {
   const template = await db.classroomTemplate.findUnique({
     where: { id: templateId }, select: { ownerId: true, status: true },
   });
   if (!template || template.status.toUpperCase() === "DELETED") throw new PlatformError("NOT_FOUND", "课程不存在。", 404);
-  const allowed = template.ownerId === teacherId && LIBRARY_ACTIVE_STATUSES.includes(template.status);
+  const allowed = LIBRARY_ACTIVE_STATUSES.includes(template.status) && (template.ownerId === actor.id || isAdminRole(actor.role));
   if (!allowed) return { allowed, published: null, shared: null };
   const versions = await db.classroomTemplateVersion.findMany({
     where: { templateId, status: { in: LIBRARY_PUBLISHED_STATUSES } },
@@ -130,7 +146,7 @@ async function readVisibility(templateId: string, teacherId: string, db: Platfor
 }
 
 export async function getCourseLibraryVisibility(claims: AuthClaims, templateId: string) {
-  return readVisibility(templateId, (await requireTeacherUser(claims)).id);
+  return readVisibility(templateId, await requireTeacherUser(claims));
 }
 
 async function lockLibraryCourse(tx: Prisma.TransactionClient, templateId: string) {
@@ -138,9 +154,8 @@ async function lockLibraryCourse(tx: Prisma.TransactionClient, templateId: strin
 }
 
 export async function setCourseLibraryVisibility(claims: AuthClaims, templateId: string, input: { open: boolean; versionId: string }) {
-  const teacher = await requireTeacherUser(claims);
   const verifyVisibility = (visibility: CourseLibraryVisibility) => {
-    if (!visibility.allowed) throw new PlatformError("FORBIDDEN", "只有课程作者可管理在全站课程库中的开放状态。", 403);
+    if (!visibility.allowed) throw new PlatformError("FORBIDDEN", "当前无法更改这门课程的开放状态。", 403);
     if (input.open && visibility.published?.id !== input.versionId) {
       throw new PlatformError("VERSION_CHANGED", "可开放的发布版本已变更，请刷新开放设置后重试。", 409);
     }
@@ -150,14 +165,16 @@ export async function setCourseLibraryVisibility(claims: AuthClaims, templateId:
   };
   let assets: CourseLibraryAssets | undefined;
   if (input.open) {
-    const visibility = await readVisibility(templateId, teacher.id);
+    const actor = await requireTeacherUser(claims);
+    const visibility = await readVisibility(templateId, actor);
     verifyVisibility(visibility);
     const version = await prisma.classroomTemplateVersion.findUniqueOrThrow({ where: { id: input.versionId }, select: versionSelect });
-    assets = (version.libraryAssets as CourseLibraryAssets | null) ?? await prepareSharedAssets(version, teacher.id);
+    assets = (version.libraryAssets as CourseLibraryAssets | null) ?? await prepareSharedAssets(version);
   }
   return runMutationTransaction(async (tx) => {
     await lockLibraryCourse(tx, templateId);
-    const current = await readVisibility(templateId, teacher.id, tx);
+    const actor = await requireTeacherUser(claims, tx);
+    const current = await readVisibility(templateId, actor, tx);
     verifyVisibility(current);
     if (input.open && current.shared?.id === input.versionId) return current;
     if (current.shared) await tx.classroomTemplateVersion.update({ where: { id: current.shared.id }, data: { librarySharedAt: null } });
@@ -222,7 +239,8 @@ function collectAssetReferences(value: unknown, media: Set<string>, uploads: Set
   }
 }
 
-async function prepareSharedAssets(version: SummaryVersion, ownerId: string): Promise<CourseLibraryAssets> {
+async function prepareSharedAssets(version: SummaryVersion): Promise<CourseLibraryAssets> {
+  const { ownerId } = version.template;
   const design = decodePblTemplate(version.snapshot);
   if (!design) {
     if (readTemplateContent(version.snapshot)) return { classrooms: [], media: [], uploads: [] };

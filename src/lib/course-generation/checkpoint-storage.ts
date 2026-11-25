@@ -117,7 +117,22 @@ export async function saveGenerationCheckpoint(
     await saveSourceNarrationBaselineCheckpoint(jobId, state, options);
     return;
   }
-  const value = JSON.parse(JSON.stringify(state)) as Prisma.InputJsonValue;
+  const serialized = JSON.stringify(state);
+  if (options.executionId && step !== COURSE_FINALIZATION_STEP) {
+    // Hold a shared row lock until the insert commits. Replacements and lease
+    // changes wait, while independent page checkpoints may commit together.
+    const count = await prisma.$executeRaw`
+      WITH owner AS MATERIALIZED (
+        SELECT id FROM "GenerationJob" WHERE id = ${jobId} AND status = 'RUNNING'
+          AND trace#>>'{state,executionId}' = ${options.executionId} FOR SHARE
+      )
+      INSERT INTO "GenerationCheckpoint" (id, "jobId", step, state)
+        SELECT gen_random_uuid()::text, id, ${step}::text, ${serialized}::jsonb FROM owner
+        ON CONFLICT ("jobId", step) DO UPDATE SET state = EXCLUDED.state`;
+    if (count !== 1) throw new Error('GENERATION_JOB_EXECUTION_LOST');
+    return;
+  }
+  const value = JSON.parse(serialized) as Prisma.InputJsonValue;
   if (!options.executionId && step !== COURSE_FINALIZATION_STEP) {
     await prisma.generationCheckpoint.upsert({ where: { jobId_step: { jobId, step } }, create: { jobId, step, state: value }, update: { state: value } });
     return;

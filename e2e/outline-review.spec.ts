@@ -25,13 +25,18 @@ const blueprint = {
   })), { id: 'blueprint-only', title: '待生成页面的小节', units: [], pages: [], teachingDurationSec: 60, learnerActivityDurationSec: 0, assessmentDurationSec: 0 }],
 };
 
-async function openOutlineReview(page: Page, readOnly = false, firstSection = false) {
+async function openOutlineReview(page: Page, readOnly = false, firstSection = false, shortLecture = false) {
   const secretFile = process.env.OPENPBL_E2E_JWT_SECRET_FILE;
   const secret = secretFile ? readFileSync(secretFile, 'utf8').trim() : process.env.JWT_SECRET;
   if (!secret || secret.length < 32) throw new Error('Outline browser checks require OPENPBL_E2E_JWT_SECRET_FILE or JWT_SECRET.');
   const token = await new SignJWT({ role: 'teacher', sv: 1, username: 'e2e-outline', displayName: '大纲验收教师' })
     .setProtectedHeader({ alg: 'HS256' }).setSubject('e2e-outline-teacher').setIssuer('openpbl').setAudience('openpbl-app').setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
   await page.context().addCookies([{ name: 'openpbl_teacher', value: token, domain: new URL(baseURL).hostname, path: '/', httpOnly: true, sameSite: 'Lax' }]);
+  const preview = shortLecture ? [
+    ...outlines.slice(0, 9).filter(item => item.type !== 'quiz'),
+    { ...outlines[8], id: 'ai-learning-final-check', lectureSectionId: 'ai-learning-final-check',
+      lectureSectionTitle: '知识讲授综合检测', title: '知识讲授综合检测' },
+  ].map((item, order) => ({ ...item, order, assessmentPlacement: 'lecture-end' })) : outlines;
   const errors: string[] = [];
   const unexpected: string[] = [];
   const writes: Record<string, unknown>[] = [];
@@ -61,20 +66,35 @@ async function openOutlineReview(page: Page, readOnly = false, firstSection = fa
         // Keep the review open so the test can verify the exact submitted full course.
         return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ detail: '验收用保存失败，请重试' }) });
       }
-      return json({ backgroundEnabled: true, job, outlinePreview: firstSection ? outlines.slice(0, 3) : outlines,
-        blueprintPreview: firstSection ? { ...blueprint, sections: blueprint.sections.slice(0, 1) } : blueprint });
+      return json({ backgroundEnabled: true, job, outlinePreview: firstSection ? outlines.slice(0, 3) : preview,
+        blueprintPreview: firstSection ? { ...blueprint, sections: blueprint.sections.slice(0, 1) } : shortLecture
+          ? { ...blueprint, lectureEndAssessmentSectionId: sections[2].id, sections: blueprint.sections.slice(0, 3) } : blueprint });
     }
     unexpected.push(`${request.method()} ${path}`);
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
   });
   await page.goto(`/teacher/prepare/${courseId}/verify`);
-  await page.getByRole('button', { name: firstSection ? '查看首小节大纲' : readOnly ? '查看详细大纲与蓝图' : '选择测试小节', exact: true }).click();
+  await page.getByRole('button', { name: readOnly ? '查看大纲与蓝图' : '选择测试小节', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: firstSection ? '查看首小节大纲与教学蓝图' : readOnly ? '查看课程大纲与教学蓝图' : '审阅课程页面大纲' });
   await expect(dialog).toBeVisible();
   return { dialog, writes, errors, unexpected };
 }
 
 for (const viewport of [{ width: 1280, height: 850 }, { width: 1024, height: 576 }, { width: 844, height: 390 }, { width: 390, height: 844 }]) {
+  if (viewport.width === 1280 || viewport.width === 390) test(`short lecture sections can be selected without an intermediate quiz at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const { dialog, writes, errors, unexpected } = await openOutlineReview(page, false, false, true);
+    if (viewport.width < 768) await dialog.getByRole('button', { name: /小节目录/ }).click();
+    await dialog.getByRole('radio', { name: sections[1].title, exact: true }).check();
+    await expect(dialog.getByRole('article')).toHaveCount(2);
+    await dialog.getByRole('button', { name: '生成所选小节', exact: true }).click();
+    await expect(dialog.getByRole('alert')).toHaveText('暂时无法保存大纲并继续生成。请联系管理员协助排查。');
+    expect(writes[0]).toMatchObject({ testSectionId: sections[1].id });
+    expect((writes[0].sceneOutlines as typeof outlines).map(item => item.type)).toEqual([...Array(6).fill('slide'), 'quiz']);
+    expect(errors).toEqual([]);
+    expect(unexpected).toEqual([]);
+  });
+
   if (viewport.width === 1280) test(`first-section trial opens its outline without pausing at ${viewport.width}x${viewport.height}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const { dialog, writes, errors, unexpected } = await openOutlineReview(page, true, true);
@@ -113,7 +133,7 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 1024, height: 576
     await expect.poll(() => dialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await generate.click();
-    await expect(dialog.getByRole('alert')).toHaveText('验收用保存失败，请重试');
+    await expect(dialog.getByRole('alert')).toHaveText('暂时无法保存大纲并继续生成。请联系管理员协助排查。');
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({ action: 'resume', reviewKind: 'outline', testSectionId: 'section-12' });
     const submitted = writes[0].sceneOutlines as typeof outlines;

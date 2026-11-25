@@ -6,6 +6,11 @@ export function teacherGenerationFailureMessage(recovery?: Partial<Pick<Generati
   if (recovery?.category === 'source-conflict' || recovery?.action === 'confirm-source') {
     return '课程资料已有变更，本次生成暂未完成。请核对并确认最新资料后继续。';
   }
+  if (recovery?.category === 'configuration') return '当前模型或媒体服务配置需要处理，已保存的课程进度可以继续使用。请联系管理员。';
+  if (recovery?.category === 'unknown-result') return '上次请求已发出，暂未确认完整响应。已保存课程进度，请查看对应页面的恢复选项。';
+  if (recovery?.category === 'diagram' || recovery?.category === 'invalid-output') {
+    return recovery.available ? `当前页面或讲稿未通过检查，可从已保存的首稿恢复生成。${GENERATION_SUPPORT_MESSAGE}` : '局部修复已结束，请核对该页内容和诊断。';
+  }
   const nextStep = recovery?.available && recovery.action === 'recover' ? '可以点击“恢复生成”，接着完成课程。' : '';
   return `课程生成遇到问题，已保存的内容可以继续使用。${nextStep}${GENERATION_SUPPORT_MESSAGE}`;
 }

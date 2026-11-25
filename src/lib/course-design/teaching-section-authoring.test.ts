@@ -1,3 +1,8 @@
+import { SHORT_LECTURE_ASSESSMENT_POLICY, usesLectureEndAssessment } from './lecture-assessment';
+import { bindTeachingManuscript, teachingManuscripts } from './teaching-manuscript';
+import { buildAssessmentContext } from '@/lib/openmaic/generation/assessment-dependencies';
+import { deriveKnowledgeLectureSectionsFromOutlines } from '@/lib/knowledge-lecture';
+import { selectClassroomGenerationOutlines } from '@/lib/course-generation/generation-scope';
 import { createHash } from 'node:crypto';
 import { PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY, PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY, PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY, PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY, PREVIOUS_MATERIAL_LIBRARY_SPOKEN_SECTION_POLICY, PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY, PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY, PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY } from './teaching-section-authoring';
 import { describe, expect, it, vi } from 'vitest';
@@ -46,6 +51,34 @@ function input(): TeachingBlueprintInput {
         completeSourceBlocks: [{ sourceBlockId: 'b1', content: '训练集用于学习模型参数。' }, { sourceBlockId: 'b2', content: '教材中完整的对应案例。' }] }] } };
 }
 
+it('uses the whole-course demo selection for individual manuscripts, including a first-section trial', () => {
+  const source = { ...input(), generationMode: 'deep-interaction' as const };
+  const chosen = { ...source, demoInteractionTarget: { knowledgePointId: 'k2', reason: '比较控制变量与观察结果' } };
+  const first = buildSpokenSectionRequest(chosen, 0);
+  expect(first.system).toContain('本节所有讲授页使用 PPT');
+  expect(buildSpokenSectionRequest(chosen, 1).system).toContain('全课仅本节可安排一页互动');
+  expect(buildSpokenSectionRequest({ ...chosen, demoInteractionTarget: null }, 1).system).toContain('本节所有讲授页使用 PPT');
+  expect(first.fingerprint).not.toBe(buildSpokenSectionRequest(source, 0).fingerprint);
+  const authored = JSON.parse(response(0));
+  Object.assign(authored.pages[0], { type: 'interactive', widgetType: 'simulation',
+    widgetOutline: { controls: ['变量'], readouts: ['结果'] } });
+  const compiled = compileSpokenSection(JSON.stringify(authored), chosen, 0, first);
+  expect(compiled.pages.map(page => page.type)).toEqual(['slide']);
+  expect(compiled.pages[0].widgetOutline).toBeUndefined();
+  expect(compiled.pages[0].keyPoints).toEqual(['显示要点']);
+});
+
+it('adds optional PPT anchors to the original full-course manuscript request without changing its sources or teaching surface', () => {
+  const source = { ...input(), generationMode: 'deep-interaction' as const };
+  const original = buildSpokenSectionRequest(source, 0);
+  const guided = buildSpokenSectionRequest({ ...source, manuscriptPptCues: 'planned-ppt-v1' }, 0);
+  expect(guided.prompt).toBe(original.prompt);
+  expect(guided.system.startsWith(original.system)).toBe(true);
+  expect(guided.system.slice(original.system.length)).toContain('已经决定以 PPT 独立讲授');
+  expect(guided.manuscriptPptCues).toBe(true);
+  expect(guided.fingerprint).not.toBe(original.fingerprint);
+});
+
 it('marks a completed response with page fragments for recovery from the failed section', async () => {
   const source = input();
   const raw = JSON.parse(response(1));
@@ -92,6 +125,54 @@ function response(index: number) {
       entryPoint: { kind: 'direct-explanation', object: '本节的实际用途', bridge: '通过案例建立用途' },
       resourceNeeds: [] }] });
 }
+
+it.each(['adaptive', 'constructed-response'] as const)('compiles, reviews and resumes one lecture-end %s assessment', async assessmentMode => {
+  const source: TeachingBlueprintInput = { ...input(), assessmentPlacement: 'lecture-end', assessmentMode };
+  const author = async (request: ReturnType<typeof buildSpokenSectionRequest>, index: number) => {
+    const payload = JSON.parse(request.prompt);
+    expect(payload.assessmentPlacement).toBe('lecture-end');
+    if (index === 1) expect(payload.assessmentScope).toMatchObject(source.sectionPlans!.map(({ title, knowledgePointIds }) => ({ title, knowledgePointIds })));
+    const raw = JSON.parse(response(index));
+    if (index === 0) delete raw.assessmentPlan;
+    else if (assessmentMode === 'constructed-response') raw.assessmentPlan.questionTypes = ['short_answer'];
+    return JSON.stringify(raw);
+  };
+  const trial = await generateSpokenTeachingBlueprint(source, 'short', author, undefined, SPOKEN_SECTION_POLICY, { sectionLimit: 1 });
+  const trialPages = teachingBlueprintToOutlines(trial, 'zh');
+  expect(selectClassroomGenerationOutlines(trialPages, 'test-lesson').outlines).toEqual(trialPages);
+  expect(trialPages.map(page => page.type)).toEqual(['slide']);
+  expect(trial.sections[0]?.assessmentDurationSec).toBe(0);
+  const blueprint = await generateSpokenTeachingBlueprint(source, 'short', author, undefined, SPOKEN_SECTION_POLICY, { retainedSections: trial.sections });
+  const pages = teachingBlueprintToOutlines(blueprint, 'zh');
+  expect(pages.map(page => page.type)).toEqual(['slide', 'slide', 'quiz']);
+  expect(pages[0]).toEqual(trialPages[0]);
+  const quiz = pages[2]!;
+  expect(quiz.knowledgePointIds).toEqual(['k1', 'k2']);
+  expect(quiz.assessmentUnitIds).toEqual(pages.slice(0, 2).flatMap(page => page.teachingUnitIds!));
+  expect(quiz.quizConfig?.questionCount).toBe(assessmentMode === 'adaptive' ? 2 : 1);
+  expect(validateTeachingBlueprintBudget(blueprint, pages)).toEqual([]);
+  expect(pages.reduce((sum, page) => sum + page.targetDurationSec!, 0)).toBe(source.totalDurationSec);
+  const speech = teachingManuscripts(blueprint);
+  const completed = pages.slice(0, 2).map(outline => ({ outline, speech: bindTeachingManuscript(outline, speech).segments }));
+  expect(bindTeachingManuscript(quiz, speech).segments.map(segment => segment.text)).toEqual(completed.flatMap(page => page.speech.map(segment => segment.text)));
+  expect(JSON.parse(buildAssessmentContext(quiz, completed)).pages.map((page: {pageId: string}) => page.pageId)).toEqual(pages.slice(0, 2).map(page => page.id));
+  expect(() => buildAssessmentContext(quiz, completed.slice(1))).toThrow(/未覆盖/);
+  expect(deriveKnowledgeLectureSectionsFromOutlines(pages)).toMatchObject([{
+    sceneOutlineIds: [pages[0]!.id],
+  }, { sceneOutlineIds: [pages[1]!.id] }, {
+    quizOutlineId: quiz.id, sceneOutlineIds: [], knowledgePointIds: ['k1', 'k2'],
+  }]);
+  const reviewed = applyReviewedOutlinesToTeachingBlueprint(blueprint, pages.map(page => page === quiz
+    ? { ...quiz, quizConfig: { ...quiz.quizConfig!, difficulty: 'hard' } } : page));
+  const restored = revalidateStoredTeachingBlueprint(reviewed, source).blueprint!;
+  expect(teachingBlueprintToOutlines(restored, 'zh').at(-1)?.quizConfig?.difficulty).toBe('hard');
+});
+
+it('chooses placement from the confirmed AI phase minutes and the saved policy', () => {
+  expect([19, 20, 21].map(minutes => usesLectureEndAssessment(SHORT_LECTURE_ASSESSMENT_POLICY, minutes))).toEqual([true, true, false]);
+  expect([19, 20, 21].map(minutes => usesLectureEndAssessment('lecture-end-under-20-v1', minutes))).toEqual([true, false, false]);
+  expect(usesLectureEndAssessment(undefined, 15)).toBe(false);
+});
 
 function legacyResponse(index: number) {
   const raw = JSON.parse(response(index));
@@ -269,6 +350,13 @@ it('binds ordinary page focus at manuscript finalization without changing the so
     { segmentId: matchingNode.id, displayQuote: '可见的例子', speechQuote: '真实完整口播' },
   ]);
   expect(compileSpokenSection(JSON.stringify(raw), source, 0, previous).pages[0]).not.toHaveProperty('manuscriptPptCues');
+  const disabled = { ...source, manuscriptPptCues: 'planned-ppt-v1' as const, enableInteractiveWhiteboard: false };
+  delete page.teachingSurface;
+  expect(compileSpokenSection(JSON.stringify(raw), disabled, 0, buildSpokenSectionRequest(disabled, 0)).pages[0]?.manuscriptPptCues)
+    .toEqual(actual.pages[0]?.manuscriptPptCues);
+  page.teachingSurface = 'mixed';
+  expect(compileSpokenSection(JSON.stringify(raw), disabled, 0, buildSpokenSectionRequest(disabled, 0)).pages[0]?.manuscriptPptCues)
+    .toBeUndefined();
 });
 
 it('keeps explicit teacher narration length in native-target manuscript authoring with exact source and speech budgets', () => {
@@ -4605,6 +4693,15 @@ describe('page-owned continuous spoken sections', () => {
     expect(section.pages.map(page => page.introducesNodeIds)).toEqual(nodes.map(node => [node.id]));
     expect(section.pages.map(page => page.title)).toEqual(['训练的用途', '训练的具体例子']);
     expect(raw).toEqual(pageOwnedResponse());
+  });
+
+  it('keeps both page-owned manuscripts when the author restarts numbering on a new page', () => {
+    const source = input(), request = buildSpokenSectionRequest(source, 0);
+    const raw = pageOwnedResponse();
+    raw.pages[1].segments[0].id = raw.pages[0].segments[0].id;
+    const section = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    expect(new Set(section.pages.flatMap(page => page.introducesNodeIds)).size).toBe(2);
+    expect(section.pages[0]!.introducesNodeIds).not.toEqual(section.pages[1]!.introducesNodeIds);
   });
 
   it('accepts a consistent duplicate representation without changing text or ownership', () => {

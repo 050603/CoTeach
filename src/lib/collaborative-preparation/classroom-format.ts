@@ -14,6 +14,8 @@ const unsupportedActivities = [
   /(?:打开|进入|使用|登录)(?:平台(?:内置)?的?)?(?:虚拟实验室|在线实验台|仿真实验平台)/gu,
 ];
 const commentaryOnActivity = /(?:不(?:能|要|再|必|用|做|组织|安排|采用|要求|开展|考虑|建议)|无需|避免|取消|省去|放弃|停用|课前(?:录制|拍摄|准备)|观察|观看|阅读|介绍|比较|对比|分析|辨析|讨论|回顾|讲解|说明|描述|解释|展示|呈现).{0,18}$/u;
+const negatedActivityList = /^(?:本课|课堂|本阶段)?(?:不安排|不组织|不采用|禁止|无需)[^、]*、/u;
+const resumesActivity = /(?:但|而是|改为|改成|转而|仍然|然后|之后|再让|可以)/u;
 const activityRuledOut = /^.{0,24}?(?:不(?:适合|支持|采用|纳入|安排|可行)|改为|改成|替换为|调整为)/u;
 const groupingQuestion = /(?:这[节门]课|本课|课堂|班级|全班|学生).{0,10}(?:怎么|怎样|如何)分组|(?:选择|确定|采用|哪种|什么|哪一种).{0,12}(?:小组(?:的)?组织形式|学生分组方式|班级分组方案)|^(?:小组组织形式|班级分组方式|分组方式)[？?：:\s]*$/u;
 const projectWorkspaceAction = /(?:在|打开|进入|回到|使用)(?:自己的|电脑端?的?|本平台的|学生端的)?(?:个人(?:项目)?空间|个人文档|项目空间|(?:文档|代码)工作[台区]).{0,12}?(?:写|填|记|编辑|修改|保存|上传|提交|运行|制作)/gu;
@@ -24,7 +26,10 @@ function hasActivity(value: string, patterns: readonly RegExp[], allowedContext?
     patterns.some((pattern) => [...clause.matchAll(pattern)].some((match) => {
       const context = clause.slice(0, match.index);
       const after = clause.slice(match.index + match[0].length);
-      return !commentaryOnActivity.test(context) && !allowedContext?.test(context) && !activityRuledOut.test(after);
+      const excluded = /(?:不|未)$/u.test(context)
+        || negatedActivityList.test(context) && !resumesActivity.test(context);
+      return !excluded && !commentaryOnActivity.test(context)
+        && !allowedContext?.test(context) && !activityRuledOut.test(after);
     })),
   );
 }

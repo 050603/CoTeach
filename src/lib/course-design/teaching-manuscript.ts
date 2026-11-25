@@ -29,9 +29,10 @@ export function teachingManuscripts(blueprint: TeachingBlueprint | undefined): T
 export function bindTeachingManuscript(outline: SceneOutline,
   manuscripts: readonly TeachingManuscript[]): NarrationModuleOutput {
   const refs = outline.teachingBrief?.manuscript;
-  const manuscript = refs && manuscripts.find((item) => item.sectionId === refs.sectionId);
-  if (!refs || !manuscript) throw new Error(`页面 ${outline.id} 缺少已保存的小节讲稿`);
-  const byId = new Map(manuscript.segments.map((segment) => [segment.id, segment]));
+  const sources = outline.type === 'quiz' && outline.assessmentPlacement === 'lecture-end'
+    ? manuscripts : manuscripts.filter(item => item.sectionId === refs?.sectionId);
+  if (!refs || !sources.length) throw new Error(`页面 ${outline.id} 缺少已保存的小节讲稿`);
+  const byId = new Map(sources.flatMap(source => source.segments).map(segment => [segment.id, segment]));
   return { pageId: outline.id, segments: refs.segmentIds.map((id) => {
     const segment = byId.get(id);
     if (!segment?.text.trim()) throw new Error(`页面 ${outline.id} 引用了不存在的讲稿段落 ${id}`);

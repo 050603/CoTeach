@@ -144,10 +144,21 @@ function timingClarification(reason: string): PreparationQuestion {
   };
 }
 
+function teacherCanceledShowcase(message?: string): boolean {
+  const choices = message?.match(/[^\n，,。；;！？!?]+[？?]?/gu)?.flatMap((part) => {
+    if (/[？?]$/u.test(part.trim())) return [];
+    const choice = /^(?:(?:补充|我选择|我决定)[：:]?\s*|请\s*|本节课\s*)*(取消|去掉|省略|不安排|不设|不保留|保留|恢复|不取消|重新安排)\s*(?:集中\s*)?(?:成果\s*)?展示(?:阶段|环节)?(?=$|\s|[（(])/u.exec(part.trim())?.[1];
+    return choice ? [choice] : [];
+  });
+  const latestChoice = choices?.at(-1);
+  return latestChoice !== undefined && ["取消", "去掉", "省略", "不安排", "不设", "不保留"].includes(latestChoice);
+}
+
 /** A model's readiness flag can never replace the executable plan contract. */
 export function normalizePreparationResult(input: unknown, options?: {
   previous?: Pick<PreparationSessionSnapshot, "plan" | "fieldOrigins">;
   legacyReceipt?: boolean;
+  teacherMessage?: string;
 }): PreparationModelResult {
   const previous = options?.previous;
   // Some responses close plan after the response metadata. Recover only these
@@ -172,6 +183,17 @@ export function normalizePreparationResult(input: unknown, options?: {
   // normalized result must stay identical when matching a saved repair prompt.
   const schema = options?.legacyReceipt ? legacyPreparationModelResultSchema : preparationModelResultSchema;
   const parsed = schema.parse(normalized) as PreparationModelResult;
+  const stageUpdate = asRecord(planUpdate?.stagePlan);
+  const stagePlan = parsed.plan.stagePlan;
+  const stagesWithoutShowcase = RESOURCE_PACKAGE_STAGE_KEYS.filter((key) => key !== "showcase");
+  // Repair the omitted mode at the confirmation boundary. Existing accepted
+  // drafts and their saved repair fingerprints still use the original plan.
+  if (previous && !options?.legacyReceipt && parsed.readyToConfirm && !parsed.question
+    && stageUpdate && !Object.hasOwn(stageUpdate, "stageMode") && Array.isArray(stageUpdate.stages)
+    && stagePlan && isDeepStrictEqual(stagePlan.stages.map(({ key }) => key), stagesWithoutShowcase)
+    && teacherCanceledShowcase(options?.teacherMessage)) {
+    parsed.plan.stagePlan = { ...stagePlan, stageMode: "explicit" };
+  }
   const timeConflicts = previous ? preparationTimeConflicts(parsed.plan) : [];
   const readyToConfirm = parsed.readyToConfirm && !timeConflicts.length && preparationMissingFields(parsed.plan).length === 0;
   const timeConflictReason = timeConflicts.map(({ message }) => message).join("");

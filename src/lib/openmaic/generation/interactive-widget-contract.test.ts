@@ -194,6 +194,14 @@ describe('interactive author/executor contract', () => {
     await withInteractiveActivityContract(call, { widgetOutline: { task: '改变环境并观察' } } as SceneOutline, true)('system', 'page');
     expect(call.mock.calls[0][1]).not.toContain('Sole adopted input declarations');
   });
+  it('uses the page operation with explicit instrument controls, readings and variable ranges', () => {
+    const source = { widgetType: undefined, pageId: 'mirror', interactiveGenerationPolicy: 'baseline-interactive-v2' as const,
+      learningTask: '切换镜型并移动物体', widgetOutline: { controls: ['镜型', '物距'], readouts: ['像的大小', '像的正倒'],
+        keyVariables: [{ name: '物距', range: ['近', '远'] }], expectedOutput: '比较像与物体大小', designIdea: '移动物体时观察镜中的像' } };
+    expect(normalizeInteractiveWidgetContract(source)).toEqual({ widgetType: 'simulation', widgetOutline: source.widgetOutline });
+    expect(() => normalizeInteractiveWidgetContract({ ...source, learningTask: undefined })).toThrow();
+  });
+
   it.each(['single-choice', 'multiple-choice', 'single-choice-quiz'])(
     'preserves every adopted quiz field while normalizing %s', widgetType => {
       const widgetOutline = { prompt: '库存更新到5后走哪里？', options: [{ id: 'A', text: '结束' }, { id: 'B', text: '补货' }],
@@ -210,6 +218,27 @@ describe('interactive author/executor contract', () => {
       widgetType: 'game', widgetOutline: { ...widgetOutline, gameType: 'quiz', adoptedWidgetType: 'multiple-choice' },
     });
   });
+  it('keeps the adopted simulation when only its executor tag was omitted', () => {
+    const widgetOutline = { controls: [{ id: 'focus' }], readouts: [{ id: 'view' }], keyVariables: [{ name: 'focus' }],
+      initialState: 'low power', feedback: 'the view changes with focus' };
+    const input = { widgetType: undefined, interactiveGenerationPolicy: 'baseline-interactive-v2' as const, widgetOutline };
+    expect(normalizeInteractiveWidgetContract(input)).toEqual({ widgetType: 'simulation', widgetOutline });
+    expect(() => normalizeInteractiveWidgetContract({ ...input, widgetOutline: { ...widgetOutline, readouts: [] } })).toThrow();
+    expect(() => normalizeInteractiveWidgetContract({ ...input, widgetOutline: { ...widgetOutline, gameType: 'quiz' } })).toThrow();
+  });
+
+  it.each(['diagram', 'simulation'] as const)('adopts native navigation for a complete learner-paced %s', async widgetType => {
+    const outline = { id: 'focus', type: 'interactive', order: 0, title: 'Focus', description: 'Change the lens', keyPoints: [],
+      interactiveGenerationPolicy: 'baseline-interactive-v2', widgetType, widgetOutline: { designIdea: 'Change focus' } } as SceneOutline;
+    const html = '<html><body><input type="range"><button type="button" data-activity-reset>Reset</button>'
+      + '<button type="button" data-activity-complete>Done</button></body></html>';
+    const call = vi.fn().mockResolvedValue(html);
+    expect(await generateAppSceneContent(outline, call, { interactiveExecutionPolicy: 'learner-paced-v1' }))
+      .toMatchObject({ activityLifecycle: 'player-managed-v1', executionPolicy: 'learner-paced-v1' });
+    call.mockResolvedValue(html.replace('data-activity-reset', 'disabled data-activity-reset'));
+    expect(await generateAppSceneContent(outline, call, { interactiveExecutionPolicy: 'learner-paced-v1' })).toBeNull();
+  });
+
   it.each(['simulation', 'diagram', 'code', 'game', 'visualization3d', 'procedural-skill'])(
     'retains supported %s configuration', widgetType => {
       const widgetOutline = { task: '完整任务' };

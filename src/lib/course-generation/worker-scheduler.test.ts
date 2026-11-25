@@ -40,7 +40,7 @@ describe('durable course worker scheduling', () => {
     await Promise.all([scheduler.unregister('design'), scheduler.unregister('content')]);
   });
 
-  it('skips a busy teacher without blocking other teachers and prevents parallel work on one course', async () => {
+  it('admits separate courses for one teacher and serializes jobs on the same course', async () => {
     const scheduler = createCourseWorkerScheduler({ limit: 4 });
     const waiting = [job(0, 'same-teacher'), job(1, 'same-teacher'), { ...job(2), courseId: 'course-0' }, job(3)];
     const gates = new Map(waiting.map(value => [value.id, gate()]));
@@ -49,9 +49,9 @@ describe('durable course worker scheduling', () => {
       claim: async exclusions => { const i = waiting.findIndex(value => eligible(value, exclusions)); return i >= 0 ? waiting.splice(i, 1)[0]! : null; },
       run: async value => { started.push(value.id); await gates.get(value.id)!.promise; },
     });
-    await scheduler.pump(); expect(started).toEqual(['job-0', 'job-3']);
+    await scheduler.pump(); expect(started).toEqual(['job-0', 'job-1', 'job-3']);
     gates.get('job-0')!.resolve(); await flush(); await scheduler.pump();
-    expect(started).toEqual(['job-0', 'job-3', 'job-1', 'job-2']);
+    expect(started).toEqual(['job-0', 'job-1', 'job-3', 'job-2']);
     gates.forEach(value => value.resolve()); await flush(); await scheduler.unregister('design');
   });
 

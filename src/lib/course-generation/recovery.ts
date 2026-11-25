@@ -1,11 +1,10 @@
-import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { contentGenerationJobs, designGenerationJobs, type CourseGenerationJob } from './job-storage';
 import { loadGenerationCheckpoints } from './checkpoint-storage';
 import { isBackgroundCourseGenerationEnabled } from './capability';
 import { PROVIDER_ADMISSION_STAGE } from './provider-admission-wait';
 import { failedCourseDesignAuthoringSteps } from '@/lib/course-design/failed-stage-regeneration';
-import { advanceGenerationRecovery, failureIsProviderAdmissionTimeout, generationRecoveryState, planGenerationRecovery, recoveryRecord,
+import { advanceGenerationRecovery, failureIsProviderAdmissionTimeout, generationRecoveryState, interruptedPageRecoveries, planGenerationRecovery, recoveryRecord,
   type GenerationRecoveryCapability, type GenerationRecoveryState } from './recovery-policy';
 
 export class GenerationRecoveryError extends Error {
@@ -20,10 +19,16 @@ export async function courseGenerationRecoveryCapability(kind: 'design' | 'conte
     const { teachingAnimationResourceRecoveryCapability } = await import('./teaching-animation-resource-repair');
     return teachingAnimationResourceRecoveryCapability(job);
   }
-  return planGenerationRecovery(kind, job, await loadGenerationCheckpoints(job.id));
+  const saved = await loadGenerationCheckpoints(job.id);
+  const primary = planGenerationRecovery(kind, job, saved);
+  const interrupted = kind === 'content' ? interruptedPageRecoveries(job, saved, primary) : [];
+  if (interrupted.length) primary.interruptedPages = interrupted.map(page => ({
+    artifactId: page.artifactId!, stage: page.stage!, cycleId: page.cycleId!, remainingContentCalls: page.remainingContentCalls,
+  }));
+  return primary;
 }
 
-function validateRecoveryInput(input: { requestId?: unknown; expectedVersion?: unknown }): asserts input is { requestId: string; expectedVersion: number } {
+function validateRecoveryInput(input: { requestId?: unknown; expectedVersion?: unknown; interruptedPageCycleId?: unknown }): asserts input is { requestId: string; expectedVersion: number; interruptedPageCycleId?: unknown } {
   if (typeof input.requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9:_-]{7,127}$/u.test(input.requestId)
     || !Number.isInteger(input.expectedVersion) || Number(input.expectedVersion) < 1) {
     throw new GenerationRecoveryError('INVALID_RECOVERY_REQUEST', '恢复请求需要有效的请求编号与任务版本。', 400);
@@ -61,7 +66,7 @@ async function replaceDesignFailure(job: CourseGenerationJob, recovery: Generati
 }
 
 async function recoverCourseGenerationCommand(kind: 'design' | 'content', courseId: string,
-  input: { requestId?: unknown; expectedVersion?: unknown }, actorId?: string,
+  input: { requestId?: unknown; expectedVersion?: unknown; interruptedPageCycleId?: unknown }, actorId?: string,
   automatic = false): Promise<CourseGenerationJob | null> {
   validateRecoveryInput(input);
   const storage = kind === 'design' ? designGenerationJobs : contentGenerationJobs;
@@ -73,6 +78,11 @@ async function recoverCourseGenerationCommand(kind: 'design' | 'content', course
   if (Object.values(previous.cycles).some((cycle) => cycle.attempts.some((attempt) => attempt.requestId === input.requestId))) return job;
   if (job.version !== input.expectedVersion) throw new GenerationRecoveryError('GENERATION_JOB_CONFLICT', '任务已更新，请重新读取生成状态。');
   if (job.status !== 'failed' && job.status !== 'cancelled') return job;
+  if (input.interruptedPageCycleId !== undefined && (kind !== 'content' || automatic
+    || typeof input.interruptedPageCycleId !== 'string' || !/^[0-9a-f]{64}$/u.test(input.interruptedPageCycleId)
+    || recoveryRecord(job.request).updateTarget)) {
+    throw new GenerationRecoveryError('INVALID_RECOVERY_REQUEST', '无效的页面恢复请求。', 400);
+  }
   if (!failureIsProviderAdmissionTimeout(job.error)
     && kind === 'content' && recoveryRecord(recoveryRecord(job.request).updateTarget).kind === 'teaching-animation') {
     const { teachingAnimationResourceRecoveryCapability, recoverTeachingAnimationResource } = await import('./teaching-animation-resource-repair');
@@ -82,6 +92,11 @@ async function recoverCourseGenerationCommand(kind: 'design' | 'content', course
   }
   const saved = await loadGenerationCheckpoints(job.id);
   let capability = planGenerationRecovery(kind, job, saved);
+  if (input.interruptedPageCycleId !== undefined) {
+    const selected = interruptedPageRecoveries(job, saved, capability).find(page => page.cycleId === input.interruptedPageCycleId);
+    if (!selected) throw new GenerationRecoveryError('GENERATION_JOB_CONFLICT', '待恢复的页面或请求身份已变化，请重新读取状态。');
+    capability = selected;
+  }
   if (!capability.available) throw new GenerationRecoveryError('GENERATION_RECOVERY_UNAVAILABLE', capability.reason);
   if (capability.category === 'configuration') {
     const { resolveModel } = await import('@/lib/openmaic/server/resolve-model');
@@ -92,6 +107,9 @@ async function recoverCourseGenerationCommand(kind: 'design' | 'content', course
     assertRequestedClassroomMediaProviders(kind === 'design' ? recoveryRecord(request.options) : request);
   }
   let recovery = advanceGenerationRecovery(job, capability, input.requestId, automatic);
+  if (input.interruptedPageCycleId !== undefined && recovery.current) {
+    recovery.current.failureDetail = `Page ${capability.artifactId} ${capability.stage}: 原请求未收到正文，执行结果未知。`;
+  }
   const admissionResume = capability.stage === PROVIDER_ADMISSION_STAGE;
   if (admissionResume && previous.current) recovery = { ...recovery, current: previous.current };
   if (kind === 'design') {
@@ -117,7 +135,7 @@ async function recoverCourseGenerationCommand(kind: 'design' | 'content', course
 }
 
 export async function recoverCourseGeneration(kind: 'design' | 'content', courseId: string,
-  input: { requestId?: unknown; expectedVersion?: unknown }, actorId?: string,
+  input: { requestId?: unknown; expectedVersion?: unknown; interruptedPageCycleId?: unknown }, actorId?: string,
   automatic = false): Promise<CourseGenerationJob | null> {
   try { return await recoverCourseGenerationCommand(kind, courseId, input, actorId, automatic); }
   catch (error) {
@@ -152,20 +170,30 @@ async function retainAuthorizedRecovery(kind: 'design' | 'content', courseId: st
 /** Invoked outside the finished execution's AsyncLocalStorage. A teacher's
  * single authorization may try the next method for that same failed artifact;
  * unrelated future failures never inherit a replacement permission. */
-export async function continueAuthorizedGenerationRecovery(kind: 'design' | 'content', courseId: string): Promise<void> {
+export async function continueAuthorizedGenerationRecovery(kind: 'design' | 'content', courseId: string, completedJobId?: string, finishedAttempt?: number): Promise<void> {
   const storage = kind === 'design' ? designGenerationJobs : contentGenerationJobs;
   const job = await storage.findUnique({ where: { courseId } });
-  if (!job || job.status !== 'failed' || failureIsProviderAdmissionTimeout(job.error)) return;
+  if (!job || job.status !== 'failed' || (completedJobId && job.id !== completedJobId)
+    || (finishedAttempt !== undefined && job.attempt !== finishedAttempt) || failureIsProviderAdmissionTimeout(job.error)) return;
   if (kind === 'content' && recoveryRecord(recoveryRecord(job.request).updateTarget).kind === 'teaching-animation') {
+    if (completedJobId && !generationRecoveryState(job.request).current) return;
     const { continueTeachingAnimationResourceRecovery } = await import('./teaching-animation-resource-repair');
     await retainAuthorizedRecovery(kind, courseId, await continueTeachingAnimationResourceRecovery(courseId));
     return;
   }
   const current = generationRecoveryState(job.request).current;
-  if (!current || current.trigger === 'invalid-spoken-section-structure') return;
+  if (current?.trigger === 'invalid-spoken-section-structure') return;
   const capability = await courseGenerationRecoveryCapability(kind, job);
-  if (!capability.available || capability.category === 'configuration' || capability.category === 'source-conflict'
-    || capability.stage === PROVIDER_ADMISSION_STAGE || capability.artifactId !== current.artifactId || capability.stage !== current.stage) return;
-  const queued = await recoverCourseGeneration(kind, courseId, { requestId: `automatic:${randomUUID()}`, expectedVersion: job.version }, job.requestedBy ?? undefined, true);
+  if (!capability.available || capability.action !== 'recover' || capability.stage === PROVIDER_ADMISSION_STAGE) return;
+  const sameArtifact = current && capability.artifactId === current.artifactId && capability.stage === current.stage;
+  // A completed, identity-matched draft can be recompiled locally. A bounded
+  // replacement may repair a diagnosed page only after a response was saved.
+  const savedBrokenPage = ['diagram', 'interactive', 'invalid-output'].includes(capability.category ?? '')
+    && ['content', 'actions', 'teaching-narration'].includes(capability.stage ?? '')
+    && ['complete', 'incomplete'].includes(capability.requestState ?? '');
+  if (!sameArtifact && !savedBrokenPage) return;
+  const queued = await recoverCourseGeneration(kind, courseId, {
+    requestId: `automatic:${job.version}:${capability.cycleId}`, expectedVersion: job.version,
+  }, job.requestedBy ?? undefined, true);
   await retainAuthorizedRecovery(kind, courseId, queued);
 }
