@@ -103,6 +103,18 @@ describe("generation checkpoint execution ownership", () => {
     expect(saved.authoringAcceptances).toEqual([receipt]);
     expect(saved.stages).toEqual([compiled]);
   });
+  it('groups archived stages once, retaining summary order, stage order and exact version identity', async () => {
+    mocks.findCheckpoints.mockResolvedValue([
+      { step: 'authoring-history:v11:stage:first', state: 1 },
+      { step: 'authoring-history:v1:usage-summary', state: { request: 'a' } },
+      { step: 'authoring-history:v11:usage-summary', state: { request: 'b' } },
+      { step: 'authoring-history:v11:stage:second', state: 2 },
+      { step: 'authoring-history:v2:stage:no-summary', state: 3 },
+    ]);
+    const saved = await loadGenerationCheckpoints('job');
+    expect(saved.authoringHistory).toEqual([{ request: 'a', stages: [] }, { request: 'b', stages: [1, 2] }]);
+  });
+
   it('loads spoken raw responses, attempts and compiled receipts for local recovery', async () => {
     const spoken = [
       { step: 'design-authoring:spoken-section:1', state: { rawResponse: 'first draft', complete: true } },

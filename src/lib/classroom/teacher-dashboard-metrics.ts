@@ -5,7 +5,7 @@ import type {
   LearningEvent,
   Student,
 } from "@/lib/session/types";
-import { summarizeAiLearningStudent } from "./ai-learning-summary";
+import { summarizeAiLearningClass, summarizeAiLearningStudent } from "./ai-learning-summary";
 import { aggregateKnowledgePointMastery, firstKnowledgeLectureAttempts, isCurrentAiLearningEntry, verifiedKnowledgeLectureScorePoints, verifiedKnowledgeLectureOverallScorePoints } from "@/lib/knowledge-lecture";
 import {
   latestReflectionByStudent,
@@ -182,43 +182,61 @@ function resourceIdForEvent(event: LearningEvent): string | undefined {
 }
 
 function resourceState(
-  course: Course,
+  events: LearningEvent[],
   studentId: string,
-  resource: CourseResource,
+  resourceId: string,
+  downloaded: boolean,
 ): LaunchStudentResourceState {
-  const events = (course.learningEvents ?? [])
-    .filter((event) => event.studentId === studentId && event.stageKey === "launch" && resourceIdForEvent(event) === resource.id)
-    .filter((event) => event.metadata?.source !== "teacher-projection")
-    .filter((event, index, all) => all.findIndex((candidate) => (candidate.idempotencyKey || candidate.id) === (event.idempotencyKey || event.id)) === index)
+  const seen = new Set<string>();
+  const uniqueEvents = events.filter((event) => {
+    const key = event.idempotencyKey || event.id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })
     .sort((left, right) => Date.parse(left.occurredAt) - Date.parse(right.occurredAt));
-  let opened = false;
+  let opened = downloaded;
   let completed = false;
   let maxProgress = 0;
   let lastOccurredAt: string | undefined;
-  for (const event of events) {
+  for (const event of uniqueEvents) {
     if (event.type !== "resource-open" && event.type !== "resource-progress" && event.type !== "resource-complete") continue;
     opened = true;
     completed ||= event.type === "resource-complete";
     maxProgress = Math.max(maxProgress, numericMetadata(event, "progressPercent") ?? (event.progressMarker === "completed" ? 100 : 0));
     lastOccurredAt = event.occurredAt;
   }
-  // Existing launch records only contain downloadedBy. It means the student
-  // opened the resource, never that they reached its end.
-  if (!opened && (resource.downloadedBy ?? []).includes(studentId)) opened = true;
   if (completed || maxProgress >= 90) {
-    return { studentId, resourceId: resource.id, status: "completed", progressPercent: Math.max(90, maxProgress), lastOccurredAt };
+    return { studentId, resourceId, status: "completed", progressPercent: Math.max(90, maxProgress), lastOccurredAt };
   }
   if (maxProgress > 0) {
-    return { studentId, resourceId: resource.id, status: "in-progress", progressPercent: maxProgress, lastOccurredAt };
+    return { studentId, resourceId, status: "in-progress", progressPercent: maxProgress, lastOccurredAt };
   }
-  return { studentId, resourceId: resource.id, status: opened ? "opened" : "not-opened", progressPercent: 0, lastOccurredAt };
+  return { studentId, resourceId, status: opened ? "opened" : "not-opened", progressPercent: 0, lastOccurredAt };
 }
 
 export function deriveLaunchDashboardMetrics(course: Course): LaunchDashboardMetrics {
-  const resources = (course.resources ?? [])
-    .filter((resource) => resource.stageKey === "launch" || !resource.stageKey)
-    .filter((resource, index, all) => all.findIndex((candidate) => candidate.id === resource.id) === index);
-  const studentStates = course.students.flatMap((student) => resources.map((resource) => resourceState(course, student.id, resource)));
+  const byResource = new Map<string, { resource: CourseResource; downloads: Set<string>; studentEvents: Map<string, LearningEvent[]> }>();
+  for (const resource of course.resources ?? []) {
+    if ((resource.stageKey && resource.stageKey !== "launch") || byResource.has(resource.id)) continue;
+    byResource.set(resource.id, { resource, downloads: new Set(resource.downloadedBy), studentEvents: new Map() });
+  }
+  const studentIds = new Set(course.students.map((student) => student.id));
+  const learningEvents = byResource.size && studentIds.size ? course.learningEvents : undefined;
+  for (const event of learningEvents ?? []) {
+    if (event.stageKey !== "launch" || event.metadata?.source === "teacher-projection" || !studentIds.has(event.studentId)) continue;
+    const resourceId = resourceIdForEvent(event);
+    const resource = resourceId === undefined ? undefined : byResource.get(resourceId);
+    if (!resource) continue;
+    const events = resource.studentEvents.get(event.studentId);
+    if (events) events.push(event);
+    else resource.studentEvents.set(event.studentId, [event]);
+  }
+  const resources = Array.from(byResource.values(), (entry) => entry.resource);
+  const studentStates = course.students.flatMap((student) => resources.map((resource) => {
+    const { downloads, studentEvents } = byResource.get(resource.id)!;
+    return resourceState(studentEvents.get(student.id) ?? [], student.id, resource.id, downloads.has(student.id));
+  }));
   const statesByKey = new Map(studentStates.map((state) => [`${state.studentId}:${state.resourceId}`, state]));
   const resourceCoverage = resources.map((resource) => {
     const states = course.students.map((student) => statesByKey.get(`${student.id}:${resource.id}`)!);
@@ -265,14 +283,30 @@ export function deriveLaunchDashboardMetrics(course: Course): LaunchDashboardMet
 }
 
 export function deriveKnowledgeDashboardMetrics(course: Course): KnowledgeDashboardMetrics {
-  const studentRows = course.students.map((student) => summarizeAiLearningStudent(course, student));
+  const studentRows = summarizeAiLearningClass(course);
   const progressEntries = course.students.flatMap((student) => {
     const entry = course.aiLearningProgress?.[student.id];
-    return entry && isCurrentAiLearningEntry(course, entry) ? [[student.id, entry] as const] : [];
+    return entry && isCurrentAiLearningEntry(course, entry) ? [[student.id, firstKnowledgeLectureAttempts(entry)] as const] : [];
   });
-  const answeredStudents = new Set(
-    progressEntries.flatMap(([studentId, entry]) => firstKnowledgeLectureAttempts(entry).length ? [studentId] : []),
-  );
+  const answeredStudents = new Set<string>();
+  const sections = new Map<string, { students: Set<string>; scores: number[]; firstMaxScore: number }>();
+  const overallScores: number[] = [];
+  for (const [studentId, attempts] of progressEntries) {
+    if (!attempts.length) continue;
+    answeredStudents.add(studentId);
+    const overallScore = verifiedKnowledgeLectureOverallScorePoints(attempts);
+    if (overallScore !== undefined) overallScores.push(overallScore);
+    for (const attempt of attempts) {
+      let section = sections.get(attempt.sectionId);
+      if (!section) {
+        section = { students: new Set(), scores: [], firstMaxScore: attempt.questions.reduce((sum, question) => sum + question.points, 0) };
+        sections.set(attempt.sectionId, section);
+      }
+      section.students.add(studentId);
+      const score = verifiedKnowledgeLectureScorePoints(attempt);
+      if (score !== undefined) section.scores.push(score);
+    }
+  }
   const highPriorityStudentIds = new Set(studentRows.flatMap((row) => row.signals.some((signal) => signal.severity === "high") ? [row.student.id] : []));
   const stateCounts = {
     notStarted: studentRows.filter((row) => row.preciseProgress === 0 && !row.hasEvidence).length,
@@ -282,21 +316,10 @@ export function deriveKnowledgeDashboardMetrics(course: Course): KnowledgeDashbo
   };
   const masteryRows = aggregateKnowledgePointMastery(course);
   const sectionRows = (course.content.knowledgeLectureSections ?? []).filter(section => section.quizOutlineId).map((section) => {
-    const sectionAttempts = progressEntries.flatMap(([studentId, entry]) => firstKnowledgeLectureAttempts(entry)
-      .filter((attempt) => attempt.sectionId === section.id)
-      .map((attempt) => ({ studentId, attempt })));
-    const verifiedScores = sectionAttempts.flatMap(({ attempt }) => {
-      const score = verifiedKnowledgeLectureScorePoints(attempt);
-      return score === undefined ? [] : [score];
-    });
-    const averageScoreExact = verifiedScores.length
-      ? verifiedScores.reduce((sum, score) => sum + score, 0) / verifiedScores.length
-      : undefined;
-    return { id: section.id, title: section.title, answeredCount: new Set(sectionAttempts.map((item) => item.studentId)).size, gradedCount: verifiedScores.length, averageScore: averageScoreExact === undefined ? undefined : Math.round(averageScoreExact * 100) / 100, averageScoreExact, maxScore: section.maxScore ?? sectionAttempts[0]?.attempt.questions.reduce((sum, question) => sum + question.points, 0), estimatedMinutes: section.estimatedMinutes };
-  });
-  const overallScores = progressEntries.flatMap(([, entry]) => {
-    const score = verifiedKnowledgeLectureOverallScorePoints(firstKnowledgeLectureAttempts(entry));
-    return score === undefined ? [] : [score];
+    const stats = sections.get(section.id);
+    const verifiedScores = stats?.scores ?? [];
+    const averageScoreExact = verifiedScores.length ? verifiedScores.reduce((sum, score) => sum + score, 0) / verifiedScores.length : undefined;
+    return { id: section.id, title: section.title, answeredCount: stats?.students.size ?? 0, gradedCount: verifiedScores.length, averageScore: averageScoreExact === undefined ? undefined : Math.round(averageScoreExact * 100) / 100, averageScoreExact, maxScore: section.maxScore ?? stats?.firstMaxScore, estimatedMinutes: section.estimatedMinutes };
   });
   const progressValues = studentRows.flatMap((row) => row.preciseProgress === undefined ? [] : [row.preciseProgress]);
   const hasProgressEvidence = studentRows.some((row) => row.hasEvidence || row.progress > 0 || row.accuracy !== undefined);

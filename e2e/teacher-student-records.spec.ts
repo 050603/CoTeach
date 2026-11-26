@@ -1,3 +1,5 @@
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from "../src/lib/auth/deployment";
+import { workspaceReminderFixture } from "../scripts/lib/workspace-reminder-fixture.mjs";
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
@@ -73,9 +75,9 @@ async function installFixture(context: BrowserContext, page: Page): Promise<Fixt
     : process.env.JWT_SECRET || readFileSync("deploy/secrets/jwt_secret.txt", "utf8").trim();
   const token = await new SignJWT({ role: "teacher", sv: 1, username: "record-fixture", displayName: "记录验收教师" })
     .setProtectedHeader({ alg: "HS256" }).setSubject("record-fixture-teacher")
-    .setIssuer("openpbl").setAudience("openpbl-app").setIssuedAt().setExpirationTime("1h")
+    .setIssuer("openpbl").setAudience(authTokenAudience()).setIssuedAt().setExpirationTime("1h")
     .sign(new TextEncoder().encode(secret));
-  await context.addCookies([{ name: "openpbl_teacher", value: token, url: baseURL }]);
+  await context.addCookies([{ name: authCookieName("teacher"), value: token, domain: new URL(baseURL).hostname, path: "/", secure: isSecureCookieDeployment(), httpOnly: true, sameSite: "Lax" }]);
   const state: FixtureState = { unexpected: [], errors: [], exports: [], failNextExport: false };
   page.on("pageerror", (error) => state.errors.push(error.message));
   await context.route("**/api/**", async (route) => {
@@ -83,6 +85,7 @@ async function installFixture(context: BrowserContext, page: Page): Promise<Fixt
     const url = new URL(request.url());
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (request.method() === "GET") {
+      if (url.pathname === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
       if (url.pathname === "/api/auth/me") return json({ user: { id: "record-fixture-teacher", role: "teacher", displayName: "记录验收教师", username: "record-fixture" } });
       if (url.pathname === `/api/platform/offerings/${offeringId}/reset-password`) return json({ request: null });
       if (url.pathname === apiPath && url.searchParams.get("view") === "summary") return json({
@@ -155,6 +158,49 @@ test.afterEach(async ({ page }) => {
   expect(states.get(page)?.unexpected).toEqual([]);
   expect(states.get(page)?.errors).toEqual([]);
 });
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 }]) {
+  test(`password reset reminder opens the right student and clears after approval ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const student = students[7];
+    const reset = {
+      id: "reminder-reset", username: student.username, displayName: student.displayName, state: "pending",
+      createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 600_000).toISOString(), approvedAt: null,
+    };
+    await page.route(url => url.pathname === workspaceReminderFixture.path, async route => {
+      expect(route.request().method()).toBe("GET");
+      return route.fulfill({ json: { teacherApplicationCount: 0, passwordResets: reset.state === "pending" ? [{
+        id: reset.id, studentName: student.displayName, offeringName: "模拟验收教学班", offeringId, enrollmentId: student.enrollmentId,
+      }] : [] } });
+    });
+    await page.route(url => url.pathname === `/api/platform/offerings/${offeringId}/reset-password`, async route => {
+      const request = route.request();
+      if (request.method() === "POST") {
+        expect(request.postDataJSON()).toEqual({ enrollmentId: student.enrollmentId, requestId: reset.id, action: "approve" });
+        reset.state = "approved";
+      } else {
+        expect(request.method()).toBe("GET");
+        expect(new URL(request.url()).searchParams.get("enrollmentId")).toBe(student.enrollmentId);
+      }
+      return route.fulfill({ json: { request: reset } });
+    });
+    await page.goto(pagePath);
+    const bell = page.getByRole("button", { name: /待办提醒.*1 项待处理/ });
+    await expect(bell).toBeInViewport({ ratio: 1 });
+    await bell.click();
+    const reminder = page.getByRole("link", { name: new RegExp(student.displayName + "申请重置密码.*模拟验收教学班") });
+    await expect(reminder).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await reminder.click();
+    await expect(page.getByRole("heading", { name: student.displayName, exact: true })).toBeVisible();
+    const approval = page.getByRole("region", { name: "密码重置申请" });
+    await approval.getByRole("button", { name: "允许重置密码" }).click();
+    await expect(approval).toContainText("已允许重置");
+    if (viewport.width < 1280) await page.getByRole("button", { name: "返回学生名单" }).click();
+    await page.getByRole("button", { name: "待办提醒", exact: true }).click();
+    await expect(page.getByText("暂无待办", { exact: true })).toBeVisible();
+  });
+}
 
 test("fixture: the full roster scrolls without pagination and empty search clears the profile", async ({ page }) => {
   await page.goto(pagePath);

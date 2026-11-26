@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ProjectGradeResult } from "@/components/evaluation/student-project-grade";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Award, BookOpen, Check, ChevronRight, Clock3, FileText, History, RefreshCw } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
@@ -239,7 +240,7 @@ function EvaluationFeedback({ classrooms, role, detailHref }: { classrooms: Lear
   if (!classrooms.length) return <Empty>暂无课堂评价记录。</Empty>;
   return <div className={styles.feedbackList}>{classrooms.map(classroom => {
     const evaluation = classroom.evaluation;
-    return <section key={classroom.instanceId} className={styles.panel} aria-label={`${classroom.title}的评价反馈`}><div className={styles.sectionHeading}><h3>{classroom.title} · 第 {classroom.runNo} 次</h3><span>{role === "student" ? evaluation.publishedAt ? "已发布快照" : "暂无已发布评价" : evaluation.teacherStatus === "submitted" ? "已定评" : evaluation.teacherStatus === "draft" ? "定评草稿" : "待定评"}</span></div>{evaluation.publishedAt ? <p className={styles.note}>{role === "teacher" ? "最近发布于" : "发布于"} {dateLabel(evaluation.publishedAt, true)}{role === "teacher" ? "；下方为当前教师记录，更新后需再次发布。" : ""}</p> : null}{evaluation.processReport ? <ProcessReport report={evaluation.processReport} /> : <Empty>{role === "student" ? "暂无已发布的过程报告。" : "尚无过程报告。"}</Empty>}{evaluation.teacherEvaluation ? <EvaluationRecord record={evaluation.teacherEvaluation} title="教师定评" /> : null}<Link className={styles.textAction} href={detailHref(classroom.evaluationHref)}>进入本次课堂评价<ArrowRight size={15} aria-hidden /></Link></section>;
+    return <section key={classroom.instanceId} className={styles.panel} aria-label={`${classroom.title}的评价反馈`}><div className={styles.sectionHeading}><h3>{classroom.title} · 第 {classroom.runNo} 次</h3><span>{role === "student" ? evaluation.publishedAt ? "已发布快照" : "暂无已发布评价" : evaluation.teacherStatus === "submitted" ? "已定评" : evaluation.teacherStatus === "draft" ? "定评草稿" : "待定评"}</span></div>{evaluation.publishedAt ? <p className={styles.note}>{role === "teacher" ? "最近发布于" : "发布于"} {dateLabel(evaluation.publishedAt, true)}{role === "teacher" ? "；量规评价与过程报告可单独发布。" : ""}</p> : null}{evaluation.projectGrade && <ProjectGradeResult grade={evaluation.projectGrade} />}{evaluation.processReport ? <ProcessReport report={evaluation.processReport} /> : <Empty>{role === "student" ? "暂无已发布的过程报告。" : "尚无过程报告。"}</Empty>}{evaluation.teacherEvaluation ? <EvaluationRecord record={evaluation.teacherEvaluation} title="教师量规评价" /> : null}<Link className={styles.textAction} href={detailHref(classroom.evaluationHref)}>进入本次课堂评价<ArrowRight size={15} aria-hidden /></Link></section>;
   })}</div>;
 }
 

@@ -5,7 +5,7 @@ import { ResilientImage } from "@/components/resilient-image";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ClipboardCheck, RefreshCw, Search, Users, X } from "lucide-react";
-import { teacherClassroomEntry } from "@/lib/platform/classroom-entry";
+import { teacherClassroomEntry, teacherProjectGradingHref } from "@/lib/platform/classroom-entry";
 import type { TeacherEvaluationSummary } from "@/lib/platform/classroom-record-summary";
 import { TeacherPlatformHeader, TeacherPlatformPage } from "@/components/platform/teacher-shell";
 import { teacherLibraryThemeClassName } from "@/components/teacher/library-heading";
@@ -104,6 +104,7 @@ export default function ClassroomMonitor() {
   const snapshot = data?.instance.snapshot;
   const kind = snapshot && typeof snapshot === "object" && "kind" in snapshot && typeof snapshot.kind === "string" ? snapshot.kind : undefined;
   const entry = data ? teacherClassroomEntry(data.instance, kind) : null;
+  const gradingHref = data && teacherProjectGradingHref(data.instance);
   const status = data?.instance.status.toLowerCase();
   const back = filters.returnTo ?? (data ? `/teacher/classes/${data.instance.offeringId}` : "/teacher/classes");
   const term = filters.q.trim().toLocaleLowerCase();
@@ -127,6 +128,7 @@ export default function ClassroomMonitor() {
         {data?.instance.coverImageUrl ? <div className="relative hidden aspect-video w-52 shrink-0 overflow-hidden rounded-xl border border-[var(--pbl-border)] xl:block"><ResilientImage src={data.instance.coverImageUrl} alt={`${data.instance.title}课堂封面`} fill unoptimized className="object-cover" /></div> : null}
         <div className="flex w-full flex-wrap gap-2">
           <button className={button} disabled={loading} onClick={() => void load()}><RefreshCw size={15} className={loading ? "motion-safe:animate-spin" : ""}/>{loading ? "正在刷新" : "刷新记录"}</button>
+          {gradingHref && <Link className={button} href={gradingHref}><ClipboardCheck size={16}/>批阅作业</Link>}
           {entry && <Link className={`${button} text-[var(--pbl-teacher)]`} href={status === "finished" ? `/teacher/teach/${instanceId}/setup` : entry.href}>{status === "finished" ? "返回教学工作台" : entry.label}<ArrowUpRight size={16}/></Link>}
         </div>
       </header>

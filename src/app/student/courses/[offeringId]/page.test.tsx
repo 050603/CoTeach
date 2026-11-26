@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import StudentCoursePage from "./page";
+import StudentCoursePage from "./student-course-detail";
 
 const navigation = vi.hoisted(() => ({ replace: vi.fn() }));
 
@@ -111,6 +111,15 @@ it("opens the student's own learning profile and restores its course tab on retu
 });
 
 describe("学生课程工作区", () => {
+  it("opens the server-selected chapter immediately without a second detail request", () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ user: null }) }));
+    vi.stubGlobal("fetch", fetcher);
+    render(<StudentCoursePage initial={{ course: { ...course, courseReferences: [] }, viewer: { id: "student-1", displayName: "林晓雨" } }} />);
+    expect(screen.getByRole("heading", { name: course.name })).toBeVisible();
+    expect(screen.getByRole("link", { name: /继续学习/ })).toHaveAttribute("href", "/student/activities/task-current");
+    expect(fetcher.mock.calls.filter(([url]: unknown[]) => String(url).includes("/api/platform/courses"))).toHaveLength(0);
+  });
+
   it("uses the full-width learning workspace and prioritizes the in-progress task", async () => {
     respond();
     const { container } = render(<StudentCoursePage />);

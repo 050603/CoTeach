@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
@@ -29,7 +30,7 @@ async function signIn(page: Page, role: 'teacher' | 'student') {
 test('student course list recovers after a disconnected request', async ({ page }) => {
   await signIn(page, 'student');
   let disconnected = true;
-  await page.route('**/api/platform/courses', route => {
+  await page.route(url => url.pathname === '/api/platform/courses', route => {
     if (disconnected) return route.abort('internetdisconnected');
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ courses: [] }) });
   });
@@ -44,12 +45,14 @@ test('student course list recovers after a disconnected request', async ({ page 
 
 test('teacher course list recovers after a timed-out request and displays a missing cover fallback', async ({ page }) => {
   await signIn(page, 'teacher');
+  await page.route(url => url.pathname === workspaceReminderFixture.path, route =>
+    route.request().method() === 'GET' ? route.fulfill({ json: workspaceReminderFixture.empty }) : route.abort());
   let timedOut = true;
-  await page.route('**/api/platform/offerings', route => {
+  await page.route('**/api/platform/offerings?view=cards', route => {
     if (timedOut) return route.abort('timedout');
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ offerings: [{
       id: 'prelaunch-fault-course', name: '故障恢复课程', description: null, term: null,
-      startsAt: null, coverImageUrl: '/missing-prelaunch-cover.png', status: 'OPEN', chapters: [],
+      startsAt: null, coverImageUrl: '/missing-prelaunch-cover.png', status: 'OPEN', chapterCount: 0, activityCount: 0,
     }] }) });
   });
   await page.route('**/missing-prelaunch-cover.png', route => route.fulfill({ status: 404, body: '' }));

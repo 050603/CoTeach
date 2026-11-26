@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
-import { createOffering, listTeacherOfferings, PlatformError } from "@/lib/platform/repository";
+import { createOffering, listTeacherExperimentSources, listTeacherOfferingCards, listTeacherOfferings, PlatformError } from "@/lib/platform/repository";
 import { jsonError } from "@/lib/platform/http";
 import { isSafeCoverImageUrl } from "@/lib/platform/classroom-cover";
 import { CourseReferenceLinksSchema } from "@/lib/platform/course-reference";
@@ -13,7 +13,14 @@ const schema = z.object({ outline: z.string().max(20000).optional(), referenceMa
 export async function GET(request: Request) {
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
-  try { return Response.json({ offerings: await listTeacherOfferings(auth.claims, new URL(request.url).searchParams.get("scope") === "mine" ? "mine" : undefined) }, { headers: { "Cache-Control": "private, no-store" } }); }
+  const query = new URL(request.url).searchParams;
+  const scope = query.get("scope") === "mine" ? "mine" : undefined;
+  const headers = { "Cache-Control": "private, no-store" };
+  try {
+    if (query.get("view") === "experiment-sources") return Response.json({ sources: await listTeacherExperimentSources(auth.claims) }, { headers });
+    const offerings = query.get("view") === "cards" ? await listTeacherOfferingCards(auth.claims, scope) : await listTeacherOfferings(auth.claims, scope);
+    return Response.json({ offerings }, { headers });
+  }
   catch (error) { if (error instanceof PlatformError) return jsonError(request, error.code, error.message, error.status); return jsonError(request, "OFFERINGS_UNAVAILABLE", "无法加载教学班", 503); }
 }
 

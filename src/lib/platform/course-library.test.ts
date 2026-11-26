@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TeacherClaims } from "@/lib/auth/session";
-import { getCourseLibraryVisibility, setCourseLibraryVisibility } from "./course-library";
+import { getCourseLibraryVisibility, readPrivateTemplateVersion, setCourseLibraryVisibility, readCourseLibraryCards } from "./course-library";
 import { createPblTemplateCourse, encodePblTemplate } from "./pbl-template";
 
 const db = vi.hoisted(() => ({
   user: { findUnique: vi.fn() },
   classroomTemplate: { findUnique: vi.fn() },
-  classroomTemplateVersion: { findMany: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() },
+  classroomTemplateVersion: { findFirst: vi.fn(), findMany: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() },
   fileAsset: { findMany: vi.fn() },
   $queryRaw: vi.fn(),
 }));
@@ -32,6 +32,22 @@ beforeEach(() => {
   }));
   db.classroomTemplate.findUnique.mockResolvedValue({ ownerId, status: "ACTIVE" });
   db.classroomTemplateVersion.findMany.mockResolvedValue([published]);
+});
+
+describe("course library compact reads", () => {
+  it("confines a requested private version to the given template and viewer's scope", async () => {
+    await readPrivateTemplateVersion(owner, templateId, published.id);
+    expect(db.classroomTemplateVersion.findFirst).toHaveBeenLastCalledWith({
+      where: { id: published.id, templateId, template: { status: { notIn: ["DELETED", "deleted"] }, ownerId } },
+      select: { id: true, snapshot: true },
+    });
+    await readPrivateTemplateVersion(admin, templateId, published.id);
+    expect(db.classroomTemplateVersion.findFirst.mock.lastCall?.[0].where.template).not.toHaveProperty("ownerId");
+  });
+  it("checks management access before reading any card rows", async () => {
+    await expect(readCourseLibraryCards(owner, "manage")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
 });
 
 describe("course library visibility", () => {

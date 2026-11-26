@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { SignJWT } from 'jose';
@@ -114,6 +115,7 @@ async function mountPreview(page: Page, entry: 'detail' | 'generation') {
       learningWrites.push(`${request.method()} ${path}`);
       return json({});
     }
+    if (request.method() === 'GET' && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === '/api/auth/me') return json({ user: { id: 'preview-teacher', role: 'teacher', displayName: '预览教师' } });
     if (path === '/api/courses') return json({ courses: [course], hydrated: true, user: { role: 'teacher', name: '预览教师' } });
     if (path.endsWith('/state')) return json({ course, eventCursor: '0' });

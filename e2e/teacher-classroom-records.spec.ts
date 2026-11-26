@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from "../scripts/lib/workspace-reminder-fixture.mjs";
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { SignJWT } from "jose";
@@ -116,6 +117,7 @@ async function installFixture(page: Page, options: { failInitialRead?: boolean }
     }
     if (!["GET", "HEAD"].includes(request.method())) { unexpected.push(`${request.method()} ${path}`); return json({ message: "Fixture blocks unexpected writes" }, 405); }
     reads.push({ path, role: request.headers()["x-openpbl-role"] });
+    if (request.method() === "GET" && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === "/api/auth/me") return json({ user: { id: "fixture-records-teacher", role: "teacher", username: "teacher-record-fixture", displayName: "学习档案验收教师" } });
     if (path === `/api/platform/participations/${participationId}`) {
       if (failInitialRead) { failInitialRead = false; return json({ message: "模拟课堂记录暂时不可用" }, 503); }

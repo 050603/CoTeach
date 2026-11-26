@@ -8,7 +8,7 @@ vi.mock("next/navigation", () => ({ useParams: () => routeParams, useSearchParam
 vi.mock("@/components/platform/teacher-shell", () => ({ TeacherPlatformHeader: () => <div />, TeacherPlatformPage: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock("next/dynamic", () => ({ default: () => ({ concepts, onSelect, detail }: { concepts: Array<{ id: string; name: string }>; onSelect: (id: string) => void; detail: ReactNode }) => <div aria-label="教材知识图谱">{concepts.map(c => <button key={c.id} onClick={() => onSelect(c.id)}>{c.name}图谱节点</button>)}{detail}</div> }));
 vi.mock("@/lib/browser/pdf-runtime", () => ({ loadPdfRuntime: async () => ({ getDocument: () => ({ promise: new Promise(() => {}), destroy: async () => undefined }) }) }));
-import TeacherTextbookDetailPage from "./page";
+import TeacherTextbookDetailPage from "./textbook-reader";
 const fixture = {
   textbook: { id: "book-1", title: "人工智能学科教师素养提升", author: "编写组" }, revision: { id: "revision-1", version: 1, status: "READY" },
   sections: [{ id: "section-1", title: "第三章 人工智能教学方法", position: 1 }, { id: "section-2", parentId: "section-1", title: "教学支架", position: 2 }],
@@ -50,6 +50,30 @@ describe("textbook reading and graph workspace", () => {
     fireEvent.click(screen.getByRole("tab", { name: "知识图谱" }));
     expect(screen.getByLabelText("教材知识图谱")).toBeInTheDocument();
   });
+  it("loads the chapter body on selection and reuses it when revisiting that chapter", async () => {
+    const fetcher = vi.fn(async (input: string) => {
+      if (input === "/api/auth/me") return Response.json({ user: { sub: "teacher" } });
+      if (input.includes("view=overview")) return Response.json({
+        textbook: fixture.textbook, revision: fixture.revision, concepts: [], sections: fixture.sections,
+        reader: { blockSections: { "block-1": "section-2" }, figureCount: 1, reviewCount: 0, firstReviewBlock: null },
+      });
+      return Response.json({ sourceBlocks: fixture.sourceBlocks, concepts: [], relations: [], figures: [] });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    render(<TeacherTextbookDetailPage />);
+    const nav = await screen.findByRole("navigation", { name: "教材章节目录" });
+    expect(fetcher.mock.calls.some(([url]) => url.includes("reader-content"))).toBe(false);
+    fireEvent.click(within(nav).getByRole("button", { name: /展开目录/ }));
+    fireEvent.click(within(nav).getByRole("button", { name: /教学支架/ }));
+    await screen.findByText(fixture.sourceBlocks[0].content);
+    fireEvent.click(within(nav).getByRole("button", { name: /全书概览/ }));
+    fireEvent.click(within(nav).getByRole("button", { name: /教学支架/ }));
+    await screen.findByText(fixture.sourceBlocks[0].content);
+    const reads = fetcher.mock.calls.filter(([url]) => url.includes("reader-content"));
+    expect(reads).toHaveLength(1);
+    expect(reads[0][0]).toContain("sectionId=section-2");
+    expect(reads[0][0]).not.toContain("graph=1");
+  });
   it("opens knowledge evidence and jumps back to the exact source paragraph", async () => {
     window.history.replaceState(null, "", "/teacher/textbooks/book-1?view=read&section=section-2");
     render(<TeacherTextbookDetailPage />);
@@ -75,11 +99,11 @@ describe("textbook reading and graph workspace", () => {
     let finishOld: (response: Response) => void = () => {};
     vi.stubGlobal("fetch", vi.fn(async (input: string) => {
       if (input === "/api/auth/me") return Response.json({ user: { sub: "teacher-1" } });
-      if (input.endsWith("book-1")) return new Promise<Response>(resolve => { finishOld = resolve; });
+      if (input.endsWith("book-1?view=overview")) return new Promise<Response>(resolve => { finishOld = resolve; });
       return Response.json({ ...fixture, textbook: { ...fixture.textbook, id: "book-2", title: "第二本教材" } });
     }));
     const view = render(<TeacherTextbookDetailPage />);
-    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/textbooks/book-1", expect.objectContaining({ signal: expect.any(AbortSignal) })));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/textbooks/book-1?view=overview", expect.objectContaining({ signal: expect.any(AbortSignal) })));
     routeParams.id = "book-2";
     view.rerender(<TeacherTextbookDetailPage />);
     await screen.findByRole("heading", { name: "第二本教材" });
@@ -117,7 +141,7 @@ describe("textbook reading and graph workspace", () => {
     expect(await screen.findByText(/新版本等待校对/)).toBeInTheDocument();
     expect(screen.getByRole("status").querySelector(".animate-spin")).toBeNull();
     fireEvent.change(screen.getByRole("combobox", { name: "教材版本" }), { target: { value: "revision-2" } });
-    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/textbooks/book-1?revisionId=revision-2", expect.any(Object)));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/textbooks/book-1?view=overview&revisionId=revision-2", expect.any(Object)));
   });
 
   it("shows failed parsing with a retry action", async () => {

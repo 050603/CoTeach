@@ -23,12 +23,12 @@ import { knowledgeReviewCommonIssues } from "@/lib/classroom/knowledge-review";
 import { StagePageHeader } from "@/components/classroom/classroom-ui";
 import { ProcessEvaluationEntry } from "@/components/evaluation/process-evaluation-panel";
 import type { TeacherStageFocus } from "@/lib/classroom/teacher-dashboard-metrics";
-import { summarizeAiLearningStudent } from "@/lib/classroom/ai-learning-summary";
+import { summarizeAiLearningClass } from "@/lib/classroom/ai-learning-summary";
 
 export { computeAiLearningProgress, preciseAiLearningProgress, summarizeAiLearningStudent } from "@/lib/classroom/ai-learning-summary";
 
 export function deriveAiLearningClassMetrics(course: Course) {
-  const summaries = course.students.map((student) => summarizeAiLearningStudent(course, student));
+  const summaries = summarizeAiLearningClass(course);
   const timedStudents = summaries.filter((summary) => summary.hasEvidence && summary.expectedDurationMs > 0);
   const averageVariance = timedStudents.length
     ? Math.round(timedStudents.reduce((sum, item) =>
@@ -90,7 +90,7 @@ export function AiLearningStudentDetails({
   const [sortMetric, setSortMetric] = useState<"progress" | "accuracy">("progress");
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
   const summaries = useMemo(
-    () => course.students.map((student) => summarizeAiLearningStudent(course, student)),
+    () => summarizeAiLearningClass(course),
     [course],
   );
   const sortedSummaries = useMemo(() => [...summaries].sort((left, right) => {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
+import { readEvaluationTemplate } from "./evaluation-template";
 import { evaluationStageKeys } from "./evaluation-stage";
 import { plain, processObject, processInteractionEvidence, processInteractionSources, quizProcessEvidence, structuredProcessEvidence, visibleWorkContent, ownedDecision, formalDecisionEvidence } from "./process-evidence-sources";
 export { processObject } from "./process-evidence-sources";
@@ -60,14 +61,16 @@ export async function readProcessEvidence(participationId: string, checkpoint?: 
   const snapshotAt = checkpoint?.at ?? new Date().toISOString();
   const through = checkpoint ? new Date(checkpoint.at) : undefined;
   const createdBeforeCheckpoint = through ? { createdAt: { lte: through } } : {};
-  const participation = await prisma.classroomParticipation.findUnique({ where: { id: participationId }, include: {
+  const participation = await prisma.classroomParticipation.findUnique({ where: { id: participationId }, select: {
+    instanceId: true,
     enrollment: { select: { userId: true, offeringId: true } },
-    instance: { include: { templateVersion: { select: { snapshot: true } } } },
+    instance: { select: { templateVersionId: true, runtimeConfig: true } },
   } });
   if (!participation) throw new Error("PROCESS_PARTICIPATION_NOT_FOUND");
   const studentId = participation.enrollment.userId;
   const scope = { participationId, classroomInstanceId: participation.instanceId, actorId: studentId, ...createdBeforeCheckpoint };
-  const design = processObject(processObject(participation.instance.templateVersion.snapshot).design);
+  const template = await readEvaluationTemplate(prisma, participation.instance.templateVersionId);
+  const design = processObject(processObject(template).design);
   const classroomId = design.aiLearningClassroomId || processObject(design.content)._openmaicClassroomId;
   const [workspace, messages, interactions, learningInteractions, saves, artifacts, showcases, reflections, selfEvaluations, submissions, quizEvents, topics, materials, decisionEvents] = await Promise.all([
     prisma.studentProjectWorkspace.findUnique({ where: { participationId }, select: { projectState: true, updatedAt: true } }),
@@ -214,7 +217,7 @@ export async function readProcessEvidence(participationId: string, checkpoint?: 
   const selected = selectProcessEvidence(through ? evidence.filter(item => Date.parse(item.occurredAt) <= through.getTime()) : evidence);
   const context = { name: design.name, drivingQuestion: design.drivingQuestion, learningObjectives: design.learningObjectives };
   const runtime = processObject(participation.instance.runtimeConfig);
-  const enabledStageKeys = evaluationStageKeys(participation.instance.templateVersion.snapshot);
+  const enabledStageKeys = evaluationStageKeys(template);
   const stageKey = checkpoint?.stageKey ?? enabledStageKeys[Number(runtime.currentStageIndex ?? 0)] ?? "";
   return { enabledStageKeys, participationId, instanceId: participation.instanceId, studentId, offeringId: participation.enrollment.offeringId, snapshotAt,
     context, stageKey, contractVersion: runtime.evaluationContractVersion,

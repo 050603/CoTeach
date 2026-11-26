@@ -1,5 +1,7 @@
 "use client";
 
+import { useWorkspacePageTiming } from "@/hooks/use-workspace-page-timing";
+import { recordWorkspaceRequest } from "@/lib/observability/workspace-page-timing";
 import { StudentShell } from "@/components/platform/student-shell";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -17,7 +19,8 @@ import { StudentPdfResourceViewer } from "@/components/classroom/simple-stage-re
 type Activity = StudentClassroomActivity & { type: string; description: string | null; config?: { content?: string; url?: string; resourceKind?: "link" | "file"; fileName?: string; questions?: SurveyQuestion[] }; progress: { status: string; progressData?: { answer?: string; answers?: Record<string, SurveyAnswer> } } };
 
 async function fetchActivity(activityId: string, signal: AbortSignal): Promise<Activity> {
-  const response = await fetch(`/api/platform/activities/${activityId}`, { cache: "no-store", signal });
+  recordWorkspaceRequest("student.activity");
+  const response = await fetch(`/api/platform/activities/${activityId}`, { cache: "no-store", headers: { "X-OpenPBL-View": "activity-page" }, signal });
   const data = await response.json();
   if (!response.ok) throw new Error(data.message ?? "无法加载活动");
   return data.activity as Activity;
@@ -90,6 +93,7 @@ function StudentActivityContent({ activityId }: { activityId: string }) {
     return () => window.cancelAnimationFrame(frame);
   }, [activity]);
 
+  useWorkspacePageTiming("student.activity", activity?.id === activityId ? "content" : error ? "error" : null);
   if (error && !activity) return <StudentShell backHref="/student?all=1" backLabel="返回我的课程"><section className="mx-auto max-w-2xl py-20"><h1 className="text-xl font-semibold">暂时无法打开活动</h1><p role="alert" className="mt-3 text-sm text-[var(--pbl-danger)]">{error}</p><button type="button" className="mt-6 min-h-11 rounded-xl bg-[var(--pbl-student)] px-6 text-sm font-semibold text-white" onClick={() => window.location.reload()}>重新加载</button></section></StudentShell>;
   if (!activity || activity.id !== activityId) return <StudentShell backHref="/student?all=1" backLabel="返回我的课程"><StudentClassroomDetailSkeleton /></StudentShell>;
   const classroom = activity.type.toUpperCase() === "CLASSROOM";

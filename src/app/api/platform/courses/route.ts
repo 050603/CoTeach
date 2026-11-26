@@ -1,5 +1,5 @@
 import { authenticateRequest } from "@/lib/auth/request-guards";
-import { listStudentOfferings, PlatformError } from "@/lib/platform/repository";
+import { listStudentCourseCards, listStudentOfferings, PlatformError } from "@/lib/platform/repository";
 import { jsonError } from "@/lib/platform/http";
 
 export const runtime = "nodejs";
@@ -9,9 +9,19 @@ export async function GET(request: Request) {
   const auth = await authenticateRequest(request, "student");
   if ("response" in auth) return auth.response;
   try {
+    const params = new URL(request.url).searchParams;
+    const offeringId = params.get("offeringId");
+    const view = params.get("view");
+    let courses;
+    if (offeringId === null && (view === "entry" || view === "cards")) {
+      const result = await listStudentCourseCards(auth.claims, view === "entry");
+      courses = result.redirectOfferingId ? [{ id: result.redirectOfferingId }] : result.cards;
+    } else {
+      courses = await listStudentOfferings(auth.claims, offeringId ?? undefined);
+    }
     return Response.json(
       {
-        courses: await listStudentOfferings(auth.claims),
+        courses,
         viewer: { id: auth.claims.sub, displayName: auth.claims.studentName },
       },
       { headers: { "Cache-Control": "private, no-store" } },

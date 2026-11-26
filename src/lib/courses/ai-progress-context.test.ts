@@ -10,7 +10,7 @@ describe("narrow AI progress reads", () => {
   beforeEach(() => {
     vi.resetAllMocks(); mocks.configured.mockReturnValue(true);
     mocks.decode.mockReturnValue({ aiLearningClassroomId: "lesson", content: {} });
-    mocks.query.mockResolvedValue([{ id: 'course', snapshot: {}, studentId: 'student', progress: { completedScenes: ['scene'] } }]);
+    mocks.query.mockResolvedValue([{ id: 'course', classroomId: 'lesson', contentClassroomId: 'old-lesson', studentId: 'student', progress: { completedScenes: ['scene'] } }]);
     mocks.find.mockResolvedValue({ id: "course", templateVersion: { snapshot: {} }, participations: [
       { enrollment: { userId: "student" }, workspace: { projectState: { aiLearningProgress: { completedScenes: ["scene"] }, unrelated: "private draft" } } },
     ] });
@@ -20,7 +20,8 @@ describe("narrow AI progress reads", () => {
     expect(mocks.query).toHaveBeenCalledTimes(1);
     expect(mocks.query.mock.calls[0].slice(1)).toEqual(['student', 'course']);
     expect(mocks.find).not.toHaveBeenCalled();
-    expect(context).toMatchObject({ aiLearningClassroomId: "lesson", students: [{ id: "student" }], aiLearningProgress: { student: { completedScenes: ["scene"] } } });
+    expect(context).toMatchObject({ aiLearningClassroomId: "lesson", content: { _openmaicClassroomId: "old-lesson" }, students: [{ id: "student" }], aiLearningProgress: { student: { completedScenes: ["scene"] } } });
+    expect(mocks.decode).not.toHaveBeenCalled();
     expect(JSON.stringify(context)).not.toContain("private draft");
     expect(mocks.legacy).not.toHaveBeenCalled();
   });
@@ -37,16 +38,16 @@ describe("narrow AI progress reads", () => {
     expect(mocks.legacy).toHaveBeenCalledWith("demo", { studentId: "student" });
   });
   it('preserves an empty learner context when the instance exists without their participation or workspace', async () => {
-    mocks.query.mockResolvedValueOnce([{ id: 'course', snapshot: {}, studentId: null, progress: null }]);
+    mocks.query.mockResolvedValueOnce([{ id: 'course', classroomId: null, contentClassroomId: null, studentId: null, progress: null }]);
     expect(await loadAiProgressContext('course', 'student')).toMatchObject({ students: [], aiLearningProgress: {} });
-    mocks.query.mockResolvedValueOnce([{ id: 'course', snapshot: {}, studentId: 'student', progress: null }]);
-    expect(await loadAiProgressContext('course', 'student')).toMatchObject({ students: [{ id: 'student' }], aiLearningProgress: {} });
+    mocks.query.mockResolvedValueOnce([{ id: 'course', classroomId: null, contentClassroomId: 'legacy-lesson', studentId: 'student', progress: null }]);
+    expect(await loadAiProgressContext('course', 'student')).toMatchObject({ aiLearningClassroomId: undefined, content: { _openmaicClassroomId: 'legacy-lesson' }, students: [{ id: 'student' }], aiLearningProgress: {} });
     expect(mocks.legacy).not.toHaveBeenCalled();
   });
   it("preserves template preview progress when no classroom instance exists", async () => {
     mocks.find.mockResolvedValue(null);
     mocks.legacy.mockResolvedValue({ id: "template", aiLearningProgress: {} });
     expect(await loadAiProgressContext("template")).toEqual({ id: "template", aiLearningProgress: {} });
-    expect(mocks.legacy).toHaveBeenCalledWith("template", undefined);
+    expect(mocks.legacy).toHaveBeenCalledWith("template");
   });
 });

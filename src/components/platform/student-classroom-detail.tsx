@@ -15,12 +15,13 @@ type Phase = "pretest" | "posttest";
 
 function assessmentState(activity: StudentClassroomActivity, instance: StudentClassroomInstance, phase: Phase) {
   const experiment = classroomExperiment(activity, instance);
-  const questions = experiment?.enabled ? experiment[phase] : [];
+  const enabled = Boolean(instance.assessmentCounts || experiment?.enabled);
+  const count = instance.assessmentCounts?.[phase] ?? (experiment?.enabled ? experiment[phase]?.length ?? 0 : 0);
   const submitted = Boolean(phase === "pretest" ? instance.pretestSubmitted : instance.posttestSubmitted);
   const available = activity.isOpen && (phase === "pretest"
     ? activity.offering.status === "open" && ["scheduled", "teaching"].includes(instance.status)
     : activity.offering.status === "open" && instance.status === "finished" && Boolean(instance.posttestAvailable));
-  return { count: questions?.length ?? 0, submitted, available, visible: submitted || Boolean(experiment?.enabled && (phase === "posttest" || questions?.length)) };
+  return { count, submitted, available, visible: submitted || (enabled && (phase === "posttest" || count > 0)) };
 }
 
 function CoverArt() {

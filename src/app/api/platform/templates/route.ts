@@ -2,7 +2,7 @@ import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { createPrivateTemplate, listPrivateTemplates, PlatformError } from "@/lib/platform/repository";
 import { jsonError } from "@/lib/platform/http";
-import { listAddedCourses, listAddedTeachingTemplates, listOpenedCourses } from "@/lib/platform/course-library";
+import { listAddedCourses, listAddedTeachingTemplates, listOpenedCourses, readCourseLibraryCards, listTeachingTemplatePicker } from "@/lib/platform/course-library";
 import { isAdminRole } from "@/lib/auth/roles";
 
 export const runtime = "nodejs";
@@ -10,10 +10,16 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   const auth = await authenticateRequest(request, "teacher"); if ("response" in auth) return auth.response;
-  const scope = new URL(request.url).searchParams.get("scope");
+  const search = new URL(request.url).searchParams;
+  const scope = search.get("scope");
+  const cards = search.get("view") === "cards";
   const headers = { "Cache-Control": "private, no-store" };
   if (scope === "manage" && !isAdminRole(auth.claims.role)) return jsonError(request, "FORBIDDEN", "只有管理员可以管理全站课程。", 403);
   try {
+    if (search.get("view") === "picker") return Response.json({ templates: await listTeachingTemplatePicker(auth.claims) }, { headers });
+    if (cards && (scope === "mine" || scope === "site" || scope === "manage")) {
+      return Response.json(await readCourseLibraryCards(auth.claims, scope), { headers });
+    }
     if (scope === "site") return Response.json({ sharedCourses: await listOpenedCourses(auth.claims.sub!) }, { headers });
     if (scope === "mine") {
       const [templates, sharedCourses] = await Promise.all([listPrivateTemplates(auth.claims, "mine"), listAddedCourses(auth.claims.sub!)]);

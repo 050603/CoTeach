@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
@@ -196,6 +197,7 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     const json = (value: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(value) });
+    if (request.method() === 'GET' && pathname === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (pathname === '/api/auth/me') return json({ user: { id: 'e2e-teacher', role: 'teacher', name: '备课验收教师' } });
     if (pathname === '/api/courses') return json({ courses: [course], user: { role: 'teacher', name: '备课验收教师' }, hydrated: true, updatedAt: date });
     if (pathname === `/api/courses/${courseId}/state`) return json({ course, eventCursor: '0' });
@@ -327,7 +329,7 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     const science = { id: 'science', title: '小学科学', author: '科学教研组', currentRevision: { id: mainRevision, version: 1, status: 'READY', format: 'PDF' } };
     const experiments = { id: 'experiments', title: '实验活动手册', currentRevision: { id: supplementalRevision, version: 1, status: 'READY' } };
     const recommendationQueries: string[] = [];
-    await page.route('**/api/textbooks?status=USABLE', (route) => route.fulfill({ json: { textbooks: [science, experiments] } }));
+    await page.route('**/api/textbooks?status=USABLE&view=cards', (route) => route.fulfill({ json: { textbooks: [science, experiments] } }));
     await page.route('**/api/textbooks/recommendations', (route) => {
       if (route.request().method() === 'GET') return route.fulfill({ json: { items: [{ book: experiments }, { book: science }], related: false } });
       recommendationQueries.push(route.request().postDataJSON().query);

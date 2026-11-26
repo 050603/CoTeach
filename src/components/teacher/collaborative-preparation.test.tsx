@@ -190,6 +190,7 @@ describe("CollaborativePreparation", () => {
     const confirmed = { sessionId: ready.id, revision: 4, confirmedAt: "2026-10-23T00:02:00Z", confirmedBy: "teacher-1", plan: plan(), referenceIds: [], textbookSelections: [] };
     const confirm = vi.fn();
     let session = discussing;
+    let polls = 0;
     vi.stubGlobal("fetch", vi.fn(async (_url, init?: RequestInit) => {
       if (init?.method === "POST") {
         session = ready;
@@ -198,6 +199,11 @@ describe("CollaborativePreparation", () => {
       if (init?.method === "PATCH") {
         confirm(JSON.parse(String(init.body)));
         return Response.json({ session: { ...ready, revision: 4, status: "confirmed", confirmed } });
+      }
+      const key = new Headers(init?.headers).get("X-Preparation-Processing");
+      if (key) {
+        expect(key).toBe(`${processing.id}:3`);
+        if (++polls === 1) return new Response(null, { status: 204 });
       }
       return Response.json({ session });
     }));
@@ -211,6 +217,9 @@ describe("CollaborativePreparation", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(screen.queryByRole("timer")).toBeNull();
 
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(polls).toBe(1);
+    expect(screen.queryByRole("timer")).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     const actions = screen.getByRole("region", { name: "课程生成操作" });
     expect(within(actions).getByRole("timer")).toHaveTextContent("15 秒后自动开始生成");

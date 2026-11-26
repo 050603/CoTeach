@@ -26,14 +26,18 @@ export function PlatformSessionBoundary({ children }: { children: ReactNode }) {
   const content = <SessionBoundaryContent pathname={pathname}>{children}</SessionBoundaryContent>;
   const studentLearning = isStudentLearningPath(pathname);
   const activityDetail = /^\/student\/activities\/[^/]+\/?$/u.test(pathname);
-  const teacherClassroom = /^\/teacher\/(?:teach\/[^/]+\/classroom|participations\/[^/]+)(?:\/|$)/u.test(pathname);
+  const teacherParticipation = /^\/teacher\/participations\/[^/]+(?:\/|$)/u.test(pathname);
   const guarded = studentLearning ? <LearningDisplayGuard>{content}</LearningDisplayGuard> : content;
-  const classroom = (studentLearning && !activityDetail) || teacherClassroom;
+  const classroom = (studentLearning && !activityDetail) || teacherParticipation;
   return classroom ? <div className="contents" data-pbl-control-feedback="classroom">{guarded}</div> : guarded;
 }
 
 function SessionBoundaryContent({ children, pathname }: { children: ReactNode; pathname: string }) {
   if (pathname === "/internal/slide-layout-audit" || pathname === "/internal/slide-export") return children;
+  if (/^\/teacher\/teach\/[^/]+\/classroom(?:\/|$)/u.test(pathname)) {
+    // The workbench shares this provider and its pending classroom saves.
+    return <SessionProvider><div className="contents" data-pbl-control-feedback="classroom">{children}</div></SessionProvider>;
+  }
   if (pathname.startsWith("/student/ai-learning/")) {
     return <Suspense fallback={<div className="grid min-h-screen place-items-center bg-white text-sm text-stone-500">正在准备学习环境...</div>}>
       <StandaloneLearningSession><StudentClassroomThemeProvider>{children}</StudentClassroomThemeProvider></StandaloneLearningSession>

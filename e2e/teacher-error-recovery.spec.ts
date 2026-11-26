@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from "../scripts/lib/workspace-reminder-fixture.mjs";
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { SignJWT } from "jose";
@@ -63,6 +64,7 @@ async function installClassroom(page: Page) {
       unexpected.push(`${request.method()} ${path}`);
       return json({ message: "Fixture blocks unexpected mutation" }, 405);
     }
+    if (request.method() === "GET" && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === "/api/auth/me") return json({ user: { id: "recovery-teacher", name: "课堂恢复验收", displayName: "课堂恢复验收", role: "teacher" } });
     if (path === "/api/courses") return json({ courses: [course], user: { role: "teacher", name: "课堂恢复验收" }, hydrated: true, updatedAt: at });
     if (path === `/api/courses/${courseId}/state`) return json({ course, eventCursor: "0" });

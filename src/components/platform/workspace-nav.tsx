@@ -1,6 +1,8 @@
 "use client";
 
+import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
 import Link from "next/link";
+import { WorkspaceReminderMenu } from "./workspace-reminder-menu";
 import { ArrowLeft, BookMarked, BookOpen, Building2, ChevronDown, Layers3, LogOut, Settings2, ShieldCheck } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -51,13 +53,8 @@ export function WorkspaceAccountMenu({
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetch(teacher ? "/api/auth/me" : "/api/platform/auth/student-profile", {
-      cache: "no-store",
-      headers: { "X-OpenPBL-Role": role },
-      signal: controller.signal,
-    }).then(async (response) => {
-      if (!response.ok) return;
-      const data = await response.json() as { user?: { role?: string; displayName?: string; username?: string } | null };
+    void readWorkspaceIdentity(role, controller.signal).then((data) => {
+      if (!data.ok) return;
       if (data.user?.role === role || (teacher && data.user?.role === "admin")) {
         setIdentity({ displayName: data.user.displayName || (teacher ? "教师" : "学生"), username: data.user.username || "", role: data.user.role });
       }
@@ -172,6 +169,7 @@ export function WorkspaceNav({ role, active = "classes", backHref, backLabel, br
         <nav aria-label={teacher ? "教师导航" : "学生导航"}>
           {items.map(({ href, label, icon: Icon, id }) => <Link key={href} href={href} onNavigate={navigation(href)} aria-current={(teacher ? id === active : pathname !== "/student/profile") ? "page" : undefined} className="pbl-workspace-nav-link"><Icon size={16}/><span>{label}</span></Link>)}
         </nav>
+        {teacher && <WorkspaceReminderMenu themeClassName={themeClassName} onNavigate={onNavigate}/>}
         <WorkspaceAccountMenu role={role} fallbackDisplayName={fallbackDisplayName} themeClassName={themeClassName} />
       </div>
     </div>

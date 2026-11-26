@@ -37,7 +37,8 @@ export function NewShowcaseStudentView({ course }: { course: Course }) {
   const [selectedVersionId, setSelectedVersionId] = useState<string>();
   const [pdfMode, setPdfMode] = useState<ShowcaseDisplayMode>("continuous");
   const [drawer, setDrawer] = useState<"help" | null>(null);
-  const [queueOpen, setQueueOpen] = useState(false);
+  const [queueVisibility, setQueueVisibility] = useState<"unopened" | "open" | "closed">("unopened");
+  const queueOpen = queueVisibility === "open";
   const queueId = useId();
   const [readingPositions, setReadingPositions] = useState<Record<string, ShowcaseViewStatePatch>>({});
   const artifacts = data?.ownArtifacts ?? [];
@@ -55,7 +56,7 @@ export function NewShowcaseStudentView({ course }: { course: Course }) {
   const primaryMessage = awaitingSelection ? "作品已提交，等待教师选择" : !ownItem || status === "not-ready" ? "请先上传汇报材料" : status === "completed" ? "本次汇报已完成" : !isCurrent ? next?.studentId === studentId ? "下一位是你，请准备汇报" : `等待教师点名 · 队列第 ${ownItem.position} 位` : status === "called" || status === "rejected" ? "轮到你汇报，请到讲台准备" : status === "pending-approval" ? "轮到你汇报，等待教师打开材料" : "正在汇报，全班正在跟随教师展示";
   if (loading && !data) return <Card className="grid min-h-56 place-items-center"><span className="inline-flex items-center gap-2 text-sm text-[var(--pbl-text-muted)]"><LoaderCircle className="animate-spin" size={18} />正在读取汇报状态…</span></Card>;
 
-  const queueContent = <>
+  const queueContent = queueVisibility !== "unopened" && <>
     <p className="mb-3 text-sm text-[var(--pbl-text-muted)]">{statusText}{ownItem ? ` · 队列第 ${ownItem.position} 位` : ""}{ownItem?.estimatedWaitMinutes !== undefined && !isCurrent && status !== "completed" ? ` · 预计等待约 ${ownItem.estimatedWaitMinutes} 分钟` : ""}</p>
     {data?.queue.length ? <div className="max-h-[min(55dvh,38rem)] space-y-1.5 overflow-y-auto pr-1">{data.queue.map((item) => {
       const mine = item.studentId === studentId;
@@ -72,7 +73,7 @@ export function NewShowcaseStudentView({ course }: { course: Course }) {
             <div className={styles.headerTitle}><h1 className="shrink-0 text-xl font-bold text-[var(--pbl-text-strong)]">成果汇报</h1><Pill size="sm" tone={artifacts.length ? "teal" : "gray"}>已上传 {artifacts.length} 份</Pill></div>
             <button aria-label="查看汇报帮助" aria-haspopup="dialog" className={studentStyles.help} onClick={() => setDrawer("help")} title="汇报帮助" type="button"><CircleHelp aria-hidden="true" size={18} /></button>
           </div>
-          <div className={studentStyles.actions}><FinalArtifactSubmission compact course={course} onSubmitted={() => { if (selectedArtifact) setSelectedVersionId(selectedArtifact.versionId); return reload(); }} variant="showcase" /><button aria-controls={queueId} aria-expanded={queueOpen} className={`${styles.toolbarButton} ${studentStyles.queueToggle}`} onClick={() => setQueueOpen((open) => !open)} type="button"><ListOrdered size={17} />汇报顺序 · {data?.queue.length ?? 0} 人</button></div>
+          <div className={studentStyles.actions}><FinalArtifactSubmission compact course={course} onSubmitted={() => { if (selectedArtifact) setSelectedVersionId(selectedArtifact.versionId); return reload(); }} variant="showcase" /><button aria-controls={queueId} aria-expanded={queueOpen} className={`${styles.toolbarButton} ${studentStyles.queueToggle}`} onClick={() => setQueueVisibility((current) => current === "open" ? "closed" : "open")} type="button"><ListOrdered size={17} />汇报顺序 · {data?.queue.length ?? 0} 人</button></div>
         </header>
         {error ? <div className="mt-2 flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] bg-rose-50 px-3 py-2 text-sm text-rose-700" role="alert">{error}<button className="underline" onClick={() => void reload()} type="button">重试</button></div> : null}
         <section aria-label="当前汇报状态" aria-live="polite" aria-atomic="true" className={studentStyles.status} data-my-turn={myTurn}>

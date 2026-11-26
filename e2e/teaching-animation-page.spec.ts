@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { expect, test, type Locator } from '@playwright/test';
 import { readFile, writeFile } from 'node:fs/promises';
 import { SignJWT } from 'jose';
@@ -104,6 +105,7 @@ for (const width of [1280, 390]) test(`keeps the final export poster covered bef
     const request = route.request(), path = new URL(request.url()).pathname;
     const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     if (path.endsWith('/audio/held.wav')) { audioRequests++; await heldAudio; await route.abort().catch(() => {}); return; }
+    if (request.method() === 'GET' && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === '/api/auth/me') return json({ user: { id: 'animation-teacher', role: 'teacher', name: '动画回归教师' } });
     if (path === '/api/courses') return json({ courses: [course], user: { role: 'teacher', name: '动画回归教师' }, hydrated: true, updatedAt: timestamp });
     if (path.endsWith('/state')) return json({ course, eventCursor: '0' });
@@ -209,6 +211,7 @@ test('restores PPT spotlight and laser around a mixed whiteboard segment, includ
     const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     if (path.endsWith('/audio/mixed.wav')) return route.fulfill({ status: 200, contentType: 'audio/wav', body: wav,
       headers: { 'Content-Length': String(wav.length), 'Accept-Ranges': 'bytes' } });
+    if (request.method() === 'GET' && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === '/api/auth/me') return json({ user: { id: 'animation-teacher', role: 'teacher', name: '动画回归教师' } });
     if (path === '/api/courses') return json({ courses: [course], user: { role: 'teacher', name: '动画回归教师' }, hydrated: true, updatedAt: timestamp });
     if (path.endsWith('/state')) return json({ course, eventCursor: '0' });

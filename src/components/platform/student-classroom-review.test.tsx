@@ -101,6 +101,18 @@ describe("student classroom review home", () => {
     expect(fetcher.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
 
+  it("shows only this student's published project score and optional process score in the classroom review", async () => {
+    const grade = { status: "published", score: 92, processScore: 0, comment: "对照实验记录完整。", version: 1, artifactVersionId: "final-v1", updatedAt: "2026-11-26T08:00:00Z" };
+    fetcher.mockImplementation(async (url: string) => url.endsWith("/project-grades")
+      ? Response.json({ grade }) : Response.json({ courses: [current], studentId: "student" }));
+    render(<StudentClassroomReview record={record}/>);
+    fireEvent.click(await screen.findByRole("button", { name: "评价反馈" }));
+    expect(await screen.findByText("92 分")).toBeVisible();
+    expect(screen.getByText("0 分")).toBeVisible();
+    expect(screen.getByText(grade.comment)).toBeVisible();
+    expect(fetcher).toHaveBeenCalledWith("/api/platform/classroom-instances/classroom/project-grades", expect.objectContaining({ headers: { "X-OpenPBL-Role": "student" } }));
+  });
+
   it.each(["different classroom", "missing identity", "changed identity"])("rejects %s instead of showing unbound records", async failure => {
     fetcher.mockResolvedValue(Response.json({ courses: [{ ...current, id: failure === "different classroom" ? "different" : current.id }], studentId: failure === "missing identity" ? null : failure === "changed identity" ? "other-student" : "student" }));
     render(<StudentClassroomReview record={record} />);

@@ -357,6 +357,15 @@
 .pbl-platform-theme .pbl-student-viewer { display: flex; min-width: 126px; height: 44px; align-items: center; gap: 10px; padding: 0 13px 0 6px; border: 1px solid var(--pbl-border); border-radius: 12px; background: #fff; }
 .pbl-platform-theme .pbl-student-viewer > span { display: grid; width: 32px; height: 32px; flex-shrink: 0; place-items: center; border-radius: 9px; background: var(--pbl-student-soft); color: var(--pbl-student); font-size: 13px; font-weight: 700; }
 .pbl-platform-theme .pbl-student-viewer strong { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pbl-text-strong); font-size: 13px; font-weight: 600; }
+.pbl-platform-theme .pbl-workspace-reminder-trigger:hover,
+.pbl-platform-theme .pbl-workspace-reminder-trigger[data-state=open] { color: var(--pbl-teacher); border-color: var(--pbl-teacher-border); background: var(--pbl-teacher-soft); }
+.pbl-platform-theme .pbl-workspace-reminder-trigger > span { background: var(--pbl-teacher); }
+.pbl-workspace-reminder-link { display: flex; min-height: 44px; align-items: center; justify-content: space-between; gap: 12px; padding: 8px; border-radius: 8px; }
+.pbl-workspace-reminder-link:hover, .pbl-workspace-reminder-link:focus-visible { background: var(--pbl-teacher-soft); }
+.pbl-workspace-reminder-link > span { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.pbl-workspace-reminder-link strong { color: var(--pbl-text); font-size: 14px; font-weight: 600; }
+.pbl-workspace-reminder-link small { color: var(--pbl-text-muted); font-size: 12px; }
+.pbl-workspace-reminder-link svg { flex-shrink: 0; color: var(--pbl-text-muted); }
 .pbl-course-reminder-popover { width: 344px; padding: 18px; border-color: var(--pbl-border); border-radius: 15px; background: #fff; box-shadow: 0 20px 60px #1428421c; }
 .pbl-platform-theme .pbl-course-reminder-item { position: relative; padding: 11px 13px 11px 26px; border-radius: 10px; background: #f7faf9; color: var(--pbl-text); font-size: 13px; line-height: 1.7; }
 .pbl-platform-theme .pbl-course-reminder-item::before { content: ''; position: absolute; top: 16px; left: 11px; width: 5px; height: 5px; border-radius: 50%; background: var(--pbl-student); }

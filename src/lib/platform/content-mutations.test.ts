@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => {
   const tx = { $queryRaw: vi.fn(), $executeRaw: vi.fn(), courseTeacher: model(), courseOffering: model(), chapter: model(), activity: model(), activitySubmission: model(), resource: model(), classroomTemplate: { ...model(), updateManyAndReturn: vi.fn() }, classroomTemplateVersion: model(), classroomInstance: model(), activityProgress: model(), courseInvitation: model(), generationJob: model() };
   return { tx, transaction: vi.fn(), teacher: vi.fn(), student: vi.fn(), activity: vi.fn(), enrollment: vi.fn(), offerings: vi.fn(), experiments: vi.fn(), assignments: vi.fn(), participations: vi.fn(), events: vi.fn(), ensureAssignment: vi.fn() };
 });
-vi.mock("@/lib/db/client", () => ({ prisma: { classroomParticipation: { findMany: mocks.participations }, activity: { findUnique: mocks.activity }, enrollment: { findUnique: mocks.enrollment }, courseOffering: { findMany: mocks.offerings }, classroomTemplate: mocks.tx.classroomTemplate, generationJob: mocks.tx.generationJob, experimentAssessmentSubmission: { findMany: mocks.experiments }, experimentAssessmentAssignment: { findMany: mocks.assignments } } }));
+vi.mock("@/lib/db/client", () => ({ prisma: { $queryRaw: mocks.tx.$queryRaw, classroomParticipation: { findMany: mocks.participations }, activity: { findUnique: mocks.activity }, enrollment: { findUnique: mocks.enrollment }, courseOffering: { findMany: mocks.offerings }, classroomTemplate: mocks.tx.classroomTemplate, generationJob: mocks.tx.generationJob, experimentAssessmentSubmission: { findMany: mocks.experiments }, experimentAssessmentAssignment: { findMany: mocks.assignments } } }));
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: mocks.transaction }));
 vi.mock("./learning-events", () => ({ appendValidatedLearningEvents: mocks.events }));
 vi.mock("./experiment-service", () => ({ ensureExperimentAssignment: mocks.ensureAssignment }));
@@ -470,6 +470,23 @@ describe("activity access concurrent with completion", () => {
     expect(result.instances[0].posttestAvailable).toBe(available);
     expect(result.experiment?.posttest).toHaveLength(available ? 1 : 0);
     expect(mocks.participations).toHaveBeenCalledWith(expect.objectContaining({ where: { instanceId: { in: ["run"] }, enrollmentId: "enrollment" } }));
+  });
+
+  it("refreshes the activity page with an authorized cover and question counts instead of shipping template content", async () => {
+    const form = [{ id: "q", type: "short-answer", prompt: "尚未作答的题目" }];
+    mocks.activity.mockResolvedValue({ id: "activity", type: "CLASSROOM", ...release, chapter: { ...release, offering: { id: "offering", status: "OPEN" } }, classroomInstances: [{
+      id: "run", status: "TEACHING", templateVersionId: "version", templateVersion: { id: "version", version: 1 },
+    }] });
+    mocks.enrollment.mockResolvedValue({ id: "enrollment", status: "ACTIVE", activityProgress: [] });
+    mocks.assignments.mockResolvedValue([{ instanceId: "run", pretestForm: form, posttestForm: form }]);
+    mocks.tx.$queryRaw.mockResolvedValue([{ id: "version", cover: "/cover.webp" }]);
+    const result = await getStudentActivity(studentClaims, "activity", { page: true, refresh: true });
+    expect(mocks.activity.mock.calls[0][0].include.classroomInstances.include.templateVersion.select).toMatchObject({ snapshot: false, mediaRefs: false });
+    expect(result.instance).toMatchObject({ id: "run", canWrite: true, coverImageUrl: "/cover.webp", assessmentCounts: { pretest: 1, posttest: 0 } });
+    expect(result.instance).not.toHaveProperty("templateVersion");
+    expect(JSON.stringify(result)).not.toContain("尚未作答的题目");
+    expect(mocks.events).not.toHaveBeenCalled();
+    expect(mocks.tx.activityProgress.upsert).not.toHaveBeenCalled();
   });
 
   it("uses each classroom run's saved experiment questions without exposing answer keys", async () => {

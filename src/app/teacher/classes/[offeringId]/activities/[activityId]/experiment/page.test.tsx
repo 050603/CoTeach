@@ -17,16 +17,18 @@ const sourceExperiment = {
   randomizeQuestionOrder: true,
   randomizeOptionOrder: true,
 };
-const offerings = [
-  { id: "course-1", name: "当前教学班", chapters: [{ id: "chapter-1", title: "第一章", activities: [target] }] },
-  { id: "course-2", name: "往期教学班", chapters: [{ id: "chapter-2", title: "第二章", activities: [{ id: "classroom-2", title: "实验示范课", type: "Classroom", version: 2, config: { experiment: sourceExperiment } }] }] },
-];
+function experimentResponse(url: string, config: unknown = sourceExperiment) {
+  if (url.includes("view=experiment-sources")) {
+    return { sources: [{ id: "classroom-2", title: "实验示范课", course: "往期教学班", chapter: "第二章", config }] };
+  }
+  return { activity: { ...target, chapter: { title: "第一章", offering: { name: "当前教学班" } } } };
+}
 
 let fetcher: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   fetcher = vi.fn(async (url: string, options?: RequestInit) => {
     if (options?.method === "PATCH") return new Response(JSON.stringify({ activity: { ...target, version: 4 } }));
-    return new Response(JSON.stringify({ offerings }));
+    return new Response(JSON.stringify(experimentResponse(url)));
   });
   vi.stubGlobal("fetch", fetcher);
 });
@@ -185,6 +187,7 @@ describe("独立实验模式配置页", () => {
   it("copies a whole configuration from another course with new question IDs", async () => {
     render(<Page />);
     fireEvent.click(await screen.findByRole("tab", { name: "批量添加与复用" }));
+    await screen.findByRole("option", { name: /实验示范课/ });
     fireEvent.change(screen.getByLabelText("选择已有课堂"), { target: { value: "classroom-2" } });
     fireEvent.click(screen.getByRole("button", { name: "复制整套配置" }));
     expect(screen.getByRole("tab", { name: "共用题 1" })).toBeInTheDocument();
@@ -199,6 +202,7 @@ describe("独立实验模式配置页", () => {
   it("copies a single question from another course into the chosen bank", async () => {
     render(<Page />);
     fireEvent.click(await screen.findByRole("tab", { name: "批量添加与复用" }));
+    await screen.findByRole("option", { name: /实验示范课/ });
     fireEvent.change(screen.getByLabelText("选择已有课堂"), { target: { value: "classroom-2" } });
     fireEvent.change(screen.getByLabelText("复制题目到"), { target: { value: "sharedQuestions" } });
     fireEvent.click(screen.getAllByRole("button", { name: "复制此题" })[0]);
@@ -233,17 +237,14 @@ describe("独立实验模式配置页", () => {
 
   it("copies an entire titled group from another lesson with fresh question and group IDs", async () => {
     const group = { id: "source-group", title: "协作体验", instruction: "根据课堂体验作答" };
-    const groupedOfferings = [offerings[0], {
-      ...offerings[1], chapters: [{ ...offerings[1].chapters[0], activities: [{ ...offerings[1].chapters[0].activities[0], config: {
-        experiment: { ...sourceExperiment, posttest: [
-          { id: "source-scale-1", type: "scale", prompt: "合作顺利", scale: { min: 1, max: 5 }, group },
-          { id: "source-scale-2", type: "scale", prompt: "沟通清楚", scale: { min: 1, max: 5 }, group },
-        ] },
-      } }] }],
-    }];
-    fetcher.mockImplementation(async (_url: string, options?: RequestInit) => new Response(JSON.stringify(options?.method === "PATCH" ? { activity: { ...target, version: 4 } } : { offerings: groupedOfferings })));
+    const config = { ...sourceExperiment, posttest: [
+      { id: "source-scale-1", type: "scale", prompt: "合作顺利", scale: { min: 1, max: 5 }, group },
+      { id: "source-scale-2", type: "scale", prompt: "沟通清楚", scale: { min: 1, max: 5 }, group },
+    ] };
+    fetcher.mockImplementation(async (_url: string, options?: RequestInit) => new Response(JSON.stringify(options?.method === "PATCH" ? { activity: { ...target, version: 4 } } : experimentResponse(_url, config))));
     render(<Page />);
     fireEvent.click(await screen.findByRole("tab", { name: "批量添加与复用" }));
+    await screen.findByRole("option", { name: /实验示范课/ });
     fireEvent.change(screen.getByLabelText("选择已有课堂"), { target: { value: "classroom-2" } });
     fireEvent.click(screen.getByRole("button", { name: "复制整个题组" }));
     expect(screen.getByLabelText("共用第 1 题题干")).toHaveValue("合作顺利");

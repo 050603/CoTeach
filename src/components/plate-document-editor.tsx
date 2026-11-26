@@ -38,7 +38,7 @@ import type {
 import { documentAiCommentStatus } from '@/lib/ai-collaboration/document-comment-types';
 import { documentAiCommentBlockCandidates } from '@/lib/block-discussion-index';
 import { captureDocumentPasteUndo, type DocumentPasteUndo } from '@/lib/browser/document-paste-undo';
-import { DOCUMENT_BLOCK_ID_ATTRIBUTE, isDocumentBlockId, resolveDocumentCommentAnchor, withoutDocumentBlockIds } from '@/lib/ai-collaboration/document-comment-anchor';
+import { DOCUMENT_BLOCK_ID_ATTRIBUTE, indexDocumentComments, isDocumentBlockId, resolveDocumentCommentAnchor, withoutDocumentBlockIds } from '@/lib/ai-collaboration/document-comment-anchor';
 import type { DelegatedWorkDocumentAction } from '@/lib/ai-collaboration/document-policy';
 import { rebaseDocumentActions } from '@/lib/ai-collaboration/document-edit-anchor';
 import { resolveDocumentTextTarget } from '@/lib/ai-collaboration/document-target';
@@ -748,16 +748,24 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
       );
     }, [editor, onAiCommentRead, onAiCommentReply, onAiCommentStatusChange, onAiSuggestionDecision, pendingAiCommentSuggestion]);
 
+    const currentCommentIndex = React.useMemo(() => {
+      let previous: Value | undefined;
+      let index: ReturnType<typeof indexDocumentComments>;
+      return () => {
+        // Slate replaces the root on text edits, moves, and Undo/Redo.
+        if (previous !== editor.children) {
+          index = indexDocumentComments(aiCommentThreads, () => documentAiCommentBlockCandidates(editor));
+          previous = editor.children;
+        }
+        return index;
+      };
+    }, [editor, aiCommentThreads]);
+
     React.useEffect(() => {
       const existingDiscussions = editor
         .getOption(discussionPlugin, 'discussions')
         .filter((discussion) => discussion.source !== 'ai-proactive');
-      const candidates = documentAiCommentBlockCandidates(editor);
-      const activeThreads = aiCommentThreads
-        .filter((thread) => documentAiCommentStatus(thread) === 'open')
-        .map((thread) => ({ thread, index: resolveDocumentCommentAnchor(thread, candidates) }))
-        .filter((entry) => entry.index >= 0);
-      const aiDiscussions: TDiscussion[] = activeThreads.map(({ thread }) => ({
+      const aiDiscussions: TDiscussion[] = currentCommentIndex().active.map((thread) => ({
         id: thread.id,
         comments: thread.comments
           .filter((comment) =>
@@ -801,7 +809,7 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
         ...aiDiscussions,
       ]);
 
-    }, [aiCommentThreads, editor, value]);
+    }, [currentCommentIndex, editor, value]);
 
     // Server-owned AI comments are a view of the current document. Applying
     // split/set/unset transforms here would enter Undo history; skipping their
@@ -811,14 +819,13 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
       NonNullable<React.ComponentProps<typeof Editor>['decorate']>
     >(({ entry: [node, path] }) => {
       if (path.length !== 1 || TextApi.isText(node)) return [];
-      const candidates = documentAiCommentBlockCandidates(editor);
-      return aiCommentThreads.flatMap((thread) => {
-        if (documentAiCommentStatus(thread) !== 'open'
-          || resolveDocumentCommentAnchor(thread, candidates) !== path[0]) return [];
+      const threads = currentCommentIndex().byBlock.get(path[0]);
+      if (!threads) return [];
+      return threads.flatMap((thread) => {
         const range = findUniqueTextRange(node as Value[number], path[0], thread.targetText);
         return range ? [{ ...range, [KEYS.comment]: true, [getCommentKey(thread.id)]: true }] : [];
       });
-    }, [aiCommentThreads, editor]);
+    }, [currentCommentIndex]);
 
     React.useImperativeHandle(ref, () => ({
       focus: () => editorRef.current?.focus(),

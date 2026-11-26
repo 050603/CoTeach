@@ -37,7 +37,7 @@ export function useStudentClassroomDetail(initialActivity: StudentClassroomActiv
     const current = ++sequence.current;
     setRefreshing(true);
     try {
-      const response = await boundedFetch(`/api/platform/activities/${encodeURIComponent(activityId)}?refresh=1`, { cache: "no-store", signal: controller.signal });
+      const response = await boundedFetch(`/api/platform/activities/${encodeURIComponent(activityId)}?refresh=1`, { cache: "no-store", headers: { "X-OpenPBL-View": "activity-page" }, signal: controller.signal });
       const data = await response.json().catch(() => ({}));
       if (controller.signal.aborted || sequence.current !== current) return;
       if (!response.ok) {

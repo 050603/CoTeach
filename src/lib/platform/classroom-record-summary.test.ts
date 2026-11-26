@@ -21,6 +21,11 @@ describe("classroom teacher evaluation summary", () => {
     expect(teacherEvaluationSummary([teacher("FORMATIVE", null)], true).teacherStatus).toBe("submitted");
     expect(teacherEvaluationSummary([teacher("PBL_PUBLICATION", { teacherEvaluation: { status: "submitted" } })], true)).toEqual({ teacherStatus: "none", published: false, publishedTeacher: false, pending: true });
   });
+  it("includes a published project score even when the optional process score and comment are empty", () => {
+    const grade = { status: "published", score: 0, artifactVersionId: "report-v2", version: 1, updatedAt: "2026-11-26", comment: "" };
+    expect(teacherEvaluationSummary([teacher("PBL_PROJECT_GRADE", grade)], true))
+      .toEqual({ teacherStatus: "submitted", published: true, publishedTeacher: true, pending: false });
+  });
   it("does not request evaluation for a workspace draft or a version without a submission time", () => {
     const hasFinalOutput = hasFinalClassroomOutput({ submissions: [], artifacts: [{ versions: [{ status: "DRAFT", submittedAt: new Date() }, { status: "SUBMITTED", submittedAt: null }] }] });
     expect(hasFinalOutput).toBe(false);

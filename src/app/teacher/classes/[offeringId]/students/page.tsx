@@ -152,14 +152,16 @@ function TeacherStudentsContent() {
   }, [load]);
 
   const filtered = useMemo(() => filterStudentRecords(summary?.students ?? [], navigation), [navigation, summary]);
-  const { selected, index } = resolveStudentSelection(filtered, navigation);
+  const { selected: candidate, index } = resolveStudentSelection(filtered, navigation);
+  const missingAccount = Boolean(summary && navigation.tab === "account" && navigation.student && candidate?.enrollmentId !== navigation.student);
+  const selected = missingAccount ? null : candidate;
   const selectedId = selected?.enrollmentId ?? null;
   // Canonicalize changed membership and obsolete query parameters while preserving valid student links.
   useEffect(() => {
-    if (!summary) return;
+    if (!summary || missingAccount) return;
     const next = { ...navigation, student: selectedId, view: selectedId ? navigation.view : "list" as const };
     if (studentNavigationQuery(next) !== window.location.search.slice(1)) navigate(next, true);
-  }, [navigate, navigation, selectedId, summary]);
+  }, [navigate, navigation, selectedId, summary, missingAccount]);
   useEffect(() => {
     const viewport = studentListViewport.current;
     const item = studentButtons.current.get(selectedId ?? "");
@@ -313,6 +315,7 @@ function TeacherStudentsContent() {
       </header>
       {error ? <div className="mt-5"><PlatformError message={error} onRetry={() => void refresh()}/></div> : null}
       {loading ? <PlatformLoading label="正在汇总学生学习记录…"/> : summary ? <>
+        {missingAccount && <p role="status" className="my-4 text-sm text-[var(--pbl-text-muted)]">当前名单中找不到该学生，请重新选择。</p>}
         <section aria-label="班级学习概览" className={styles.stats}>{stats.map(({ label, value, filter: attention, hint, icon: Icon }) => <button key={label} className={`${styles.stat} pbl-choice`} onClick={() => filter({ attention })} aria-pressed={navigation.attention === attention}>
           <span className={styles.statIcon}><Icon size={18}/></span><span><span className={styles.statLabel}>{label}</span><strong>{value}</strong><small>{hint}</small></span>
         </button>)}</section>
@@ -448,10 +451,25 @@ function StudentPasswordResetApproval({ enrollmentId, offeringId }: { enrollment
   useEffect(() => {
     void refresh();
     const checkVisible = () => { if (document.visibilityState === "visible") void refresh(); };
+    const openTodo = (event: Event) => {
+      const href = (event as CustomEvent<{ href: string }>).detail?.href;
+      if (!href) return;
+      const target = new URL(href, window.location.origin);
+      if (target.pathname !== window.location.pathname || target.searchParams.get("student") !== enrollmentId || target.searchParams.get("tab") !== "account") return;
+      reader.current?.abort();
+      reader.current = null;
+      void refresh();
+    };
     const timer = setInterval(checkVisible, 10000);
     document.addEventListener("visibilitychange", checkVisible);
-    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", checkVisible); reader.current?.abort(); reader.current = null; mutation.current?.abort(); mutation.current = null; };
-  }, [refresh]);
+    window.addEventListener("workspace-todo-opened", openTodo);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", checkVisible);
+      window.removeEventListener("workspace-todo-opened", openTodo);
+      reader.current?.abort(); reader.current = null; mutation.current?.abort(); mutation.current = null;
+    };
+  }, [enrollmentId, refresh]);
   async function decide(action: "approve" | "cancel") {
     if (!request || mutation.current) return;
     const controller = new AbortController(); mutation.current = controller;
@@ -460,7 +478,10 @@ function StudentPasswordResetApproval({ enrollmentId, offeringId }: { enrollment
       const response = await teacherPlatformFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enrollmentId, requestId: request.id, action }), signal: controller.signal });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message ?? "申请状态已变化，请刷新后重试");
-      if (!controller.signal.aborted) setRequest(data.request);
+      if (!controller.signal.aborted) {
+        setRequest(data.request);
+        window.dispatchEvent(new Event("workspace-todos-updated"));
+      }
     } catch (reason) { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "操作失败，请重试"); }
     finally { if (mutation.current === controller) { mutation.current = null; setBusy(false); void refresh(); } }
   }

@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { browserLearningEventReceipt, createBrowserActionReceipts } from '../scripts/lib/classroom-acceptance-action-receipts.mjs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { SignJWT } from 'jose';
@@ -98,6 +99,7 @@ async function fixture(page: Page, options: { projection?: boolean; activityErro
     if (!path.startsWith('/api/') && ['GET', 'HEAD'].includes(method)) return route.continue();
     if (path.startsWith('/api/openmaic/interactive-runtime/') && method === 'GET') return route.continue();
     if (!['GET', 'HEAD'].includes(method)) writes.push(`${method} ${path}`);
+    if (method === 'GET' && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === '/api/auth/me') return json({ user: { id: 'isolation-teacher', role: 'teacher', name: '播放器验收教师', displayName: '播放器验收教师' } });
     if (path === '/api/courses') return json({ courses: [course], user: { role: 'teacher', name: '播放器验收教师' }, hydrated: true, updatedAt: at });
     if (path === `/api/courses/${courseId}/state`) return json({ course, eventCursor: '0' });

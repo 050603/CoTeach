@@ -157,6 +157,20 @@ async function validateConfirmationSources(courseId: string, ownerId: string, st
   return materials;
 }
 
+// A worker commits its visible answer and the new session status together.
+// Heartbeats and unpublished receipts leave the teacher's processing snapshot intact.
+export async function isPreparationStillProcessing(courseId: string, ownerId: string, sessionId: string, revision: number) {
+  const now = new Date();
+  const row = await prisma.coursePreparationSession.findUnique({
+    where: { templateId: courseId, id: sessionId, status: "PROCESSING", revision, turns: { none: {
+      revision, status: { in: ["PENDING", "RUNNING"] },
+      OR: [{ leaseExpiresAt: { lt: now } }, { leaseExpiresAt: null, createdAt: { lt: new Date(now.getTime() - 60_000) } }],
+    } } },
+    select: { ownerId: true },
+  });
+  return Boolean(row && (row.ownerId === ownerId || await isActiveAdministrator(ownerId)));
+}
+
 /** GET is allowed to mark abandoned model work retryable, never to run another model call. */
 export async function loadPreparationSession(courseId: string, ownerId: string): Promise<PreparationSessionSnapshot | null> {
   let row = await prisma.coursePreparationSession.findUnique({ where: { templateId: courseId }, include: { turns: { orderBy: { revision: "asc" } } } });

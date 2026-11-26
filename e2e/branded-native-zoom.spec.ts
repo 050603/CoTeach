@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { chromium, expect, test, type Page, type TestInfo } from '@playwright/test';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -161,10 +162,12 @@ for (const physical of physicalSizes) {
             }
           } else {
             const fixtures: Record<string, unknown> = {
+              [workspaceReminderFixture.path]: workspaceReminderFixture.empty,
               '/api/auth/me': { user: { id: `native-brand-${currentRole}`, role: currentRole, displayName: '原生缩放验收', username: 'native-brand' } },
               '/api/platform/auth/teacher-register': { available: false },
               '/api/platform/auth/student-profile': { user: { id: 'native-brand-student', role: 'student', username: 'native-brand-student', displayName: '原生缩放验收' } },
-              '/api/platform/offerings': { offerings: [course] },
+              '/api/platform/offerings': { offerings: [{ ...course, chapterCount: course.chapters.length, activityCount: 0 }] },
+              [`/api/platform/offerings/${course.id}`]: { offering: course },
               '/api/platform/templates': { templates: [] },
               '/api/platform/activities/native-brand-survey': { activity: {
                 id: 'native-brand-survey', type: 'Form', title: '原生缩放学习问卷', isOpen: true,

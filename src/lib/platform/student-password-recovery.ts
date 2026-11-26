@@ -66,10 +66,42 @@ export async function getStudentPasswordResetRequest(browserToken?: string) {
   return publicRequest(row, row.user);
 }
 
+function taughtOffering(teacherId: string) {
+  return { teachers: { some: { userId: teacherId } } };
+}
+
+export async function listPendingStudentPasswordResets(teacherId: string) {
+  const enrollments = { status: enrolled, offering: taughtOffering(teacherId) };
+  const requests = await prisma.studentPasswordResetRequest.findMany({
+    where: {
+      ...activeRequest, approvedAt: null, expiresAt: { gt: new Date() },
+      user: { ...activeStudent, enrollments: { some: enrollments } },
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+    select: {
+      id: true,
+      user: { select: {
+        displayName: true,
+        enrollments: {
+          where: enrollments, orderBy: [{ joinedAt: "desc" }, { id: "asc" }], take: 1,
+          select: { id: true, offering: { select: { id: true, name: true } } },
+        },
+      } },
+    },
+  });
+  return requests.flatMap(({ id, user }) => {
+    const [enrollment] = user.enrollments;
+    return enrollment ? [{
+      id, studentName: user.displayName, offeringName: enrollment.offering.name,
+      offeringId: enrollment.offering.id, enrollmentId: enrollment.id,
+    }] : [];
+  });
+}
+
 async function scopedStudent(claims: AuthClaims, offeringId: string, enrollmentId: string, db: PlatformDb = prisma) {
   const teacher = await requireTeacherUser(claims, db);
   const enrollment = await db.enrollment.findFirst({
-    where: { id: enrollmentId, offeringId, status: enrolled, user: activeStudent, ...(isAdminRole(teacher.role) ? {} : { offering: { teachers: { some: { userId: teacher.id } } } }) },
+    where: { id: enrollmentId, offeringId, status: enrolled, user: activeStudent, ...(isAdminRole(teacher.role) ? {} : { offering: taughtOffering(teacher.id) }) },
     select: { userId: true, user: { select: { username: true, displayName: true } } },
   });
   if (!enrollment) throw new PlatformError("NOT_FOUND", "学生关系不存在或不属于你的教学班", 404);

@@ -3,6 +3,7 @@ import type { AuthClaims } from "@/lib/auth/session";
 
 const mocks = vi.hoisted(() => ({ access: vi.fn(), user: vi.fn(), instance: vi.fn(), participants: vi.fn(), reports: vi.fn(), jobs: vi.fn() }));
 vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.access, getPlatformUser: mocks.user }));
+vi.mock("./latest-process-reports", () => ({ latestProcessReports: mocks.reports, PROCESS_REPORT_TYPE: "PBL_PROCESS_REPORT" }));
 vi.mock("@/lib/db/client", () => ({ prisma: {
   classroomInstance: { findUnique: mocks.instance }, classroomParticipation: { findMany: mocks.participants },
   aiSupportRecord: { findMany: mocks.reports }, $queryRaw: mocks.jobs,

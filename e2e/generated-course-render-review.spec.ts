@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { test, expect } from '@playwright/test';
 import { SignJWT } from 'jose';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -48,6 +49,7 @@ test('renders every generated teaching slide with loaded fonts and records page-
   await page.route('**/api/**', async (route) => {
     const request = route.request(), path = new URL(request.url()).pathname;
     const json = (value: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(value) });
+    if (request.method() === 'GET' && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === '/api/auth/me') return json({ user: { id: 'e2e-teacher', role: 'teacher', name: '逐页验收', displayName: '逐页验收' } });
     if (path === '/api/courses') return json({ courses: [course], user: { role: 'teacher', name: '逐页验收' }, hydrated: true, updatedAt: course.updatedAt });
     if (path.endsWith('/state')) return json({ course, eventCursor: '0' });

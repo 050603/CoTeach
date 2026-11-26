@@ -42,9 +42,10 @@ export type PblTemplateVersionDetail = PblTemplateVersionSummary & {
   classroomAvailable: boolean;
 };
 
-function versionSummary(version: { version: number; status: string; createdAt: Date; snapshot: unknown }): PblTemplateVersionSummary {
+type HistoryVersion = { version: number; status: string; createdAt: Date; snapshot: unknown; pageCount: number; resourceCount: number };
+
+function versionSummary(version: HistoryVersion): PblTemplateVersionSummary {
   const design = decodePblTemplate(version.snapshot);
-  const studentPages = design?.content._openmaicSceneOutlines?.filter((page) => page.audience !== "teacher") ?? [];
   const audit = design?.content.teachingTimingAudit;
   return {
     version: version.version,
@@ -53,8 +54,8 @@ function versionSummary(version: { version: number; status: string; createdAt: D
     name: design?.name ?? "无法读取的旧版课程",
     subject: design?.subject ?? "",
     grade: design?.grade ?? "",
-    pageCount: studentPages.length,
-    resourceCount: design?.resources?.length ?? 0,
+    pageCount: design ? version.pageCount : 0,
+    resourceCount: design ? version.resourceCount : 0,
     stageMinutes: design?.content.stagePlan?.totalMinutes ?? null,
     measuredSpeechSeconds: audit?.narrationDurationSource === "actual-audio"
       ? audit.substantiveTeachingDurationSec + audit.assessmentAudioDurationSec : null,
@@ -63,12 +64,50 @@ function versionSummary(version: { version: number; status: string; createdAt: D
 }
 
 export async function getPblTemplateVersionHistory(id: string, selectedVersion?: number, db: PlatformDb = prisma) {
-  const template = await db.classroomTemplate.findUnique({
-    where: { id },
-    select: { updatedAt: true, versions: { orderBy: { version: "desc" }, select: { version: true, status: true, createdAt: true, snapshot: true } } },
-  });
-  if (!template) throw new PlatformError("NOT_FOUND", "课程不存在", 404);
-  const selected = template.versions.find((version) => version.version === (selectedVersion ?? template.versions[0]?.version));
+  // Keep version counts, the selected detail, and the last-update token in one
+  // database snapshot. Old drafts need counts, never all of their lesson content.
+  const rows = await db.$queryRaw<Array<HistoryVersion & { updatedAt: Date; selected: boolean }>>`
+    WITH history AS (
+      SELECT t."updatedAt", v.version, v.status, v."createdAt", v.snapshot,
+        v.version = coalesce(${selectedVersion ?? null}::int, max(v.version) OVER ()) AS selected
+      FROM "ClassroomTemplate" t LEFT JOIN "ClassroomTemplateVersion" v ON v."templateId" = t.id WHERE t.id = ${id}
+    )
+    SELECT h."updatedAt", h.version, h.status, h."createdAt", h.selected, pages.count AS "pageCount",
+      CASE WHEN jsonb_typeof(d.resources) = 'array' THEN jsonb_array_length(d.resources) ELSE 0 END AS "resourceCount",
+      CASE WHEN root."schemaVersion" = '2'::jsonb AND root.kind = '"pbl-course"'::jsonb AND jsonb_typeof(d.name) = 'string'
+        AND jsonb_typeof(d.stages) = 'array' AND jsonb_typeof(d.content) = 'object'
+        THEN jsonb_build_object('schemaVersion', 2, 'kind', 'pbl-course', 'design', jsonb_build_object(
+          'name', d.name, 'subject', d.subject, 'grade', d.grade, 'stages', '[]'::jsonb,
+          'summary', CASE WHEN h.selected THEN d.summary END, 'drivingQuestion', CASE WHEN h.selected THEN d."drivingQuestion" END,
+          'learningObjectives', CASE WHEN h.selected THEN d."learningObjectives" END,
+          'aiLearningClassroomId', CASE WHEN h.selected THEN d."aiLearningClassroomId" END,
+          'teacherClassroomId', CASE WHEN h.selected THEN d."teacherClassroomId" END,
+          'resources', CASE WHEN h.selected THEN (
+            SELECT jsonb_agg(jsonb_build_object('id', r.item -> 'id', 'title', r.item -> 'title') ORDER BY r.ord)
+            FROM jsonb_array_elements(CASE WHEN jsonb_typeof(d.resources) = 'array' THEN d.resources END) WITH ORDINALITY r(item, ord)
+          ) END,
+          'content', jsonb_build_object('stagePlan', CASE WHEN c."stagePlan" IS NOT NULL THEN jsonb_build_object(
+            'totalMinutes', c."stagePlan" -> 'totalMinutes', 'stages', CASE WHEN h.selected THEN c."stagePlan" -> 'stages' END) END,
+            'teachingTimingAudit', c."teachingTimingAudit", '_openmaicSceneOutlines', pages.items,
+            '_openmaicClassroomId', CASE WHEN h.selected THEN c."_openmaicClassroomId" END,
+            'teacherClassroomId', CASE WHEN h.selected THEN c."teacherClassroomId" END))) END AS snapshot
+    FROM history h
+    CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(h.snapshot) = 'object' THEN h.snapshot END)
+      AS root("schemaVersion" jsonb, kind jsonb, design jsonb)
+    CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(root.design) = 'object' THEN root.design END)
+      AS d(name jsonb, subject jsonb, grade jsonb, stages jsonb, summary jsonb, "drivingQuestion" jsonb, "learningObjectives" jsonb,
+        "aiLearningClassroomId" jsonb, "teacherClassroomId" jsonb, resources jsonb, content jsonb)
+    CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(d.content) = 'object' THEN d.content END)
+      AS c("stagePlan" jsonb, "teachingTimingAudit" jsonb, "_openmaicSceneOutlines" jsonb, "_openmaicClassroomId" jsonb, "teacherClassroomId" jsonb)
+    CROSS JOIN LATERAL (
+      SELECT count(*)::int AS count, jsonb_agg(jsonb_build_object('id', p.item -> 'id', 'title', p.item -> 'title',
+        'stageLabel', p.item -> 'stageLabel', 'targetDurationSec', p.item -> 'targetDurationSec',
+        'estimatedDuration', p.item -> 'estimatedDuration') ORDER BY p.ord) FILTER (WHERE h.selected) AS items
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(c."_openmaicSceneOutlines") = 'array' THEN c."_openmaicSceneOutlines" END)
+        WITH ORDINALITY p(item, ord) WHERE p.item ->> 'audience' IS DISTINCT FROM 'teacher'
+    ) pages ORDER BY h.version DESC`;
+  if (!rows.length) throw new PlatformError("NOT_FOUND", "课程不存在", 404);
+  const selected = rows.find(row => row.selected);
   if (!selected) throw new PlatformError("VERSION_NOT_FOUND", "所选历史版本不存在", 404);
   const design = decodePblTemplate(selected.snapshot);
   const classroomId = design?.aiLearningClassroomId || design?.content._openmaicClassroomId || null;
@@ -96,8 +135,8 @@ export async function getPblTemplateVersionHistory(id: string, selectedVersion?:
     } : null,
     classroomAvailable,
   };
-  return { courseVersion: template.updatedAt.getTime(), latestVersion: template.versions[0]?.version ?? null,
-    versions: template.versions.map(versionSummary), selected: detail };
+  return { courseVersion: selected.updatedAt.getTime(), latestVersion: rows[0].version,
+    versions: rows.map(versionSummary), selected: detail };
 }
 
 /** Restore a historical snapshot as a new draft; every previous version keeps its snapshot. */

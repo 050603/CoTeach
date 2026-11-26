@@ -142,8 +142,10 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
     }
     setLoaded(true);
   }, []);
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const response = await fetch(endpoint, { cache: "no-store", signal });
+  const load = useCallback(async (signal?: AbortSignal, processingKey?: string) => {
+    const response = await fetch(endpoint, { cache: "no-store", signal,
+      ...(processingKey ? { headers: { "X-Preparation-Processing": processingKey } } : {}) });
+    if (processingKey && response.status === 204) return;
     const payload = await readJsonResponse<SessionResponse>(response, "备课会话读取失败，请重试。");
     if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail || payload.message, "暂时无法读取备课会话"));
     if (!signal?.aborted) acceptSession(payload.session ?? null);
@@ -159,20 +161,21 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
     if (!loaded || !draftKey) return;
     try { window.sessionStorage.setItem(draftKey, message); } catch { /* Server saves submitted turns. */ }
   }, [draftKey, loaded, message]);
+  const processingKey = processing ? `${session.id}:${session.revision}` : undefined;
   useEffect(() => {
-    if (!processing) return;
+    if (!processingKey) return;
     const controller = new AbortController();
     let timer = window.setTimeout(poll, 2_000);
     async function poll() {
       try {
-        await load(controller.signal);
+        await load(controller.signal, processingKey);
         if (!controller.signal.aborted) setError("");
       }
       catch (cause) { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "会话同步失败，请重试"); }
       if (!controller.signal.aborted) timer = window.setTimeout(poll, 2_000);
     }
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [load, processing]);
+  }, [load, processingKey]);
 
   const latestAssistant = session?.turns.findLast((turn) => turn.role === "assistant");
   const latestAnswer = session?.turns.findLast((turn) => turn.role === "user");

@@ -92,6 +92,11 @@
   .pbl-platform-theme .pbl-platform-topbar-context { flex-basis: 100%; justify-content: space-between; }
   .pbl-platform-theme .pbl-platform-topbar-divider { display: none; }
   .pbl-platform-theme .pbl-platform-topbar-actions { width: 100%; justify-content: space-between; }
+  .pbl-platform-topbar[data-role=teacher] .pbl-platform-topbar-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .pbl-platform-topbar[data-role=teacher] .pbl-platform-topbar-actions { display: contents; }
+  .pbl-platform-topbar[data-role=teacher] .pbl-workspace-reminder-trigger { grid-area: 1 / 2; justify-self: end; }
+  .pbl-platform-topbar[data-role=teacher] nav { grid-area: 2 / 1; }
+  .pbl-platform-topbar[data-role=teacher] .pbl-teacher-account-trigger { grid-area: 2 / 2; justify-self: end; }
   .pbl-platform-theme .pbl-workspace-brand img { max-width: 132px; height: auto; }
   .pbl-platform-theme .pbl-workspace-back { max-width: 55%; }
   .pbl-platform-theme .pbl-workspace-content { padding-block: 20px 36px; }

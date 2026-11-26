@@ -2,6 +2,7 @@
 // Run: node scripts/check-desktop-layout.mjs [--source-css] [--assert]
 // Optional filters: LAYOUT_SCENARIOS=home,student-courses LAYOUT_DEVICES=phone-portrait,pad-landscape
 // Engine and viewport emulation check responsive behavior; they do not replace Windows/macOS hardware testing.
+import { workspaceReminderFixture } from './lib/workspace-reminder-fixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,11 +36,13 @@ const activity = { id: 'layout-survey', title: '项目学习过程与协作体�
 const survey = { activity, analytics: { submittedCount: 27, totalStudents: 30, completionRate: 90, questions }, updatedAt: '2026-09-11T08:00:00Z' };
 const registrationOrganization = { id: '00000000-0000-4000-8000-000000000025', name: '布局测试教研组织', acceptsJoinKey: true };
 const fixtures = {
+  [workspaceReminderFixture.path]: workspaceReminderFixture.empty,
   '/api/auth/me': { user: { id: 'layout-teacher', username: 'layout', displayName: '布局测试教师', role: 'teacher' } },
   '/api/platform/auth/teacher-register': { available: true, organizations: [registrationOrganization] },
   '/api/platform/auth/student-profile': { user: { id: 'layout-student', username: 'layout', displayName: '布局测试学生', role: 'student' } },
   '/api/platform/courses': { courses, viewer: { id: 'layout-student', displayName: '布局测试学生' } },
-  '/api/platform/offerings': { offerings: [course, ...courses.slice(1)] },
+  '/api/platform/offerings': { offerings: [course, ...courses.slice(1)].map(item => ({ ...item, chapterCount: item.chapters.length, activityCount: item.chapters.reduce((sum, chapter) => sum + chapter.activities.length, 0) })) },
+  '/api/platform/offerings/layout-course': { offering: course, activity: { ...course.chapters[0].activities.at(-1), chapter: { title: course.chapters[0].title, offering: { name: course.name } } } },
   '/api/platform/templates': { templates: courses.map(c => ({ id: c.id, title: c.name, description: c.description, status: 'ACTIVE', versions: [{ id: 'v1', version: 1, status: 'published', createdAt: '2026-09-01', snapshot: {} }] })) },
   '/api/platform/activities/layout-survey': { activity },
   '/api/platform/activities/layout-survey/survey-results': survey,
@@ -238,9 +241,20 @@ fixtures['/api/course-quality-review/settings'] = { settings: {} };
           const readOnly = ['GET', 'HEAD', 'OPTIONS'].includes(request.method()) || pathname === '/api/platform/auth/invite' && request.method() === 'POST';
           if (!readOnly) blockedMutations.push({ pathname, method: request.method() });
           else if (!fixtures[pathname]) missingFixtures.push(pathname);
-          const fixture = id === 'student-course-long-copy' && pathname === '/api/platform/courses'
-            ? { ...fixtures[pathname], courses: [longCopyCourse] }
-            : fixtures[pathname];
+          let fixture = fixtures[pathname];
+          if (fixture && pathname === '/api/platform/courses') {
+            const params = new URL(request.url()).searchParams;
+            if (params.has('offeringId')) {
+              const detail = id === 'student-course-long-copy' ? longCopyCourse : course;
+              fixture = { ...fixture, courses: params.get('offeringId') === detail.id ? [detail] : [] };
+            } else if (['entry', 'cards'].includes(params.get('view'))) {
+              fixture = { ...fixture, courses: courses.map(({ id, name, term, status, startsAt, description, coverImageUrl, teacher, chapters }) => {
+                const tasks = chapters.flatMap(chapter => chapter.activities);
+                return { id, name, term, status, startsAt, description, coverImageUrl, teacher, chapterCount: chapters.length,
+                  activityCount: tasks.length, completedCount: tasks.filter(task => task.progress.status === 'completed').length, classroomStatus: '待安排课堂' };
+              }) };
+            }
+          }
           return intercepted.fulfill({ status: !readOnly ? 405 : fixture ? 200 : 404, contentType: 'application/json', body: JSON.stringify(readOnly && fixture || { message: 'Layout fixture unavailable' }) });
         });
         const started = Date.now();

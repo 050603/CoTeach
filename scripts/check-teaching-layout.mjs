@@ -4,6 +4,7 @@
 // Filters: TEACHING_SCENARIOS=preparation,code,player TEACHING_DEVICES=phone-portrait
 // TEACHING_NATIVE_ZOOM=1 uses real browser zoom with a fixed outer window.
 // Without it, TEACHING_ZOOM only models equivalent CSS viewports, not acceptance.
+import { workspaceReminderFixture } from './lib/workspace-reminder-fixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -241,6 +242,7 @@ try {
         if (pathname === '/api/layout-launch-brief.txt') return intercepted.fulfill({ status: 200, contentType: 'text/plain', body: '比较前先固定观察时长，保留地点与原始记录。' });
         let body;
         if (pathname === '/api/courses') body = state;
+        else if (request.method() === 'GET' && pathname === workspaceReminderFixture.path) body = workspaceReminderFixture.empty;
         else if (pathname === '/api/auth/me') body = { user: { id: `layout-${role}`, role, displayName: '布局测试', username: 'layout' } };
         else if (pathname.endsWith('/presence')) body = { members: [] };
         else if (pathname.endsWith('/events')) body = { events: [], nextCursor: 0 };

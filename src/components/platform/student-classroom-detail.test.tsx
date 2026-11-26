@@ -38,6 +38,12 @@ describe("classroom detail guidance", () => {
     expect(fetcher.mock.calls.some(([url]) => url.includes('/enter'))).toBe(false);
   });
 
+  it("shows assessment access from the compact question counts", () => {
+    render(<StudentClassroomDetail initialActivity={{ ...base, instance: { ...base.instance!, assessmentCounts: { pretest: 3, posttest: 0 } } }} />);
+    expect(screen.getByRole("link", { name: "开始前测" })).toBeVisible();
+    expect(screen.getByText(/共 3 题/)).toBeVisible();
+  });
+
   it('does not prepare private teaching material while a required pretest remains unanswered', () => {
     vi.stubGlobal('caches', {});
     render(<StudentClassroomDetail initialActivity={{ ...base, instance: { ...base.instance!, pretestSubmitted: false, experiment } }} />);

@@ -1,5 +1,6 @@
 "use client";
 
+import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -17,11 +18,11 @@ export default function VerifyCoursePage() {
   const [teacherId, setTeacherId] = useState<string | null>();
   useEffect(() => {
     const controller = new AbortController();
-    void fetch("/api/auth/me", { cache: "no-store", headers: { "X-OpenPBL-Role": "teacher" }, signal: controller.signal })
-      .then((response) => response.ok ? response.json() : null)
+    void readWorkspaceIdentity("teacher", controller.signal)
+      .then((response) => response.ok ? response : null)
       .then((data) => {
         const id = data?.user?.sub ?? data?.user?.id;
-        if (!controller.signal.aborted) setTeacherId(["teacher", "admin"].includes(data?.user?.role) && typeof id === "string" ? id : null);
+        if (!controller.signal.aborted) setTeacherId(["teacher", "admin"].includes(data?.user?.role ?? "") && typeof id === "string" ? id : null);
       }).catch(() => { if (!controller.signal.aborted) setTeacherId(null); });
     return () => controller.abort();
   }, []);

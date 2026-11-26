@@ -47,11 +47,14 @@ export function validatePblAnswers(source: PblEvaluationRecord["source"], answer
 export function pblAssignmentPairs(reviewers: string[], targets: string[], count: number) {
   const sorted = [...new Set(reviewers)].sort();
   const candidates = [...new Set(targets)].sort();
+  const positions = new Map(candidates.map((id, index) => [id, index]));
   return sorted.flatMap((reviewerParticipationId, index) => {
-    const own = candidates.indexOf(reviewerParticipationId);
-    const start = own >= 0 ? own + 1 : index;
-    const ring = candidates.map((_, n) => candidates[(start + n) % candidates.length]).filter(target => target !== reviewerParticipationId);
-    return ring.slice(0, count).map(targetParticipationId => ({ reviewerParticipationId, targetParticipationId }));
+    const own = positions.get(reviewerParticipationId);
+    const start = own === undefined ? index : own + 1;
+    const available = candidates.length - (own === undefined ? 0 : 1);
+    return Array.from({ length: Math.min(count, available) }, (_, offset) => ({
+      reviewerParticipationId, targetParticipationId: candidates[(start + offset) % candidates.length],
+    }));
   });
 }
 function observedStages(evidence: Iterable<Record<string, unknown>>): PblProcessFact[] {
@@ -77,6 +80,7 @@ export function pblReportView(raw: unknown, teacherPreview = false): PblProcessR
     const item = pblObject(value);
     return [item.id, item] as const;
   }));
+  const evidenceNumbers = new Map(Array.from(evidence.keys(), (id, index) => [id, index + 1]));
   const dimensions = report.dimensions.map(value => {
     const d = pblObject(value);
     const refs = Array.isArray(d.evidenceIds) ? d.evidenceIds : [];
@@ -100,7 +104,7 @@ export function pblReportView(raw: unknown, teacherPreview = false): PblProcessR
         detail = String(item.content ?? item.text ?? item.detail ?? item.summary ?? "");
       }
       const internal = !frozen && (modern || String(item.id).startsWith("interaction:"));
-      return [{ id: internal ? `evidence-${Array.from(evidence.keys()).indexOf(item.id) + 1}` : String(item.id),
+      return [{ id: internal ? `evidence-${evidenceNumbers.get(item.id) ?? 0}` : String(item.id),
         label: String(item.label ?? item.title ?? item.kind ?? "课堂记录"), detail: detail.slice(0, 720),
         ...(typeof item.stageKey === "string" ? { stageKey: item.stageKey } : {}),
         ...(typeof item.occurredAt === "string" ? { occurredAt: item.occurredAt } : {}) }];

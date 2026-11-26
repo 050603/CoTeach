@@ -67,19 +67,19 @@ function latestTimestamp(values: Array<string | undefined>): string {
     .sort((left, right) => Date.parse(right) - Date.parse(left) || right.localeCompare(left))[0] ?? "";
 }
 
-function currentPracticeRecord(course: Course, item: { courseId: string; studentId: string; stageKey: string }): boolean {
-  return item.courseId === course.id && item.stageKey === "make" && course.students.some((student) => student.id === item.studentId);
+function currentPracticeRecord(course: Course, studentIds: Set<string>, item: { courseId: string; studentId: string; stageKey: string }): boolean {
+  return item.courseId === course.id && item.stageKey === "make" && studentIds.has(item.studentId);
 }
 
 /** Audit facts are authoritative; saved companion messages recover missing dialogue. */
-function practiceEvents(course: Course): AiInteractionEvent[] {
+function practiceEvents(course: Course, studentIds: Set<string>): AiInteractionEvent[] {
   const external = normalizePblCourseConfig(course.pblConfig).makeArtifactMode === "other";
   const visibleWorkspace = (item: AiInteractionEvent) => (!item.courseId || item.courseId === course.id) && item.stageKey === "make"
-    && course.students.some((student) => student.id === item.studentId)
+    && studentIds.has(item.studentId)
     && (record(item.payload).workspaceKind === "external-artifact") === external;
   const audited = (course.aiInteractionEvents ?? []).filter(visibleWorkspace);
   const fallback = companionPracticeEvents((course.companionThreads ?? []).filter((thread) =>
-    thread.courseId === course.id && course.students.some((student) => student.id === thread.studentId)))
+    thread.courseId === course.id && studentIds.has(thread.studentId)))
     .filter(visibleWorkspace);
   const seen = new Set<string>();
   return mergePracticeAiInteractionEvents(audited, fallback).filter((event) => {
@@ -136,9 +136,9 @@ function eventDecisionKind(event: AiInteractionEvent): PracticeDecisionKind | un
     || decision === "pending" || decision === "undone" ? decision : undefined;
 }
 
-function decisionRecords(course: Course, events: AiInteractionEvent[]): PracticeDecisionRecord[] {
+function decisionRecords(course: Course, events: AiInteractionEvent[], studentIds: Set<string>): PracticeDecisionRecord[] {
   const facts: DecisionFact[] = [];
-  for (const contribution of (course.aiContributions ?? []).filter((item) => currentPracticeRecord(course, item))) {
+  for (const contribution of (course.aiContributions ?? []).filter((item) => currentPracticeRecord(course, studentIds, item))) {
     facts.push({
       studentId: contribution.studentId,
       contributionId: contribution.id,
@@ -148,7 +148,7 @@ function decisionRecords(course: Course, events: AiInteractionEvent[]): Practice
       replacement: contribution.proposedChange,
     });
   }
-  for (const decision of (course.studentAiDecisions ?? []).filter((item) => currentPracticeRecord(course, item))) {
+  for (const decision of (course.studentAiDecisions ?? []).filter((item) => currentPracticeRecord(course, studentIds, item))) {
     facts.push({
       studentId: decision.studentId,
       contributionId: decision.contributionId,
@@ -231,16 +231,43 @@ function decisionRecords(course: Course, events: AiInteractionEvent[]): Practice
 
 /** Latest decision per student/suggestion; durable decisions win audit fallbacks. */
 export function derivePracticeDecisions(course: Course): PracticeDecisionRecord[] {
-  return decisionRecords(course, practiceEvents(course));
+  const studentIds = new Set(course.students.map((student) => student.id));
+  return decisionRecords(course, practiceEvents(course, studentIds), studentIds);
 }
 
-function artifactsForStudent(course: Course, studentId: string): ClassroomSubmission[] {
+function appendByStudent<T>(rows: Map<string, T[]>, studentId: string, value: T) {
+  const items = rows.get(studentId);
+  if (items) items.push(value);
+  else rows.set(studentId, [value]);
+}
+
+function groupByStudent<T extends { studentId: string }>(rows: T[]): Map<string, T[]> {
+  const grouped = new Map<string, T[]>();
+  for (const row of rows) appendByStudent(grouped, row.studentId, row);
+  return grouped;
+}
+
+function artifactsByStudent(course: Course, studentIds: Set<string>) {
   const includeExternalBrief = normalizePblCourseConfig(course.pblConfig).makeArtifactMode === "other";
-  const groupIds = new Set((course.groups ?? []).filter((group) => group.members.some((member) => member.studentId === studentId)).map((group) => group.id));
-  return (course.submissions ?? []).filter((submission) => (!submission.courseId || submission.courseId === course.id) && submission.stageKey === "make" && submission.status !== "failed"
-    && (submission.type === "document" || submission.type === "code" || (includeExternalBrief && submission.type === "artifact-brief") || Boolean(submission.files?.length))
-    && (submission.studentId === studentId || Boolean(submission.groupId && groupIds.has(submission.groupId))))
-    .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+  const groupMembers = new Map<string, Set<string>>();
+  for (const group of course.groups ?? []) {
+    const members = groupMembers.get(group.id) ?? new Set<string>();
+    for (const member of group.members) if (studentIds.has(member.studentId)) members.add(member.studentId);
+    groupMembers.set(group.id, members);
+  }
+  const artifacts = new Map<string, ClassroomSubmission[]>();
+  for (const submission of course.submissions ?? []) {
+    if ((submission.courseId && submission.courseId !== course.id) || submission.stageKey !== "make" || submission.status === "failed") continue;
+    if (submission.type !== "document" && submission.type !== "code" && !(includeExternalBrief && submission.type === "artifact-brief") && !submission.files?.length) continue;
+    if (submission.studentId && studentIds.has(submission.studentId)) appendByStudent(artifacts, submission.studentId, submission);
+    if (submission.groupId) {
+      for (const memberId of groupMembers.get(submission.groupId) ?? []) {
+        if (memberId !== submission.studentId) appendByStudent(artifacts, memberId, submission);
+      }
+    }
+  }
+  for (const items of artifacts.values()) items.sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+  return artifacts;
 }
 
 function nonWhitespaceCharacters(value: string): number {
@@ -335,16 +362,23 @@ function successfulSubmissionCount(
 }
 
 export function deriveProjectPracticeRows(course: Course): ProjectPracticeRow[] {
-  const events = practiceEvents(course);
-  const decisions = decisionRecords(course, events);
+  const studentIds = new Set(course.students.map((student) => student.id));
+  const events = practiceEvents(course, studentIds);
+  const decisions = groupByStudent(decisionRecords(course, events, studentIds));
+  const eventsByStudent = groupByStudent(events);
+  const artifactsByOwner = artifactsByStudent(course, studentIds);
+  const isCurrent = (item: { courseId: string; studentId: string; stageKey: string }) => currentPracticeRecord(course, studentIds, item);
+  const documents = groupByStudent((course.projectDocumentVersions ?? []).filter(isCurrent));
+  const external = groupByStudent((course.projectPdfVersions ?? []).filter(isCurrent));
+  const openSignals = groupByStudent((course.learningSignals ?? []).filter((item) => item.status === "open" && isCurrent(item)));
   return course.students.map((student) => {
-    const artifacts = artifactsForStudent(course, student.id);
+    const artifacts = artifactsByOwner.get(student.id) ?? [];
     const artifact = artifacts[0];
-    const aiEvents = events.filter((item) => item.studentId === student.id);
-    const documentVersions = (course.projectDocumentVersions ?? []).filter((item) => currentPracticeRecord(course, item) && item.studentId === student.id);
-    const externalVersions = (course.projectPdfVersions ?? []).filter((item) => currentPracticeRecord(course, item) && item.studentId === student.id);
-    const signals = (course.learningSignals ?? []).filter((item) => currentPracticeRecord(course, item) && item.studentId === student.id && item.status === "open");
-    const studentDecisions = decisions.filter((item) => item.studentId === student.id);
+    const aiEvents = eventsByStudent.get(student.id) ?? [];
+    const documentVersions = documents.get(student.id) ?? [];
+    const externalVersions = external.get(student.id) ?? [];
+    const signals = openSignals.get(student.id) ?? [];
+    const studentDecisions = decisions.get(student.id) ?? [];
     const submissionCount = successfulSubmissionCount(artifacts, documentVersions, externalVersions, aiEvents);
     const submitted = submissionCount > 0;
     const latestDocument = [...documentVersions].filter((item) => item.status !== "failed")

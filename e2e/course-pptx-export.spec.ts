@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { test, expect } from '@playwright/test';
 import { SignJWT } from 'jose';
 import { readFileSync } from 'node:fs';
@@ -63,6 +64,7 @@ test('downloads playback pixels with complete Chinese, SVG arrows, outlines, ima
   await page.route('**/api/**', async (route) => {
     const request = route.request(), path = new URL(request.url()).pathname;
     const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    if (request.method() === 'GET' && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === '/api/auth/me') return json({ user: { id: 'e2e-teacher', role: 'teacher', name: '课件验收' } });
     if (path === '/api/courses') return json({ courses: [course], user: { role: 'teacher', name: '课件验收' }, hydrated: true, updatedAt: course.updatedAt });
     if (path.endsWith('/state')) return json({ course, eventCursor: '0' });

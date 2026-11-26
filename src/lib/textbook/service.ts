@@ -65,6 +65,7 @@ async function latestJob(revisionId: string) {
   return prisma.generationJob.findFirst({
     where: { targetType: "TEXTBOOK_REVISION", targetId: revisionId, jobType: "TEXTBOOK_INGEST" },
     orderBy: { createdAt: "desc" },
+    select: { id: true, targetId: true, status: true, step: true, progress: true, error: true, attempt: true, createdAt: true, updatedAt: true, result: true },
   });
 }
 
@@ -73,7 +74,7 @@ function revisionSummary(revision: { id: string; revision: number; status: strin
     id: revision.id,
     version: revision.revision,
     metadata: record(revision.metadata),
-    format: record(revision.metadata).format ?? "DOCX",
+    format: typeof record(revision.metadata).format === "string" ? String(record(revision.metadata).format) : "DOCX",
     ...jobPageProgress(revision.metadata),
     status: revision.status,
     error: revision.error,
@@ -111,7 +112,7 @@ export async function listTextbooks(input: { query?: string; includeArchived?: b
         ? { in: ["READY", "WAITING_EMBEDDING"] } : input.revisionStatus } } } : {}),
       ...(query ? { OR: [{ title: { contains: query, mode: "insensitive" } }, { author: { contains: query, mode: "insensitive" } }] } : {}),
     },
-    include: detailInclude,
+    include: { ...detailInclude, revisions: { ...detailInclude.revisions, take: 1 } },
     orderBy: { updatedAt: "desc" },
     take: 200,
   });
@@ -131,6 +132,18 @@ export async function listTextbooks(input: { query?: string; includeArchived?: b
     const progress = summary.currentRevision ? progressByRevision.get(summary.currentRevision.id) : undefined;
     return { ...summary, currentRevision: summary.currentRevision ? { ...summary.currentRevision, progress: progress ?? null } : null };
   }), total: textbooks.length };
+}
+
+/** Shelf cards never display page diagnostics or historical revision payloads. */
+export async function listTextbookCards(input: Parameters<typeof listTextbooks>[0]) {
+  const { textbooks, total } = await listTextbooks(input);
+  return { total, textbooks: textbooks.map(({ currentRevision, ...book }) => ({
+    ...book,
+    currentRevision: currentRevision && {
+      ...currentRevision,
+      metadata: { ...jobPageProgress(currentRevision.metadata), waitingForOcr: currentRevision.metadata.waitingForOcr === true },
+    },
+  })) };
 }
 
 export async function listTextbookRecommendations(query: string, signal?: AbortSignal): Promise<TextbookRecommendations> {
@@ -267,28 +280,52 @@ export async function createTextbookFromUpload(input: UploadedTextbookInput) {
   }
 }
 
-export async function getTextbookDetails(id: string, viewerId?: string, requestedRevisionId?: string) {
+async function lookupTextbookRevision(id: string, requestedRevisionId?: string) {
   const textbook = await prisma.textbook.findUnique({ where: { id }, include: detailInclude });
   if (!textbook) throw new TextbookError("TEXTBOOK_NOT_FOUND", "教材不存在。", 404);
   const revision = requestedRevisionId ? textbook.revisions.find(item => item.id === requestedRevisionId) : textbook.currentRevision ?? textbook.revisions[0] ?? null;
   if (requestedRevisionId && !revision) throw new TextbookError("TEXTBOOK_REVISION_NOT_FOUND", "教材版本不存在。", 404);
-  if (!revision) return { textbook: { ...textbookSummary(textbook), revisions: [] }, revision: null, sections: [], sourceBlocks: [], concepts: [], relations: [], examples: [], figures: [], job: null };
-  const [sections, sourceBlocks, concepts, relations, examples, figures, job] = await Promise.all([
-    prisma.textbookSection.findMany({ where: { revisionId: revision.id }, orderBy: { position: "asc" } }),
-    prisma.textbookSourceBlock.findMany({ where: { revisionId: revision.id }, orderBy: { position: "asc" } }),
-    prisma.textbookConcept.findMany({ where: { revisionId: revision.id, status: "ACTIVE" }, include: { evidence: { include: { sourceBlock: true } }, examples: true, figures: true }, orderBy: { createdAt: "asc" } }),
-    prisma.textbookConceptRelation.findMany({ where: { revisionId: revision.id }, orderBy: { createdAt: "asc" } }),
-    prisma.textbookExample.findMany({ where: { revisionId: revision.id }, include: { concepts: true }, orderBy: { createdAt: "asc" } }),
-    prisma.textbookFigure.findMany({ where: { revisionId: revision.id }, include: { concepts: true }, orderBy: { position: "asc" } }),
-    latestJob(textbook.revisions[0]?.id ?? revision.id),
+  return { textbook, revision };
+}
+
+type ReaderScope = { sectionId?: string; conceptId?: string; graph?: boolean };
+
+/** A missing scope is the full legacy export, also used by the PDF correction workspace. */
+async function readTextbookContent(revisionId: string, scope?: ReaderScope) {
+  const sectionId = scope?.sectionId;
+  const conceptId = scope?.conceptId;
+  const conceptFilter = { concepts: { some: { conceptId } } };
+  const blockFilters: Prisma.TextbookSourceBlockWhereInput[] = [];
+  const figureFilters: Prisma.TextbookFigureWhereInput[] = [];
+  if (sectionId) {
+    if (sectionId !== "unassigned") blockFilters.push({ sectionId });
+    figureFilters.push({ sectionId: sectionId === "unassigned" ? null : sectionId });
+  }
+  if (conceptId) {
+    blockFilters.push({ conceptEvidence: { some: { conceptId } } });
+    figureFilters.push(conceptFilter);
+  }
+  const [sourceBlocks, concepts, relations, examples, figures] = await Promise.all([
+    !scope || blockFilters.length ? prisma.textbookSourceBlock.findMany({
+      where: { revisionId, ...(scope ? { OR: blockFilters } : {}) }, orderBy: { position: "asc" },
+      omit: { normalizedContent: !!scope },
+    }) : [],
+    !scope || conceptId ? prisma.textbookConcept.findMany({
+      where: { revisionId, status: "ACTIVE", ...(conceptId ? { id: conceptId } : {}) },
+      include: { evidence: { include: { sourceBlock: { select: { content: true } } } }, examples: true, figures: true }, orderBy: { createdAt: "asc" },
+    }) : [],
+    !scope || scope.graph || conceptId ? prisma.textbookConceptRelation.findMany({
+      where: { revisionId, ...(conceptId && !scope?.graph ? { OR: [{ sourceConceptId: conceptId }, { targetConceptId: conceptId }] } : {}) },
+      orderBy: { createdAt: "asc" },
+    }) : [],
+    !scope || conceptId ? prisma.textbookExample.findMany({
+      where: { revisionId, ...(conceptId ? conceptFilter : {}) }, include: { concepts: true }, orderBy: { createdAt: "asc" },
+    }) : [],
+    !scope || figureFilters.length ? prisma.textbookFigure.findMany({
+      where: { revisionId, ...(scope ? { OR: figureFilters } : {}) }, include: { concepts: true }, orderBy: { position: "asc" },
+    }) : [],
   ]);
   return {
-    textbook: { ...textbookSummary(textbook), revisions: textbook.revisions.map(revisionSummary) },
-    revision: revisionSummary(revision),
-    canMaintain: Boolean(viewerId && (viewerId === textbook.maintainerId || await isActiveAdministrator(viewerId))),
-    source: { url: `/api/textbooks/${id}/revisions/${revision.id}/source`, format: record(revision.metadata).format ?? "DOCX", pageCount: record(revision.metadata).pageCount },
-    pages: Array.isArray(record(revision.metadata).pages) ? record(revision.metadata).pages : [],
-    sections: sections.map((section) => ({ ...section, createdAt: section.createdAt.toISOString() })),
     sourceBlocks: sourceBlocks.map((block) => ({ ...block, createdAt: block.createdAt.toISOString() })),
     concepts: concepts.map((concept) => {
       const evidence = concept.evidence.map((item) => ({
@@ -308,7 +345,67 @@ export async function getTextbookDetails(id: string, viewerId?: string, requeste
     relations,
     examples: examples.map((example) => ({ ...example, conceptIds: example.concepts.map((item) => item.conceptId), createdAt: example.createdAt.toISOString(), updatedAt: example.updatedAt.toISOString() })),
     figures: figures.map((figure) => ({ ...figure, assetId: figure.fileAssetId, url: `/api/uploads/${figure.fileAssetId}`, conceptIds: figure.concepts.map((item) => item.conceptId), createdAt: figure.createdAt.toISOString() })),
+  };
+}
+
+export async function getTextbookReaderContent(id: string, revisionId: string, scope: ReaderScope) {
+  const revision = await prisma.textbookRevision.findFirst({ where: { id: revisionId, textbookId: id }, select: { id: true } });
+  if (!revision) throw new TextbookError("TEXTBOOK_REVISION_NOT_FOUND", "教材版本不存在。", 404);
+  return readTextbookContent(revision.id, scope);
+}
+
+async function textbookHeader({ textbook, revision }: Awaited<ReturnType<typeof lookupTextbookRevision>>, viewerId?: string, compact = false) {
+  function summarize(row: NonNullable<typeof revision>) {
+    const summary = revisionSummary(row);
+    if (compact) {
+      const { pages, ...metadata } = summary.metadata;
+      void pages;
+      return { ...summary, metadata };
+    }
+    return summary;
+  }
+  const [job, canMaintain] = await Promise.all([
+    revision ? latestJob(textbook.revisions[0]?.id ?? revision.id) : null,
+    viewerId && (viewerId === textbook.maintainerId || isActiveAdministrator(viewerId)),
+  ]);
+  const current = textbook.currentRevision ?? textbook.revisions[0];
+  return {
+    textbook: { ...textbookSummary(textbook), currentRevision: current ? summarize(current) : null, revisions: textbook.revisions.map(summarize) },
+    revision: revision ? summarize(revision) : null,
+    canMaintain: Boolean(canMaintain),
+    source: revision ? { url: `/api/textbooks/${textbook.id}/revisions/${revision.id}/source`, format: revisionSummary(revision).format, pageCount: typeof record(revision.metadata).pageCount === "number" ? Number(record(revision.metadata).pageCount) : undefined } : null,
     job: jobSnapshot(job),
+  };
+}
+
+export async function getTextbookOverview(id: string, viewerId?: string, requestedRevisionId?: string) {
+  const book = await lookupTextbookRevision(id, requestedRevisionId);
+  const revisionId = book.revision?.id;
+  const reviewWhere = { revisionId, metadata: { path: ["reviewStatus"], equals: "needs_review" } };
+  const [header, sections, concepts, anchors, figureCount, reviewCount, firstReviewBlock] = await Promise.all([
+    textbookHeader(book, viewerId, true),
+    revisionId ? prisma.textbookSection.findMany({ where: { revisionId }, select: { id: true, parentId: true, title: true, level: true, position: true }, orderBy: { position: "asc" } }) : [],
+    revisionId ? prisma.textbookConcept.findMany({ where: { revisionId, status: "ACTIVE" }, select: { id: true, sectionId: true, name: true, kind: true, aliases: true, origin: true }, orderBy: { createdAt: "asc" } }) : [],
+    revisionId ? prisma.textbookSourceBlock.findMany({ where: { revisionId }, select: { id: true, sectionId: true } }) : [],
+    revisionId ? prisma.textbookFigure.count({ where: { revisionId } }) : 0,
+    revisionId ? prisma.textbookSourceBlock.count({ where: reviewWhere }) : 0,
+    revisionId ? prisma.textbookSourceBlock.findFirst({ where: reviewWhere, select: { id: true, sectionId: true, blockKey: true, metadata: true }, orderBy: { position: "asc" } }) : null,
+  ]);
+  return { ...header, sections, concepts, reader: { figureCount, reviewCount, firstReviewBlock: firstReviewBlock && { ...firstReviewBlock, metadata: record(firstReviewBlock.metadata) }, blockSections: Object.fromEntries(anchors.map(block => [block.id, block.sectionId])) } };
+}
+
+export async function getTextbookDetails(id: string, viewerId?: string, requestedRevisionId?: string) {
+  const book = await lookupTextbookRevision(id, requestedRevisionId);
+  const revision = book.revision;
+  const [header, sections, content] = await Promise.all([
+    textbookHeader(book, viewerId),
+    revision ? prisma.textbookSection.findMany({ where: { revisionId: revision.id }, orderBy: { position: "asc" } }) : [],
+    revision ? readTextbookContent(revision.id) : { sourceBlocks: [], concepts: [], relations: [], examples: [], figures: [] },
+  ]);
+  return {
+    ...header, ...content,
+    pages: Array.isArray(record(revision?.metadata).pages) ? record(revision?.metadata).pages : [],
+    sections: sections.map(section => ({ ...section, createdAt: section.createdAt.toISOString() })),
   };
 }
 
@@ -377,9 +474,9 @@ export async function updateTextbook(id: string, maintainerId: string, patch: { 
 }
 
 export async function getTextbookJob(id: string) {
-  const textbook = await prisma.textbook.findUnique({ where: { id }, include: detailInclude });
+  const textbook = await prisma.textbook.findUnique({ where: { id }, select: { currentRevisionId: true, revisions: { select: { id: true }, orderBy: { revision: "desc" }, take: 1 } } });
   if (!textbook) throw new TextbookError("TEXTBOOK_NOT_FOUND", "教材不存在。", 404);
-  const revision = textbook.revisions[0] ?? textbook.currentRevision ?? null;
+  const revision = textbook.revisions[0] ?? (textbook.currentRevisionId ? { id: textbook.currentRevisionId } : null);
   return revision ? jobSnapshot(await latestJob(revision.id)) : null;
 }
 

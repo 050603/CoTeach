@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { preparationGenerationSettingsFixture as generationSettings } from "@/lib/collaborative-preparation/fixtures.test-support";
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), load: vi.fn(), submit: vi.fn(), run: vi.fn(), after: vi.fn(), limit: vi.fn() }));
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), unchanged: vi.fn(), load: vi.fn(), submit: vi.fn(), run: vi.fn(), after: vi.fn(), limit: vi.fn() }));
 vi.mock("next/server", () => ({ after: mocks.after }));
 vi.mock("@/lib/platform/template-access", () => ({ authorizeTemplateRequest: mocks.auth }));
 vi.mock("@/lib/auth/distributed-rate-limit", () => ({ checkDistributedRateLimit: mocks.limit }));
-vi.mock("@/lib/collaborative-preparation/server", () => ({ loadPreparationSession: mocks.load, submitPreparationMutation: mocks.submit, runPreparationTurn: mocks.run, PreparationError: class extends Error { code = "PREPARATION_REVISION_CONFLICT"; status = 409; } }));
+vi.mock("@/lib/collaborative-preparation/server", () => ({ isPreparationStillProcessing: mocks.unchanged, loadPreparationSession: mocks.load, submitPreparationMutation: mocks.submit, runPreparationTurn: mocks.run, PreparationError: class extends Error { code = "PREPARATION_REVISION_CONFLICT"; status = 409; } }));
 vi.mock("@/lib/course-design/generation-references", () => ({ GenerationReferenceError: class extends Error {} }));
 vi.mock("@/lib/textbook/course-evidence", () => ({ CourseEvidenceError: class extends Error {} }));
 import { GET, PATCH, POST } from "./route";
@@ -22,6 +22,18 @@ describe("collaborative preparation route", () => {
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(mocks.after).not.toHaveBeenCalled(); expect(mocks.submit).not.toHaveBeenCalled();
   });
+  it("polls only the known processing revision and reads history when it changes or its lease expires", async () => {
+    const poll = request("GET");
+    poll.headers.set("X-Preparation-Processing", "session:12");
+    mocks.unchanged.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const unchanged = await GET(poll, context);
+    expect(mocks.unchanged).toHaveBeenCalledWith("course", "teacher", "session", 12);
+    expect([unchanged.status, await unchanged.text()]).toEqual([204, ""]);
+    expect(mocks.load).not.toHaveBeenCalled();
+    expect((await GET(poll, context)).status).toBe(200);
+    expect(mocks.load).toHaveBeenCalledOnce();
+  });
+
   it("authorizes the course before reading or mutating a private conversation", async () => {
     mocks.auth.mockResolvedValue(new Response(null, { status: 403 }));
     expect((await GET(request("GET"), context)).status).toBe(403);

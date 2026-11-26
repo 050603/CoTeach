@@ -1,4 +1,5 @@
 import type { DocumentAiCommentThread, DocumentBlockCandidate } from './document-comment-types';
+import { documentAiCommentStatus } from './document-comment-types';
 
 export const DOCUMENT_BLOCK_ID_ATTRIBUTE = 'data-openpbl-block-id';
 export const DOCUMENT_COMMENT_ANCHOR_VERSION = 1 as const;
@@ -115,4 +116,33 @@ export function resolveDocumentCommentAnchor(anchor: Anchor, candidates: Documen
   }
   const exact = candidates.filter(matches);
   return exact.length === 1 ? exact[0].blockIndex : -1;
+}
+
+/** A block's highlights and the discussion list must use the same resolution
+ * for each version of the document. Preserve source order for both views. */
+export function indexDocumentComments(threads: DocumentAiCommentThread[], readCandidates: () => DocumentBlockCandidate[]) {
+  const active: DocumentAiCommentThread[] = [];
+  const byBlock = new Map<number, DocumentAiCommentThread[]>();
+  const open = threads.filter(thread => documentAiCommentStatus(thread) === 'open');
+  if (!open.length) return { active, byBlock };
+
+  const candidates = readCandidates();
+  const byId = new Map<string, DocumentBlockCandidate[]>();
+  for (const candidate of candidates) {
+    if (!candidate.blockId) continue;
+    const matches = byId.get(candidate.blockId);
+    if (matches) matches.push(candidate);
+    else byId.set(candidate.blockId, [candidate]);
+  }
+  for (const thread of open) {
+    const owned = thread.blockId ? byId.get(thread.blockId) : undefined;
+    const pool = owned ?? (thread.anchorVersion === DOCUMENT_COMMENT_ANCHOR_VERSION ? [] : candidates);
+    const index = resolveDocumentCommentAnchor(thread, pool);
+    if (index < 0) continue;
+    active.push(thread);
+    const group = byBlock.get(index);
+    if (group) group.push(thread);
+    else byBlock.set(index, [thread]);
+  }
+  return { active, byBlock };
 }

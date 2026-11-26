@@ -29,6 +29,20 @@ export function buildChapterTree(sections: TextbookSection[]): ChapterTreeNode[]
   return roots;
 }
 
+export function chapterConceptCounts(roots: ChapterTreeNode[], concepts: TextbookConcept[]) {
+  const counts = new Map<string, number>();
+  for (const { sectionId } of concepts) {
+    if (sectionId) counts.set(sectionId, (counts.get(sectionId) ?? 0) + 1);
+  }
+  function total(node: ChapterTreeNode): number {
+    const sum = node.children.reduce((count, child) => count + total(child), counts.get(node.section.id) ?? 0);
+    counts.set(node.section.id, sum);
+    return sum;
+  }
+  roots.forEach(total);
+  return counts;
+}
+
 export function chapterPath(sections: TextbookSection[], id: string): TextbookSection[] {
   const index = new Map(sections.map((section) => [section.id, section]));
   const result: TextbookSection[] = [];
@@ -53,9 +67,10 @@ export function normalizeBrowseState(input: Partial<BrowseState> | null | undefi
   if (state.conceptId && !payload.concepts?.some((concept) => concept.id === state.conceptId)) return overview();
   if (state.blockId) {
     const block = payload.sourceBlocks?.find((candidate) => candidate.id === state.blockId);
-    if (!block) return overview();
+    const sectionId = block?.sectionId ?? payload.reader?.blockSections[state.blockId];
+    if (!block && !sectionId) return overview();
     state.view = "read";
-    state.sectionId = block.sectionId && sections.has(block.sectionId) ? block.sectionId : "unassigned";
+    state.sectionId = sectionId && sections.has(sectionId) ? sectionId : "unassigned";
   }
   return state;
 }

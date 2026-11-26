@@ -202,6 +202,7 @@ describe("教师学生学习记录页面", () => {
 
   it("approves only the current student's reset request and can cancel approval", async () => {
     const fetcher = mockFetch();
+    const events = vi.spyOn(window, "dispatchEvent");
     render(<Page/>);
     await screen.findByRole("heading", { name: "小林" });
     fireEvent.click(screen.getByRole("tab", { name: "账号管理" }));
@@ -214,6 +215,42 @@ describe("教师学生学习记录页面", () => {
     expect(await screen.findByText("重置已取消")).toBeInTheDocument();
     expect(fetcher).toHaveBeenCalledWith("/api/platform/offerings/course-1/reset-password", expect.objectContaining({ body: JSON.stringify({ enrollmentId: "enrollment-1", requestId: resetRequest.id, action: "cancel" }) }));
     expect(screen.queryByRole("button", { name: "复制链接" })).toBeNull();
+    expect(events.mock.calls.filter(([event]) => event.type === "workspace-todos-updated")).toHaveLength(2);
+  });
+
+  it("opens the requested password approval from another student's record in the same page", async () => {
+    const fetcher = mockFetch();
+    window.history.replaceState(null, "", "?student=enrollment-2&tab=journey");
+    const view = render(<Page/>);
+    await screen.findByRole("heading", { name: "小王" });
+    window.history.pushState(null, "", "?student=enrollment-1&tab=account");
+    view.rerender(<Page/>);
+    expect(await screen.findByRole("button", { name: "允许重置密码" })).toBeEnabled();
+    expect(screen.getByRole("heading", { name: "小林" })).toBeInTheDocument();
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes("reset-password?enrollmentId=enrollment-2"))).toBe(false);
+  });
+
+  it("does not show a different student's reset actions when the linked enrollment is gone", async () => {
+    const fetcher = mockFetch();
+    window.history.replaceState(null, "", "?student=removed&tab=account");
+    render(<Page/>);
+    expect(await screen.findByText("当前名单中找不到该学生，请重新选择。")).toBeVisible();
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes("reset-password"))).toBe(false);
+  });
+
+  it("refreshes the request when a reminder opens the student's already visible account", async () => {
+    const fetcher = mockFetch();
+    const fallback = fetcher.getMockImplementation()!;
+    let submitted = false;
+    fetcher.mockImplementation(async (input, init) => String(input).includes("reset-password?") && !submitted
+      ? Response.json({ request: null }) : fallback(input, init));
+    const href = "/teacher/classes/course-1/students?student=enrollment-1&tab=account";
+    window.history.replaceState(null, "", href);
+    render(<Page/>);
+    expect(await screen.findByText(/暂无重置申请/)).toBeVisible();
+    submitted = true;
+    fireEvent(window, new CustomEvent("workspace-todo-opened", { detail: { href } }));
+    expect(await screen.findByRole("button", { name: "允许重置密码" })).toBeEnabled();
   });
 
   it("cancels a pending request without approving it first", async () => {

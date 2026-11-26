@@ -21,7 +21,7 @@ vi.mock("@/lib/course-design/generation-references", () => ({ resolveGenerationR
 vi.mock("@/lib/textbook/course-evidence", () => ({ resolveCourseEvidenceSnapshot: mocks.evidence, CourseEvidenceError: class extends Error {} }));
 vi.mock("@/lib/textbook/service", () => ({ searchLibraryTextbookEvidence: mocks.search, createTextbookSearchContext: () => ({ dispose: vi.fn() }) }));
 vi.mock("./model", async (original) => ({ ...await original<typeof import("./model")>(), generatePreparationTurn: mocks.model }));
-import { loadPreparationSession, resolveConfirmedPreparation, runPreparationTurn, submitPreparationMutation } from "./server";
+import { isPreparationStillProcessing, loadPreparationSession, resolveConfirmedPreparation, runPreparationTurn, submitPreparationMutation } from "./server";
 
 let row: CoursePreparationSession | null;
 let turns: CoursePreparationTurn[];
@@ -272,6 +272,22 @@ describe("durable collaborative preparation", () => {
     expect(replay?.turns.filter((turn) => turn.role === "user")).toHaveLength(2);
     expect(replay).toMatchObject({ status: "failed", retryRequiresGeneration: true });
     expect(mocks.model).toHaveBeenCalledTimes(2);
+  });
+  it("checks a processing revision using only the owner and current lease, including old turns without a lease", async () => {
+    mocks.sessionFind.mockResolvedValue({ ownerId: "teacher" });
+    expect(await isPreparationStillProcessing("course", "stranger", "session", 3)).toBe(false);
+    expect(await isPreparationStillProcessing("course", "admin", "session", 3)).toBe(true);
+    expect(await isPreparationStillProcessing("course", "teacher", "session", 3)).toBe(true);
+    const { where, select, include } = mocks.sessionFind.mock.calls[0][0];
+    expect(select).toEqual({ ownerId: true });
+    expect(include).toBeUndefined();
+    expect(where).toMatchObject({ templateId: "course", id: "session", revision: 3, status: "PROCESSING", turns: { none: {
+      status: { in: ["PENDING", "RUNNING"] }, revision: 3,
+    } } });
+    const [leased, legacy] = where.turns.none.OR;
+    expect(legacy.leaseExpiresAt).toBeNull();
+    expect(leased.leaseExpiresAt.lt.getTime() - legacy.createdAt.lt.getTime()).toBe(60_000);
+    expect(mocks.model).not.toHaveBeenCalled();
   });
   it("marks an expired execution retryable without issuing a model call", async () => {
     await firstTurn(); turns[0].leaseExpiresAt = new Date(0);

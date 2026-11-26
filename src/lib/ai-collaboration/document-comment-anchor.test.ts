@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { persistedDocumentBlockIds, resolveDocumentCommentAnchor, withoutDocumentBlockIds } from './document-comment-anchor';
+import { describe, expect, it, vi } from 'vitest';
+import { indexDocumentComments, persistedDocumentBlockIds, resolveDocumentCommentAnchor, withoutDocumentBlockIds } from './document-comment-anchor';
 import type { DocumentAiCommentThread, DocumentBlockCandidate } from './document-comment-types';
 
 const thread: DocumentAiCommentThread = { id: 'old-comment', blockId: 'old-random-id', blockIndex: 0,
@@ -56,5 +56,29 @@ describe('document comment anchor identity', () => {
   it('excludes only identity attributes from semantic dirty comparisons', () => {
     expect(withoutDocumentBlockIds('<p data-openpbl-block-id="id"><strong>原文</strong></p>')).toBe('<p><strong>原文</strong></p>');
     expect(withoutDocumentBlockIds('<p data-openpbl-block-id="id"><em>原文</em></p>')).not.toBe('<p><strong>原文</strong></p>');
+  });
+  it('indexes one document projection for its open threads and preserves ambiguity, ordering and legacy recovery', () => {
+    const blocks = Array.from({ length: 320 }, (_, i) => candidate(`block-${i}`, i, `第 ${i} 段的调查记录。`));
+    blocks.push({ ...blocks[20], blockIndex: 320 }, { ...blocks[21], blockId: 'another-paragraph', blockIndex: 321 });
+    const anchored = blocks.slice(0, 64).map((block, i) => ({
+      ...thread, id: `thread-${i}`, blockId: block.blockId, blockText: block.text, targetText: block.text, anchorVersion: 1 as const,
+    }));
+    const threads: DocumentAiCommentThread[] = [...anchored,
+      { ...anchored[21], anchorVersion: undefined, blockId: 'deleted', id: 'ambiguous-legacy' },
+      { ...anchored[22], anchorVersion: undefined, blockId: 'deleted', id: 'restored-legacy' },
+      { ...anchored[23], blockId: 'deleted', id: 'deleted-v1' }, { ...anchored[24], status: 'resolved' }];
+    const read = vi.fn(() => blocks);
+    const expected = threads.flatMap(item => {
+      const index = resolveDocumentCommentAnchor(item, blocks);
+      return index >= 0 && item.status !== 'resolved' ? [{ item, index }] : [];
+    });
+    const indexed = indexDocumentComments(threads, read);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(indexed.active).toEqual(expected.map(entry => entry.item));
+    for (const [index, group] of indexed.byBlock) expect(group).toEqual(expected.filter(entry => entry.index === index).map(entry => entry.item));
+    expect(indexed.byBlock.get(22)?.map(item => item.id)).toEqual(['thread-22', 'restored-legacy']);
+    expect(indexed.byBlock.has(20)).toBe(false);
+    expect(indexDocumentComments([{ ...thread, status: 'resolved' }], read).active).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 });

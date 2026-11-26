@@ -24,7 +24,7 @@ export function courseDate(value?: string | null) {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? "待教师公布"
-    : new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium" }).format(date);
+    : new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeZone: "Asia/Shanghai" }).format(date);
 }
 export function CourseCover({
   url,

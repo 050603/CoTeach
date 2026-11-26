@@ -69,6 +69,22 @@ describe("platform session boundary", () => {
     render(<PlatformSessionBoundary>备课</PlatformSessionBoundary>);
     expect(screen.getByTestId("classroom-session")).toBeInTheDocument();
   });
+  it("preserves the teaching session across the classroom, workbench and browser Back", () => {
+    const classroom = "/teacher/teach/demo/classroom";
+    route.pathname = classroom;
+    const view = render(<PlatformSessionBoundary>授课</PlatformSessionBoundary>);
+    const session = screen.getByTestId("classroom-session");
+    const feedback = '[data-pbl-control-feedback="classroom"]';
+    expect(view.container.querySelector(feedback)).toBeInTheDocument();
+    route.pathname = "/teacher/teach/demo/setup";
+    view.rerender(<PlatformSessionBoundary>开课设置</PlatformSessionBoundary>);
+    expect(screen.getByTestId("classroom-session")).toBe(session);
+    expect(view.container.querySelector(feedback)).not.toBeInTheDocument();
+    route.pathname = classroom;
+    view.rerender(<PlatformSessionBoundary>授课</PlatformSessionBoundary>);
+    expect(screen.getByTestId("classroom-session")).toBe(session);
+    expect(view.container.querySelector(feedback)).toBeInTheDocument();
+  });
   it("updates the standalone player's session scope when its course query changes", () => {
     route.pathname = "/student/ai-learning/native-player";
     route.search = "courseId=course-1";

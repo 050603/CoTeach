@@ -7,10 +7,11 @@ import { PlatformError } from "@/lib/platform/repository";
 import { readProcessEvidence, processHash, processObject } from "./process-evidence";
 import type { ProcessEvaluationSnapshot, RawPblProcessReport } from "./process-contract";
 import { checkpointStage, type ProcessCheckpoint } from "./process-checkpoints";
+import { latestProcessReports, PROCESS_REPORT_TYPE } from "./latest-process-reports";
 import { processJudgmentFingerprint } from "./process-judgment";
 
 export const PROCESS_QUEUE = "pbl-process-evaluation";
-export const PROCESS_REPORT_TYPE = "PBL_PROCESS_REPORT";
+export { PROCESS_REPORT_TYPE } from "./latest-process-reports";
 export const PROCESS_EXECUTION_VERSION = 1;
 export const processJson = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 // A free coverage update must not hide a failed assessment that the teacher can retry.
@@ -52,17 +53,15 @@ export async function getProcessEvaluation(claims: AuthClaims, instanceId: strin
   const ids = participants.map(p => p.id);
   type StatusRow = { id: string; participationId: string; status: string; error: string | null; updatedAt: Date };
   const [reports, jobs] = await Promise.all([
-    options.includeReports === false ? Promise.resolve([]) : prisma.aiSupportRecord.findMany({ where: { participationId: { in: ids }, type: PROCESS_REPORT_TYPE, status: "READY" },
-      select: { participationId: true, structuredPayload: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] }),
+    options.includeReports === false ? Promise.resolve([]) : latestProcessReports(prisma, ids),
     prisma.$queryRaw<StatusRow[]>`SELECT DISTINCT ON (input->>'participationId')
       id, input->>'participationId' AS "participationId", status, error, "updatedAt"
       FROM "AiTask" WHERE "queueKey"=${PROCESS_QUEUE} AND "createdById" = ANY(${participants.map(p => p.enrollment.userId)}::text[]) AND input->>'instanceId'=${instanceId}
         AND input->>'participationId' = ANY(${ids}::text[]) AND status <> 'CANCELLED'
       ORDER BY input->>'participationId', ${jobOrder}`,
   ]);
-  const seen = new Set<string>();
   return { participants: participants.map(p => ({ participationId: p.id, studentId: p.enrollment.userId, name: p.enrollment.user.displayName })),
-    reports: reports.flatMap(row => { if (!row.participationId || seen.has(row.participationId)) return []; seen.add(row.participationId); return [row.structuredPayload as unknown as RawPblProcessReport]; }),
+    reports: reports.map(row => row.structuredPayload as unknown as RawPblProcessReport),
     jobs: jobs.map(job => ({ id: job.id, participationId: job.participationId,
       status: job.status, ...(job.error ? { error: job.error } : {}), updatedAt: job.updatedAt.toISOString() })) };
 }

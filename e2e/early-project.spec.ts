@@ -91,7 +91,7 @@ async function fixture(page: Page, mode: MakeArtifactMode = "document", alreadyE
     if (path === `/api/courses/${course.id}/state` && fromMaterials) {
       return json({ course: { ...course, platformContext: { offeringId: "materials-offering" } } });
     }
-    if (path === "/api/platform/courses") {
+    if (path === "/api/platform/courses" && new URL(request.url()).searchParams.get("offeringId") === "materials-offering") {
       return json({ courses: [{ id: "materials-offering", name: course.name, chapters: [], status: "open",
         courseReferences: [{ id: "reference", kind: "file", title: "观察记录范例", url: "/api/uploads/reference", fileName: "观察记录范例.pdf" }],
       }] });

@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { test, expect } from '@playwright/test';
 import { SignJWT } from 'jose';
 import { readFileSync } from 'node:fs';
@@ -52,6 +53,7 @@ for (const scenario of ['without auxiliary reports', 'after a manual page check'
     const request = route.request(), path = new URL(request.url()).pathname;
     if (request.method() !== 'GET' && /openmaic\/progress|learning-events/.test(path)) learningWrites.push(`${request.method()} ${path}`);
     const json = (value: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(value) });
+    if (request.method() === 'GET' && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === '/api/auth/me') return json({ user: { id: 'e2e-teacher', role: 'teacher', name: '终审验收', displayName: '终审验收' } });
     if (path === '/api/server-providers') return json({ providers: {}, tts: {}, asr: {}, pdf: {}, image: {}, video: {}, webSearch: {} });
     if (path === '/api/courses') return json({ courses: [course], user: { role: 'teacher', name: '终审验收' }, hydrated: true, updatedAt: course.updatedAt });

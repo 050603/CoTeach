@@ -1,5 +1,6 @@
 "use client";
 
+import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import Image from "next/image";
@@ -1191,10 +1192,9 @@ export default function TeacherSettingsPage() {
   const showPlatformAi = useCallback(() => setAiAccess("platform"), []);
   useEffect(() => {
     const controller = new AbortController();
-    void fetch('/api/auth/me', { cache: 'no-store', headers: { "X-OpenPBL-Role": "teacher" }, signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Unable to verify settings access");
-        const data = await response.json();
+    void readWorkspaceIdentity("teacher", controller.signal)
+      .then((data) => {
+        if (!data.ok) throw new Error("Unable to verify settings access");
         if (controller.signal.aborted) return;
         setIsAdmin(data?.user?.role === "admin");
         setAiAccess(data?.organization ? "managed" : "platform");

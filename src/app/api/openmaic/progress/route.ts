@@ -20,7 +20,7 @@ import { isDatabaseConfigured, prisma } from '@/lib/db/client';
 import type { StudentAiProgress } from '@/lib/session/types';
 import { persistStudentAiProgress } from '@/lib/courses/ai-progress-service';
 import { coalesceProgressWrite, progressBodyFingerprint } from '@/lib/courses/progress-inflight';
-import { readClassroom } from '@openmaic/lib/server/classroom-storage';
+import { readReadonlyClassroom } from '@openmaic/lib/server/classroom-response-cache';
 import { selectStudentLearningScenes } from '@openmaic/lib/pbl/scene-routing';
 import { isPlayerManagedExploration } from '@openmaic/lib/playback/activity-continuation';
 import { normalizeProgressUpdate } from '@openmaic/lib/progress/normalize-progress';
@@ -90,7 +90,7 @@ async function recoverExplorationProgress(courseId: string, entry: StudentAiProg
       AND metadata #>> '{legacy,metadata,source}' = 'iframe-runtime'
       AND NOT ((metadata #>> '{legacy,sceneId}') = ANY(${entry.completedScenes}::text[]))`;
   if (!facts.length) return [];
-  const classroom = await readClassroom(entry.classroomId);
+  const classroom = await readReadonlyClassroom(entry.classroomId);
   const recordedIds = new Set(facts.map(fact => fact.sceneId));
   return selectStudentLearningScenes(classroom?.scenes ?? [])
     .filter(scene => recordedIds.has(scene.id) && isPlayerManagedExploration(scene))
@@ -248,7 +248,7 @@ async function postProgress(request: NextRequest) {
     if (!course.students.some((student) => student.id === studentId)) {
       return apiError(API_ERROR_CODES.INVALID_REQUEST, 403, 'Student is not enrolled in this course');
     }
-    const classroom = await timeProgress("progress-classroom", () => readClassroom(classroomId));
+    const classroom = await timeProgress("progress-classroom", () => readReadonlyClassroom(classroomId));
     if (!classroom || classroom.scenes.length === 0) {
       return apiError(API_ERROR_CODES.INVALID_REQUEST, 404, 'Classroom scenes not found');
     }

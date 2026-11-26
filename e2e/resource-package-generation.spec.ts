@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from "../scripts/lib/workspace-reminder-fixture.mjs";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
@@ -88,6 +89,7 @@ async function mockGeneration(page: Page, withConflicts = false, startAtEntry = 
     }
     const body = request.method() === "GET" ? {} : request.postDataJSON() ?? {};
     if (request.method() !== "GET") writes.push({ path, body });
+    if (request.method() === "GET" && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === "/api/auth/me") return json({ user: { id: "e2e-package-teacher", role: "teacher", name: "资源包验收教师", displayName: "资源包验收教师" } });
     if (path === "/api/textbooks") return json({ textbooks: [] });
     if (path === "/api/textbooks/recommendations") return json({ items: [], related: false });

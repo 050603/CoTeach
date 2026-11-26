@@ -24,6 +24,24 @@ const designCheckpointSteps = {
 };
 type CheckpointRead = { responseMode?: 'full' | 'metadata'; designStage?: never }
   | { designStage: keyof typeof designCheckpointSteps; responseMode?: never };
+function authoringHistory(rows: Array<{ step: string; state: Prisma.JsonValue }>) {
+  const summaries: Array<{ version: string; request: Prisma.JsonValue | undefined }> = [];
+  const stages = new Map<string, Prisma.JsonValue[]>();
+  for (const { step, state } of rows) {
+    const match = /^authoring-history:(v[0-9]+):(usage-summary$|stage:)/u.exec(step);
+    if (!match) continue;
+    const version = match[1];
+    if (match[2] === 'usage-summary') {
+      summaries.push({ version, request: state && typeof state === 'object' && !Array.isArray(state) ? state.request : undefined });
+    } else {
+      const bucket = stages.get(version);
+      if (bucket) bucket.push(state);
+      else stages.set(version, [state]);
+    }
+  }
+  return summaries.map(({ version, request }) => ({ request, stages: stages.get(version) ?? [] }));
+}
+
 export async function loadGenerationCheckpoints(jobId: string, options: CheckpointRead = {}) {
   // Project in PostgreSQL: deleting fields after findMany would still transfer
   // and materialize every large model document in all twenty resident jobs.
@@ -68,12 +86,7 @@ export async function loadGenerationCheckpoints(jobId: string, options: Checkpoi
     courseFinalization: rows.find((row) => row.step === COURSE_FINALIZATION_STEP)?.state ?? null,
     courseMindMap: rows.find((row) => row.step === COURSE_MIND_MAP_STEP)?.state ?? null,
     sourceNarrationBaseline: rows.find((row) => row.step === SOURCE_NARRATION_BASELINE_STEP)?.state ?? null,
-    authoringHistory: rows.filter((row) => /^authoring-history:v\d+:usage-summary$/u.test(row.step)).map((row) => {
-      const prefix = row.step.slice(0, -'usage-summary'.length);
-      return { request: row.state && typeof row.state === 'object' && !Array.isArray(row.state)
-        ? row.state.request : undefined,
-      stages: rows.filter((stage) => stage.step.startsWith(`${prefix}stage:`)).map((stage) => stage.state) };
-    }),
+    authoringHistory: authoringHistory(rows),
     pages: rows.filter((row) => row.step.startsWith("page:")).map((row) => row.state),
     stages: rows.filter((row) => row.step.startsWith("stage:")).map((row) => row.state),
     stageAttempts: rows.filter((row) => row.step.startsWith("stage-attempt:")).map((row) => row.state),

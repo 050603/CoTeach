@@ -8,10 +8,10 @@ import { assertCourseTeacherReview, CourseReviewError, requiresCourseTeacherRevi
 import { isValidClassroomId, readClassroom } from "@/lib/openmaic/server/classroom-storage";
 import { templateAssetOwnershipFilter } from "@/lib/uploads/scope";
 import { requireTeacherUser, type PlatformDb, type PlatformUser } from "./access";
-import { classroomCoverImageUrl } from "./classroom-cover";
+import { courseCardContent } from "./course-card";
 import { generatedMediaOwners, storedClassroomMediaPath } from "./classroom-media-access";
 import { LIBRARY_ACTIVE_STATUSES, LIBRARY_PUBLISHED_STATUSES, openedCourseLibraryVersion, type CourseLibraryAssets } from "./course-library-access";
-import type { CourseLibraryVisibility, SharedCourseDetail, SharedCourseSummary } from "./course-library-types";
+import type { CourseLibraryScope, CourseLibraryVisibility, SharedCourseDetail, SharedCourseSummary } from "./course-library-types";
 import { createPblTemplateCourse, decodePblTemplate, getTemplateStages } from "./pbl-template";
 import { PlatformError } from "./platform-error";
 import { readTemplateContent } from "./template-content";
@@ -31,62 +31,103 @@ function versionIdentity(version: { id: string; version: number }) {
 type CardVersion = Omit<SummaryVersion, "template"> & { template: Omit<SummaryVersion["template"], "createdAt"> };
 
 function sharedSummary(version: CardVersion, teacherId: string, added: boolean): SharedCourseSummary {
-  const pbl = decodePblTemplate(version.snapshot);
-  const plan = readTemplateContent(version.snapshot);
+  const card = courseCardContent(version.snapshot);
   return {
     templateId: version.templateId,
     version: versionIdentity(version),
-    title: pbl?.name || plan?.title || "教学课程",
-    summary: pbl?.summary ?? plan?.summary ?? "",
-    subject: pbl?.subject ?? plan?.subject ?? "",
-    grade: pbl?.grade ?? plan?.grade ?? "",
-    minutes: pbl?.content.stagePlan?.totalMinutes ?? (pbl ? Math.round(pbl.hours * 60) : plan?.durationMinutes ?? 0),
-    stageCount: getTemplateStages(pbl, plan).length,
+    title: card.title,
+    summary: card.summary,
+    subject: card.subject,
+    grade: card.grade,
+    minutes: card.minutes ?? 0,
+    stageCount: card.stageCount,
     author: version.template.owner.displayName,
-    coverImageUrl: classroomCoverImageUrl(version.snapshot) ?? undefined,
+    coverImageUrl: card.coverImageUrl,
     mine: version.template.ownerId === teacherId,
     added,
     opened: Boolean(version.librarySharedAt && LIBRARY_ACTIVE_STATUSES.includes(version.template.status)),
   };
 }
 
-async function savedVersions(teacherId: string) {
-  return prisma.teacherCourseLibraryEntry.findMany({
-    where: { teacherId, version: { status: { in: LIBRARY_PUBLISHED_STATUSES } } },
-    orderBy: { addedAt: "desc" },
-    select: { version: { select: summaryVersionSelect } },
-  });
+// Extract each JSON object once. Repeated path operators on v.snapshot each
+// decompress the entire TOAST value, including large authored lesson bodies.
+const cardSnapshot = Prisma.sql`(
+  SELECT CASE WHEN root."schemaVersion" = '2'::jsonb AND root.kind = '"pbl-course"'::jsonb AND jsonb_typeof(design.content) = 'object'
+    THEN jsonb_build_object('schemaVersion', 2, 'kind', 'pbl-course', 'design', jsonb_build_object(
+      'name', design.name, 'subject', design.subject, 'grade', design.grade, 'hours', design.hours,
+      'summary', design.summary, 'coverImageUrl', design."coverImageUrl", 'stages', design.stages, 'content', jsonb_build_object(
+        'stagePlan', content."stagePlan", 'classroomGenerationRun', CASE WHEN jsonb_typeof(content."classroomGenerationRun") = 'object'
+          THEN jsonb_build_object('scope', content."classroomGenerationRun" -> 'scope', 'status', content."classroomGenerationRun" -> 'status') END)))
+    ELSE v.snapshot END
+  FROM jsonb_to_record(CASE WHEN jsonb_typeof(v.snapshot) = 'object' THEN v.snapshot END)
+    AS root("schemaVersion" jsonb, kind jsonb, design jsonb)
+  CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(root.design) = 'object' THEN root.design END)
+    AS design(name jsonb, subject jsonb, grade jsonb, hours jsonb, summary jsonb, "coverImageUrl" jsonb, stages jsonb, content jsonb)
+  CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(design.content) = 'object' THEN design.content END)
+    AS content("stagePlan" jsonb, "classroomGenerationRun" jsonb)
+)`;
+
+type SharedCardRow = Pick<SummaryVersion, "id" | "templateId" | "version" | "snapshot" | "librarySharedAt"> & {
+  ownerId: string; author: string; templateStatus: string; added: boolean;
+};
+
+function asSharedCard(version: SharedCardRow, teacherId: string) {
+  return sharedSummary({ ...version, template: {
+    ownerId: version.ownerId, status: version.templateStatus, owner: { displayName: version.author },
+  } }, teacherId, version.added);
 }
 
 export async function listAddedCourses(teacherId: string) {
-  return (await savedVersions(teacherId)).map(({ version }) => sharedSummary(version, teacherId, true));
+  const versions = await prisma.$queryRaw<SharedCardRow[]>`
+    SELECT v.id, v."templateId", v.version, v."librarySharedAt", t."ownerId", t.status AS "templateStatus",
+      author."displayName" AS author, true AS added, ${cardSnapshot} AS snapshot
+    FROM "TeacherCourseLibraryEntry" e
+    JOIN "ClassroomTemplateVersion" v ON v."templateId" = e."templateId" AND v.version = e."versionNumber"
+    JOIN "ClassroomTemplate" t ON t.id = v."templateId"
+    JOIN "User" author ON author.id = t."ownerId"
+    WHERE e."teacherId" = ${teacherId} AND v.status = ANY(${LIBRARY_PUBLISHED_STATUSES}::text[])
+    ORDER BY e."addedAt" DESC`;
+  return versions.map(version => asSharedCard(version, teacherId));
 }
 
-/** Metadata only for the existing teaching-class template picker. */
 export async function listAddedTeachingTemplates(teacherId: string) {
-  return (await savedVersions(teacherId)).map(({ version }) => {
-    const shared = sharedSummary(version, teacherId, true);
-    return {
-      id: shared.templateId, title: shared.title, status: "ACTIVE", createdAt: version.template.createdAt,
-      versions: [{ id: version.id, version: version.version, status: "PUBLISHED" }],
-    };
-  });
+  // Saved entries keep the pinned version and its original title, even after the owner renames the course.
+  const versions = await prisma.$queryRaw<Array<{ id: string; templateId: string; version: number; createdAt: Date; snapshot: Prisma.JsonValue }>>`
+    SELECT v.id, v."templateId", v.version, t."createdAt", ${cardSnapshot} AS snapshot
+    FROM "TeacherCourseLibraryEntry" e
+    JOIN "ClassroomTemplateVersion" v ON v."templateId" = e."templateId" AND v.version = e."versionNumber"
+    JOIN "ClassroomTemplate" t ON t.id = v."templateId"
+    WHERE e."teacherId" = ${teacherId} AND v.status = ANY(${LIBRARY_PUBLISHED_STATUSES}::text[])
+    ORDER BY e."addedAt" DESC`;
+  return versions.map(v => ({
+    id: v.templateId, title: courseCardContent(v.snapshot).title, status: "ACTIVE", createdAt: v.createdAt,
+    versions: [{ id: v.id, version: v.version, status: "PUBLISHED" }],
+  }));
+}
+
+export async function listTeachingTemplatePicker(claims: AuthClaims) {
+  const teacher = await requireTeacherUser(claims);
+  const published = { status: { in: LIBRARY_PUBLISHED_STATUSES } };
+  const [owned, added] = await Promise.all([
+    prisma.classroomTemplate.findMany({
+      where: {
+        ...(isAdminRole(teacher.role) ? {} : { ownerId: teacher.id }),
+        status: { in: LIBRARY_ACTIVE_STATUSES }, versions: { some: published },
+      },
+      select: { id: true, title: true, status: true, createdAt: true,
+        versions: { where: published, select: { id: true, version: true, status: true }, orderBy: { version: "desc" } } },
+      orderBy: { updatedAt: "desc" },
+    }),
+    listAddedTeachingTemplates(teacher.id),
+  ]);
+  const pinned = new Set(added.map(t => t.id));
+  return [...owned.filter(t => !pinned.has(t.id)), ...added];
 }
 
 export async function listOpenedCourses(teacherId: string) {
-  type OpenVersion = Pick<SummaryVersion, "id" | "templateId" | "version" | "snapshot" | "librarySharedAt"> & {
-    ownerId: string; author: string; templateStatus: string; added: boolean;
-  };
-  // List cards only consume the stage plan from PBL content. Project it before
-  // crossing the database connection, while preserving the legacy plan format.
-  const versions = await prisma.$queryRaw<OpenVersion[]>`
+  const versions = await prisma.$queryRaw<SharedCardRow[]>`
     SELECT v.id, v."templateId", v.version, v."librarySharedAt", t."ownerId", t.status AS "templateStatus",
-      author."displayName" AS author, entry."teacherId" IS NOT NULL AS added,
-      CASE WHEN v.snapshot @> '{"schemaVersion":2,"kind":"pbl-course"}'::jsonb
-             AND jsonb_typeof(v.snapshot #> '{design,content}') = 'object'
-        THEN jsonb_set(v.snapshot #- '{design,resources}', '{design,content}',
-          jsonb_build_object('stagePlan', v.snapshot #> '{design,content,stagePlan}'))
-        ELSE v.snapshot END AS snapshot
+      author."displayName" AS author, entry."teacherId" IS NOT NULL AS added, ${cardSnapshot} AS snapshot
     FROM "ClassroomTemplateVersion" v
     JOIN "ClassroomTemplate" t ON t.id = v."templateId"
     JOIN "User" author ON author.id = t."ownerId"
@@ -94,9 +135,60 @@ export async function listOpenedCourses(teacherId: string) {
     WHERE v.status = ANY(${LIBRARY_PUBLISHED_STATUSES}::text[]) AND v."librarySharedAt" IS NOT NULL
       AND t.status = ANY(${LIBRARY_ACTIVE_STATUSES}::text[])
     ORDER BY v."librarySharedAt" DESC, v.id ASC`;
-  return versions.map(version => sharedSummary({
-    ...version, template: { ownerId: version.ownerId, status: version.templateStatus, owner: { displayName: version.author } },
-  }, teacherId, version.added));
+  return versions.map(version => asSharedCard(version, teacherId));
+}
+
+export async function listPrivateCourseCards(claims: AuthClaims, scope: "mine" | "manage") {
+  const teacher = await requireTeacherUser(claims);
+  type CardRow = { id: string; title: string; status: string; description: string | null; createdAt: Date; updatedAt: Date;
+    owner: { id: string; displayName: string | null; username: string }; generationStatus: string | null;
+    versionCount: number; opened: boolean; versionId: string | null; version: number | null; versionStatus: string | null; snapshot: Prisma.JsonValue };
+  const cards = await prisma.$queryRaw<CardRow[]>`
+    SELECT t.id, t.title, t.description, t.status, t."createdAt", t."updatedAt",
+      jsonb_build_object('id', author.id, 'username', author.username, 'displayName', author."displayName") AS owner,
+      COALESCE(latest.count, 0) AS "versionCount", COALESCE(latest.shared AND t.status = ANY(${LIBRARY_ACTIVE_STATUSES}::text[]), false) AS opened,
+      v.id AS "versionId", v.status AS "versionStatus", v.version, ${cardSnapshot} AS snapshot, (
+        SELECT lower(j.status) FROM "GenerationJob" j
+        WHERE j."targetType" = 'CLASSROOM_TEMPLATE' AND j."targetId" = t.id
+          AND j."jobType" IN ('COURSE_DESIGN', 'COURSE_CONTENT')
+          AND j.status IN ('QUEUED', 'RUNNING', 'REVIEW_AVAILABLE', 'PAUSED', 'CANCELLING')
+        ORDER BY j."updatedAt" DESC LIMIT 1
+      ) AS "generationStatus"
+    FROM "ClassroomTemplate" t
+    JOIN "User" author ON author.id = t."ownerId"
+    LEFT JOIN LATERAL (
+      SELECT h.id, (count(*) OVER ())::int AS count,
+        bool_or(h."librarySharedAt" IS NOT NULL AND h.status = ANY(${LIBRARY_PUBLISHED_STATUSES}::text[])) OVER () AS shared
+      FROM "ClassroomTemplateVersion" h WHERE h."templateId" = t.id ORDER BY h.version DESC LIMIT 1
+    ) latest ON true
+    LEFT JOIN "ClassroomTemplateVersion" v ON v.id = latest.id
+    WHERE t.status NOT IN ('DELETED','deleted')
+      ${scope === "manage" && isAdminRole(teacher.role) ? Prisma.empty : Prisma.sql`AND t."ownerId" = ${teacher.id}`}
+    ORDER BY t."updatedAt" DESC`;
+  return cards.map(({ versionId, version, versionStatus, snapshot, ...template }) => ({
+    ...template, createdAt: template.createdAt.toISOString(), updatedAt: template.updatedAt.toISOString(),
+    versions: versionId && version != null && versionStatus != null ? [{ id: versionId, version, status: versionStatus }] : [],
+    card: courseCardContent(snapshot),
+  }));
+}
+
+export async function readCourseLibraryCards(claims: AuthClaims, scope: CourseLibraryScope) {
+  if (scope === "manage" && !isAdminRole(claims.role)) throw new PlatformError("FORBIDDEN", "只有管理员可以管理全站课程。", 403);
+  if (scope === "site") return { scope, templates: [], sharedCourses: await listOpenedCourses(claims.sub!) };
+  const [templates, sharedCourses] = await Promise.all([
+    listPrivateCourseCards(claims, scope),
+    scope === "mine" ? listAddedCourses(claims.sub!) : [],
+  ]);
+  return { scope, templates, sharedCourses };
+}
+
+export async function readPrivateTemplateVersion(claims: AuthClaims, templateId: string, versionId: string) {
+  const teacher = await requireTeacherUser(claims);
+  return prisma.classroomTemplateVersion.findFirst({
+    where: { id: versionId, templateId,
+      template: { status: { notIn: ["DELETED", "deleted"] }, ...(isAdminRole(teacher.role) ? {} : { ownerId: teacher.id }) } },
+    select: { id: true, snapshot: true },
+  });
 }
 
 export async function readSharedCourse(teacherId: string, templateId: string, scope: "mine" | "site"): Promise<SharedCourseDetail | null> {

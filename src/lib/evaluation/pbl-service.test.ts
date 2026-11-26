@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthClaims } from "@/lib/auth/session";
 import { DEFAULT_PBL_RUBRIC, emptyPblAnswers, type PblEvaluationRecord } from "./pbl-contract";
-const mocks = vi.hoisted(() => ({ user: vi.fn(), instance: vi.fn(), teacher: vi.fn(), rows: vi.fn(), find: vi.fn(), create: vi.fn(), update: vi.fn(), upsert: vi.fn(), assignments: vi.fn(), assignment: vi.fn(), assign: vi.fn(), cancel: vi.fn(), versions: vi.fn(), reports: vi.fn(), report: vi.fn(), receipt: vi.fn(), event: vi.fn(), instanceUpdate: vi.fn(), participantUpdate: vi.fn(), presenters: vi.fn() }));
+const mocks = vi.hoisted(() => ({ user: vi.fn(), template: vi.fn(), instance: vi.fn(), teacher: vi.fn(), rows: vi.fn(), find: vi.fn(), create: vi.fn(), update: vi.fn(), upsert: vi.fn(), assignments: vi.fn(), assignment: vi.fn(), assign: vi.fn(), cancel: vi.fn(), versions: vi.fn(), reports: vi.fn(), report: vi.fn(), receipt: vi.fn(), event: vi.fn(), instanceUpdate: vi.fn(), participantUpdate: vi.fn(), presenters: vi.fn() }));
 const db = vi.hoisted(() => ({ $executeRaw: vi.fn(), $queryRaw: vi.fn(), classroomInstance: { findUnique: mocks.instance, update: mocks.instanceUpdate }, courseTeacher: { findFirst: mocks.teacher },
   evaluation: { findMany: mocks.rows, findUnique: mocks.find, findFirst: mocks.find, create: mocks.create, update: mocks.update, upsert: mocks.upsert },
   peerReviewAssignment: { findMany: mocks.assignments, findFirst: mocks.assignment, upsert: mocks.assign, updateMany: mocks.cancel },
   artifactVersion: { findMany: mocks.versions }, aiSupportRecord: { findMany: mocks.reports, findFirst: mocks.report },
   domainEvent: { findUnique: mocks.receipt, create: mocks.event }, classroomParticipation: { update: mocks.participantUpdate }, showcasePresentation: { findMany: mocks.presenters } }));
+vi.mock("./evaluation-template", () => ({ readEvaluationTemplate: mocks.template }));
+vi.mock("./latest-process-reports", () => ({ latestProcessReports: mocks.reports }));
 vi.mock("@/lib/db/client", () => ({ prisma: db }));
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: (fn: (db: unknown) => unknown) => fn(db) }));
 vi.mock("@/lib/platform/access", () => ({ getPlatformUser: mocks.user }));
@@ -15,7 +17,7 @@ const student = { sub: "s1", role: "student" } as AuthClaims;
 const teacher = { sub: "t", role: "teacher" } as AuthClaims;
 const key = "1b283575-dc73-4f24-98d5-be25ee4bcf3f";
 const participants = ["1", "2", "3"].map(n => ({ id: `p${n}`, enrollmentId: `e${n}`, completedAt: null, stageProgress: {}, enrollment: { offeringId: "o", userId: `s${n}`, status: "ACTIVE", user: { id: `s${n}`, displayName: `Student ${n}` } } }));
-const instance = () => ({ id: "i", status: "TEACHING", startedAt: new Date(), activityId: "a", runtimeConfig: { evaluationContractVersion: 2, currentStageIndex: 4 }, templateVersion: { snapshot: null }, activity: { isOpen: true, opensAt: null, archivedAt: null, chapter: { isOpen: true, opensAt: null, archivedAt: null, offeringId: "o", offering: { status: "OPEN" } } }, participations: participants });
+const instance = () => ({ id: "i", status: "TEACHING", startedAt: new Date(), activityId: "a", runtimeConfig: { evaluationContractVersion: 2, currentStageIndex: 4 }, templateVersionId: "v", activity: { isOpen: true, opensAt: null, archivedAt: null, chapter: { isOpen: true, opensAt: null, archivedAt: null, offeringId: "o", offering: { status: "OPEN" } } }, participations: participants });
 const answers = { ...emptyPblAnswers(DEFAULT_PBL_RUBRIC), evidence: "作品事实", learning: "收获", plan: "改进计划", strengths: "优点", improvements: "建议", comment: "教师评语" };
 function evaluation(source: "self" | "peer" | "teacher", extra: Partial<PblEvaluationRecord> = {}): PblEvaluationRecord { return { id: "ev", participationId: "p1", source, assignmentId: null, version: 1, status: "submitted", rubric: DEFAULT_PBL_RUBRIC, answers, suggestedScore: null, score: null, submittedAt: "now", returnedReason: null, updatedAt: "now", history: [], ...extra }; }
 beforeEach(() => {
@@ -62,6 +64,20 @@ describe("PBL authorization, persistence and publication", () => {
     expect(result.participants[0].teacherEvaluation?.score).toBe(80); expect(JSON.stringify(result)).not.toContain("unpublished old teacher notes"); expect(JSON.stringify(result)).not.toContain("private return note"); expect(result.participants[0].processReport?.summary).toBe("published");
     expect(JSON.stringify(result)).not.toContain("Secret name"); expect(result.participants[0].peerEvaluations[0].history).toEqual([]); expect(result.participants[0].peerEvaluations[0].assignmentId).toBeNull();
   });
+  it("reads publication inputs as one class batch and preserves each learner's own submitted feedback", async () => {
+    mocks.rows.mockResolvedValue([
+      ...["p1", "p2"].map(id => ({ pblKey: `teacher:${id}`, type: "PBL_TEACHER", participationId: id,
+        result: evaluation("teacher", { participationId: id, score: id === "p1" ? 90 : 45 }) })),
+      ...["p2", "p1", "p1"].map((id, index) => ({ type: "PBL_PEER", participationId: id,
+        result: evaluation("peer", { participationId: id, id: `peer-${index}`, status: index === 2 ? "draft" : "submitted" }) })),
+    ]);
+    await mutatePblEvaluation(teacher, "i", { action: "publish", participationIds: ["p1", "p2"], includeTeacher: true, includeProcess: false, idempotencyKey: key });
+    const reads = mocks.rows.mock.calls.filter(([query]) => query.where.OR);
+    expect(reads).toHaveLength(1);
+    expect(mocks.find).not.toHaveBeenCalled();
+    expect(mocks.upsert.mock.calls.map(([op]) => [op.create.participationId, op.update.score, op.update.result.peerEvaluations.map((r: {id: string}) => r.id)]))
+      .toEqual([["p1", 90, ["peer-1"]], ["p2", 45, ["peer-0"]]]);
+  });
   it("locks rubric after start and disallows publication during learning", async () => {
     const config = { rubric: [{ id: "new", name: "new", description: "", weight: 100 }], peerMode: "off", reviewsPerStudent: 2, anonymous: true } as const;
     await expect(mutatePblEvaluation(teacher, "i", { action: "config", config: { ...config, rubric: [...config.rubric] }, version: 0, idempotencyKey: key })).rejects.toMatchObject({ code: "RUBRIC_FROZEN" });
@@ -99,10 +115,11 @@ describe("PBL authorization, persistence and publication", () => {
     const shortened = { schemaVersion: 2, kind: "pbl-course", design: { name: "课程", stages: [], content: {
       stagePlan: { stages: [{ key: "ai-learning" }, { key: "reflection" }] },
     } } };
-    mocks.instance.mockResolvedValue({ ...data, templateVersion: { snapshot: shortened }, runtimeConfig: { ...data.runtimeConfig, currentStageIndex: 1 } });
+    mocks.template.mockResolvedValue(shortened);
+    mocks.instance.mockResolvedValue({ ...data, runtimeConfig: { ...data.runtimeConfig, currentStageIndex: 1 } });
     expect(await getPblEvaluation(student, "i")).toMatchObject({ stage: "reflection", canWrite: true });
     expect(await getPblEvaluation(teacher, "i")).toMatchObject({ canPublish: true });
-    mocks.instance.mockResolvedValue({ ...data, templateVersion: { snapshot: shortened }, runtimeConfig: { ...data.runtimeConfig, currentStageIndex: 2 } });
+    mocks.instance.mockResolvedValue({ ...data, runtimeConfig: { ...data.runtimeConfig, currentStageIndex: 2 } });
     expect((await getPblEvaluation(student, "i")).canWrite).toBe(false);
   });
   it("freezes reviewed advice, safe evidence and post-analysis facts without sending or regenerating a report", async () => {

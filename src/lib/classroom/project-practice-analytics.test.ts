@@ -73,6 +73,21 @@ describe("project practice analytics", () => {
     expect(rows[0]).toMatchObject({ artifact: { id: "legacy" }, hasDraft: true, submitted: false });
   });
 
+  it("preserves source order for simultaneous personal and group drafts with overlapping membership", () => {
+    const shared = artifact("first", { studentId: "s1", groupId: "g", status: "submitted" });
+    const result = deriveProjectPracticeRows(course({
+      groups: [{ id: "g", members: [{ studentId: "s1" }, { studentId: "s2" }, { studentId: "s2" }] }] as Course["groups"],
+      submissions: [shared, artifact("second", { studentId: "s2" })],
+      aiInteractionEvents: [event("s2-only", { studentId: "s2" }), event("outsider", { studentId: "other" })],
+    }));
+    expect(result.map((row) => ({
+      artifact: row.artifact?.id, submissions: row.submissionCount, events: row.aiEvents.map((entry) => entry.id),
+    }))).toEqual([
+      { artifact: "first", submissions: 1, events: [] },
+      { artifact: "first", submissions: 1, events: ["s2-only"] },
+    ]);
+  });
+
   it.each(["document", "python", "c"] as const)("uses the document/code workspace events in %s mode", (makeArtifactMode) => {
     const rows = deriveProjectPracticeRows(course({
       pblConfig: { makeArtifactMode } as Course["pblConfig"],

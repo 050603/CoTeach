@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { SignJWT } from 'jose';
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from '../src/lib/auth/deployment';
 import type { KnowledgeLectureAttempt, KnowledgeLectureTutorThread } from '../src/lib/session/types';
 
 const at = '2026-10-20T00:00:00.000Z';
@@ -159,9 +160,9 @@ async function installReviewFixture(page: Page, baseURL: string, { projectRecord
   const secret = (await readFile(process.env.OPENPBL_E2E_JWT_SECRET_FILE || process.env.LAYOUT_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8')).trim();
   const token = await new SignJWT({ role: 'student', sv: 1, userId: studentId, username: studentId,
     studentName: '课堂回看验收学生', displayName: '课堂回看验收学生' })
-    .setProtectedHeader({ alg: 'HS256' }).setSubject(studentId).setIssuer('openpbl').setAudience('openpbl-app')
+    .setProtectedHeader({ alg: 'HS256' }).setSubject(studentId).setIssuer('openpbl').setAudience(authTokenAudience())
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
-  await page.context().addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
+  await page.context().addCookies([{ name: authCookieName('student'), value: token, domain: new URL(baseURL).hostname, path: '/', secure: isSecureCookieDeployment(), httpOnly: true, sameSite: 'Lax' }]);
   await page.addInitScript(({ forgedAnswer }) => {
     localStorage.setItem('locale', 'zh-CN');
     for (const sceneId of ['submitted-quiz', 'unanswered-quiz']) {
@@ -212,6 +213,10 @@ async function installReviewFixture(page: Page, baseURL: string, { projectRecord
     if (path === `/api/platform/participations/${participationId}`) { readCounts.participation += 1; return json(participation); }
     if (path === `/api/platform/participations/${participationId}/outcomes`) return json({ submissions: [], artifacts: [], reflections: [], evaluations: [], showcases: [] });
     if (path === `/api/platform/participations/${participationId}/ai`) return json({ conversations: [], supportRecords: [] });
+    if (path === `/api/platform/classroom-instances/${courseId}/project-grades`) {
+      return json({ grade: projectRecords ? { status: 'published', artifactVersionId: 'saved-document-version', version: 1,
+        score: 92, processScore: 85, comment: '观察条件控制准确。', updatedAt: at } : null });
+    }
     if (path === `/api/platform/classroom-instances/${courseId}/experiment`) {
       readCounts.assessment += 1;
       return json({ phase: url.searchParams.get('phase'), questions: [], submission: null });
@@ -430,6 +435,10 @@ test.describe('结束课堂的真实项目记录', () => {
     await expect(page.getByRole('heading', { name: courseName, exact: true })).toHaveCount(1);
     await expect(tabs.getByRole('button', { name: '项目成果', exact: true })).toBeVisible();
     await tabs.getByRole('button', { name: '评价反馈', exact: true }).click();
+    const grades = page.getByRole('region', { name: '我的课堂成绩' });
+    await expect(grades.getByText('92 分')).toBeVisible();
+    await expect(grades.getByText('85 分')).toBeVisible();
+    await expect(grades.getByText('观察条件控制准确。')).toBeVisible();
     await expect(page.getByRole('heading', { name: '课堂教师反馈', exact: true })).toBeVisible();
     await expect(page.getByText(teacherFeedback, { exact: true })).toBeVisible();
     await expect(page.getByText(aiFeedback, { exact: true })).toHaveCount(0);

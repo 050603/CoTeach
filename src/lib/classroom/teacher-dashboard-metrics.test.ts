@@ -68,6 +68,48 @@ describe("teacher dashboard metric selectors", () => {
     expect(metrics.studentRows.find((row) => row.student.id === "s2")?.status).toBe("in-progress");
   });
 
+  it("keeps the first saved event per learner and resource before reading timestamps", () => {
+    const event = { id: "shared", idempotencyKey: "shared", courseId: "course-1", studentId: "s1", stageKey: "launch", sceneId: "r1", type: "resource-open" as const, occurredAt: "2026-01-02" };
+    const r1 = { id: "r1", title: "第一份", type: "PDF", size: "1 MB", downloadedBy: [] };
+    const metrics = deriveLaunchDashboardMetrics(course({
+      students: [student("s1"), student("s2")],
+      resources: [r1, { ...r1, title: "重复", downloadedBy: ["s2"] }, { ...r1, id: "r2" }],
+      learningEvents: [
+        { ...event, metadata: { source: "teacher-projection" }, type: "resource-complete" },
+        event,
+        { ...event, type: "resource-complete", occurredAt: "2026-01-01" },
+        { ...event, studentId: "s2", type: "resource-complete" },
+        { ...event, metadata: { resourceId: "r2", progressPercent: 67 }, type: "resource-progress" },
+        { ...event, idempotencyKey: "earlier", occurredAt: "2026-01-01" },
+        { ...event, stageKey: "make", studentId: "s2", sceneId: "r2" },
+      ],
+    }));
+    expect(metrics.states.map(({ studentId, resourceId, status, lastOccurredAt }) => [studentId, resourceId, status, lastOccurredAt])).toEqual([
+      ["s1", "r1", "opened", "2026-01-02"], ["s1", "r2", "in-progress", "2026-01-02"],
+      ["s2", "r1", "completed", "2026-01-02"], ["s2", "r2", "not-opened", undefined],
+    ]);
+    expect(metrics.resourceCoverage.map(({ resource }) => resource.id)).toEqual(["r1", "r2"]);
+  });
+
+  it("reads the classroom event list once for each stage dashboard regardless of roster size", () => {
+    const students = Array.from({ length: 12 }, (_, index) => student(String(index)));
+    const events: NonNullable<Course["learningEvents"]> = students.map(({ id }) => ({
+      id, idempotencyKey: id, courseId: "course-1", studentId: id, stageKey: "launch", sceneId: "resource",
+      type: "resource-open", occurredAt: "2026-01-01",
+    }));
+    let eventReads = 0;
+    const trackedEvents = new Proxy(events, { get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) eventReads++;
+      return Reflect.get(target, key, receiver);
+    } });
+    const snapshot = course({ students, learningEvents: trackedEvents, resources: [{ id: "resource", title: "资料", type: "PDF", size: "", downloadedBy: [] }] });
+    expect(deriveLaunchDashboardMetrics(snapshot).startedCount).toBe(students.length);
+    expect(eventReads).toBe(events.length);
+    eventReads = 0;
+    expect(deriveKnowledgeDashboardMetrics(snapshot).studentRows).toHaveLength(students.length);
+    expect(eventReads).toBe(events.length);
+  });
+
   it("uses unique quiz submissions, section-level denominators and severity ordering", () => {
     const attempt = (id: string, score: number): KnowledgeLectureAttempt => ({
       id,

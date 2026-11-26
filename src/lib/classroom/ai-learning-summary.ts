@@ -1,4 +1,4 @@
-import type { Course, Student, StudentAiProgress } from "@/lib/session/types";
+import type { Course, LearningEvent, LearningSignal, Student, StudentAiProgress } from "@/lib/session/types";
 import { isReliableAiProgress } from "@openmaic/lib/progress/completion-model";
 import { calculateToleratedDurationSec, isLearningSignalRelevant } from "@/lib/learning-analytics/analyzer";
 import { firstKnowledgeLectureAttempts, isCurrentAiLearningEntry } from "@/lib/knowledge-lecture";
@@ -17,10 +17,28 @@ export function preciseAiLearningProgress(entry?: StudentAiProgress): number | u
   return completedCount / entry.totalScenes * 100;
 }
 
+type StudentEvidence = { events: LearningEvent[]; signals: LearningSignal[] };
+
+export function summarizeAiLearningClass(course: Course) {
+  const byStudent = new Map<string, StudentEvidence>(course.students.map((student) => [student.id, { events: [], signals: [] }]));
+  for (const event of course.learningEvents ?? []) {
+    if (event.stageKey === "ai-learning") byStudent.get(event.studentId)?.events.push(event);
+  }
+  for (const signal of course.learningSignals ?? []) {
+    if (signal.stageKey === "ai-learning" && signal.status === "open") byStudent.get(signal.studentId)?.signals.push(signal);
+  }
+  return course.students.map((student) => summarizeStudentEvidence(course, student, byStudent.get(student.id)!));
+}
+
 export function summarizeAiLearningStudent(course: Course, student: Student) {
-  const events = (course.learningEvents ?? [])
-    .filter((event) => event.studentId === student.id && event.stageKey === "ai-learning")
-    .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
+  return summarizeStudentEvidence(course, student, {
+    events: (course.learningEvents ?? []).filter((event) => event.studentId === student.id && event.stageKey === "ai-learning"),
+    signals: (course.learningSignals ?? []).filter((signal) => signal.studentId === student.id && signal.stageKey === "ai-learning" && signal.status === "open"),
+  });
+}
+
+function summarizeStudentEvidence(course: Course, student: Student, { events, signals: openSignals }: StudentEvidence) {
+  events.sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
   const eventDurationMs = events.reduce(
     (sum, event) => event.type === "heartbeat" && event.visible !== false
       ? sum + Math.max(0, event.durationMs ?? 0)
@@ -42,16 +60,11 @@ export function summarizeAiLearningStudent(course: Course, student: Student) {
   const effectiveDurationMs = completeTiming?.effectiveDurationMs ?? eventDurationMs;
   const expectedDurationMs = completeTiming?.expectedDurationMs ?? eventExpectedDurationMs;
   const lastEvent = events.at(-1);
-  const signals = (course.learningSignals ?? []).filter(
-    (signal) => signal.studentId === student.id
-      && signal.stageKey === "ai-learning"
-      && signal.status === "open"
-      && isLearningSignalRelevant(
-        signal,
-        course.learningEvents ?? [],
-        ["completed", "mastered"].includes(course.aiLearningProgress?.[student.id]?.masteryLevel ?? ""),
-      ),
-  );
+  const signals = openSignals.filter((signal) => isLearningSignalRelevant(
+    signal,
+    course.learningEvents ?? [],
+    ["completed", "mastered"].includes(course.aiLearningProgress?.[student.id]?.masteryLevel ?? ""),
+  ));
   const storedEntry = course.aiLearningProgress?.[student.id];
   const entry = storedEntry && isCurrentAiLearningEntry(course, storedEntry) ? storedEntry : undefined;
   const quizAttempts = firstKnowledgeLectureAttempts(entry);

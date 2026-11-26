@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import StudentEntryPage from "./page";
+import StudentEntryPage from "./student-course-list";
 const navigation = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
 const query = vi.hoisted(() => ({ all: false }));
 vi.mock("next/navigation", () => ({
@@ -34,6 +34,15 @@ describe("student learning entry", () => {
       expect(navigation.replace).toHaveBeenCalledWith("/student/login"),
     );
     expect(screen.queryByLabelText("姓名")).toBeNull();
+  });
+  it("displays server-rendered cards without refetching the course list on mount", async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ user: null }) }));
+    vi.stubGlobal("fetch", fetcher);
+    query.all = true;
+    render(<StudentEntryPage initialCards={[{ ...course, status: "open", chapterCount: 1, activityCount: 3, completedCount: 2, classroomStatus: "正在上课" }]} />);
+    expect(screen.getByRole("heading", { name: "城市生态" })).toBeVisible();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2");
+    expect(fetcher.mock.calls.filter(([url]: unknown[]) => String(url).includes("/api/platform/courses"))).toHaveLength(0);
   });
   it("opens the single enrolled course automatically", async () => {
     vi.stubGlobal(
@@ -146,7 +155,7 @@ describe("student learning entry", () => {
     const closedCourse = { ...course, id: "ended", name: "可持续校园", status: "finished" };
     vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
       ok: true,
-      json: async () => url === "/api/platform/courses" ? { courses: [learningCourse, closedCourse] } : { user: null },
+      json: async () => url === "/api/platform/courses?view=cards" ? { courses: [learningCourse, closedCourse] } : { user: null },
     })));
     render(<StudentEntryPage />);
 

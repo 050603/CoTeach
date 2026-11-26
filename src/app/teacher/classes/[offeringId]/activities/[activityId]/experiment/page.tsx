@@ -14,8 +14,8 @@ import { EXPERIMENT_ASSESSMENT_TEMPLATES } from "@/lib/platform/experiment-templ
 import { clientUUID } from "@/lib/uuid";
 import { TeacherExperimentExtension } from "@/components/platform/teacher-experiment-extension";
 
-type ClassroomActivity = { id: string; title: string; type: string; version: number; config?: Record<string, unknown> & { experiment?: ExperimentConfig } };
-type Offering = { id: string; name: string; chapters: Array<{ id: string; title: string; activities: ClassroomActivity[] }> };
+type ClassroomActivity = { id: string; title: string; chapter: { title: string; offering: { name: string } }; version: number; config?: Record<string, unknown> & { experiment?: ExperimentConfig } };
+type ExperimentSource = { id: string; title: string; course: string; chapter: string; config: ExperimentConfig };
 type QuestionBank = "sharedQuestions" | "pretest" | "posttest";
 type SourceQuestion = { bank: string; question: ExperimentQuestion };
 
@@ -44,7 +44,10 @@ function sourceQuestions(config: ExperimentConfig): SourceQuestion[] {
 
 export default function TeacherClassroomExperimentPage() {
   const { offeringId, activityId } = useParams<{ offeringId: string; activityId: string }>();
-  const [offerings, setOfferings] = useState<Offering[]>([]);
+  const [target, setTarget] = useState<ClassroomActivity | null>(null);
+  const [sources, setSources] = useState<ExperimentSource[] | null>(null);
+  const [sourceError, setSourceError] = useState("");
+  const [sourceAttempt, setSourceAttempt] = useState(0);
   const [draft, setDraft] = useState<ExperimentConfig>(emptyExperiment);
   const [tab, setTab] = useState<"edit" | "reuse" | "preview">("edit");
   const [sourceId, setSourceId] = useState("");
@@ -59,14 +62,12 @@ export default function TeacherClassroomExperimentPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await teacherPlatformFetch("/api/platform/offerings", { cache: "no-store" });
+      const response = await teacherPlatformFetch(`/api/platform/offerings/${encodeURIComponent(offeringId)}?view=experiment&activityId=${encodeURIComponent(activityId)}`, { cache: "no-store" });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.message ?? "无法加载实验配置");
-      const rows = (data.offerings ?? []) as Offering[];
-      const target = rows.find((row) => row.id === offeringId)?.chapters.flatMap((chapter) => chapter.activities).find((activity) => activity.id === activityId && activity.type === "Classroom");
-      if (!target) throw new Error("课堂不存在，或您没有编辑权限");
+      if (!response.ok || !data.activity) throw new Error(data.message ?? "无法加载实验配置");
+      const target: ClassroomActivity = data.activity;
       const saved = ExperimentConfigSchema.safeParse(target.config?.experiment);
-      setOfferings(rows);
+      setTarget(target);
       setDraft(saved.success ? saved.data : emptyExperiment);
       setError("");
     } catch (reason) {
@@ -78,16 +79,19 @@ export default function TeacherClassroomExperimentPage() {
 
   useEffect(() => { queueMicrotask(() => { void load(); }); }, [load]);
 
-  const offering = offerings.find((row) => row.id === offeringId);
-  const targetChapter = offering?.chapters.find((chapter) => chapter.activities.some((activity) => activity.id === activityId));
-  const target = targetChapter?.activities.find((activity) => activity.id === activityId);
-  const sources = offerings.flatMap((row) => row.chapters.flatMap((chapter) => chapter.activities.flatMap((activity) => {
-    if (activity.id === activityId || activity.type !== "Classroom") return [];
-    const parsed = ExperimentConfigSchema.safeParse(activity.config?.experiment);
-    if (!parsed.success || !sourceQuestions(parsed.data).length && !parsed.data.scenarioPair) return [];
-    return [{ id: activity.id, title: activity.title, course: row.name, chapter: chapter.title, config: parsed.data }];
-  })));
-  const selectedSource = sources.find((source) => source.id === sourceId);
+  useEffect(() => {
+    if (tab !== "reuse" || sources !== null) return;
+    const controller = new AbortController();
+    void teacherPlatformFetch("/api/platform/offerings?view=experiment-sources", { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message ?? "无法加载可复用课堂");
+        if (!controller.signal.aborted) setSources((data.sources as ExperimentSource[]).filter(item => item.id !== activityId));
+      })
+      .catch(reason => { if (!controller.signal.aborted) setSourceError(reason instanceof Error ? reason.message : "无法加载可复用课堂"); });
+    return () => controller.abort();
+  }, [tab, sources, activityId, sourceAttempt]);
+  const selectedSource = sources?.find((source) => source.id === sourceId);
   const selectedSourceGroups = selectedSource ? sourceQuestionGroups(selectedSource.config) : [];
   const totalPre = draft.sharedQuestions.length + draft.pretest.length + (draft.scenarioPair ? 1 : 0);
   const totalPost = draft.sharedQuestions.length + draft.posttest.length + (draft.scenarioPair ? 1 : 0);
@@ -199,7 +203,7 @@ export default function TeacherClassroomExperimentPage() {
         <div>
           <p className="text-xs font-semibold tracking-[0.18em] text-[var(--pbl-teacher)]">课堂实验模式</p>
           <h1 className="mt-2 text-2xl font-semibold text-[var(--pbl-text-strong)] md:text-3xl">前后测配置</h1>
-          <p className="mt-2 text-sm text-[var(--pbl-text-muted)]">{offering?.name ?? "正在加载教学班"}{targetChapter ? ` · ${targetChapter.title}` : ""}{target ? ` · ${target.title}` : ""}</p>
+          <p className="mt-2 text-sm text-[var(--pbl-text-muted)]">{target?.chapter.offering.name ?? "正在加载教学班"}{target ? ` · ${target.chapter.title}` : ""}{target ? ` · ${target.title}` : ""}</p>
         </div>
         <div className="flex flex-wrap gap-2"><Link className={secondary} href={`/teacher/classes/${offeringId}`}><ArrowLeft size={16} />返回课程</Link><button type="button" className={primary} disabled={loading || busy || !target} onClick={() => void save()}><Save size={16} />{busy ? "保存中…" : "保存实验配置"}</button></div>
       </div>
@@ -232,8 +236,8 @@ export default function TeacherClassroomExperimentPage() {
         {tab === "reuse" ? <div role="tabpanel" className="space-y-6">
           <section className="rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-4 md:p-6">
             <h2 className="text-lg font-semibold">从已有课堂复制</h2><p className="mt-1 text-sm text-[var(--pbl-text-muted)]">选择您名下任一教学班的课堂。整套复制会替换当前草稿；单题复制会追加到所选题组。保存后才会应用到学生测验。</p>
-            <div className="mt-4 grid gap-3 md:grid-cols-[1fr_auto]"><select className={field} aria-label="选择已有课堂" value={sourceId} onChange={(event) => setSourceId(event.target.value)}><option value="">选择已有实验课堂</option>{sources.map((source) => <option key={source.id} value={source.id}>{source.course} · {source.chapter} · {source.title}</option>)}</select><button type="button" className={primary} disabled={!selectedSource} onClick={copyEntireSource}><ClipboardCopy size={16} />复制整套配置</button></div>
-            {sources.length === 0 ? <p className="mt-3 text-sm text-[var(--pbl-text-muted)]">目前没有可复用的实验课堂，可先批量录入题目。</p> : null}
+            <div className="mt-4 grid gap-3 md:grid-cols-[1fr_auto]"><select className={field} aria-label="选择已有课堂" value={sourceId} onChange={(event) => setSourceId(event.target.value)}><option value="">选择已有实验课堂</option>{sources?.map((source) => <option key={source.id} value={source.id}>{source.course} · {source.chapter} · {source.title}</option>)}</select><button type="button" className={primary} disabled={!selectedSource} onClick={copyEntireSource}><ClipboardCopy size={16} />复制整套配置</button></div>
+            {sources === null ? (sourceError ? <p role="alert">{sourceError} <button type="button" onClick={() => { setSourceError(""); setSourceAttempt(n => n + 1); }}>重试</button></p> : <p role="status">正在加载可复用课堂…</p>) : sources.length === 0 ? <p className="mt-3 text-sm text-[var(--pbl-text-muted)]">目前没有可复用的实验课堂，可先批量录入题目。</p> : null}
             {selectedSource ? <div className="mt-5 space-y-3"><div className="flex flex-wrap items-center gap-3"><label className="text-sm">题目复制到 <select className={`${field} ml-2 w-auto`} aria-label="复制题目到" value={bank} onChange={(event) => setBank(event.target.value as QuestionBank)}>{Object.entries(bankLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>{selectedSource.config.scenarioPair ? <button type="button" className={secondary} onClick={copyScenarioPair}>复制 A/B 情境题</button> : null}</div>{selectedSourceGroups.length ? <div className="space-y-2">{selectedSourceGroups.map(({ sourceBank, group, questions }) => <div key={`${sourceBank}-${group.id}`} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--pbl-border)] bg-[var(--pbl-teacher-soft)] p-3"><p className="text-sm"><strong>{group.title}</strong><span className="ml-2 text-xs text-[var(--pbl-text-muted)]">{bankLabels[sourceBank]} · {questions.length} 题</span></p><button type="button" className={secondary} onClick={() => copyQuestionGroup(questions, group.title)}>复制整个题组</button></div>)}</div> : null}<div className="max-h-80 space-y-2 overflow-y-auto">{sourceQuestions(selectedSource.config).map(({ bank: sourceBank, question }) => <div key={question.id} className="flex items-start justify-between gap-3 rounded-lg border border-[var(--pbl-border)] p-3"><div className="min-w-0"><small className="text-[var(--pbl-text-muted)]">{sourceBank}{question.group ? ` · ${question.group.title}` : ""}</small><p className="mt-1 whitespace-pre-wrap text-sm">{question.prompt}</p></div><button type="button" className={`${secondary} shrink-0`} onClick={() => appendQuestions([cloneQuestion(question)], `已复制题目到${bankLabels[bank]}，请检查后保存`)}>复制此题</button></div>)}</div></div> : null}
           </section>
           <section className="rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-4 md:p-6">

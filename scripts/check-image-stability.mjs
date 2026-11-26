@@ -1,6 +1,7 @@
 // Browser-only cover fault/slow-load fixtures; no business requests reach the server.
 // Run after deploying the build: node scripts/check-image-stability.mjs
 // Uses the same LAYOUT_BASE_URL / LAYOUT_JWT_SECRET(_FILE) as check-desktop-layout.
+import { workspaceReminderFixture } from './lib/workspace-reminder-fixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -50,8 +51,10 @@ try {
       const request = route.request(), pathname = new URL(request.url()).pathname;
       const course = { id: 'asset-course', name: '社区生态调查课程', coverImageUrl: `/__asset-check__/${phase}.svg`, status: 'open', term: '2026 秋季', description: '素材加载稳定性检查', chapters: [] };
       const fixtures = {
+        [workspaceReminderFixture.path]: workspaceReminderFixture.empty,
         '/api/auth/me': { user: { id: 'layout-teacher', username: 'layout', displayName: '素材测试教师', role: 'teacher' } },
-        '/api/platform/offerings': { offerings: [course] },
+        '/api/platform/offerings': { offerings: [{ ...course, chapterCount: course.chapters.length, activityCount: 0 }] },
+        [`/api/platform/offerings/${course.id}`]: { offering: course },
       };
       const allowed = ['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && pathname in fixtures;
       if (!allowed) report.unexpectedRequests.push({ pathname, method: request.method() });

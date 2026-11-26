@@ -4,7 +4,7 @@ import { authorizeTemplateRequest } from "@/lib/platform/template-access";
 import { checkDistributedRateLimit } from "@/lib/auth/distributed-rate-limit";
 import { rateLimitedResponse } from "@/lib/auth/rate-limit";
 import { preparationMutationSchema } from "@/lib/collaborative-preparation/schema";
-import { loadPreparationSession, PreparationError, runPreparationTurn, submitPreparationMutation } from "@/lib/collaborative-preparation/server";
+import { isPreparationStillProcessing, loadPreparationSession, PreparationError, runPreparationTurn, submitPreparationMutation } from "@/lib/collaborative-preparation/server";
 import { GenerationReferenceError } from "@/lib/course-design/generation-references";
 import { CourseEvidenceError } from "@/lib/textbook/course-evidence";
 
@@ -18,7 +18,13 @@ async function guarded(request: Request, context: Context, mutate: boolean): Pro
   const ownerId = await authorizeTemplateRequest(request, courseId);
   if (ownerId instanceof Response) return ownerId;
   try {
-    if (!mutate) return Response.json({ session: await loadPreparationSession(courseId, ownerId) }, { headers });
+    if (!mutate) {
+      const known = /^([a-zA-Z0-9_-]{1,96}):([0-9]{1,10})$/u.exec(request.headers.get("X-Preparation-Processing") ?? "");
+      if (known && Number(known[2]) <= 2_147_483_647 && await isPreparationStillProcessing(courseId, ownerId, known[1], Number(known[2]))) {
+        return new Response(null, { status: 204, headers });
+      }
+      return Response.json({ session: await loadPreparationSession(courseId, ownerId) }, { headers });
+    }
     const parsed = preparationMutationSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return Response.json({ error: "PREPARATION_INVALID", detail: parsed.error.issues[0]?.message ?? "备课输入格式不正确。" }, { status: 400, headers });
     if ((request.method === "POST" && parsed.data.action) || (request.method === "PATCH" && !parsed.data.action)) return Response.json({ error: "PREPARATION_INVALID", detail: "备课操作与请求方式不一致。" }, { status: 400, headers });

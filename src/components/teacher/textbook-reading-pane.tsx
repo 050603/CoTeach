@@ -6,7 +6,7 @@ import type { TextbookConcept, TextbookDetailPayload, TextbookFigure, TextbookSo
 import { textbookBlockPage } from "@/app/teacher/textbooks/textbook-view-types";
 import { TextbookSourceContent } from "./textbook-pdf-review";
 import { assembleTextbookLogicalBlocks } from "@/lib/textbook/logical-blocks";
-import { buildChapterTree, chapterPath, conceptLabel, type BrowseState } from "@/lib/textbook/browse-model";
+import { buildChapterTree, chapterConceptCounts, chapterPath, conceptLabel, type BrowseState } from "@/lib/textbook/browse-model";
 import { ResilientImage } from "@/components/resilient-image";
 import styles from "./textbook-reader.module.css";
 
@@ -19,8 +19,9 @@ export function TextbookFigureView({ figure }: { figure: TextbookFigure }) {
 export function TextbookReadingPane({ payload, state, navigate, onVisibleBlock, onViewPage }: { payload: TextbookDetailPayload; state: BrowseState; navigate: (patch: Partial<BrowseState>) => void; onVisibleBlock: (id: string) => void; onViewPage?: (block: TextbookSourceBlock) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const sections = useMemo(() => payload.sections || [], [payload.sections]);
-  const concepts = payload.concepts || [];
+  const concepts = useMemo(() => payload.concepts ?? [], [payload.concepts]);
   const tree = useMemo(() => buildChapterTree(sections), [sections]);
+  const chapterCounts = useMemo(() => chapterConceptCounts(tree, concepts), [tree, concepts]);
   const ordered = useMemo(() => {
     const result: typeof sections = [];
     const visit = (nodes: typeof tree) => { for (const node of nodes) { result.push(node.section); visit(node.children); } };
@@ -98,10 +99,9 @@ export function TextbookReadingPane({ payload, state, navigate, onVisibleBlock, 
   return <div className={styles.readingPane} ref={host} aria-label="教材阅读区">
     <div className={styles.breadcrumb}><button type="button" onClick={() => selectSection("all")}>全书</button>{path.map(s => <span key={s.id}><ChevronRight size={13} /><button type="button" onClick={() => selectSection(s.id)}>{s.title}</button></span>)}</div>
     {state.sectionId === "all" ? <>
-      <header className={styles.overviewHeading}><span className={styles.kicker}>全书导览</span><h2>从一个章节开始探索</h2><p>{sections.length} 个章节 · {concepts.length} 个知识点 · {payload.figures?.length || 0} 幅教材插图</p></header>
+      <header className={styles.overviewHeading}><span className={styles.kicker}>全书导览</span><h2>从一个章节开始探索</h2><p>{sections.length} 个章节 · {concepts.length} 个知识点 · {payload.reader?.figureCount ?? payload.figures?.length ?? 0} 幅教材插图</p></header>
       <div className={styles.chapterCards}>{tree.map((node, index) => {
-        const ids = new Set<string>(); const visit = (n: typeof node) => { ids.add(n.section.id); n.children.forEach(visit); }; visit(node);
-        const count = concepts.filter(c => ids.has(c.sectionId || "")).length;
+        const count = chapterCounts.get(node.section.id) ?? 0;
         return <button type="button" key={node.section.id} className={styles.chapterCard} onClick={() => selectSection(node.section.id)} style={{ "--chapter-color": tones[index % tones.length] } as React.CSSProperties}>
           <span className={styles.chapterNumber}>{String(index + 1).padStart(2, "0")}</span><div><h3>{node.section.title}</h3><p>{node.children.length ? `${node.children.length} 个子章节 · ` : ""}{count} 个知识点</p>{node.children.length > 0 && <small>{node.children.slice(0, 3).map(child => child.section.title).join(" / ")}</small>}</div><ArrowRight size={18} />
         </button>;

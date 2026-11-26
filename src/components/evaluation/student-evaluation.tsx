@@ -4,6 +4,7 @@ import { useId, useRef, useState } from "react";
 import type { Course } from "@/lib/session/types";
 import { EvaluationForm, type EvaluationFormNavigation } from "./evaluation-form";
 import { EvaluationArtifact, EvaluationRecord, ProcessReport } from "./evaluation-record";
+import { StudentProjectGrade } from "./student-project-grade";
 import { EvaluationExport } from "./evaluation-export";
 import { useEvaluation } from "./use-evaluation";
 import styles from "./evaluation.module.css";
@@ -63,7 +64,7 @@ export function StudentPblEvaluation({ course, initialTab = "self", readOnly = c
         </>}
       </section> : null}
       {tab === "results" ? <section role="tabpanel" id={`${id}-results-panel`} aria-labelledby={`${id}-results`}>
-        {!participant?.published ? <p className={styles.empty}>教师尚未发布评价结果。自评、互评和 AI 过程报告分别呈现，由教师综合定评。</p> : <>
+        {!participant?.published ? <p className={styles.empty}>教师尚未发布量规评价或学习过程报告。</p> : <>
           <p className={styles.muted}>发布于 {new Date(participant.published.at).toLocaleString("zh-CN")}</p>
           {participant.published.processReport ? <ProcessReport key={participant.published.processReport.id} report={participant.published.processReport} /> : null}
           {participant.published.teacherEvaluation ? <EvaluationRecord record={participant.published.teacherEvaluation} title="教师定评" /> : null}
@@ -80,7 +81,8 @@ export function StudentEvaluationFeedback({ course, studentId }: { course: Cours
   const feedback = (course.feedback ?? []).filter(item => (item.sourceRole ?? "teacher") === "teacher" && item.content.trim()
     && (item.targetType === "course" || Boolean(studentId && item.targetId === studentId) || item.targetType === "group" && groups.has(item.targetId)));
   return <div className={`${styles.root} ${styles.student}`}>
-    {course.evaluationContractVersion === 2 ? <StudentPblEvaluation key={course.id} course={course} initialTab="results" readOnly /> : null}
-    {feedback.length ? <section aria-label="教师反馈"><h3>课堂教师反馈</h3>{feedback.map(item => <article className={styles.listItem} key={item.id}><p className={styles.result}>{item.content}</p><span className={styles.muted}>{item.sourceName || "授课教师"}</span></article>)}</section> : course.evaluationContractVersion !== 2 ? <p className={styles.empty}>本次课堂尚未保存教师评价反馈。</p> : null}
+    <StudentProjectGrade key={course.id} instanceId={course.id} />
+    {course.evaluationContractVersion === 2 ? <StudentPblEvaluation key={`evaluation:${course.id}`} course={course} initialTab="results" readOnly /> : null}
+    {feedback.length ? <section aria-label="教师反馈"><h3>课堂教师反馈</h3>{feedback.map(item => <article className={styles.listItem} key={item.id}><p className={styles.result}>{item.content}</p><span className={styles.muted}>{item.sourceName || "授课教师"}</span></article>)}</section> : course.evaluationContractVersion !== 2 ? <p className={styles.empty}>本次课堂没有其他教师反馈。</p> : null}
   </div>;
 }

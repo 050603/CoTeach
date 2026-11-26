@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from "../scripts/lib/workspace-reminder-fixture.mjs";
 import { expect, test } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
@@ -28,6 +29,7 @@ for (const profile of desktopAcceptanceProfiles([{ width: 1280, height: 720 }, {
         const path = new URL(request.url()).pathname;
         if (request.method() !== "GET") writes.push(`${request.method()} ${path}`);
         const json = (value: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(value) });
+        if (request.method() === "GET" && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
         if (path === "/api/auth/me") return json({ user: { id: "e2e-details-teacher", role: "teacher", name: "详情验收教师", displayName: "详情验收教师" } });
         if (path === "/api/courses") return json({ courses: [course], user: { role: "teacher", name: "详情验收教师" }, hydrated: true, updatedAt: timestamp });
         if (path.endsWith("/state")) return json({ course, eventCursor: "0" });

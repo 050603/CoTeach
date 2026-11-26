@@ -110,12 +110,12 @@ describe("V2 PBL template persistence", () => {
       },
     });
     const current = createPblTemplateCourse("template", { name: "当前草稿" });
-    const database = { classroomTemplate: { findUnique: vi.fn().mockResolvedValue({ updatedAt: now, versions: [
-      { version: 2, status: "DRAFT", createdAt: now, snapshot: encodePblTemplate(current) },
-      { version: 1, status: "PUBLISHED", createdAt: now, snapshot: encodePblTemplate(historical) },
-    ] }) } } as never;
+    const database = { $queryRaw: vi.fn().mockResolvedValue([
+      { version: 2, status: "DRAFT", updatedAt: now, createdAt: now, snapshot: encodePblTemplate(current), selected: false, pageCount: 3, resourceCount: 2 },
+      { version: 1, status: "PUBLISHED", updatedAt: now, createdAt: now, snapshot: encodePblTemplate(historical), selected: true, pageCount: 2, resourceCount: 1 },
+    ]) } as never;
     const result = await getPblTemplateVersionHistory("template", 1, database);
-    expect(result.versions.map((version) => version.version)).toEqual([2, 1]);
+    expect(result.versions.map(({ version, pageCount, resourceCount }) => [version, pageCount, resourceCount])).toEqual([[2, 3, 2], [1, 2, 1]]);
     expect(result.selected).toMatchObject({ name: "旧版课程", classroomId: "classroom", measuredSpeechSeconds: 500, classroomAvailable: true });
     expect(mocks.readClassroom).toHaveBeenCalledWith("classroom");
   });

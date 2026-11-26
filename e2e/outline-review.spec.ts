@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
@@ -52,6 +53,7 @@ async function openOutlineReview(page: Page, readOnly = false, firstSection = fa
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const json = (value: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(value) });
+    if (request.method() === 'GET' && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === '/api/auth/me') return json({ user: { id: 'e2e-outline-teacher', role: 'teacher', name: '大纲验收教师' } });
     if (path === '/api/courses') return json({ courses: [course], user: { role: 'teacher', name: '大纲验收教师' }, hydrated: true, updatedAt: date });
     if (path.endsWith('/state')) return json({ course, eventCursor: '0' });

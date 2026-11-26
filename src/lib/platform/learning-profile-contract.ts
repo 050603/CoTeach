@@ -1,3 +1,4 @@
+import type { ProjectGrade } from "@/lib/evaluation/project-grade-contract";
 import type { PblEvaluationRecord, PblProcessReport } from "@/lib/evaluation/pbl-contract";
 
 /** Browser-safe, role-projected learning evidence. Scores retain their source and denominator. */
@@ -13,6 +14,7 @@ export type LearningProfileClassroom = {
   stages: LearningProfileStage[]; knowledge: LearningProfileKnowledge[];
   evaluation: {
     teacherStatus: "none" | "draft" | "submitted"; publishedAt: string | null;
+    projectGrade?: ProjectGrade | null;
     teacherEvaluation: PblEvaluationRecord | null; processReport: PblProcessReport | null;
     /** Only teachers receive a distribution; each value represents one verified student's same-run score. */
     classDistribution?: { sampleCount: number; scores: number[] };

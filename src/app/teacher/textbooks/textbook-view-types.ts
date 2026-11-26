@@ -5,6 +5,7 @@ export type TextbookRevisionSummary = {
   error?: string | null;
   progress?: number | null;
   createdAt?: string;
+  updatedAt?: string;
   format?: string;
   pageCount?: number | null;
   metadata?: Record<string, unknown> | null;
@@ -51,6 +52,8 @@ export type TextbookSourceBlock = {
   content: string;
   metadata?: Record<string, unknown> | null;
 };
+
+export type TextbookBlockLocation = Pick<TextbookSourceBlock, "id" | "blockKey" | "metadata">;
 
 export type TextbookEvidence = {
   sourceBlockId: string;
@@ -116,6 +119,7 @@ export type TextbookFigure = {
 };
 
 export type TextbookDetailPayload = {
+  reader?: { figureCount: number; reviewCount: number; firstReviewBlock: TextbookBlockLocation | null; blockSections: Record<string, string> };
   textbook: TextbookListItem & { description?: string | null; revisions?: TextbookRevisionSummary[] };
   revision?: TextbookRevisionSummary | null;
   sections?: TextbookSection[];
@@ -142,7 +146,7 @@ export function textbookPageFacts(revision?: TextbookRevisionSummary | null) {
   };
 }
 
-export function textbookBlockPage(block: TextbookSourceBlock): number | null {
+export function textbookBlockPage(block: TextbookBlockLocation): number | null {
   const value = block.metadata?.pageNumber;
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }

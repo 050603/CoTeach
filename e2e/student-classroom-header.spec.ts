@@ -50,7 +50,7 @@ async function fixture(page: Page, mode: "classroom" | "document" | "python") {
     if (!path.startsWith("/api/") && ["GET", "HEAD"].includes(method)) return route.continue();
     if (method !== "GET" && method !== "HEAD") writes.push(`${method} ${path}`);
     if (path === "/api/auth/me" || path === "/api/platform/auth/student-profile") return json({ user: { id: studentId, role: "student", name: "界面验收学生" } });
-    if (path === "/api/platform/courses") return json({
+    if (path === "/api/platform/courses" && url.searchParams.get("offeringId") === course.platformContext!.offeringId) return json({
       viewer: { id: studentId, displayName: "界面验收学生" },
       courses: [{ id: course.platformContext!.offeringId, name: course.name, status: "open", teacher: { displayName: "示例教师" },
         chapters: [{ id: "chapter-1", title: "示例章节", isOpen: true, activities: [

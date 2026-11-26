@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { textbookApiError } from "@/lib/textbook/http";
-import { getTextbookDetails, getTextbookSectionPreview, getTextbookSections, updateTextbook } from "@/lib/textbook/service";
+import { getTextbookDetails, getTextbookOverview, getTextbookReaderContent, getTextbookSectionPreview, getTextbookSections, updateTextbook } from "@/lib/textbook/service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,6 +25,19 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     return Response.json({ code: "INVALID_TEXTBOOK_REVISION", message: "教材版本标识无效。" }, { status: 400 });
   }
   try {
+    if (view === "overview") {
+      return Response.json(await getTextbookOverview(params.data.id, auth.claims.sub, revisionId), { headers: { "Cache-Control": "private, no-store" } });
+    }
+    if (view === "reader-content") {
+      const input = z.object({
+        revisionId: z.string().uuid(), sectionId: z.union([z.string().uuid(), z.literal("unassigned")]).optional(),
+        conceptId: z.string().uuid().optional(), graph: z.literal("1").optional(),
+      }).safeParse(Object.fromEntries(query));
+      if (!input.success) return Response.json({ message: "教材阅读位置无效。" }, { status: 400 });
+      return Response.json(await getTextbookReaderContent(params.data.id, input.data.revisionId, {
+        sectionId: input.data.sectionId, conceptId: input.data.conceptId, graph: !!input.data.graph,
+      }), { headers: { "Cache-Control": "private, no-store" } });
+    }
     if (view === "section-preview" && revisionId) {
       const sectionId = z.string().uuid().safeParse(query.get("sectionId"));
       if (!sectionId.success) return Response.json({ code: "INVALID_TEXTBOOK_SECTION", message: "教材章节标识无效。" }, { status: 400 });

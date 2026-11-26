@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Award, BookOpen, FileText, History, MessagesSquare, RefreshCw } from "lucide-react";
+import { teacherProjectGradingHref } from "@/lib/platform/classroom-entry";
 import { StudentCourseAnswerReview } from "@/components/classroom/student-course-answer-review";
 import { TeacherEvaluationWorkspace } from "@/components/evaluation/teacher-evaluation";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
@@ -68,6 +70,7 @@ function ReadError({ message, retry }: { message: string; retry: () => void }) {
 
 export function TeacherClassroomReview({ record }: { record: TeacherClassroomReviewRecord }) {
   const { data: course, error, loading, refresh } = useTeacherRecord(`/api/courses?courseId=${encodeURIComponent(record.instance.id)}`, readCourse);
+  const gradingHref = teacherProjectGradingHref(record.instance, record.participation.id);
   const [tab, setTab] = useRecordTab("process", ["process", "answers", "project", "evaluation"] as const);
   const [collaborationOpen, setCollaborationOpen] = useState(false);
   useEffect(() => {
@@ -117,7 +120,7 @@ export function TeacherClassroomReview({ record }: { record: TeacherClassroomRev
         </div>
         <aside className={styles.aside} aria-label="本场参与信息"><h2>本场参与</h2><dl><div><dt>首次进入</dt><dd>{dateLabel(record.participation.firstEnteredAt)}</dd></div><div><dt>最近进入</dt><dd>{dateLabel(record.participation.lastEnteredAt)}</dd></div>{record.participation.completedAt ? <div><dt>课堂结束</dt><dd>{dateLabel(record.participation.completedAt)}</dd></div> : null}</dl><p className={styles.note}>浏览档案不会修改学生的作答、作品或学习进度。</p></aside>
       </div> : tab === "answers" ? <section className={styles.pane} aria-label="课堂作答"><StudentCourseAnswerReview course={course} studentId={record.student.id} role="teacher" /></section>
-        : tab === "project" ? <section className={styles.pane} aria-label="项目成果"><StudentProjectReview course={course} studentId={record.student.id} role="teacher" /></section>
+        : tab === "project" ? <section className={styles.pane} aria-label="项目成果">{gradingHref && <Link className={styles.button} href={gradingHref}>批阅作业</Link>}<StudentProjectReview course={course} studentId={record.student.id} role="teacher" /></section>
           : <section className={styles.pane} aria-label="评价反馈">
             {course.evaluationContractVersion === 2 ? <TeacherEvaluationWorkspace course={course} participationId={record.participation.id} onEvaluationChange={refresh} /> : <LegacyTeacherEvaluation participationId={record.participation.id} classroomStatus={record.instance.status} onChange={refresh} />}
             {feedback.length ? <section className={styles.section} aria-label="课堂教师反馈"><h2>课堂教师反馈</h2>{feedback.map(item => <article className={styles.record} key={item.id}><p>{item.content}</p><small>{item.sourceName || "授课教师"} · {dateLabel(item.createdAt)}</small></article>)}</section> : null}

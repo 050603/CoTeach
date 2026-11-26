@@ -16,6 +16,8 @@ import { PostTestConfigSchema } from "./posttest";
 import { ExperimentConfigSchema, ExperimentQuestionSchema, evaluationContractVersion, experimentConfigFromActivity, initialClassroomRuntimeConfig, hasCompletedClassroomLearning, isPosttestOpen, publicActivityConfig, publicExperimentQuestions } from "./experiment";
 import { buildSurveyAnalytics } from "./survey-analytics";
 import { classroomCoverImageUrl } from "./classroom-cover";
+import { readClassroomVersionCovers } from "./classroom-version-covers";
+import { studentCourseCardCounts } from "./student-course-card";
 import { decodePblTemplate } from "./pbl-template";
 import { LIBRARY_ACTIVE_STATUSES, LIBRARY_PUBLISHED_STATUSES } from "./course-library-access";
 import { CourseReferenceLinksSchema, type CourseReferenceLink } from "./course-reference";
@@ -208,91 +210,125 @@ export async function loginStudent(username: string, password: string) {
   return account;
 }
 
-export async function listStudentOfferings(claims: AuthClaims) {
+function studentEnrollmentFilter(userId: string, offeringId?: string) {
+  return { userId, offeringId, status: { in: ACTIVE_ENROLLMENT_STATUSES }, offering: { status: { in: VISIBLE_OFFERING_STATUSES } } };
+}
+
+const latestStudentClassroom = {
+  where: { status: { in: VISIBLE_CLASSROOM_RUN_STATUSES } },
+  orderBy: { runNo: "desc" }, take: 1, select: { status: true, templateVersionId: true },
+} satisfies Prisma.ClassroomInstanceFindManyArgs;
+
+type CourseCoverSource = {
+  id: string; coverImageUrl: string | null;
+  chapters: { activities: { type: string; classroomInstances: { templateVersionId: string }[] }[] }[];
+};
+
+async function studentCourseCovers(rows: { offering: CourseCoverSource }[]) {
+  const versionByOffering = new Map<string, string>();
+  for (const { offering } of rows) {
+    if (offering.coverImageUrl) continue;
+    const classrooms = offering.chapters.flatMap(chapter => chapter.activities.filter(a => a.type.toUpperCase() === "CLASSROOM"));
+    const versionId = classrooms.length === 1 ? classrooms[0].classroomInstances[0]?.templateVersionId : null;
+    if (versionId) versionByOffering.set(offering.id, versionId);
+  }
+  const covers = await readClassroomVersionCovers([...versionByOffering.values()]);
+  return new Map([...versionByOffering].map(([offeringId, versionId]) => [offeringId, covers.get(versionId) ?? null]));
+}
+
+export async function listStudentCourseCards(claims: AuthClaims, singleCourseRedirect: boolean) {
+  const user = await requireStudentUser(claims);
+  const where = studentEnrollmentFilter(user.id);
+  if (singleCourseRedirect) {
+    const firstTwo = await prisma.enrollment.findMany({ where, select: { offeringId: true }, take: 2 });
+    if (firstTwo.length < 2) return { redirectOfferingId: firstTwo[0]?.offeringId ?? null, cards: [] };
+  }
+  const release = { archivedAt: true, isOpen: true, opensAt: true } as const;
+  const rows = await prisma.enrollment.findMany({
+    where, orderBy: { joinedAt: "asc" },
+    select: {
+      activityProgress: { where: { status: { in: ["COMPLETED", "completed"] } }, select: { activityId: true } },
+      offering: { select: {
+        id: true, name: true, description: true, coverImageUrl: true, status: true, startsAt: true, term: true,
+        teachers: { take: 1, select: { user: { select: { displayName: true } } } },
+        chapters: { where: { archivedAt: null }, select: { ...release,
+          activities: { where: { archivedAt: null }, select: { ...release, id: true, type: true, classroomInstances: latestStudentClassroom } },
+        } },
+      } },
+    },
+  });
+  const covers = await studentCourseCovers(rows);
+  const at = new Date();
+  const cards = rows.map(({ offering, activityProgress }) => {
+    const { teachers, chapters, ...card } = offering;
+    const completed = new Set(activityProgress.map(row => row.activityId));
+    const counts = studentCourseCardCounts(chapters.map(chapter => ({
+      activities: chapter.activities.map(activity => ({
+        type: activityTypeForApi(activity.type),
+        isOpen: normalizedStatus(offering.status) !== "draft" && isActivityOpen(chapter, activity, at),
+        classroomStatus: activity.classroomInstances[0]?.status.toLowerCase() ?? null,
+        progress: { status: completed.has(activity.id) ? "completed" : "not_started" },
+      })),
+    })));
+    return { ...card, ...counts, startsAt: offering.startsAt?.toISOString() ?? null, status: normalizedStatus(offering.status), teacher: teachers[0]?.user ?? null, coverImageUrl: offering.coverImageUrl ?? covers.get(offering.id) ?? null };
+  });
+  return { redirectOfferingId: null, cards };
+}
+
+export async function listStudentOfferings(claims: AuthClaims, offeringId?: string) {
   const user = await requireStudentUser(claims);
   const rows = await prisma.enrollment.findMany({
-    where: { userId: user.id, status: { in: ACTIVE_ENROLLMENT_STATUSES }, offering: { status: { in: VISIBLE_OFFERING_STATUSES } } },
+    where: studentEnrollmentFilter(user.id, offeringId),
     include: {
       offering: {
         include: {
           teachers: { include: { user: { select: { displayName: true } } } },
-          resources: { where: { activityId: null }, orderBy: { createdAt: "asc" }, include: { fileAsset: true } },
+          resources: { where: { activityId: null }, orderBy: { createdAt: "asc" }, select: { title: true, fileAsset: { select: { id: true, originalName: true, size: true, mimeType: true, deletedAt: true } } } },
           chapters: {
             where: { archivedAt: null },
             orderBy: { position: "asc" },
             include: { activities: {
               where: { archivedAt: null },
               orderBy: { position: "asc" },
-              include: { classroomInstances: {
-                where: { status: { in: VISIBLE_CLASSROOM_RUN_STATUSES } },
-                orderBy: { runNo: "desc" },
-                take: 1,
-                select: { status: true },
-              } },
+              select: { id: true, archivedAt: true, type: true, title: true, description: true, position: true, isOpen: true, opensAt: true, config: offeringId === undefined, classroomInstances: latestStudentClassroom },
             } },
           },
         },
       },
-      activityProgress: true,
+      activityProgress: { select: { activityId: true, status: true, startedAt: true, completedAt: true, lastAccessedAt: true } },
     },
     orderBy: { joinedAt: "asc" },
   });
-  const singleClassroomActivityByOffering = new Map<string, string>();
-  for (const row of rows) {
-    if (row.offering.coverImageUrl) continue;
-    const classroomActivities = row.offering.chapters.flatMap((chapter) =>
-      chapter.activities.filter((activity) => activity.type.toUpperCase() === "CLASSROOM"),
-    );
-    if (classroomActivities.length === 1) {
-      singleClassroomActivityByOffering.set(row.offering.id, classroomActivities[0].id);
-    }
-  }
-  const classroomCovers = new Map<string, string>();
-  if (singleClassroomActivityByOffering.size) {
-    const instances = await prisma.classroomInstance.findMany({
-      where: {
-        activityId: { in: [...singleClassroomActivityByOffering.values()] },
-        status: { in: VISIBLE_CLASSROOM_RUN_STATUSES },
-      },
-      orderBy: { runNo: "desc" },
-      select: { activityId: true, templateVersion: { select: { snapshot: true } } },
-    });
-    const seenActivityIds = new Set<string>();
-    for (const instance of instances) {
-      if (seenActivityIds.has(instance.activityId)) continue;
-      seenActivityIds.add(instance.activityId);
-      const coverImageUrl = classroomCoverImageUrl(instance.templateVersion.snapshot);
-      if (coverImageUrl) classroomCovers.set(instance.activityId, coverImageUrl);
-    }
-  }
+  const covers = await studentCourseCovers(rows);
   const at = new Date();
   return rows.map((row) => {
+    const progressByActivity = new Map(row.activityProgress.map(progress => [progress.activityId, progress]));
     const courseReleased = normalizedStatus(row.offering.status) !== "draft";
     return {
       id: row.offering.id,
       name: row.offering.name,
       description: row.offering.description,
-      coverImageUrl: row.offering.coverImageUrl ?? classroomCovers.get(singleClassroomActivityByOffering.get(row.offering.id) ?? "") ?? null,
+      coverImageUrl: row.offering.coverImageUrl ?? covers.get(row.offering.id) ?? null,
       ...courseDetails(row.offering.settings),
       courseReferences: courseReferences(row.offering.settings, row.offering.resources),
       term: row.offering.term,
-      startsAt: row.offering.startsAt,
-      endsAt: row.offering.endsAt,
+      startsAt: row.offering.startsAt?.toISOString() ?? null,
+      endsAt: row.offering.endsAt?.toISOString() ?? null,
       status: normalizedStatus(row.offering.status),
       teacher: row.offering.teachers[0]?.user ?? null,
       enrollment: { id: row.id, joinedAt: row.joinedAt },
       chapters: row.offering.chapters.map((chapter) => ({
         id: chapter.id, title: chapter.title, description: chapter.description, position: chapter.position,
-        isOpen: courseReleased && isChapterOpen(chapter, at), opensAt: chapter.opensAt,
+        isOpen: courseReleased && isChapterOpen(chapter, at), opensAt: chapter.opensAt?.toISOString() ?? null,
         activities: chapter.activities.map((activity) => {
-          const progress = row.activityProgress.find((item) => item.activityId === activity.id);
+          const progress = progressByActivity.get(activity.id);
           const open = courseReleased && isActivityOpen(chapter, activity, at);
           const type = activityTypeForApi(activity.type);
           const classroomRun = activity.classroomInstances[0];
           return {
-            id: activity.id, type, title: activity.title, description: activity.description, position: activity.position, opensAt: activity.opensAt, isOpen: open,
-            progress: progress ? { status: normalizedStatus(progress.status), startedAt: progress.startedAt, completedAt: progress.completedAt, lastAccessedAt: progress.lastAccessedAt } : { status: "not_started" },
-            ...(open ? { config: publicActivityConfig(activity.config) } : {}),
+            id: activity.id, type, title: activity.title, description: activity.description, position: activity.position, opensAt: activity.opensAt?.toISOString() ?? null, isOpen: open,
+            progress: progress ? { status: normalizedStatus(progress.status), startedAt: progress.startedAt?.toISOString() ?? null, completedAt: progress.completedAt?.toISOString() ?? null, lastAccessedAt: progress.lastAccessedAt?.toISOString() ?? null } : { status: "not_started" },
+            ...(open && offeringId === undefined ? { config: publicActivityConfig(activity.config) } : {}),
             ...(open && type === "Classroom" ? { classroomStatus: classroomRun ? normalizedStatus(classroomRun.status) : null } : {}),
           };
         }),
@@ -301,11 +337,17 @@ export async function listStudentOfferings(claims: AuthClaims) {
   });
 }
 
-export async function getStudentActivity(claims: AuthClaims, activityId: string, options: { refresh?: boolean } = {}) {
+export async function getStudentActivity(claims: AuthClaims, activityId: string, options: { refresh?: boolean; page?: boolean } = {}) {
   const user = await requireStudentUser(claims);
   const activity = await prisma.activity.findUnique({
     where: { id: activityId },
-    include: { chapter: { include: { offering: true } }, classroomInstances: { where: { status: { in: VISIBLE_CLASSROOM_RUN_STATUSES } }, orderBy: { runNo: "desc" }, include: { templateVersion: { select: { id: true, version: true, snapshot: true, mediaRefs: true } } } } },
+    include: {
+      chapter: { include: { offering: { select: { id: true, name: true, status: true } } } },
+      classroomInstances: {
+        where: { status: { in: VISIBLE_CLASSROOM_RUN_STATUSES } }, orderBy: { runNo: "desc" },
+        include: { templateVersion: { select: { id: true, version: true, snapshot: !options.page, mediaRefs: !options.page } } },
+      },
+    },
   });
   if (!activity || activity.archivedAt) throw new PlatformError("NOT_FOUND", "活动不存在", 404);
   const offering = activity.chapter.offering;
@@ -340,7 +382,7 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string,
     await ensureExperimentAssignment(activity.classroomInstances[0].id, enrollment.id);
   }
   const instanceIds = activity.classroomInstances.map((instance) => instance.id);
-  const [experimentRows, assignments, participations] = activity.type.toUpperCase() === "CLASSROOM" && instanceIds.length
+  const [experimentRows, assignments, participations, covers] = activity.type.toUpperCase() === "CLASSROOM" && instanceIds.length
     ? await Promise.all([
       prisma.experimentAssessmentSubmission.findMany({
         where: { instanceId: { in: instanceIds }, enrollmentId: enrollment.id },
@@ -354,35 +396,51 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string,
         where: { instanceId: { in: instanceIds }, enrollmentId: enrollment.id },
         select: { instanceId: true, completedAt: true, firstEnteredAt: true, lastEnteredAt: true },
       }),
-    ]) : [[], [], []];
+      options.page ? readClassroomVersionCovers(activity.classroomInstances.map(instance => instance.templateVersionId)) : new Map<string, string>(),
+    ]) : [[], [], [], new Map<string, string>()];
   const submitted = (instanceId: string, phase: string) => experimentRows.some((row) => row.instanceId === instanceId && row.phase === phase);
   const posttestAvailable = (instance: typeof activity.classroomInstances[number]) => open
     && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active"
     && isPosttestOpen(instance.status, instance.runtimeConfig)
     && submitted(instance.id, "pretest")
     && hasCompletedClassroomLearning(participations.find((row) => row.instanceId === instance.id));
-  const instanceExperiment = (instance: typeof activity.classroomInstances[number]) => {
-    const assignment = assignments.find((row) => row.instanceId === instance.id);
-    if (!assignment) return null;
-    const pretest = ExperimentQuestionSchema.array().safeParse(assignment.pretestForm);
-    const posttest = ExperimentQuestionSchema.array().safeParse(assignment.posttestForm);
-    if (!pretest.success || !posttest.success) return null;
-    return { enabled: true, pretest: publicExperimentQuestions(pretest.data), posttest: (posttestAvailable(instance) || submitted(instance.id, "posttest")) ? publicExperimentQuestions(posttest.data) : [] };
-  };
+  const instances = activity.classroomInstances.map(instance => {
+    const assignment = open ? assignments.find(row => row.instanceId === instance.id) : null;
+    const pretest = assignment ? ExperimentQuestionSchema.array().safeParse(assignment.pretestForm) : null;
+    const posttest = assignment ? ExperimentQuestionSchema.array().safeParse(assignment.posttestForm) : null;
+    const posttestSubmitted = submitted(instance.id, "posttest");
+    const available = posttestAvailable(instance);
+    const releasedPosttest = available || posttestSubmitted;
+    const valid = pretest?.success && posttest?.success;
+    return {
+      id: instance.id, runNo: instance.runNo, status: normalizedStatus(instance.status),
+      evaluationContractVersion: evaluationContractVersion(instance.runtimeConfig), posttestAvailable: available,
+      startedAt: instance.startedAt, endedAt: instance.endedAt,
+      coverImageUrl: options.page ? covers.get(instance.templateVersionId) ?? null : classroomCoverImageUrl(instance.templateVersion.snapshot),
+      experiment: valid && !options.page ? { enabled: true, pretest: publicExperimentQuestions(pretest.data), posttest: releasedPosttest ? publicExperimentQuestions(posttest.data) : [] } : null,
+      ...(options.page && valid ? { assessmentCounts: { pretest: pretest.data.length, posttest: releasedPosttest ? posttest.data.length : 0 } } : {}),
+      pretestSubmitted: submitted(instance.id, "pretest"), posttestSubmitted,
+    };
+  });
+  const current = activity.classroomInstances[0];
   return {
     id: activity.id,
     type: activityTypeForApi(activity.type),
     title: activity.title,
     description: activity.description,
     config: open ? publicActivityConfig(activity.config) : null,
-    experiment: open && activity.classroomInstances[0] ? instanceExperiment(activity.classroomInstances[0]) : null,
+    experiment: instances[0]?.experiment ?? null,
     isOpen: open,
     chapter: { id: activity.chapter.id, title: activity.chapter.title, position: activity.chapter.position },
     offering: { id: offering.id, name: offering.name, status: normalizedStatus(offering.status) },
     enrollment: { id: enrollment.id },
     progress: progress ? { status: normalizedStatus(progress.status), startedAt: progress.startedAt, completedAt: progress.completedAt, lastAccessedAt: progress.lastAccessedAt, progressData: progress.progressData } : { status: "not_started", startedAt: null, completedAt: null, lastAccessedAt: null },
-    instances: activity.classroomInstances.map((instance) => ({ id: instance.id, runNo: instance.runNo, status: normalizedStatus(instance.status), evaluationContractVersion: evaluationContractVersion(instance.runtimeConfig), posttestAvailable: posttestAvailable(instance), startedAt: instance.startedAt, endedAt: instance.endedAt, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot), experiment: open ? instanceExperiment(instance) : null, pretestSubmitted: submitted(instance.id, "pretest"), posttestSubmitted: submitted(instance.id, "posttest") })),
-    instance: activity.classroomInstances[0] ? { ...activity.classroomInstances[0], templateVersion: classroomVersionResponse(activity.classroomInstances[0].templateVersion, activity.classroomInstances[0].libraryReuse, true), status: normalizedStatus(activity.classroomInstances[0].status), evaluationContractVersion: evaluationContractVersion(activity.classroomInstances[0].runtimeConfig), posttestAvailable: posttestAvailable(activity.classroomInstances[0]), coverImageUrl: classroomCoverImageUrl(activity.classroomInstances[0].templateVersion.snapshot), canWrite: open && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active" && normalizedStatus(activity.classroomInstances[0].status) === "teaching", experiment: open ? instanceExperiment(activity.classroomInstances[0]) : null, pretestSubmitted: submitted(activity.classroomInstances[0].id, "pretest"), posttestSubmitted: submitted(activity.classroomInstances[0].id, "posttest") } : null,
+    instances,
+    instance: current ? {
+      ...(options.page ? {} : { ...current, templateVersion: classroomVersionResponse(current.templateVersion, current.libraryReuse, true) }),
+      ...instances[0],
+      canWrite: open && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active" && normalizedStatus(current.status) === "teaching",
+    } : null,
   };
 }
 
@@ -407,10 +465,104 @@ export async function joinOffering(claims: AuthClaims, invitationCode: string) {
   });
 }
 
-export async function listTeacherOfferings(claims: AuthClaims, scope?: "mine") {
+async function teacherOfferingScope(claims: AuthClaims, scope?: "mine"): Promise<Prisma.CourseOfferingWhereInput> {
   const teacher = await requireTeacherUser(claims);
+  return isAdminRole(teacher.role) && scope !== "mine" ? {} : { teachers: { some: { userId: teacher.id } } };
+}
+
+export async function listTeacherOfferingCards(claims: AuthClaims, scope?: "mine") {
   const offerings = await prisma.courseOffering.findMany({
-    where: isAdminRole(teacher.role) && scope !== "mine" ? {} : { teachers: { some: { userId: teacher.id } } },
+    where: await teacherOfferingScope(claims, scope),
+    orderBy: { updatedAt: "desc" },
+    select: {
+      id: true, name: true, description: true, term: true, startsAt: true, coverImageUrl: true, status: true,
+      teachers: { select: { role: true, user: { select: { id: true, displayName: true, username: true } } } },
+      chapters: { where: { archivedAt: null }, select: { _count: { select: { activities: { where: { archivedAt: null } } } } } },
+    },
+  });
+  return offerings.map(({ teachers, chapters, ...card }) => ({
+    ...card, startsAt: card.startsAt?.toISOString() ?? null, status: normalizedStatus(card.status), chapterCount: chapters.length,
+    activityCount: chapters.reduce((sum, chapter) => sum + chapter._count.activities, 0),
+    owner: (teachers.find(link => link.role.toUpperCase() === "OWNER") ?? teachers[0])?.user ?? null,
+  }));
+}
+
+export async function getTeacherOfferingDetail(claims: AuthClaims, offeringId: string) {
+  const offering = await prisma.courseOffering.findFirst({
+    where: { ...await teacherOfferingScope(claims), id: offeringId },
+    select: {
+      id: true, name: true, term: true, description: true, startsAt: true, endsAt: true, coverImageUrl: true,
+      status: true, settings: true, version: true, createdAt: true, updatedAt: true,
+      invitations: { where: { status: { in: ["ACTIVE", "active"] } }, orderBy: { createdAt: "desc" }, take: 1, select: { code: true } },
+      resources: { where: { activityId: null }, orderBy: { createdAt: "asc" }, select: {
+        title: true, fileAsset: { select: { id: true, originalName: true, size: true, mimeType: true, deletedAt: true } },
+      } },
+      chapters: { where: { archivedAt: null }, orderBy: { position: "asc" }, select: {
+        id: true, title: true, isOpen: true, version: true,
+        activities: { where: { archivedAt: null }, orderBy: { position: "asc" }, select: {
+          id: true, title: true, type: true, description: true, isOpen: true, version: true, config: true,
+          _count: { select: { submissions: true, progress: { where: { OR: [{ completedAt: { not: null } }, { status: { in: ["COMPLETED", "completed"] } }] } } } },
+          classroomInstances: { orderBy: { runNo: "desc" }, take: 1, select: {
+            id: true, status: true, templateVersionId: true, templateVersion: { select: { template: { select: { id: true, title: true } } } },
+          } },
+        } },
+      } },
+      _count: { select: { enrollments: { where: { status: { in: ACTIVE_ENROLLMENT_STATUSES } } } } },
+    },
+  });
+  if (!offering) throw new PlatformError("NOT_FOUND", "课程不存在或您没有访问权限", 404);
+  const coverByVersion = await readClassroomVersionCovers(offering.chapters.flatMap(chapter => chapter.activities.flatMap(
+    activity => activity.classroomInstances.map(instance => instance.templateVersionId),
+  )));
+  const { settings, resources, invitations, chapters, _count, ...fields } = offering;
+  return {
+    ...fields, startsAt: fields.startsAt?.toISOString() ?? null, endsAt: fields.endsAt?.toISOString() ?? null,
+    status: normalizedStatus(fields.status), ...courseDetails(settings), courseReferences: courseReferences(settings, resources),
+    invitation: invitations[0] ?? null, studentCount: _count.enrollments,
+    chapters: chapters.map(chapter => ({
+      ...chapter, activities: chapter.activities.map(({ _count: counts, classroomInstances, ...activity }) => {
+        const latest = classroomInstances[0];
+        return {
+          ...activity, type: activityTypeForApi(activity.type), hasResponses: counts.submissions > 0 || counts.progress > 0,
+          config: activity.config && typeof activity.config === "object" && !Array.isArray(activity.config) ? activity.config : undefined,
+          templateId: latest?.templateVersion.template.id ?? null, templateTitle: latest?.templateVersion.template.title ?? null,
+          templateVersionId: latest?.templateVersionId ?? null, instances: classroomInstances.map(instance => ({
+            id: instance.id, status: normalizedStatus(instance.status), coverImageUrl: coverByVersion.get(instance.templateVersionId) ?? null,
+          })),
+        };
+      }),
+    })),
+  };
+}
+
+export async function getTeacherExperimentActivity(claims: AuthClaims, offeringId: string, activityId: string) {
+  const activity = await prisma.activity.findFirst({
+    where: { id: activityId, type: { equals: "classroom", mode: "insensitive" }, archivedAt: null,
+      chapter: { offeringId, archivedAt: null, offering: await teacherOfferingScope(claims) } },
+    select: { id: true, title: true, version: true, config: true, chapter: { select: { title: true, offering: { select: { name: true } } } } },
+  });
+  if (!activity) throw new PlatformError("NOT_FOUND", "课堂不存在，或您没有编辑权限", 404);
+  return activity;
+}
+
+export async function listTeacherExperimentSources(claims: AuthClaims) {
+  const activities = await prisma.activity.findMany({
+    where: { type: { equals: "classroom", mode: "insensitive" }, archivedAt: null,
+      config: { path: ["experiment"], not: Prisma.AnyNull },
+      chapter: { archivedAt: null, offering: await teacherOfferingScope(claims) } },
+    orderBy: [{ chapter: { offering: { updatedAt: "desc" } } }, { chapter: { position: "asc" } }, { position: "asc" }],
+    select: { id: true, title: true, config: true, chapter: { select: { title: true, offering: { select: { name: true } } } } },
+  });
+  return activities.flatMap(activity => {
+    const config = ExperimentConfigSchema.safeParse((activity.config as Record<string, unknown> | null)?.experiment);
+    if (!config.success || !(config.data.scenarioPair || config.data.sharedQuestions.length || config.data.pretest.length || config.data.posttest.length)) return [];
+    return [{ id: activity.id, title: activity.title, course: activity.chapter.offering.name, chapter: activity.chapter.title, config: config.data }];
+  });
+}
+
+export async function listTeacherOfferings(claims: AuthClaims, scope?: "mine") {
+  const offerings = await prisma.courseOffering.findMany({
+    where: await teacherOfferingScope(claims, scope),
     include: {
       teachers: { include: { user: { select: { id: true, username: true, displayName: true } } } },
       invitations: { where: { status: { in: ["ACTIVE", "active"] } }, orderBy: { createdAt: "desc" }, take: 1 },

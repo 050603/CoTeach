@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { SignJWT } from 'jose';
 import { readFileSync } from 'node:fs';
@@ -153,6 +154,7 @@ async function mockEditor(page: Page, baseURL = 'http://localhost:3000', initial
     const entry = `${method} ${path}`;
     fixture.requests.push(entry);
     const json = (value: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(value) });
+    if (method === 'GET' && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (method === 'GET' && path === '/api/auth/me') return json({ user: { id: 'e2e-classroom-editor-teacher', role: 'teacher', name: '课堂编辑验收教师', displayName: '课堂编辑验收教师' } });
     if (method === 'GET' && path === '/api/courses') return json({ courses: [course()], user: { role: 'teacher', name: '课堂编辑验收教师' }, hydrated: true, updatedAt: fixedTime });
     if (method === 'GET' && path === `/api/courses/${courseId}/state`) return json({ course: course(), eventCursor: '0' });

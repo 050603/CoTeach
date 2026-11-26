@@ -10,7 +10,7 @@ vi.mock("./teacher-classroom-review", () => ({ TeacherClassroomReview: ({ record
 const results = { submissions: [], artifacts: [{ id: "artifact", title: "水质调查成果", versions: [{ id: "v1", sequence: 1, sourceHtml: "我们的调查报告" }] }], reflections: [{ id: "reflection", content: "下次我们会扩大采样范围。" }], evaluations: [{ id: "evaluation", evaluatorType: "TEACHER", content: "论据充分，建议增加样本。", score: 90 }], showcases: [] };
 let fetcher: ReturnType<typeof vi.fn>;
 function mockClassroom(status = "finished", teacher = false, evaluations = results.evaluations, snapshotKind = "legacy") {
-  const respond = async (url: string) => new Response(JSON.stringify(url.endsWith("/outcomes") ? { ...results, evaluations } : url.endsWith("/ai") ? { conversations: [], supportRecords: [] } : {
+  const respond = async (url: string) => new Response(JSON.stringify(url.endsWith("/project-grades") ? { grade: null } : url.endsWith("/outcomes") ? { ...results, evaluations } : url.endsWith("/ai") ? { conversations: [], supportRecords: [] } : {
     participation: { id: "p", completedAt: "2026-09-09T00:00:00Z" }, student: { id: "student", displayName: "小林" },
     instance: { id: "i", status, activityId: "a", offeringId: "o", offeringName: "科学探索", title: "河流调查", runNo: 1, templateVersion: 2, snapshot: { kind: snapshotKind }, coverImageUrl: "/generated/river-cover.png" },
     workspace: { version: 4, projectState: { document: "保留的调查文档", code: "<p>历史作品</p>" } }, isTeacher: teacher, canWrite: status === "teaching" && !teacher,

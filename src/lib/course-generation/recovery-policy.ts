@@ -113,7 +113,8 @@ export function generationRecoverySourceFingerprint(request: unknown): string {
 }
 
 function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCheckpoints,
-  job: CourseGenerationJob, metadata: Record<string, unknown>): { artifactId: string; stage: string; response: Record<string, unknown>; started: boolean } {
+  job: CourseGenerationJob, metadata: Record<string, unknown>,
+  pending?: { attempt?: Record<string, unknown>; response: Record<string, unknown>; outline: Record<string, unknown> }): { artifactId: string; stage: string; response: Record<string, unknown>; started: boolean } {
   if (kind === 'design') {
     const sections = new Map<number, { response?: Record<string, unknown>; compiled?: Record<string, unknown>; started?: boolean }>();
     for (const row of saved.spokenSections ?? []) {
@@ -151,8 +152,8 @@ function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCh
     && job.error?.includes(`辅助阶段 ${row.key}`));
   if (auxiliary && typeof auxiliary.key === 'string') return { artifactId: `aux:${auxiliary.key}`,
     stage: auxiliary.key, response: auxiliary, started: Number(auxiliary.attemptsStarted) > 0 };
-  const accepted = (saved.stages ?? []).map(recoveryRecord);
-  const attempts = (saved.stageAttempts ?? []).map(recoveryRecord);
+  const accepted = pending ? [] : (saved.stages ?? []).map(recoveryRecord);
+  const attempts = pending ? (pending.attempt ? [pending.attempt] : []) : (saved.stageAttempts ?? []).map(recoveryRecord);
   // The reported failure can belong to a different page from the most
   // recent attempt when generation runs several pages concurrently.
   const failed = attempts.findLast((row) => (!artifactId || row.pageKey === artifactId) && (!stage || row.stage === stage)
@@ -160,11 +161,10 @@ function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCh
       checkpoint.pageKey === row.pageKey && checkpoint.stage === row.stage && checkpoint.outlineFingerprint === row.outlineFingerprint
       && checkpoint.modelFingerprint === row.modelFingerprint && checkpoint.inputFingerprint === row.inputFingerprint
       && recoveryRecord(recoveryRecord(checkpoint.payload).teachingAnimationGeneration).stage !== 'first-draft'));
-  const responses = (saved.authoringResponses ?? []).map(recoveryRecord);
+  const responses = pending ? [pending.response] : (saved.authoringResponses ?? []).map(recoveryRecord);
   const requestedOutlines = recoveryRecord(job.request).sceneOutlines;
-  const outlines = [...(Array.isArray(requestedOutlines) ? requestedOutlines : []),
-    ...(Array.isArray(saved.preparedOutlines) ? saved.preparedOutlines : [])].map(recoveryRecord);
-  const outline = outlines.findLast((row) => row.id === failed?.pageKey);
+  const outline = pending?.outline ?? [...(Array.isArray(requestedOutlines) ? requestedOutlines : []),
+    ...(Array.isArray(saved.preparedOutlines) ? saved.preparedOutlines : [])].map(recoveryRecord).findLast((row) => row.id === failed?.pageKey);
   // A stage receipt identifies compilation input. Its paid response also
   // fingerprints the authoring protocol; comparing the two hashes directly
   // loses complete drafts and incorrectly opens a replacement model request.
@@ -198,6 +198,11 @@ function cannotRecompileSpokenSection(response: Record<string, unknown>, metadat
 
 export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGenerationJob,
   saved: SavedGenerationCheckpoints): GenerationRecoveryCapability {
+  return planRecovery(kind, job, saved);
+}
+
+function planRecovery(kind: 'design' | 'content', job: CourseGenerationJob, saved: SavedGenerationCheckpoints,
+  indexed?: { target: ReturnType<typeof unfinishedArtifact>; source: string; callsByCycle: Map<unknown, number> }): GenerationRecoveryCapability {
   const unavailable = { available: false, remainingContentCalls: 0 };
   if (job.status !== 'failed' && job.status !== 'cancelled') return { ...unavailable, action: 'wait', reason: job.status === 'completed'
     ? '课程生成已完成；具体资源可在预览中单独修复。' : '当前任务正在处理，请等待当前操作完成。' };
@@ -211,7 +216,7 @@ export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGe
   let category = classifyGenerationRecoveryFailure(job.error, metadata.code);
   if (category === 'source-conflict') return { ...unavailable, action: 'confirm-source', category,
     reason: '已确认来源或任务版本发生变化，请先核对并确认当前资料。' };
-  const target = unfinishedArtifact(kind, saved, job, metadata);
+  const target = indexed?.target ?? unfinishedArtifact(kind, saved, job, metadata);
   const emptyInterrupted = target.response.complete === false && target.response.text === '';
   // Historical replay wrapped an empty interrupted receipt as truncated content.
   // It still proves an attempt, and cannot authorize a free resend.
@@ -237,12 +242,12 @@ export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGe
     target.response = {};
     target.started = false;
   }
-  const source = generationRecoverySourceFingerprint(job.request);
+  const source = indexed?.source ?? generationRecoverySourceFingerprint(job.request);
   const cycleId = fingerprintGenerationValue({ kind, source, artifactId: target.artifactId, stage: target.stage });
   const state = generationRecoveryState(job.request);
   const attempts = state.cycles[cycleId]?.attempts ?? [];
   const spent = Math.max(attempts.filter((attempt) => attempt.strategy === 'targeted-repair' || attempt.strategy === 'alternate-generation').length,
-    (saved.recoveryCalls ?? []).map(recoveryRecord).filter((row) => row.cycleId === cycleId).length);
+    indexed ? indexed.callsByCycle.get(cycleId) ?? 0 : (saved.recoveryCalls ?? []).map(recoveryRecord).filter((row) => row.cycleId === cycleId).length);
   const complete = (target.response.complete === true || target.response.complete === undefined
     && target.response.status === 'response-complete') && (typeof target.response.text === 'string'
     || typeof target.response.rawResponse === 'string');
@@ -276,25 +281,49 @@ export function interruptedPageRecoveries(job: CourseGenerationJob, saved: Saved
   if (!['failed', 'cancelled'].includes(job.status) || recoveryRecord(job.request).updateTarget
     || !['unknown-result', 'infrastructure'].includes(primary.category ?? '')) return [];
   const responses = (saved.authoringResponses ?? []).map(recoveryRecord);
-  const stages = (saved.stages ?? []).map(recoveryRecord);
-  const pages = (saved.pages ?? []).map(recoveryRecord);
+  if (!responses.some(row => row.complete === false && row.text === '')) return [];
+  // Each candidate is an unfinished page/stage with a single paid response.
+  // Keep the latest started attempt in checkpoint order, as findLast does.
+  const pageStage = (page: unknown, stage: unknown) => JSON.stringify([page, stage]);
+  const accepted = new Set((saved.stages ?? []).map(recoveryRecord).map(row => pageStage(row.pageKey, row.stage)));
+  const finishedPages = new Set((saved.pages ?? []).map(recoveryRecord).map(row => row.pageKey));
+  const uniqueResponses = new Map<string, Record<string, unknown> | null>();
+  for (const response of responses) {
+    const key = pageStage(response.pageKey, response.stage);
+    uniqueResponses.set(key, uniqueResponses.has(key) && uniqueResponses.get(key) !== response ? null : response);
+  }
+  const attempts = new Map<string, Record<string, unknown>>();
+  for (const attempt of saved.stageAttempts ?? []) {
+    const row = recoveryRecord(attempt);
+    if (Number(row.attemptsStarted) > 0) attempts.set(pageStage(row.pageKey, row.stage), row);
+  }
+  const callsByCycle = new Map<unknown, number>();
+  for (const call of saved.recoveryCalls ?? []) {
+    const { cycleId } = recoveryRecord(call);
+    callsByCycle.set(cycleId, (callsByCycle.get(cycleId) ?? 0) + 1);
+  }
   const requested = recoveryRecord(job.request).sceneOutlines;
-  const outlines = new Map<string, string>();
+  const outlines = new Map<string, { value: SceneOutline; fingerprint: string }>();
   for (const outline of [...(Array.isArray(requested) ? requested : []), ...(Array.isArray(saved.preparedOutlines) ? saved.preparedOutlines : [])]) {
-    if (outline && typeof outline.id === 'string') outlines.set(outline.id, fingerprintSceneOutline(outline));
+    if (outline && typeof outline.id === 'string') outlines.set(outline.id, { value: outline, fingerprint: fingerprintSceneOutline(outline) });
   }
   const plans: GenerationRecoveryCapability[] = [];
+  let source: string | undefined;
   for (const row of responses) {
     const { pageKey: artifactId, stage } = row;
     if (row.complete !== false || row.text !== '' || typeof artifactId !== 'string' || typeof stage !== 'string'
       || typeof row.inputFingerprint !== 'string' || typeof row.modelFingerprint !== 'string'
-      || typeof row.outlineFingerprint !== 'string' || outlines.get(artifactId) !== row.outlineFingerprint || pages.some(page => page.pageKey === artifactId)
-      || stages.some(item => item.pageKey === artifactId && item.stage === stage)
-      || responses.some(other => other !== row && other.pageKey === artifactId && other.stage === stage)) continue;
+      || typeof row.outlineFingerprint !== 'string') continue;
+    const outline = outlines.get(artifactId);
+    const key = pageStage(artifactId, stage);
+    if (!outline || outline.fingerprint !== row.outlineFingerprint || finishedPages.has(artifactId)
+      || accepted.has(key) || uniqueResponses.get(key) !== row) continue;
     const failureMetadata = { artifactId, stage, code: row.headersTimedOut ? 'UND_ERR_HEADERS_TIMEOUT' : 'LLM_STREAM_NO_RESPONSE' };
-    const target = unfinishedArtifact('content', saved, job, failureMetadata);
+    const pending = artifactId && stage ? { attempt: attempts.get(key), response: row, outline: recoveryRecord(outline.value) } : undefined;
+    const target = unfinishedArtifact('content', saved, job, failureMetadata, pending);
     if (!target.started || target.response !== row) continue;
-    const capability = planGenerationRecovery('content', { ...job, error: null }, { ...saved, failureMetadata });
+    source ??= generationRecoverySourceFingerprint(job.request);
+    const capability = planRecovery('content', { ...job, error: null }, { ...saved, failureMetadata }, { target, source, callsByCycle });
     if (capability.available && capability.requestState === 'unknown') plans.push(capability);
   }
   return plans;

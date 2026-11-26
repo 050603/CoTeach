@@ -93,7 +93,7 @@ export function CourseTextbookSelector({
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch("/api/textbooks?status=USABLE", { cache: "no-store", signal: controller.signal })
+    fetch("/api/textbooks?status=USABLE&view=cards", { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         const payload = await response.json().catch(() => null);
         if (!response.ok) throw new Error("无法加载教材库");

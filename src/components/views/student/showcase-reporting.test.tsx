@@ -69,6 +69,24 @@ describe("NewShowcaseStudentView", () => {
     expect(mocks.runAction).not.toHaveBeenCalled();
   });
 
+  it("defers the class roster until it is opened and keeps its expanded state after hiding", () => {
+    const snapshot = state();
+    snapshot.data.queue = Array.from({ length: 80 }, (_, index) => ({
+      ...snapshot.data.queue[0], position: index + 1, studentId: `s${index + 1}`, studentName: `汇报学生${index + 1}`,
+    }));
+    mocks.state = snapshot;
+    render(<NewShowcaseStudentView course={course} />);
+    const toggle = screen.getByRole("button", { name: "汇报顺序 · 80 人" });
+    const roster = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(roster.childElementCount).toBe(0);
+    fireEvent.click(toggle);
+    expect(within(roster).getAllByText(/^汇报学生\d+/)).toHaveLength(80);
+    fireEvent.click(within(roster).getByText(/查看完整汇报流程/));
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(roster.querySelector("details")?.open).toBe(true);
+  });
+
   it("groups upload and material selection beside the document", () => {
     render(<NewShowcaseStudentView course={course} />);
     const status = screen.getByRole("region", { name: "当前汇报状态" });

@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
@@ -83,12 +84,22 @@ async function installApp(page: Page, role: 'student' | 'teacher', authenticated
       audit.unexpected.push(`${method} ${pathname}`);
       return json({ message: 'Unconfigured fixture mutation' }, 405);
     }
+    if (pathname === '/api/platform/courses' && url.searchParams.get('view') === 'entry') return json({ courses: [{ id: course.id }] });
+    if (pathname === '/api/platform/courses' && url.searchParams.get('view') === 'cards') {
+      return json({ courses: [{
+        id: course.id, name: course.name, term: course.term, status: course.status, startsAt: course.startsAt,
+        coverImageUrl: course.coverImageUrl, description: course.description, teacher: course.teacher,
+        chapterCount: 1, activityCount: 1, completedCount: submitted ? 1 : 0, classroomStatus: null,
+      }] });
+    }
     const fixtures: Record<string, unknown> = {
+      [workspaceReminderFixture.path]: workspaceReminderFixture.empty,
       '/api/auth/me': { user: { id: subject, role, username: subject, displayName: '流程验收' } },
       '/api/platform/auth/teacher-register': { available: false, mode: 'authenticated' },
       '/api/platform/auth/student-profile': { user: { id: subject, role, username: subject, displayName: '流程验收' } },
-      '/api/platform/courses': { courses: [course], viewer: { id: subject, displayName: '流程验收' } },
-      '/api/platform/offerings': { offerings: [course] },
+      '/api/platform/courses': { courses: url.searchParams.get('offeringId') === course.id ? [course] : [], viewer: { id: subject, displayName: '流程验收' } },
+      '/api/platform/offerings': { offerings: [{ ...course, chapterCount: course.chapters.length, activityCount: course.chapters.reduce((total, chapter) => total + chapter.activities.length, 0) }] },
+      [`/api/platform/offerings/${course.id}`]: { offering: course },
       '/api/platform/templates': { templates: [] },
       [`/api/platform/activities/${surveyId}`]: { activity: {
         id: surveyId, title: '课堂反馈问卷', type: 'Form', isOpen: true, description: null,

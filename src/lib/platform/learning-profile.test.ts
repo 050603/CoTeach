@@ -59,7 +59,7 @@ describe("learning profile authorization", () => {
     await expect(getLearningProfile(student, "offering", "someone-else", {}, database as never)).rejects.toMatchObject({ status: 403 });
     expect(database.aiSupportRecord.findMany).not.toHaveBeenCalled();
     expect(database.classroomParticipation.findMany).not.toHaveBeenCalled();
-    expect(database.evaluation.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { participationId: { in: ["participation"] }, type: "PBL_PUBLICATION" } }));
+    expect(database.evaluation.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { participationId: { in: ["participation"] }, type: { in: ["PBL_PUBLICATION", "PBL_PROJECT_GRADE"] } } }));
   });
 });
 describe("authoritative profile aggregates", () => {
@@ -69,6 +69,15 @@ describe("authoritative profile aggregates", () => {
     expect(result.metrics).toEqual({ participatedClassrooms: 1, completedOpenActivities: 0, openActivityCount: 1, submittedArtifacts: 1, publishedEvaluations: 0 });
     expect(result.todos.map(todo => todo.kind)).toEqual(["incomplete_activity", "pending_teacher_evaluation"]);
     expect(result.defaultInstanceId).toBe("instance");
+  });
+  it("shows the student's published project and process grades in their course profile", async () => {
+    mocks.user.mockResolvedValue({ id: "student", role: "student", sessionVersion: 2 });
+    const database = db();
+    const grade = { status: "published", artifactVersionId: "v1", version: 1, score: 0, processScore: 85, comment: "", updatedAt: at.toISOString() };
+    database.evaluation.findMany.mockResolvedValue([{ id: "grade1", participationId: "participation", evaluatorType: "TEACHER", type: "PBL_PROJECT_GRADE", result: grade, createdAt: at }]);
+    const result = await getLearningProfile(student, "offering", null, {}, database as never, at) as LearningProfileSummary;
+    expect(result.classrooms[0].evaluation).toMatchObject({ teacherStatus: "submitted", publishedAt: at.toISOString(), projectGrade: grade });
+    expect(result.metrics.publishedEvaluations).toBe(1);
   });
   it("does not treat pre-created participation or completedAt alone as evidence", async () => {
     const result = await getLearningProfile(teacher, "offering", "enrollment", {}, db(enrollment({ participations: [participation({ firstEnteredAt: null, lastEnteredAt: null, completedAt: at, stageProgress: {}, workspace: null })] })) as never, at) as LearningProfileSummary;

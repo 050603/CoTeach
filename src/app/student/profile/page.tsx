@@ -1,5 +1,6 @@
 "use client";
 
+import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -16,11 +17,10 @@ export default function StudentProfilePage() {
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    fetch("/api/platform/auth/student-profile", { cache: "no-store", headers: { "X-OpenPBL-Role": "student" }, signal: controller.signal })
-      .then(async response => {
-        if (response.status === 401 || response.status === 403) { router.replace("/student/login"); return; }
-        if (!response.ok) throw new Error();
-        const data = await response.json();
+    readWorkspaceIdentity("student", controller.signal)
+      .then(data => {
+        if (data.status === 401 || data.status === 403) { router.replace("/student/login"); return; }
+        if (!data.ok) throw new Error();
         if (data.user?.role !== "student") { router.replace("/student/login"); return; }
         setUser(data.user);
         setError(false);

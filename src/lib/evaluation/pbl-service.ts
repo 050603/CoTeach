@@ -1,3 +1,5 @@
+import { readEvaluationTemplate } from "./evaluation-template";
+import { latestProcessReports } from "./latest-process-reports";
 import { evaluationStageKey } from "./evaluation-stage";
 import { attachLaterProcessFacts } from "./process-later-facts";
 import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
@@ -15,13 +17,20 @@ const json = (value: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringif
 const humanTypes = ["PBL_SELF", "PBL_PEER", "PBL_TEACHER"];
 const writableEnrollments = ["ACTIVE", "active"];
 const readableEnrollments = [...writableEnrollments, "COMPLETED", "completed"];
-export async function pblContext(db: PlatformDb, claims: AuthClaims, instanceId: string) {
+export async function pblContext(db: PlatformDb, claims: AuthClaims, instanceId: string, withProgress = false) {
   const user = await getPlatformUser(claims, db);
   if (!user) throw new PlatformError("UNAUTHORIZED", "请重新登录", 401);
   if (claims.sv !== undefined && claims.sv !== user.sessionVersion) throw new PlatformError("FORBIDDEN", "登录状态已变化，请重新登录", 403);
-  const instance = await db.classroomInstance.findUnique({ where: { id: instanceId }, include: {
-    templateVersion: true, activity: { include: { chapter: { include: { offering: true } } } },
-    participations: { where: { enrollment: { status: { in: readableEnrollments } } }, include: { enrollment: { include: { user: { select: { id: true, displayName: true } } } } }, orderBy: { id: "asc" } } } });
+  const instance = await db.classroomInstance.findUnique({ where: { id: instanceId }, select: {
+    id: true, status: true, startedAt: true, activityId: true, templateVersionId: true, runtimeConfig: true,
+    activity: { select: { isOpen: true, opensAt: true, archivedAt: true, chapter: { select: {
+      offeringId: true, isOpen: true, opensAt: true, archivedAt: true, offering: { select: { status: true } },
+    } } } },
+    participations: { where: { enrollment: { status: { in: readableEnrollments } } }, select: {
+      id: true, completedAt: true, stageProgress: withProgress,
+      enrollment: { select: { offeringId: true, userId: true, status: true, user: { select: { displayName: true } } } },
+    }, orderBy: { id: "asc" } },
+  } });
   if (!instance) throw new PlatformError("NOT_FOUND", "课堂不存在", 404);
   const offeringId = instance.activity.chapter.offeringId;
   const participants = instance.participations.filter(p => p.enrollment.offeringId === offeringId);
@@ -31,14 +40,15 @@ export async function pblContext(db: PlatformDb, claims: AuthClaims, instanceId:
   } else if (!own) throw new PlatformError("FORBIDDEN", "无权访问该课堂", 403);
   const runtime = pblObject(instance.runtimeConfig);
   if (runtime.evaluationContractVersion !== 2) throw new PlatformError("LEGACY_EVALUATION", "此场次保留原评价流程", 409);
-  const stage = evaluationStageKey(instance.templateVersion.snapshot, runtime);
+  const template = await readEvaluationTemplate(db, instance.templateVersionId);
+  const stage = evaluationStageKey(template, runtime);
   const status = instance.status.toUpperCase(), offeringStatus = instance.activity.chapter.offering.status.toUpperCase();
   const canWrite = isTeacherRole(user.role) ? ["OPEN", "FINISHED"].includes(offeringStatus) && ["SCHEDULED", "TEACHING", "FINISHED"].includes(status)
     : offeringStatus === "OPEN" && status === "TEACHING" && stage === "reflection" && own?.enrollment.status.toUpperCase() === "ACTIVE" && !own.completedAt && isActivityOpen(instance.activity.chapter, instance.activity);
-  return { user, instance, offeringId, participants, own, runtime, stage, status, canWrite,
+  return { user, instance, offeringId, participants, participantsById: new Map(participants.map(p => [p.id, p])), own, runtime, stage, status, canWrite,
     canPublish: isTeacherRole(user.role) && (stage === "reflection" || status === "FINISHED") && canWrite,
     canConfigureRubric: isTeacherRole(user.role) && status === "SCHEDULED" && !instance.startedAt && canWrite,
-    config: pblConfig(runtime, instance.templateVersion.snapshot) };
+    config: pblConfig(runtime, template) };
 }
 type Context = Awaited<ReturnType<typeof pblContext>>;
 function record(row: { result: unknown } | null | undefined): PblEvaluationRecord | null {
@@ -66,30 +76,37 @@ export async function getPblEvaluation(claims: AuthClaims, instanceId: string, d
 async function snapshot(db: PlatformDb, ctx: Context): Promise<PblEvaluationSnapshot> {
   const { user, instance, config } = ctx;
   const teacher = isTeacherRole(user.role), ownId = ctx.own?.id;
-  const participantIds = teacher ? ctx.participants.map(p => p.id) : [ownId!];
+  const visibleParticipants = teacher ? ctx.participants : [ctx.own!];
+  const participantIds = visibleParticipants.map(p => p.id);
   const [rows, assignments, artifacts, reports] = await Promise.all([
-    db.evaluation.findMany({ where: { participation: { instanceId: instance.id }, type: { in: [...humanTypes, "PBL_PUBLICATION"] }, ...(teacher ? {} : { OR: [{ participationId: ownId }, { evaluatorId: user.id, type: "PBL_PEER" }] }) }, orderBy: { createdAt: "desc" } }),
+    db.evaluation.findMany({ where: { participation: { instanceId: instance.id }, type: { in: [...humanTypes, "PBL_PUBLICATION"] }, ...(teacher ? {} : { OR: [{ participationId: ownId }, { evaluatorId: user.id, type: "PBL_PEER" }] }) }, orderBy: { createdAt: "desc" }, select: { participationId: true, type: true, result: true } }),
     db.peerReviewAssignment.findMany({ where: { instanceId: instance.id, status: "ACTIVE", ...(teacher ? {} : { reviewerParticipationId: ownId }) }, include: { artifactVersion: { select: artifactSelect } }, orderBy: { createdAt: "asc" } }),
     db.artifactVersion.findMany({ where: { status: "SUBMITTED", artifact: { participationId: { in: participantIds } } }, orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }], select: artifactSelect }),
-    teacher ? db.aiSupportRecord.findMany({ where: { participationId: { in: participantIds }, type: "PBL_PROCESS_REPORT", status: "READY" }, orderBy: { createdAt: "desc" } }) : Promise.resolve([]),
+    teacher ? latestProcessReports(db, participantIds) : Promise.resolve([]),
   ]);
   const human = rows.flatMap(row => { const value = record(row); return value ? [value] : []; });
-  const participants: PblParticipantDossier[] = ctx.participants.filter(p => participantIds.includes(p.id)).map(p => {
-    const pub = pblObject(rows.find(row => row.participationId === p.id && row.type === "PBL_PUBLICATION")?.result);
+  const byParticipant = Map.groupBy(human, r => r.participationId);
+  const byAssignment = Map.groupBy(human, r => r.assignmentId);
+  const publications = Map.groupBy(rows.filter(r => r.type === "PBL_PUBLICATION"), r => r.participationId);
+  const works = Map.groupBy(artifacts, a => a.artifact.participationId);
+  const latestReports = new Map(reports.map(r => [r.participationId, r.structuredPayload]));
+  const participants: PblParticipantDossier[] = visibleParticipants.map(p => {
+    const evaluations = byParticipant.get(p.id) ?? [];
+    const pub = pblObject(publications.get(p.id)?.[0].result);
     const published = typeof pub.at === "string" ? { at: pub.at, teacherEvaluation: publishedTeacher(record({ result: pub.teacherEvaluation })), processReport: pblReportView(pub.processReport) } : null;
-    const received = human.filter(r => r.participationId === p.id && r.source === "peer" && r.status === "submitted");
+    const received = evaluations.filter(r => r.source === "peer" && r.status === "submitted");
     return { participationId: p.id, studentId: p.enrollment.userId, name: p.enrollment.user.displayName,
-      artifacts: artifacts.filter(a => a.artifact.participationId === p.id).map(a => artifactView(a, instance.id)),
-      selfEvaluation: human.find(r => r.participationId === p.id && r.source === "self") ?? null,
+      artifacts: (works.get(p.id) ?? []).map(a => artifactView(a, instance.id)),
+      selfEvaluation: evaluations.find(r => r.source === "self") ?? null,
       peerEvaluations: teacher ? received : published && Array.isArray(pub.peerEvaluations) ? pub.peerEvaluations.flatMap(value => { const r = record({ result: value }); return r ? [anonymousPeer(r, config.anonymous)] : []; }) : [],
-      teacherEvaluation: teacher ? human.find(r => r.participationId === p.id && r.source === "teacher") ?? null : published?.teacherEvaluation ?? null,
-      processReport: teacher ? pblReportView(reports.find(r => r.participationId === p.id)?.structuredPayload, true) : published?.processReport ?? null,
+      teacherEvaluation: teacher ? evaluations.find(r => r.source === "teacher") ?? null : published?.teacherEvaluation ?? null,
+      processReport: teacher ? pblReportView(latestReports.get(p.id), true) : published?.processReport ?? null,
       published };
   });
   if (teacher) await attachLaterProcessFacts(db, participants.map(p => ({ participationId: p.participationId, report: p.processReport })));
-  const name = (id: string) => ctx.participants.find(p => p.id === id)?.enrollment.user.displayName ?? "学生";
+  const name = (id: string) => ctx.participantsById.get(id)?.enrollment.user.displayName ?? "学生";
   const ownAssignments = assignments.map(a => ({ id: a.id, reviewerParticipationId: a.reviewerParticipationId, targetParticipationId: a.targetParticipationId,
-    targetName: name(a.targetParticipationId), ...(teacher ? { reviewerName: name(a.reviewerParticipationId) } : {}), artifact: artifactView(a.artifactVersion, instance.id), evaluation: human.find(r => r.assignmentId === a.id) ?? null }));
+    targetName: name(a.targetParticipationId), ...(teacher ? { reviewerName: name(a.reviewerParticipationId) } : {}), artifact: artifactView(a.artifactVersion, instance.id), evaluation: byAssignment.get(a.id)?.[0] ?? null }));
   return { contractVersion: 2, role: teacher ? "teacher" : "student", instanceId: instance.id,
     stage: ctx.stage, canWrite: ctx.canWrite, canConfigureRubric: ctx.canConfigureRubric, canPublish: ctx.canPublish,
     config, participants, assignments: ownAssignments,
@@ -100,7 +117,7 @@ async function snapshot(db: PlatformDb, ctx: Context): Promise<PblEvaluationSnap
 function requireTeacher(ctx: Context) { if (!isTeacherRole(ctx.user.role)) throw new PlatformError("FORBIDDEN", "此操作仅限授课教师", 403); }
 function assertVersion(actual: number, expected: number) { if (actual !== expected) throw new PlatformError("DRAFT_VERSION_CONFLICT", "评价已更新，请重新载入后再修改", 409); }
 function targetParticipant(ctx: Context, id: string) {
-  const p = ctx.participants.find(p => p.id === id);
+  const p = ctx.participantsById.get(id);
   if (!p) throw new PlatformError("NOT_FOUND", "学生不属于当前课堂", 404);
   return p;
 }
@@ -108,7 +125,8 @@ export async function mutatePblEvaluation(claims: AuthClaims, instanceId: string
   const input = pblCommandSchema.parse(raw);
   await runMutationTransaction(async tx => {
     await lockCourseMutation(tx, instanceId);
-    const ctx = await pblContext(tx, claims, instanceId);
+    const refreshProgress = ["submit", "return", "assign", "config"].includes(input.action);
+    const ctx = await pblContext(tx, claims, instanceId, refreshProgress);
     const receiptKey = `pbl-evaluation:${instanceId}:${ctx.user.id}:${input.idempotencyKey}`;
     const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
     const receipt = await tx.domainEvent.findUnique({ where: { idempotencyKey: receiptKey } });
@@ -139,7 +157,7 @@ export async function mutatePblEvaluation(claims: AuthClaims, instanceId: string
     } else {
       await saveEvaluation(tx, ctx, input);
     }
-    if (["submit", "return", "assign", "config"].includes(input.action)) await updateEvaluationProgress(tx, ctx);
+    if (refreshProgress) await updateEvaluationProgress(tx, ctx);
     await tx.domainEvent.create({ data: { idempotencyKey: receiptKey, actorId: ctx.user.id, offeringId: ctx.offeringId, classroomInstanceId: instanceId,
       eventType: `PBL_EVALUATION_${input.action.toUpperCase()}`, payload: json({ requestHash, action: input.action }) } });
   });
@@ -153,12 +171,14 @@ async function cancelUnsubmittedAssignments(tx: Prisma.TransactionClient, instan
 async function assignReviews(tx: Prisma.TransactionClient, ctx: Context, pairs?: Array<{ reviewerParticipationId: string; targetParticipationId: string }>) {
   if (ctx.config.peerMode === "off") throw new PlatformError("PEER_REVIEW_DISABLED", "请先开启互评", 409);
   if (!["showcase", "reflection"].includes(ctx.stage) || ctx.status !== "TEACHING") throw new PlatformError("EVALUATION_LOCKED", "请在成果汇报或项目评价阶段分配互评", 409);
-  const versions = await tx.artifactVersion.findMany({ where: { status: "SUBMITTED", artifact: { participationId: { in: ctx.participants.filter(p => writableEnrollments.includes(p.enrollment.status)).map(p => p.id) } } }, orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }], select: artifactSelect });
-  const latest = new Map<string, ArtifactRow>(); for (const v of versions) if (!latest.has(v.artifact.participationId)) latest.set(v.artifact.participationId, v);
+  const versions = await tx.artifactVersion.findMany({ where: { status: "SUBMITTED", artifact: { participationId: { in: ctx.participants.filter(p => writableEnrollments.includes(p.enrollment.status)).map(p => p.id) } } }, orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }], select: { id: true, artifact: { select: { participationId: true } } } });
+  const latest = new Map<string, string>();
+  for (const v of versions) if (!latest.has(v.artifact.participationId)) latest.set(v.artifact.participationId, v.id);
   let targets = [...latest.keys()];
   if (ctx.config.peerMode === "presenters-only") {
     const presenters = await tx.showcasePresentation.findMany({ where: { participation: { instanceId: ctx.instance.id }, status: { in: ["PRESENTED", "COMPLETED", "ENDED", "ACTIVE", "completed", "ended", "active"] } }, select: { participationId: true } });
-    targets = targets.filter(id => presenters.some(p => p.participationId === id));
+    const presented = new Set(presenters.map(p => p.participationId));
+    targets = targets.filter(id => presented.has(id));
   }
   const desired = ctx.config.peerMode === "manual" ? pairs ?? [] : pblAssignmentPairs(ctx.participants.filter(p => writableEnrollments.includes(p.enrollment.status)).map(p => p.id), targets, ctx.config.reviewsPerStudent);
   if (ctx.config.peerMode !== "manual" && pairs) throw new PlatformError("INVALID_INPUT", "手动指定仅适用于手动互评模式", 400);
@@ -169,7 +189,7 @@ async function assignReviews(tx: Prisma.TransactionClient, ctx: Context, pairs?:
     const version = latest.get(pair.targetParticipationId);
     if (!version) throw new PlatformError("INVALID_ARTIFACT_VERSION", "被评者尚未正式提交作品", 400);
     const row = await tx.peerReviewAssignment.upsert({ where: { instanceId_reviewerParticipationId_targetParticipationId: { instanceId: ctx.instance.id, ...pair } },
-      create: { instanceId: ctx.instance.id, ...pair, artifactVersionId: version.id }, update: { status: "ACTIVE" } });
+      create: { instanceId: ctx.instance.id, ...pair, artifactVersionId: version }, update: { status: "ACTIVE" } });
     keep.push(row.id);
   }
   await cancelUnsubmittedAssignments(tx, ctx.instance.id, keep);
@@ -203,22 +223,23 @@ async function publish(tx: Prisma.TransactionClient, ctx: Context, input: Extrac
   if (!ctx.canPublish) throw new PlatformError("EVALUATION_LOCKED", "进入项目评价阶段后可发布", 409);
   if (!input.includeTeacher && !input.includeProcess) throw new PlatformError("INVALID_INPUT", "请选择需要发布的评价或报告", 400);
   const targets = [...new Set(input.participationIds)].map(id => targetParticipant(ctx, id));
-  const reports = input.includeProcess ? await tx.aiSupportRecord.findMany({
-    where: { participationId: { in: targets.map(p => p.id) }, type: "PBL_PROCESS_REPORT", status: "READY" },
-    select: { participationId: true, structuredPayload: true }, orderBy: { createdAt: "desc" },
-  }) : [];
-  const current = new Map<string, { raw: unknown; report: ReturnType<typeof pblReportView> }>();
-  for (const row of reports) {
-    if (row.participationId && !current.has(row.participationId)) {
-      current.set(row.participationId, { raw: row.structuredPayload, report: pblReportView(row.structuredPayload) });
-    }
-  }
+  const ids = targets.map(p => p.id);
+  const [reports, evaluations] = await Promise.all([
+    input.includeProcess ? latestProcessReports(tx, ids) : [],
+    tx.evaluation.findMany({ where: { OR: [
+      { pblKey: { in: ids.flatMap(id => [`teacher:${id}`, `publication:${id}`]) } },
+      { type: "PBL_PEER", participationId: { in: ids } },
+    ] }, select: { pblKey: true, type: true, participationId: true, result: true }, orderBy: { createdAt: "asc" } }),
+  ]);
+  const current = new Map(reports.map(row => [row.participationId, { raw: row.structuredPayload, report: pblReportView(row.structuredPayload) }]));
+  const evaluationsByKey = new Map(evaluations.map(row => [row.pblKey, row]));
+  const peersByTarget = Map.groupBy(evaluations.filter(row => row.type === "PBL_PEER"), row => row.participationId);
   await attachLaterProcessFacts(tx, [...current].map(([participationId, value]) => ({ participationId, report: value.report })));
   for (const target of targets) {
     const id = target.id;
-    const teacher = record(await tx.evaluation.findUnique({ where: { pblKey: `teacher:${id}` } }));
+    const teacher = record(evaluationsByKey.get(`teacher:${id}`));
     const process = current.get(id);
-    const priorRow = await tx.evaluation.findUnique({ where: { pblKey: `publication:${id}` } });
+    const priorRow = evaluationsByKey.get(`publication:${id}`);
     const prior = pblObject(priorRow?.result);
     const selectedTeacher = publishedTeacher(input.includeTeacher && teacher?.status === "submitted" ? teacher : record({ result: prior.teacherEvaluation }));
     if (input.reportId && process?.report?.id !== input.reportId) {
@@ -237,7 +258,7 @@ async function publish(tx: Prisma.TransactionClient, ctx: Context, input: Extrac
       }
     }
     if (!selectedTeacher && !selectedProcess) continue;
-    const peerRows = await tx.evaluation.findMany({ where: { participationId: id, type: "PBL_PEER" }, orderBy: { createdAt: "asc" } });
+    const peerRows = peersByTarget.get(id) ?? [];
     const peerEvaluations = peerRows.flatMap(row => { const r = record(row); return r?.source === "peer" && r.status === "submitted" ? [r] : []; });
     const result = json({ at: new Date().toISOString(), teacherEvaluation: selectedTeacher, processReport: selectedProcess, peerEvaluations: peerEvaluations.map(r => anonymousPeer(r, ctx.config.anonymous)) });
     const data = { result, score: selectedTeacher ? (selectedTeacher as PblEvaluationRecord).score : null };
@@ -250,14 +271,21 @@ async function publish(tx: Prisma.TransactionClient, ctx: Context, input: Extrac
 async function updateEvaluationProgress(tx: Prisma.TransactionClient, ctx: Context) {
   const [rows, assignments] = await Promise.all([
     tx.evaluation.findMany({ where: { participation: { instanceId: ctx.instance.id }, type: { in: ["PBL_SELF", "PBL_PEER"] } }, select: { result: true } }),
-    tx.peerReviewAssignment.findMany({ where: { instanceId: ctx.instance.id, status: "ACTIVE" } }),
+    tx.peerReviewAssignment.findMany({ where: { instanceId: ctx.instance.id, status: "ACTIVE" }, select: { id: true, reviewerParticipationId: true } }),
   ]);
-  const values = rows.flatMap(row => { const r = record(row); return r ? [r] : []; });
+  const submittedSelf = new Set<string>();
+  const submittedPeer = new Set<string>();
+  for (const row of rows) {
+    const item = record(row);
+    if (item?.status !== "submitted") continue;
+    if (item.source === "self") submittedSelf.add(item.participationId);
+    if (item.source === "peer" && item.assignmentId) submittedPeer.add(item.assignmentId);
+  }
+  const tasksByReviewer = Map.groupBy(assignments, a => a.reviewerParticipationId);
   for (const p of ctx.participants) {
-    const ownTasks = assignments.filter(a => a.reviewerParticipationId === p.id);
-    const selfDone = values.some(r => r.source === "self" && r.participationId === p.id && r.status === "submitted");
-    const peersDone = ownTasks.filter(a => values.some(r => r.source === "peer" && r.assignmentId === a.id && r.status === "submitted")).length;
-    const progress = Math.round(((selfDone ? 1 : 0) + peersDone) / (1 + ownTasks.length) * 100);
+    const ownTasks = tasksByReviewer.get(p.id) ?? [];
+    const peersDone = ownTasks.filter(a => submittedPeer.has(a.id)).length;
+    const progress = Math.round((Number(submittedSelf.has(p.id)) + peersDone) / (1 + ownTasks.length) * 100);
     const stageProgress = pblObject(p.stageProgress), old = pblObject(stageProgress.progress);
     if (Number(old.reflection ?? 0) !== progress) await tx.classroomParticipation.update({ where: { id: p.id }, data: { stageProgress: json({ ...stageProgress, progress: { ...old, reflection: progress } }) } });
   }

@@ -11,7 +11,7 @@ vi.mock("@/components/platform/teacher-shell", () => ({
   TeacherPlatformPage: ({ children }: { children: ReactNode }) => <main>{children}</main>,
 }));
 
-import TeacherTextbooksPage from "./page";
+import TeacherTextbooksPage from "./textbook-library";
 
 describe("TeacherTextbooksPage", () => {
   let fetcher: ReturnType<typeof vi.fn>;
@@ -81,6 +81,12 @@ describe("TeacherTextbooksPage", () => {
     vi.unstubAllGlobals();
   });
 
+  it("displays the server-provided shelf without a second list read", () => {
+    render(<TeacherTextbooksPage initialItems={[{ id: "ready-book", title: "首屏教材", currentRevision: { id: "ready-version", status: "READY" } }]} admin={false} />);
+    expect(screen.getByRole("heading", { name: "首屏教材" })).toBeInTheDocument();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("lets administrators view all教材 or only their own with teacher ownership", async () => {
     fetcher.mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -96,7 +102,7 @@ describe("TeacherTextbooksPage", () => {
     expect(screen.getByText("所属教师：林老师")).toBeInTheDocument();
     expect(fetcher).toHaveBeenCalledWith("/api/auth/me", expect.objectContaining({ headers: { "X-OpenPBL-Role": "teacher" } }));
     fireEvent.click(screen.getByRole("button", { name: "我的" }));
-    await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/textbooks?includeArchived=true&scope=mine", expect.objectContaining({ cache: "no-store" })));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/textbooks?includeArchived=true&view=cards&scope=mine", expect.objectContaining({ cache: "no-store" })));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "跨教师教材" })).not.toBeInTheDocument());
     expect(screen.getByRole("button", { name: "我的" })).toHaveAttribute("aria-pressed", "true");
   });

@@ -21,7 +21,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 560
       const json = (body: unknown) => route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
       if (request.method() === "GET") {
         if (url.pathname === "/api/platform/auth/student-profile") return json({ user: { id: "profile-student", role: "student", displayName: "模拟学生", username: "profile-student" } });
-        if (url.pathname === "/api/platform/courses") return json({ viewer: { id: "profile-student", displayName: "模拟学生" }, courses: [{ id: "profile-offering", name: "模拟探究教学班", description: "仅供浏览器回归", term: "2026 秋季", status: "open", teacher: { displayName: "模拟教师" }, startsAt: null, endsAt: null, chapters: [{ id: "chapter", title: "观察与探究", description: null, isOpen: true, opensAt: null, activities: [{ id: "classroom-activity", title: "模拟探究课堂", description: null, type: "Classroom", isOpen: true, progress: { status: "completed" } }] }] }] });
+        if (url.pathname === "/api/platform/courses" && url.searchParams.get("view") === "cards") return json({ courses: [{
+          id: "profile-offering", name: "模拟探究教学班", description: "仅供浏览器回归", term: "2026 秋季", status: "open", teacher: { displayName: "模拟教师" }, startsAt: null,
+          chapterCount: 1, activityCount: 1, completedCount: 1, classroomStatus: "待安排课堂",
+        }] });
+        if (url.pathname === "/api/platform/courses" && url.searchParams.get("offeringId") === "profile-offering") return json({ viewer: { id: "profile-student", displayName: "模拟学生" }, courses: [{ id: "profile-offering", name: "模拟探究教学班", description: "仅供浏览器回归", term: "2026 秋季", status: "open", teacher: { displayName: "模拟教师" }, startsAt: null, endsAt: null, chapters: [{ id: "chapter", title: "观察与探究", description: null, isOpen: true, opensAt: null, activities: [{ id: "classroom-activity", title: "模拟探究课堂", description: null, type: "Classroom", isOpen: true, progress: { status: "completed" } }] }] }] });
         if (url.pathname === "/api/platform/offerings/profile-offering/me/learning-profile") return json(url.searchParams.get("view") === "timeline" ? learningTimelineFixture(url.searchParams.get("cursor")) : learningProfileFixture("student"));
       }
       unexpected.push(`${request.method()} ${url.pathname}`);

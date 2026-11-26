@@ -1,5 +1,6 @@
 'use client';
 
+import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { generationSchedulingConfigSchema, type GenerationSchedulingConfig, type GenerationSchedulingConstraints, type ProviderQuotaGroup } from '@/lib/course-generation/scheduling-config';
@@ -25,7 +26,7 @@ export function GenerationSchedulingPanel() {
   useEffect(() => {
     const controller = new AbortController();
     let capacityTimer: ReturnType<typeof setInterval> | undefined;
-    void fetch('/api/auth/me', { cache: 'no-store', signal: controller.signal }).then(response => response.json()).then(async payload => {
+    void readWorkspaceIdentity("teacher", controller.signal).then(async payload => {
       if (payload?.user?.role !== 'admin' || controller.signal.aborted) return;
       setAuthorized(true);
       const response = await fetch('/api/admin/generation-scheduling', { cache: 'no-store', signal: controller.signal });

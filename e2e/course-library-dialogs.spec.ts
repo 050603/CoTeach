@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from "../scripts/lib/workspace-reminder-fixture.mjs";
 import { expect, test } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
@@ -34,6 +35,7 @@ for (const viewport of [
         const request = route.request();
         const path = new URL(request.url()).pathname;
         const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+        if (request.method() === "GET" && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
         if (request.method() === "GET" && path === "/api/auth/me") return json({ user: { ...identity, id: "library-dialog-teacher" } });
         if (request.method() === "GET" && path === "/api/platform/templates") return json({ templates: [...(removed ? [] : [{
           id: templateId, title, description: "仅用于浏览器交互验收", status: action === "delete" ? "ARCHIVED" : "ACTIVE",
@@ -51,17 +53,31 @@ for (const viewport of [
         return json({}, 404);
       });
       await page.goto(`${baseURL}/teacher/templates`);
+      if (viewport.width === 1440 && action === "archive") {
+        await expect(page.getByRole("heading", { name: title })).toBeVisible({ timeout: 20_000 });
+        await expect.poll(() => page.evaluate(() => performance.getEntriesByName("coteach.page-visible")
+          .some(entry => {
+            const sample = (entry as PerformanceMeasure).detail;
+            return sample.page === "teacher.templates" && sample.outcome === "content" && sample.source === "api"
+              && sample.requestStartMs >= 0 && sample.visibleMs >= sample.requestStartMs;
+          }))).toBe(true);
+      }
       const filters = viewport.width < 1024
         ? page.getByRole("combobox", { name: "筛选课程状态" })
         : page.getByRole("group", { name: "课程状态" });
       await expect(filters).toBeVisible();
       const search = page.getByRole("textbox", { name: "搜索课程" });
-      const searchBounds = await search.boundingBox();
-      const filterBounds = await filters.boundingBox();
-      expect(searchBounds).not.toBeNull();
-      expect(filterBounds).not.toBeNull();
-      expect(Math.abs(searchBounds!.y + searchBounds!.height / 2 - filterBounds!.y - filterBounds!.height / 2)).toBeLessThanOrEqual(1);
-      expect(searchBounds!.x + searchBounds!.width).toBeLessThan(filterBounds!.x);
+      // The list can hydrate between two Playwright layout reads. Compare both
+      // controls in a single browser frame after the toolbar font is available.
+      await page.evaluate(async () => { await document.fonts.ready; });
+      const alignment = await search.evaluate((input, filter) => {
+        if (!filter) throw new Error("Course filters are missing");
+        const searchBox = input.getBoundingClientRect(), filterBox = filter.getBoundingClientRect();
+        return { centerDelta: Math.abs(searchBox.y + searchBox.height / 2 - filterBox.y - filterBox.height / 2),
+          gap: filterBox.left - searchBox.right };
+      }, await filters.elementHandle());
+      expect(alignment.centerDelta).toBeLessThanOrEqual(1);
+      expect(alignment.gap).toBeGreaterThan(0);
       await search.fill(title);
       if (action === "delete") {
         if (viewport.width < 1024) await filters.selectOption("archived");

@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixture.mjs';
 import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import { SignJWT } from 'jose';
 import { readFileSync } from 'node:fs';
@@ -19,6 +20,7 @@ async function prepare(page: Page, count = 300, failed = false, libraryTitle = t
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
     const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
+    if (route.request().method() === 'GET' && url.pathname === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (url.pathname === '/api/auth/me') return json({ user: { sub: 'e2e-textbook-teacher', role: 'teacher', sv: 1, username: 'e2e-textbook', displayName: '教材验收教师' }, configured: true });
     if (url.pathname === '/api/textbooks') return json({ items: [{ ...payload.textbook, title: libraryTitle }, { ...payload.textbook, id: 'e2e-other-book', title: '编程与问题求解', author: '课程研究组', updatedAt: '2026-09-20T00:00:00.000Z' }] });
     if (url.pathname === `/api/textbooks/${textbookId}`) return json(payload);

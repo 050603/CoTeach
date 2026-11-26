@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from "../scripts/lib/workspace-reminder-fixture.mjs";
 import { expect, test, type Page } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
@@ -80,9 +81,10 @@ async function mockClassroom(page: Page, role: "student" | "teacher", assessment
     const method = route.request().method();
     options.requests?.push({ method, path });
     const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
+    if (method === "GET" && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === "/api/auth/me") return json({ user: { id: role === "student" ? studentId : "e2e-posttest-teacher", role, name: role === "student" ? "测试学生" : "测试教师", displayName: role === "student" ? "测试学生" : "测试教师" } });
-    if (path === "/api/platform/offerings") return json({ offerings: [{ id: "offering", name: "科学课", chapters: [{ id: "chapter", title: "校园观察",
-      activities: [{ id: "activity", title: state.name, type: "Classroom", version: 1, config: { experiment: createCoTeachAssessmentTemplate() } }] }] }] });
+    if (path === "/api/platform/offerings/offering") return json({ activity: { id: "activity", title: state.name, version: 1,
+      config: { experiment: createCoTeachAssessmentTemplate() }, chapter: { title: "校园观察", offering: { name: "科学课" } } } });
     if (path === "/api/platform/activities/activity/experiment") return json({ instances: [{ id: courseId, runNo: 1, status: state.status }] });
     if (path === "/api/courses") return json({ courses: [state], user: { role, name: "测试用户" }, studentId, studentName: "测试学生", ...(role === "student" ? { joinedCourseId: courseId } : {}), hydrated: true, updatedAt: fixedTime });
     if (path === `/api/courses/${courseId}/state`) return json({ course: state, eventCursor: "0" });
@@ -397,7 +399,8 @@ for (const viewport of templateViewports) {
     const baseURL = await mockClassroom(page, "teacher");
     let config: { customSetting: string; experiment?: ExperimentConfig } = { customSetting: "preserved" };
     let savedVersion: number | null = null;
-    await page.route("**/api/platform/offerings", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ offerings: [{ id: "offering", name: "模板验收教学班", chapters: [{ id: "chapter", title: "教学理论", activities: [{ id: "activity", title: "模板验收课堂", type: "Classroom", version: 1, config }] }] }] }) }));
+    await page.route("**/api/platform/offerings/offering?view=experiment&activityId=activity", route => route.fulfill({ contentType: "application/json",
+      body: JSON.stringify({ activity: { id: "activity", title: "模板验收课堂", version: 1, config, chapter: { title: "教学理论", offering: { name: "模板验收教学班" } } } }) }));
     await page.route("**/api/platform/activities/activity/manage", (route) => {
       const input = route.request().postDataJSON();
       config = input.config;

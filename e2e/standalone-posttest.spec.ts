@@ -1,3 +1,4 @@
+import { workspaceReminderFixture } from "../scripts/lib/workspace-reminder-fixture.mjs";
 import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { SignJWT } from "jose";
@@ -27,9 +28,10 @@ async function mockPlatform(page: Page, role: "teacher" | "student", existingTyp
     const path = new URL(route.request().url()).pathname;
     const method = route.request().method();
     const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
+    if (method === "GET" && path === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (path === "/api/auth/me") return json({ user: { id: role, role, name: "验收用户", displayName: "验收用户" } });
     if (path === "/api/platform/templates") return json({ templates: [] });
-    if (path === "/api/platform/offerings") return json({ offerings: [offering] });
+    if (path === `/api/platform/offerings/${offering.id}`) return json({ offering });
     if (path.endsWith("/chapters/chapter/activities") && method === "POST") {
       const input = route.request().postDataJSON();
       offering.chapters[0].activities.push({ id: "posttest", ...input, isOpen: false });

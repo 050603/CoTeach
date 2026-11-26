@@ -1,27 +1,29 @@
 "use client";
 
+import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { TextbookDetailPayload } from "@/app/teacher/textbooks/textbook-view-types";
 import { browseSearch, browseStorageKey, normalizeBrowseState, parseBrowseState, type BrowseState } from "@/lib/textbook/browse-model";
 
 const initial: BrowseState = { view: "read", sectionId: "all", conceptId: null, blockId: null };
-export function useTextbookBrowseState(payload: TextbookDetailPayload | null) {
+export function useTextbookBrowseState(payload: TextbookDetailPayload | null, viewerId?: string) {
   const [state, setState] = useState<BrowseState>(initial);
-  const [userId, setUserId] = useState<string | null | undefined>(undefined);
+  const [userId, setUserId] = useState<string | null | undefined>(viewerId);
   const initialized = useRef("");
   const stateRef = useRef(state);
   const key = payload && userId ? browseStorageKey(userId, payload.textbook.id, payload.revision?.id || payload.textbook.currentRevision?.id || "pending") : "";
   useEffect(() => {
+    if (viewerId !== undefined) return;
     const controller = new AbortController();
-    void fetch("/api/auth/me", { signal: controller.signal })
-      .then(response => response.ok ? response.json() : null)
+    void readWorkspaceIdentity("teacher", controller.signal)
+      .then(response => response.ok ? response : null)
       .then(data => {
         const subject = typeof data?.user?.sub === "string" && data.user.sub ? data.user.sub : data?.user?.id;
         if (!controller.signal.aborted) setUserId(typeof subject === "string" && subject ? subject : null);
       })
       .catch(() => { if (!controller.signal.aborted) setUserId(null); });
     return () => controller.abort();
-  }, []);
+  }, [viewerId]);
   useEffect(() => {
     if (!payload || userId === undefined) return;
     const identity = `${payload.textbook.id}:${payload.revision?.id || payload.textbook.currentRevision?.id || "pending"}:${userId}`;

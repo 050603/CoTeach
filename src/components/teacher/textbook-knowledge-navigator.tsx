@@ -3,7 +3,7 @@
 import { ChevronDown, ChevronRight, LibraryBig, ListCollapse, ListTree } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { TextbookConcept, TextbookRelation, TextbookSection } from "@/app/teacher/textbooks/textbook-view-types";
-import { buildChapterTree, chapterPath } from "@/lib/textbook/browse-model";
+import { buildChapterTree, chapterConceptCounts, chapterPath } from "@/lib/textbook/browse-model";
 import styles from "./textbook-reader.module.css";
 
 export function TextbookKnowledgeNavigator({ sections, concepts, selectedSectionId, onSelectSection, className }: {
@@ -20,14 +20,7 @@ export function TextbookKnowledgeNavigator({ sections, concepts, selectedSection
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const ancestors = useMemo(() => new Set(chapterPath(sections, selectedSectionId).map(s => s.id)), [sections, selectedSectionId]);
-  const counts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const concept of concepts) {
-      if (!concept.sectionId) continue;
-      for (const section of chapterPath(sections, concept.sectionId)) counts.set(section.id, (counts.get(section.id) || 0) + 1);
-    }
-    return counts;
-  }, [sections, concepts]);
+  const counts = useMemo(() => chapterConceptCounts(tree, concepts), [tree, concepts]);
   const known = useMemo(() => new Set(sections.map(s => s.id)), [sections]);
   const unassigned = concepts.filter(c => !c.sectionId || !known.has(c.sectionId)).length;
   function renderNode(node: (typeof tree)[number], depth: number, number: string) {

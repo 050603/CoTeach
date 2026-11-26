@@ -16,6 +16,12 @@ export function teacherClassroomEntry(instance: ClassroomEntryInstance, snapshot
   return { label: teaching ? "继续授课" : "进入课堂", href: `/teacher/teach/${id}/${teaching && snapshotKind === "pbl-course" ? "classroom" : teaching ? "setup?enter=1" : "setup"}` };
 }
 
+export function teacherProjectGradingHref(instance: ClassroomEntryInstance, participationId?: string) {
+  if (!["teaching", "finished"].includes(instance.status.toLowerCase())) return null;
+  const path = `/teacher/classrooms/${encodeURIComponent(instance.id)}/grading`;
+  return participationId ? `${path}?${new URLSearchParams({ participationId })}` : path;
+}
+
 export function studentClassroomHref(instanceId: string, participationId: string, snapshotKind?: string, status?: string) {
   return snapshotKind === "pbl-course" && status?.toLowerCase() !== "finished" ? `/student/classroom/${encodeURIComponent(instanceId)}` : `/student/participations/${encodeURIComponent(participationId)}`;
 }

@@ -1,3 +1,4 @@
+import { PROJECT_GRADE_TYPE, readPublishedProjectGrade } from "@/lib/evaluation/project-grade-contract";
 import type { Prisma } from "@prisma/client";
 import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import type { AuthClaims } from "@/lib/auth/session";
@@ -168,7 +169,7 @@ export async function getLearningProfile(claims: AuthClaims, offeringId: string,
   if (options.instanceId && !allParticipations.some(participation => participation.instance.id === options.instanceId)) throw new PlatformError("NOT_FOUND", "未找到该学生的课堂学习记录", 404);
   const ids = allParticipations.map(participation => participation.id);
   const [evaluations, reports] = await Promise.all([
-    ids.length ? db.evaluation.findMany({ where: { participationId: { in: ids }, ...(teacher ? {} : { type: "PBL_PUBLICATION" }) }, select: { id: true, participationId: true, evaluatorType: true, type: true, result: true, content: true, createdAt: true }, orderBy: { createdAt: "desc" } }) : Promise.resolve([]),
+    ids.length ? db.evaluation.findMany({ where: { participationId: { in: ids }, ...(teacher ? {} : { type: { in: ["PBL_PUBLICATION", PROJECT_GRADE_TYPE] } }) }, select: { id: true, participationId: true, evaluatorType: true, type: true, result: true, content: true, createdAt: true }, orderBy: { createdAt: "desc" } }) : Promise.resolve([]),
     teacher && ids.length ? db.aiSupportRecord.findMany({ where: { participationId: { in: ids }, type: "PBL_PROCESS_REPORT", status: "READY" }, select: { participationId: true, structuredPayload: true, createdAt: true }, orderBy: { createdAt: "desc" } }) : Promise.resolve([]),
   ]);
   if (options.view === "timeline") {
@@ -205,7 +206,9 @@ export async function getLearningProfile(claims: AuthClaims, offeringId: string,
       for (const reflection of participation.reflections) events.push({ ...base, id: `reflection:${reflection.id}`, kind: "reflection", at: reflection.createdAt.toISOString(), title: "学习反思", detail: reflection.content.slice(0, 160), evidence: reflection.content.slice(0, 4000), stageKey: "reflection" });
       const pub = publication(evaluations, participation.id);
       if (pub) events.push({ ...base, href: evaluationHref(participation, teacher), id: `publication:${participation.id}`, kind: "feedback", at: String(pub.at), title: "评价反馈已发布", detail: [pub.teacherEvaluation ? "教师定评" : "", pub.processReport ? "过程报告" : ""].filter(Boolean).join(" · "), stageKey: "reflection" });
-      if (teacher) for (const evaluation of evaluations.filter(row => row.participationId === participation.id && row.type !== "PBL_PUBLICATION" && row.evaluatorType.toUpperCase() === "TEACHER")) events.push({ ...base, href: evaluationHref(participation, true), id: `evaluation:${evaluation.id}`, kind: "feedback", at: evaluation.createdAt.toISOString(), title: "教师评价记录", detail: pblObject(evaluation.result).status === "draft" ? "教师草稿 · 尚未发布" : "教师可见的评价记录", stageKey: "reflection" });
+      const projectGrade = readPublishedProjectGrade(evaluations.find(row => row.participationId === participation.id && row.type === PROJECT_GRADE_TYPE)?.result);
+      if (projectGrade) events.push({ ...base, href: evaluationHref(participation, teacher), id: `project-grade:${participation.id}`, kind: "feedback", at: projectGrade.updatedAt, title: "项目成果批阅已发布", detail: `项目成果总评 ${projectGrade.score} 分`, stageKey: "reflection" });
+      if (teacher) for (const evaluation of evaluations.filter(row => row.participationId === participation.id && row.type !== PROJECT_GRADE_TYPE && row.type !== "PBL_PUBLICATION" && row.evaluatorType.toUpperCase() === "TEACHER")) events.push({ ...base, href: evaluationHref(participation, true), id: `evaluation:${evaluation.id}`, kind: "feedback", at: evaluation.createdAt.toISOString(), title: "教师评价记录", detail: pblObject(evaluation.result).status === "draft" ? "教师草稿 · 尚未发布" : "教师可见的评价记录", stageKey: "reflection" });
     }
     // Use the same binary ordering for sorting and cursor comparisons. Locale
     // collation treats mixed-case historical IDs differently and repeats rows.
@@ -218,11 +221,12 @@ export async function getLearningProfile(claims: AuthClaims, offeringId: string,
     const rows = evaluations.filter(row => row.participationId === participation.id), pub = publication(rows, participation.id);
     const ownReport = teacher ? pblReportView(reports.find(row => row.participationId === participation.id)?.structuredPayload, true) : pblReportView(pub?.processReport);
     const teacherEvaluation = teacher ? record(rows.find(row => row.type === "PBL_TEACHER")?.result) : teacherProjection(pub?.teacherEvaluation);
+    const projectGrade = readPublishedProjectGrade(rows.find(row => row.type === PROJECT_GRADE_TYPE)?.result);
     const summary = teacherEvaluationSummary(rows, hasFinalClassroomOutput(participation));
     return { instanceId: participation.instance.id, participationId: participation.id, activityId: participation.instance.activityId, title: participation.instance.activity.title,
       runNo: participation.instance.runNo, status: participation.instance.status.toLowerCase(), firstEnteredAt: iso(participation.firstEnteredAt), completedAt: iso(participation.completedAt),
       lastLearningAt: latest(iso(participation.lastEnteredAt), ...attempts(participation).map(attempt => attempt.submittedAt), ...participation.reflections.map(reflection => iso(reflection.createdAt)), ...participation.artifacts.flatMap(artifact => artifact.versions.map(version => iso(version.submittedAt ?? version.createdAt)))),
-      stages: stageView(participation), knowledge: knowledge(participation), evaluation: { teacherStatus: teacher ? summary.teacherStatus : teacherEvaluation?.status === "submitted" ? "submitted" : "none", publishedAt: typeof pub?.at === "string" ? pub.at : null, teacherEvaluation, processReport: ownReport }, href: classroomHref(participation, teacher), evaluationHref: evaluationHref(participation, teacher) };
+      stages: stageView(participation), knowledge: knowledge(participation), evaluation: { teacherStatus: teacher ? summary.teacherStatus : projectGrade || teacherEvaluation?.status === "submitted" ? "submitted" : "none", publishedAt: latest(typeof pub?.at === "string" ? pub.at : null, projectGrade?.updatedAt), projectGrade, teacherEvaluation, processReport: ownReport }, href: classroomHref(participation, teacher), evaluationHref: evaluationHref(participation, teacher) };
   }).sort((a, b) => (b.lastLearningAt ?? b.firstEnteredAt ?? "").localeCompare(a.lastLearningAt ?? a.firstEnteredAt ?? "") || a.instanceId.localeCompare(b.instanceId));
   if (teacher && classrooms.length) {
     await attachLaterProcessFacts(db, classrooms.map(c => ({ participationId: c.participationId, report: c.evaluation.processReport })));

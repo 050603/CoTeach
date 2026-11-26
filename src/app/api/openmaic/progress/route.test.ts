@@ -34,8 +34,8 @@ vi.mock('@/lib/courses/ai-progress-service', () => ({
 vi.mock('@/lib/platform/access', () => ({
   canAccessLegacyCourse: vi.fn(async () => true),
 }));
-vi.mock('@openmaic/lib/server/classroom-storage', () => ({
-  readClassroom: vi.fn(async () => classroomStore.classroom),
+vi.mock('@openmaic/lib/server/classroom-response-cache', () => ({
+  readReadonlyClassroom: vi.fn(async () => classroomStore.classroom),
 }));
 
 import { GET, POST } from './route';

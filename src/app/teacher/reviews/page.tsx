@@ -1,5 +1,6 @@
 "use client";
 
+import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Check, RefreshCw, ShieldCheck, X } from "lucide-react";
@@ -31,12 +32,15 @@ export default function TeacherReviewsPage() {
 }
 
 function ReviewScope() {
-  const organizationId = useSearchParams().get("organizationId");
-  return <TeacherReviews key={organizationId} organizationId={organizationId}/>;
+  const params = useSearchParams();
+  const organizationId = params.get("organizationId");
+  const filter = params.get("status");
+  const status = filter === "APPROVED" || filter === "REJECTED" ? filter : "PENDING";
+  return <TeacherReviews key={organizationId} organizationId={organizationId} status={status}/>;
 }
 
-function TeacherReviews({ organizationId }: { organizationId: string | null }) {
-  const [status, setStatus] = useState<ApplicationStatus>("PENDING");
+function TeacherReviews({ organizationId, status }: { organizationId: string | null; status: ApplicationStatus }) {
+  const [previousStatus, setPreviousStatus] = useState(status);
   const [applications, setApplications] = useState<TeacherApplication[]>([]);
   const [organization, setOrganization] = useState<TeacherApplication["organization"]>(null);
   const [access, setAccess] = useState<"checking" | "admin" | "denied">("checking");
@@ -48,12 +52,20 @@ function TeacherReviews({ organizationId }: { organizationId: string | null }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  if (previousStatus !== status) {
+    setPreviousStatus(status);
+    setApplications([]);
+    setLoading(true);
+    setRejecting(null);
+    setError("");
+    setNotice("");
+  }
+
   useEffect(() => {
     const controller = new AbortController();
-    void fetch("/api/auth/me", { cache: "no-store", headers: { "X-OpenPBL-Role": "teacher" }, signal: controller.signal })
-      .then(async (response) => {
-        const data = await response.json().catch(() => null);
-        if (!controller.signal.aborted) setAccess(response.ok && data?.user?.role === "admin" ? "admin" : "denied");
+    void readWorkspaceIdentity("teacher", controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setAccess(data.ok && data?.user?.role === "admin" ? "admin" : "denied");
       })
       .catch(() => {
         if (!controller.signal.aborted) { setError("无法验证管理员身份，请刷新重试。"); setAccess("denied"); }
@@ -90,14 +102,20 @@ function TeacherReviews({ organizationId }: { organizationId: string | null }) {
     setRefresh((value) => value + 1);
   }
 
+  useEffect(() => {
+    if (access !== "admin" || organizationId || status !== "PENDING") return;
+    const openTodo = (event: Event) => {
+      if ((event as CustomEvent<{ href: string }>).detail?.href === "/teacher/reviews?status=PENDING") reload();
+    };
+    window.addEventListener("workspace-todo-opened", openTodo);
+    return () => window.removeEventListener("workspace-todo-opened", openTodo);
+  }, [access, organizationId, status]);
+
   function chooseStatus(next: ApplicationStatus) {
     if (busy || next === status) return;
-    setStatus(next);
-    setApplications([]);
-    setLoading(true);
-    setRejecting(null);
-    setError("");
-    setNotice("");
+    const params = new URLSearchParams(window.location.search);
+    params.set("status", next);
+    window.history.pushState(null, "", `?${params}`);
   }
 
   async function review(application: TeacherApplication, decision: "APPROVED" | "REJECTED") {
@@ -119,6 +137,7 @@ function TeacherReviews({ organizationId }: { organizationId: string | null }) {
         throw new Error(data?.message || "审核失败，请重试。");
       }
       setNotice(`${application.displayName}的申请${decision === "APPROVED" ? "已通过" : "已拒绝"}。`);
+      window.dispatchEvent(new Event("workspace-todos-updated"));
       setRejecting(null);
       setReasons((current) => { const next = { ...current }; delete next[application.id]; return next; });
       reload();

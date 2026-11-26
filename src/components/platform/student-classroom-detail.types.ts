@@ -9,6 +9,7 @@ export type StudentClassroomInstance = {
   endedAt?: string | null;
   canWrite?: boolean;
   coverImageUrl?: string | null;
+  assessmentCounts?: { pretest: number; posttest: number };
   pretestSubmitted?: boolean;
   posttestSubmitted?: boolean;
   posttestAvailable?: boolean;

@@ -1,3 +1,5 @@
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from "../src/lib/auth/deployment";
+import { workspaceReminderFixture } from "../scripts/lib/workspace-reminder-fixture.mjs";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
@@ -18,7 +20,7 @@ async function token(role: "admin" | "teacher" | "student", name: string) {
     ...(role === "student" ? { userId: "application-e2e-student", studentName: name } : {}),
   })
     .setProtectedHeader({ alg: "HS256" }).setSubject(`application-e2e-${role}`)
-    .setIssuer("openpbl").setAudience("openpbl-app").setIssuedAt().setExpirationTime("1h")
+    .setIssuer("openpbl").setAudience(authTokenAudience()).setIssuedAt().setExpirationTime("1h")
     .sign(new TextEncoder().encode(secret));
 }
 
@@ -46,8 +48,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
     const adminPage = await adminContext.newPage();
     const teacherToken = await token("teacher", applicantName);
     const studentToken = await token("student", "示例学生");
-    await context.addCookies([{ name: "openpbl_student", value: studentToken, url: baseURL }]);
-    await adminContext.addCookies([{ name: "openpbl_teacher", value: await token("admin", adminName), url: baseURL }]);
+    await context.addCookies([{ name: authCookieName("student"), value: studentToken, domain: new URL(baseURL).hostname, path: "/", secure: isSecureCookieDeployment(), httpOnly: true, sameSite: "Lax" }]);
+    await adminContext.addCookies([{ name: authCookieName("teacher"), value: await token("admin", adminName), domain: new URL(baseURL).hostname, path: "/", secure: isSecureCookieDeployment(), httpOnly: true, sameSite: "Lax" }]);
     const errors: string[] = [], unexpected: string[] = [], reviewVersions: number[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     adminPage.on("pageerror", (error) => errors.push(error.message));
@@ -64,6 +66,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
       await target.route("**/api/**", async (route) => {
         const request = route.request(), url = new URL(request.url()), path = url.pathname;
         const json = (body: unknown, status = 200) => route.fulfill({ status, json: body });
+        if (request.method() === "GET" && path === workspaceReminderFixture.path) {
+          return json({ ...workspaceReminderFixture.empty, teacherApplicationCount: admin && application?.status === "PENDING" ? 1 : 0 });
+        }
         if (path === "/api/auth/me" && request.method() === "GET") return json({ user: admin ? { role: "admin", id: "application-e2e-admin", username: "application-e2e-admin", displayName: adminName } : loggedIn ? { role: "teacher", id: "application-e2e-teacher", username, displayName: applicantName } : null });
         if (path === "/api/platform/auth/teacher-register/check") {
           const body = request.postDataJSON();
@@ -104,7 +109,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
           expect(request.postDataJSON()).toEqual({ username, password });
           if (application?.status !== "APPROVED") return json({ code: application?.status === "REJECTED" ? "TEACHER_REJECTED" : "TEACHER_PENDING", message: "教师申请尚未通过" }, 403);
           loggedIn = true;
-          await target.addCookies([{ name: "openpbl_teacher", value: teacherToken, url: baseURL }]);
+          await target.addCookies([{ name: authCookieName("teacher"), value: teacherToken, domain: new URL(baseURL).hostname, path: "/", secure: isSecureCookieDeployment(), httpOnly: true, sameSite: "Lax" }]);
           return json({ user: { role: "teacher", username, displayName: applicantName } });
         }
         if (path === "/api/platform/offerings" && request.method() === "GET") return json({ offerings: [] });
@@ -155,9 +160,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
       await expect(page.getByRole("region", { name: "审核结果" })).toContainText("待审核");
       await expect(statusTab).toHaveAttribute("aria-selected", "true");
       await expect(page.getByLabel("登录密码", { exact: true })).toHaveValue("");
-      const cookies = await context.cookies(baseURL);
-      expect(cookies.find((cookie) => cookie.name === "openpbl_student")?.value).toBe(studentToken);
-      expect(cookies.some((cookie) => cookie.name === "openpbl_teacher")).toBe(false);
+      const cookies = (await context.cookies()).filter(cookie => cookie.domain === new URL(baseURL).hostname);
+      expect(cookies.some(cookie => cookie.name === authCookieName("student") && cookie.value === studentToken)).toBe(true);
+      expect(cookies.some((cookie) => cookie.name === authCookieName("teacher"))).toBe(false);
       expect(await page.evaluate((secret) => [...Object.values(localStorage), ...Object.values(sessionStorage)].some((value) => value.includes(secret)), password)).toBe(false);
       await expect(page).not.toHaveURL(new RegExp(password));
 
@@ -169,6 +174,34 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
 
       await adminPage.goto("/teacher/reviews");
       await expect(adminPage.getByRole("heading", { name: applicantName, exact: true })).toBeVisible();
+      await adminPage.getByRole("button", { name: "已通过", exact: true }).click();
+      if (viewport.width === 390) {
+        await adminPage.setViewportSize({ width: 320, height: 640 });
+        const controls = adminPage.locator(".pbl-platform-topbar-actions").locator("nav a, button");
+        await expect(controls).toHaveCount(5);
+        const boxes = await controls.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
+        for (const [i, box] of boxes.entries()) {
+          expect(box.left).toBeGreaterThanOrEqual(0);
+          expect(box.right).toBeLessThanOrEqual(320);
+          for (const other of boxes.slice(i + 1)) {
+            const overlapWidth = Math.min(box.right, other.right) - Math.max(box.left, other.left);
+            const overlapHeight = Math.min(box.bottom, other.bottom) - Math.max(box.top, other.top);
+            expect(Math.min(overlapWidth, overlapHeight)).toBeLessThanOrEqual(0.5);
+          }
+        }
+      }
+      await adminPage.getByRole("button", { name: /待办提醒.*1 项待处理/ }).click();
+      const reminder = adminPage.getByRole("link", { name: /教师注册申请.*1 份待审核/ });
+      await expect(reminder).toBeInViewport({ ratio: 1 });
+      if (viewport.width === 390) {
+        await expect(adminPage.getByRole("dialog", { name: "待办提醒" })).toBeInViewport({ ratio: 1 });
+        await adminPage.screenshot({ path: info.outputPath("admin-reminder-320px.png") });
+        await adminPage.setViewportSize(viewport);
+        await expect(reminder).toBeInViewport({ ratio: 1 });
+      }
+      await reminder.click();
+      await expect(adminPage.getByRole("button", { name: "待审核", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(adminPage.getByRole("heading", { name: applicantName, exact: true })).toBeVisible();
       await adminPage.getByRole("button", { name: `教师账号：${adminName}` }).click();
       await expect(adminPage.getByRole("menuitem", { name: "教师审核" })).toBeVisible();
       await adminPage.keyboard.press("Escape");
@@ -177,6 +210,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
       await adminPage.getByLabel("拒绝原因", { exact: true }).fill("请填写完整学校名称");
       await adminPage.getByRole("button", { name: "确认拒绝", exact: true }).click();
       await expect(adminPage.getByRole("status").filter({ hasText: "已拒绝" })).toBeVisible();
+      await expect(adminPage.getByRole("button", { name: "待办提醒", exact: true })).toBeVisible();
 
       await page.getByRole("link", { name: "查看审核状态或修改申请资料" }).click();
       await credentials(page);
@@ -186,8 +220,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
       await page.getByRole("button", { name: "修改资料并重新提交", exact: true }).click();
       await expect(page.getByRole("region", { name: "审核结果" })).toContainText("待审核");
 
-      await adminPage.getByRole("button", { name: "刷新", exact: true }).click();
+      await adminPage.getByRole("button", { name: /待办提醒/ }).click();
+      await adminPage.getByRole("link", { name: /教师注册申请.*1 份待审核/ }).click();
       await expect(adminPage.getByText("示例学校完整名称", { exact: true })).toBeVisible();
+      await adminPage.getByRole("button", { name: "刷新", exact: true }).click();
       await expect(adminPage.getByText(/第 2 次申请/).first()).toBeVisible();
       await adminPage.getByRole("button", { name: "通过申请", exact: true }).click();
       await expect(adminPage.getByRole("status").filter({ hasText: "已通过" })).toBeVisible();

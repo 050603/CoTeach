@@ -816,6 +816,35 @@ globalThis.fetch = (input, options) => { const url = new URL(typeof input === 's
       }
     }
 
+    const { getProjectGradeDetail, getProjectGradeRoster, getOwnProjectGrade, saveProjectGrade } = await import("../src/lib/evaluation/project-grade-service");
+    await begin(4, "FINISHED");
+    const original = "<p>记录对照实验的原始观察。</p>";
+    const editable = await prisma.classroomSubmission.create({ data: {
+      participationId: first.id, stageKey: "make:artifact-brief", status: "SUBMITTED", submittedAt: new Date(),
+      payload: { title: "实验交稿", content: original },
+    } });
+    const gradeDetail = await getProjectGradeDetail(teacherClaims, instance.id, first.id);
+    const reviewed = gradeDetail.artifacts.find(row => row.sourceHtml === original);
+    assert.ok(reviewed);
+    const gradeInput = { participationId: first.id, artifactVersionId: reviewed.versionId, version: 0, score: 0, comment: "已核对原始记录" };
+    const writes = await Promise.allSettled([saveProjectGrade(teacherClaims, instance.id, gradeInput), saveProjectGrade(teacherClaims, instance.id, gradeInput)]);
+    assert.equal(writes.filter(row => row.status === "fulfilled").length, 1);
+    for (const row of writes) if (row.status === "rejected") assert.equal(row.reason.code, "GRADE_CONFLICT");
+    const ownGrade = (await getOwnProjectGrade(studentClaims, instance.id)).grade;
+    assert.equal(ownGrade?.score, 0);
+    assert.equal(ownGrade?.comment, gradeInput.comment);
+    assert.equal((await getOwnProjectGrade(claims(students[1]), instance.id)).grade, null);
+    const changed = "<p>补充重复实验的结果。</p>";
+    await prisma.classroomSubmission.update({ where: { id: editable.id }, data: { payload: { title: "实验交稿", content: changed } } });
+    const revised = await getProjectGradeDetail(teacherClaims, instance.id, first.id);
+    assert.equal(revised.artifacts.find(row => row.versionId === reviewed.versionId)?.sourceHtml, original);
+    assert.ok(revised.artifacts.some(row => row.sourceHtml === changed && row.versionId !== reviewed.versionId));
+    await prisma.courseOffering.update({ where: { id: offering.id }, data: { status: "ARCHIVED" } });
+    const archived = await getProjectGradeRoster(teacherClaims, instance.id);
+    assert.equal(archived.instance.readOnly, true);
+    assert.equal(archived.participants.find(row => row.participationId === first.id)?.grade?.score, 0);
+    await assert.rejects(() => saveProjectGrade(teacherClaims, instance.id, { ...gradeInput, version: 1 }), (e: { code: string }) => e.code === "CLASSROOM_LOCKED");
+    console.log("PASS real PostgreSQL: project grade concurrency, zero score, student isolation, reviewed submission snapshot and read-only archives");
   } finally { await prisma.$disconnect(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPblTemplateCourse, encodePblTemplate } from "@/lib/platform/pbl-template";
 import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
-import TeacherTemplatesPage from "./page";
+import TeacherTemplatesPage from "./course-library";
+import { courseCardContent } from "@/lib/platform/course-card";
 const navigation = vi.hoisted(() => ({ push: vi.fn(), scope: "" }));
 vi.mock("next/navigation", () => ({
   useRouter: () => navigation,
@@ -27,6 +28,49 @@ function completedPblSnapshot(id: string, input: { name: string; coverImageUrl?:
 describe("teacher course library", () => {
   beforeEach(() => { vi.clearAllMocks(); navigation.scope = ""; vi.stubGlobal("fetch", fetchMock); fetchMock.mockResolvedValue({ ok: true, json: async () => ({ templates: [template] }) }); });
   afterEach(() => vi.unstubAllGlobals());
+  it("renders server cards without fetching the list and loads the exact version only when opening it", async () => {
+    const version = { id: "version-1", version: 1, status: "PUBLISHED" };
+    const compact = { ...template, versions: [version], versionCount: 3, card: courseCardContent(content) };
+    fetchMock.mockImplementation(async (url: string) => url.includes("/versions?versionId=version-1")
+      ? Response.json({ version: { id: version.id, snapshot: content } })
+      : Response.json({ user: { role: "teacher" } }));
+    render(<TeacherTemplatesPage initialLibrary={{ scope: "mine", templates: [compact], sharedCourses: [] }} admin={false} />);
+    expect(screen.getByRole("heading", { name: content.title })).toBeVisible();
+    expect(fetchMock.mock.calls.some(([url]) => url.startsWith("/api/platform/templates"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "查看课程" }));
+    expect(await screen.findByText("计算集水面积")).toBeVisible();
+    expect(fetchMock.mock.calls.filter(([url]) => url.includes("/versions?versionId=version-1"))).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "编辑课程内容" }));
+    expect(screen.getByLabelText("课程名称")).toHaveValue(content.title);
+  });
+  it("keeps the previous server tree on its scoped list during a history transition", async () => {
+    const compact = { ...template, card: courseCardContent(content) };
+    navigation.scope = "site";
+    const { rerender } = render(<TeacherTemplatesPage serverScope="site" initialLibrary={{ scope: "site", templates: [], sharedCourses: [] }} admin={false} />);
+    navigation.scope = "mine";
+    rerender(<TeacherTemplatesPage serverScope="site" initialLibrary={{ scope: "site", templates: [], sharedCourses: [] }} admin={false} />);
+    rerender(<TeacherTemplatesPage key="mine" serverScope="mine" initialLibrary={{ scope: "mine", templates: [compact], sharedCourses: [] }} admin={false} />);
+    expect(screen.getByRole("heading", { name: content.title })).toBeVisible();
+    expect(fetchMock.mock.calls.some(([url]) => url.startsWith("/api/platform/templates"))).toBe(false);
+  });
+  it("keeps editing disabled when the pinned snapshot cannot be loaded and retries the selected version", async () => {
+    const version = { id: "version-1", version: 1, status: "PUBLISHED" };
+    const compact = { ...template, versions: [version], card: courseCardContent(content) };
+    let failed = true;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (!url.includes("/versions?versionId=")) return Response.json({ user: { role: "teacher" } });
+      if (failed) return Response.json({ message: "读取版本失败" }, { status: 503 });
+      return Response.json({ version: { ...version, snapshot: content } });
+    });
+    render(<TeacherTemplatesPage initialLibrary={{ scope: "mine", templates: [compact], sharedCourses: [] }} admin={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "查看课程" }));
+    const failure = await screen.findByRole("alert");
+    expect(screen.getByRole("button", { name: "编辑课程内容" })).toBeDisabled();
+    failed = false;
+    fireEvent.click(within(failure).getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("计算集水面积")).toBeVisible();
+    expect(screen.getByRole("button", { name: "编辑课程内容" })).toBeEnabled();
+  });
   it("counts and filters actual preparation states separately from archived courses", async () => {
     const incomplete = encodePblTemplate(createPblTemplateCourse("draft", { name: "备课草稿" }));
     const completed = completedPblSnapshot("complete", { name: "待确认发布课程" });
@@ -438,9 +482,9 @@ describe("teacher course library", () => {
 
     navigation.scope = "site";
     rerender(<TeacherTemplatesPage />);
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/platform/templates?scope=site", expect.anything()));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/platform/templates?view=cards&scope=site", expect.anything()));
     await act(async () => finishBatch(Response.json({ count: 1 })));
     expect(screen.getByRole("heading", { name: "暂无开放课程" })).toBeVisible();
-    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/platform/templates?scope=mine")).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/platform/templates?view=cards&scope=mine")).toHaveLength(1);
   });
 });

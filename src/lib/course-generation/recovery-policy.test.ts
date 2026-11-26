@@ -43,6 +43,23 @@ describe('durable generation recovery policy', () => {
     snapshot.pages = [{ pageKey: outline.id }];
     expect(options()).toEqual([]);
   });
+  it('indexes sibling receipts by page and stage while preserving order, protocol hashes and paid budgets', () => {
+    const outlines = ['decline', 'older-attempt', 'duplicate', 'budget', 'accepted', 'last', 'one:two'].map(id => ({ id, type: 'slide' }));
+    const attempts = outlines.map(outline => ({ pageKey: outline.id, stage: 'content', attemptsStarted: 1, modelFingerprint: 'model',
+      inputFingerprint: 'request', outlineFingerprint: fingerprintGenerationValue(outline) }));
+    const responses = attempts.map(attempt => ({ ...attempt, complete: false, text: '',
+      inputFingerprint: fingerprintStageAuthoringInput({ type: 'slide' }, 'content', attempt.inputFingerprint) }));
+    const initial = job({ error: PROVIDER_ADMISSION_TIMEOUT_MESSAGE, request: { sceneOutlines: outlines } });
+    const snapshot = saved({ stageAttempts: [...attempts, { ...attempts[1], modelFingerprint: 'later-model' }],
+      authoringResponses: [...responses, { ...responses[2] }], pages: [{ pageKey: 'decline' }], stages: [attempts[4]] });
+    const primary = planGenerationRecovery('content', initial, snapshot);
+    const plans = interruptedPageRecoveries(initial, snapshot, primary);
+    expect(plans.map(plan => plan.artifactId)).toEqual(['budget', 'last', 'one:two']);
+    const cycleId = plans[0].cycleId!;
+    snapshot.recoveryCalls = [{ cycleId }, { cycleId }];
+    expect(interruptedPageRecoveries(initial, snapshot, primary)).toEqual(plans.slice(1));
+  });
+
   it('matches a parallel failure to its own paid response before choosing a recovery method', () => {
     const attempt = (pageKey: string, stage: string) => ({ pageKey, stage, attemptsStarted: 1,
       inputFingerprint: `request:${pageKey}:${stage}`, outlineFingerprint: `outline:${pageKey}`, modelFingerprint: 'original-model' });

@@ -1,5 +1,6 @@
 "use client";
 
+import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { KeyRound, Loader2, Save, ShieldCheck, UserRound } from "lucide-react";
@@ -18,10 +19,9 @@ export function TeacherProfilePanel() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetch("/api/auth/me", { cache: "no-store", headers: { "X-OpenPBL-Role": "teacher" }, signal: controller.signal })
-      .then(async (response) => {
-        const data = await response.json() as { user?: { role?: string; username?: string; displayName?: string } | null };
-        if (!response.ok || !data.user || !["teacher", "admin"].includes(data.user.role || "")) throw new Error("无法读取教师账号信息");
+    void readWorkspaceIdentity("teacher", controller.signal)
+      .then((data) => {
+        if (!data.ok || !data.user || !["teacher", "admin"].includes(data.user.role || "")) throw new Error("无法读取教师账号信息");
         setProfile({ username: data.user.username || "", displayName: data.user.displayName || "" });
       })
       .catch((reason) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "无法读取教师账号信息"); })
