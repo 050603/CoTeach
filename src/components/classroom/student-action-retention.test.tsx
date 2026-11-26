@@ -1,7 +1,7 @@
 import { render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ role: 'student', studentId: 'student', hydrated: true,
-  course: { id: 'classroom', stages: [{ key: 'launch' }, { key: 'make' }], currentStageIndex: 0 },
+  course: { id: 'classroom', stages: [{ key: 'launch' }, { key: 'make' }], currentStageIndex: 0, status: 'teaching' },
   observe: vi.fn(), stop: vi.fn() }));
 vi.mock('@/lib/session/store', () => ({ useSession: () => ({ user: { role: state.role }, studentId: state.studentId, hydrated: state.hydrated }), useCourse: (id?: string) => id === state.course.id ? state.course : undefined }));
 vi.mock('@/lib/classroom/early-project-access', () => ({ getStudentStageIndex: () => state.course.currentStageIndex }));
@@ -9,7 +9,7 @@ vi.mock('@/lib/browser/classroom-action-observer', () => ({ observeClassroomActi
 import { StudentActionRetention } from './student-action-retention';
 
 beforeEach(() => {
-  state.role = 'student'; state.studentId = 'student'; state.hydrated = true; state.course.currentStageIndex = 0;
+  state.role = 'student'; state.studentId = 'student'; state.hydrated = true; state.course.currentStageIndex = 0; state.course.status = 'teaching';
   state.stop.mockReset(); state.observe.mockReset().mockReturnValue(state.stop);
 });
 describe('authenticated classroom action scope', () => {
@@ -37,5 +37,18 @@ describe('authenticated classroom action scope', () => {
     expect(state.observe).toHaveBeenLastCalledWith({ courseId: 'classroom', studentId: 'second', stageKey: 'make' }, expect.any(Function));
     view.unmount();
     expect(state.stop).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([false, true])('does not observe finished reviews, including standalone playback: %s', standalone => {
+    state.course.status = 'finished';
+    const view = render(<StudentActionRetention courseId="classroom" standalone={standalone} />);
+    expect(state.observe).not.toHaveBeenCalled();
+    state.course.status = 'teaching';
+    view.rerender(<StudentActionRetention courseId="classroom" standalone={standalone} />);
+    expect(state.observe).toHaveBeenCalledTimes(1);
+    state.course.status = 'finished';
+    view.rerender(<StudentActionRetention courseId="classroom" standalone={standalone} />);
+    expect(state.stop).toHaveBeenCalledTimes(1);
+    expect(state.observe).toHaveBeenCalledTimes(1);
   });
 });

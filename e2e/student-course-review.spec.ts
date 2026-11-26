@@ -252,9 +252,15 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       test.setTimeout(90_000);
       const fixture = await installReviewFixture(page, baseURL!);
       await page.goto(`${baseURL}/student/participations/${participationId}`);
+      const reviewHeading = page.getByRole('heading', { name: courseName, exact: true });
+      const displayNotice = page.getByRole('dialog', { name: '建议使用电脑或平板学习', exact: true });
+      await expect(reviewHeading.or(displayNotice).first()).toBeVisible();
+      if (await displayNotice.isVisible()) {
+        await displayNotice.getByRole('button', { name: '关闭提醒，继续学习', exact: true }).click();
+      }
       const originalQuizCache = await quizCacheSnapshot(page);
       const recordTabs = page.getByRole('navigation', { name: '课堂回顾导航', exact: true });
-      await expect(page.getByRole('heading', { name: courseName, exact: true })).toHaveCount(1);
+      await expect(reviewHeading).toHaveCount(1);
       await expect(recordTabs).toBeVisible();
       await expect(recordTabs.getByRole('button')).toHaveCount(4);
       await expect(recordTabs.getByRole('button', { name: '课程复习', exact: true })).toHaveAttribute('aria-pressed', 'true');

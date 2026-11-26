@@ -265,12 +265,14 @@ test("fixture: legacy deep links, reload and browser return preserve filters and
   await assertRestored();
 });
 
-test("fixture: profile charts keep the current student and restore all classrooms", async ({ page }) => {
+test("fixture: knowledge evidence and process scores keep the current student and restore all classrooms", async ({ page }) => {
   await page.goto(`${pagePath}?student=enrollment-8`);
-  await expect(page.getByRole("region", { name: "知识点表现", exact: true })).toBeVisible();
-  await expect(page.locator(".recharts-surface")).toHaveCount(2);
+  const knowledge = page.getByRole("region", { name: "知识点表现", exact: true });
+  await expect(knowledge.getByRole("button", { name: /控制变量与证据求证.*0\/5 分/ })).toBeVisible();
+  const process = page.getByRole("region", { name: "四维过程评价" });
+  await expect(process.getByRole("img", { name: /四维过程评价参考分/ })).toBeVisible();
   await expect(page.getByRole("region", { name: "同场匿名班级分布" })).toContainText("有效样本 3 人");
-  await page.getByRole("region", { name: "四维过程评价" }).getByRole("button", { name: /迭代与改进.*0 分/ }).click();
+  await process.getByRole("button", { name: /迭代与改进.*0 分/ }).click();
   await expect(page.getByText("这是有效的零分记录。", { exact: true })).toBeVisible();
   await page.getByRole("combobox", { name: "课堂", exact: true }).selectOption("");
   await expect.poll(() => new URL(page.url()).searchParams.get("classroom")).toBe("all");

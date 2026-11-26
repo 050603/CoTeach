@@ -10,7 +10,7 @@ export function StudentActionRetention({ courseId, standalone = false }: { cours
   const { user, studentId, hydrated } = useSession();
   const course = useCourse(courseId);
   const stageKey = standalone ? 'ai-learning' : course?.stages[getStudentStageIndex(course, studentId ?? '')]?.key;
-  const enabled = hydrated && user.role === 'student' && Boolean(studentId && courseId && stageKey && course);
+  const enabled = hydrated && user.role === 'student' && Boolean(studentId && courseId && stageKey && course && course.status !== 'finished');
   useEffect(() => {
     if (!enabled || !courseId || !studentId || !stageKey) return;
     return observeClassroomActions({ courseId, studentId, stageKey }, (error) => {
