@@ -50,8 +50,23 @@ it("groups foreground page outcomes and sources across direct visits, navigation
   beginWorkspaceNavigation("/teacher/settings", "push"); // An abandoned route never becomes visible.
   paint(270);
   expect(measure).toHaveBeenCalledTimes(3);
+
+  beginWorkspaceNavigation("/teacher/textbooks/private-book", "push");
+  history.pushState(null, "", "/teacher/textbooks/private-book");
+  history.replaceState(null, "", "/teacher/textbooks/private-book?view=read&section=all");
+  scheduleWorkspaceVisibility("teacher.textbook", "content", true);
+  paint(300);
+  expect(measure).toHaveBeenLastCalledWith(PAGE_TIMING_MEASURE, expect.objectContaining({ detail: {
+    page: "teacher.textbook", navigation: "client", outcome: "content", source: "server", requestStartMs: null, visibleMs: 30,
+  } }));
   window.dispatchEvent(new Event("pagehide"));
-  expect(sessionStorage.getItem("coteach.page-timings.v1")).not.toMatch(/private-id|scope=mine/);
+  window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  paint(325);
+  expect(measure).toHaveBeenLastCalledWith(PAGE_TIMING_MEASURE, expect.objectContaining({ detail: {
+    page: "teacher.textbook", navigation: "history", outcome: "content", source: "client-state", requestStartMs: null, visibleMs: 25,
+  } }));
+  window.dispatchEvent(new Event("pagehide"));
+  expect(sessionStorage.getItem("coteach.page-timings.v1")).not.toMatch(/private-id|scope=mine|private-book|section=all/);
 });
 
 it("uses nearest-rank P95 within each route, source, outcome and navigation group", () => {

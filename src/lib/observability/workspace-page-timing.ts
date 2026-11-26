@@ -65,9 +65,14 @@ function historySamples() {
   return samples ??= [];
 }
 
+function pageDestination(page: WorkspacePage, url: Pick<URL, "pathname" | "search">) {
+  // The textbook reader restores its view and section in the URL after hydration.
+  return page === "teacher.textbook" ? url.pathname : url.pathname + url.search;
+}
+
 function begin(url: URL, navigation: Navigation, start: number) {
   const page = (Object.keys(routes) as WorkspacePage[]).find(key => routes[key].test(url.pathname));
-  active = page && !document.hidden ? { page, destination: url.pathname + url.search, navigation, start } : null;
+  active = page && !document.hidden ? { page, destination: pageDestination(page, url), navigation, start } : null;
 }
 
 export function beginWorkspaceNavigation(href: string, type: "push" | "replace" | "traverse") {
@@ -79,7 +84,7 @@ export function beginWorkspaceNavigation(href: string, type: "push" | "replace" 
 }
 
 function matches(page: WorkspacePage) {
-  return active?.page === page && active.destination === location.pathname + location.search;
+  return active?.page === page && active.destination === pageDestination(page, location);
 }
 
 export function recordWorkspaceRequest(page: WorkspacePage) {
@@ -124,7 +129,7 @@ export function installWorkspacePageTiming() {
     if (samples) try { sessionStorage.setItem(storageKey, JSON.stringify(samples)); } catch { /* unavailable storage */ }
   });
   window.addEventListener("pageshow", event => {
-    if (!event.persisted || !lastView || lastView.destination !== location.pathname + location.search) return;
+    if (!event.persisted || !lastView || lastView.destination !== pageDestination(lastView.page, location)) return;
     // Other documents in this tab may have added new samples before BFCache restoration.
     samples = undefined;
     begin(new URL(location.href), "history", performance.now());
