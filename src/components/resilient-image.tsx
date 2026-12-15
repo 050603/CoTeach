@@ -3,6 +3,7 @@
 import Image, { type ImageProps } from "next/image";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { browserAppUrl } from "@/lib/browser/campus-path";
 
 type ResilientImageProps = ImageProps & { fallback?: ReactNode };
 
@@ -51,5 +52,15 @@ function ImageAttempt({ fallback, onError, ...props }: ResilientImageProps) {
       </span>
     );
   }
-  return <Image {...props} alt={props.alt} onError={(event) => { setFailed(true); onError?.(event); }} />;
+  const src = props.unoptimized && typeof props.src === "string" ? browserAppUrl(props.src) : props.src;
+  return <Image {...props} src={src} alt={props.alt} onError={(event) => {
+    // Hydration can retain a server-rendered src if the gateway skipped it.
+    if (typeof props.src === "string" && typeof src === "string" && src !== props.src
+      && event.currentTarget.src === new URL(props.src, document.baseURI).href) {
+      event.currentTarget.src = src;
+      return;
+    }
+    setFailed(true);
+    onError?.(event);
+  }} />;
 }

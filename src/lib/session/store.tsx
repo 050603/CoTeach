@@ -1,5 +1,6 @@
 "use client";
 
+import { browserAppPathname, browserAppUrl } from "@/lib/browser/campus-path";
 import {
   createContext,
   useContext,
@@ -271,21 +272,21 @@ function makeEmptyHydratedState(): SessionState {
 
 function getClientRole(): "teacher" | "student" | undefined {
   if (typeof window === "undefined") return undefined;
-  if (window.location.pathname.startsWith("/student")) return "student";
-  if (window.location.pathname.startsWith("/teacher")) return "teacher";
+  if (browserAppPathname().startsWith("/student")) return "student";
+  if (browserAppPathname().startsWith("/teacher")) return "teacher";
   return undefined;
 }
 
 function redirectAfterUnauthorized(role: "teacher" | "student" | undefined) {
   if (typeof window === "undefined" || !role) return;
   if (role === "teacher") {
-    const redirect = `${window.location.pathname}${window.location.search}`;
+    const redirect = `${browserAppPathname()}${window.location.search}`;
     window.location.assign(
-      new URL(`/teacher/login?redirect=${encodeURIComponent(redirect)}`, window.location.origin).href,
+      new URL(browserAppUrl(`/teacher/login?redirect=${encodeURIComponent(redirect)}`), window.location.origin).href,
     );
     return;
   }
-  window.location.assign(new URL("/student", window.location.origin).href);
+  window.location.assign(new URL(browserAppUrl("/student"), window.location.origin).href);
 }
 
 function studentClassroomForPath(
@@ -318,7 +319,7 @@ type SessionHydrationFlight = {
 
 async function fetchSession(
   preferredRole?: "teacher" | "student",
-  pathname = typeof window === "undefined" ? "" : window.location.pathname,
+  pathname = browserAppPathname(),
   search = typeof window === "undefined" ? "" : window.location.search,
 ): Promise<SessionState & { bootstrap?: SessionBootstrap }> {
   const role = preferredRole ?? getClientRole();
@@ -477,7 +478,7 @@ function projectionPollDelay(intervalMs: number): number {
 }
 
 export function SessionProvider({ children, search }: { children: ReactNode; search?: string }) {
-  const pathname = usePathname();
+  const pathname = browserAppPathname(usePathname());
   const studentCourseId = studentClassroomForPath(pathname, search);
   const [state, dispatch] = useReducer(reducer, undefined, initialSessionState);
   // Realtime course data can arrive before /api/courses authenticates the
@@ -643,19 +644,19 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
   function resumePendingIdentityRefresh() {
     if (pendingCommitsRef.current > 0 || !pendingIdentityRefreshRef.current) return;
     pendingIdentityRefreshRef.current = false;
-    if (needsStudentIdentity(window.location.pathname)) void refresh("student");
+    if (needsStudentIdentity(browserAppPathname())) void refresh("student");
   }
 
   function isCurrentSessionHydration(flight: SessionHydrationFlight) {
-    return flight.path === window.location.pathname
+    return flight.path === browserAppPathname()
       && (flight.role !== "student" || studentClassroomForPath(flight.path, flight.search)
-        === studentClassroomForPath(window.location.pathname, window.location.search))
+        === studentClassroomForPath(browserAppPathname(), window.location.search))
       && flight.scopeEpoch === sessionHydrationScopeEpochRef.current
       && flight.sequence === sessionHydrationSequenceRef.current;
   }
 
   function refresh(preferredRole?: "teacher" | "student"): Promise<void> {
-    const requestPath = window.location.pathname;
+    const requestPath = browserAppPathname();
     let supersede!: () => void;
     const superseded = new Promise<void>((resolve) => { supersede = resolve; });
     const previous = sessionHydrationFlightRef.current;
@@ -979,7 +980,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
         lastStudentSaveScopeRef.current = undefined;
         setLastSavedReceipt({ at: new Date().toISOString() });
       } else if (isCurrentSaveScope(action, actorId)
-        && studentClassroomForPath(window.location.pathname) === action.payload.courseId) {
+        && studentClassroomForPath(browserAppPathname()) === action.payload.courseId) {
         lastStudentSaveScopeRef.current = { actorId, courseId: action.payload.courseId };
         setLastSavedReceipt({ at: new Date().toISOString(), studentScope: { actorId, courseId: action.payload.courseId } });
       }
@@ -995,7 +996,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
         // and local-draft recovery. Repeated autosave toasts can cover those
         // controls in a zoomed desktop window.
         const inlineWorkspaceFeedback = stateRef.current.user.role === "student"
-          && /^\/student\/ai-collaboration\/[^/]+(?:\/|$)/.test(window.location.pathname);
+          && /^\/student\/ai-collaboration\/[^/]+(?:\/|$)/.test(browserAppPathname());
         if (!inlineWorkspaceFeedback) {
           toast.error("课堂数据尚未保存", { id: "session-write-error", description: reason });
         }
@@ -1102,7 +1103,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
     const identity = authenticatedStudentIdentityRef.current;
     return scope && stateRef.current.user.role === "student"
       && identity?.studentId === scope.actorId && identity.courseId === scope.courseId
-      && studentClassroomForPath(window.location.pathname) === scope.courseId ? "saved" : "idle";
+      && studentClassroomForPath(browserAppPathname()) === scope.courseId ? "saved" : "idle";
   }
 
   function hasCurrentSaveFailures(): boolean {
@@ -1112,7 +1113,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
   function hasCurrentTeacherTimingHydration(courseId: string, actorName = stateRef.current.user.name): boolean {
     const authenticated = teacherTimingHydrationRef.current;
     return authenticated?.scopeEpoch === sessionHydrationScopeEpochRef.current
-      && authenticated.path === window.location.pathname && authenticated.courseId === courseId
+      && authenticated.path === browserAppPathname() && authenticated.courseId === courseId
       && authenticated.actorName === actorName;
   }
 
@@ -1732,7 +1733,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
   function routeTeacherPracticeEvent(courseId: string, type: string | undefined, payload?: Record<string, unknown> | null) {
     const course = stateRef.current.courses.find(item => item.id === courseId);
     if (getClientRole() !== "teacher" || course?.stages[course.currentStageIndex]?.key !== "make"
-      || !/^\/teacher\/teach\//.test(window.location.pathname)) return;
+      || !/^\/teacher\/teach\//.test(browserAppPathname())) return;
     const hint = projectPracticeEventHint(type, payload);
     if (!hint) return;
     notifyProjectPracticeInvalidated({ courseId, studentId: hint.studentId, immediate: hint.immediate });
@@ -1888,7 +1889,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
     }
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const url = new URL(
-      configuredUrl || `${protocol}//${window.location.host}/ws`,
+      configuredUrl || `${protocol}//${window.location.host}${browserAppUrl("/ws")}`,
       window.location.href,
     );
     url.searchParams.set("role", role);

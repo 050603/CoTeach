@@ -19,6 +19,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
+import { browserAppPathname, browserAppUrl } from "@/lib/browser/campus-path";
+import { sendUpload } from "@/lib/browser/upload-transport";
 import { teacherPlatformFetch } from "@/lib/platform/client";
 import { textbookPageFacts, type TextbookListItem } from "./textbook-view-types";
 import styles from "./library.module.css";
@@ -60,30 +62,24 @@ function textbookAvailability(item: TextbookListItem, status: StatusView) {
     : "关键词检索已可用，语义索引尚未就绪";
 }
 
-type UploadResult = { deduplicated?: boolean; message?: string; error?: string };
+type UploadResult = { textbook?: { id?: string }; deduplicated?: boolean; message?: string; error?: string };
 
 /** XHR exposes transferred bytes, unlike the background parser's stage estimates. */
-function uploadTextbook(file: File, onProgress: (percent: number | null) => void): Promise<UploadResult> {
-  return new Promise((resolve, reject) => {
-    const request = new XMLHttpRequest();
-    request.open("POST", "/api/textbooks");
-    request.withCredentials = true;
-    request.upload.onprogress = event => onProgress(event.lengthComputable ? Math.min(100, Math.round(event.loaded / event.total * 100)) : null);
-    request.onerror = () => reject(new Error("网络连接中断，教材上传失败，请重试"));
-    request.onabort = () => reject(new Error("教材上传已取消"));
-    request.onload = () => {
-      let data: UploadResult = {};
-      try { data = JSON.parse(request.responseText) as UploadResult; } catch { /* The status still supplies a useful failure. */ }
-      if (request.status === 401) {
-        location.replace(`/teacher/login?reason=session-expired&redirect=${encodeURIComponent(location.pathname + location.search)}`);
-      }
-      if (request.status < 200 || request.status >= 300) reject(new Error(data.message || data.error || "教材上传失败，请重试"));
-      else resolve(data);
-    };
-    const body = new FormData();
-    body.append("file", file);
-    request.send(body);
-  });
+async function uploadTextbook(file: File, onProgress: (percent: number | null) => void): Promise<UploadResult> {
+  const request = new XMLHttpRequest();
+  request.open("POST", browserAppUrl("/api/textbooks"));
+  request.withCredentials = true;
+  const body = new FormData();
+  body.append("file", file);
+  await sendUpload(request, body, onProgress);
+  let data: UploadResult | null = null;
+  try { data = JSON.parse(request.responseText) as UploadResult; } catch { /* Gateway responses can contain a sign-in page. */ }
+  if (request.status === 401) {
+    location.replace(browserAppUrl(`/teacher/login?reason=session-expired&redirect=${encodeURIComponent(browserAppPathname() + location.search)}`));
+  }
+  if (request.status < 200 || request.status >= 300) throw new Error(data?.message || data?.error || "教材上传失败，请重试");
+  if (!data?.textbook?.id) throw new Error("教材上传结果尚未确认，请检查登录状态和教材库。");
+  return data;
 }
 
 function displayDate(value: string | undefined) {

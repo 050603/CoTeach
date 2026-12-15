@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from "react";
 import Image from "next/image";
 import { uploadMultipartWithReceipt } from '@/lib/browser/upload-request';
-import { loadPdfRuntime } from "@/lib/browser/pdf-runtime";
+import { browserAppUrl } from '@/lib/browser/campus-path';
+import { sendUpload, uploadProgressLabel } from '@/lib/browser/upload-transport';
+import { openPreviewPdf } from "@/lib/browser/pdf-document";
 import { Avatar } from "@/components/dashboard-shell";
 import {
   BookOpen,
@@ -78,43 +80,29 @@ function isStreamedVideo(file: File): boolean {
   return STREAMED_VIDEO_EXTENSIONS.some((extension) => lowerName.endsWith(extension));
 }
 
-function uploadVideoWithProgress(
+async function uploadVideoWithProgress(
   file: File,
   metadata: { courseId: string; stageKey: string },
   onProgress: (percent: number) => void,
 ): Promise<UploadResponse> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/uploads");
-    xhr.responseType = "json";
-    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
-    xhr.setRequestHeader("X-OpenPBL-Upload-Mode", "stream");
-    xhr.setRequestHeader("X-Upload-File-Name", encodeURIComponent(file.name));
-    xhr.setRequestHeader("X-Upload-Title", encodeURIComponent(file.name));
-    xhr.setRequestHeader("X-Upload-Course-Id", metadata.courseId);
-    xhr.setRequestHeader("X-Upload-Stage-Key", metadata.stageKey);
-    xhr.setRequestHeader("X-Upload-Bind-Course-Resource", "true");
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        onProgress(Math.min(99, Math.round(event.loaded / event.total * 100)));
-      }
-    };
-    xhr.onerror = () => reject(new Error("视频上传中断，请检查网络后重试。"));
-    xhr.onabort = () => reject(new Error("视频上传已取消。"));
-    xhr.onload = () => {
-      const payload = (xhr.response && typeof xhr.response === "object"
-        ? xhr.response
-        : {}) as UploadResponse;
-      if (xhr.status < 200 || xhr.status >= 300) {
-        const requestId = payload.requestId || xhr.getResponseHeader("x-request-id");
-        reject(new Error(`${payload.message || `上传失败（${xhr.status}）`}${requestId ? `（请求编号：${requestId}）` : ""}`));
-        return;
-      }
-      onProgress(100);
-      resolve(payload);
-    };
-    xhr.send(file);
-  });
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", browserAppUrl("/api/uploads"));
+  xhr.responseType = "json";
+  xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+  xhr.setRequestHeader("X-OpenPBL-Upload-Mode", "stream");
+  xhr.setRequestHeader("X-Upload-File-Name", encodeURIComponent(file.name));
+  xhr.setRequestHeader("X-Upload-Title", encodeURIComponent(file.name));
+  xhr.setRequestHeader("X-Upload-Course-Id", metadata.courseId);
+  xhr.setRequestHeader("X-Upload-Stage-Key", metadata.stageKey);
+  xhr.setRequestHeader("X-Upload-Bind-Course-Resource", "true");
+  await sendUpload(xhr, file, onProgress);
+  const payload = xhr.response as UploadResponse | null;
+  if (xhr.status < 200 || xhr.status >= 300) {
+    const requestId = payload?.requestId || xhr.getResponseHeader("x-request-id");
+    throw new Error(`${payload?.message || `上传失败（${xhr.status}）`}${requestId ? `（请求编号：${requestId}）` : ""}`);
+  }
+  if (!payload?.id) throw new Error("视频上传结果尚未确认，请检查登录状态和课堂资料。");
+  return payload;
 }
 
 type ViewerMode = "self" | "controller" | "follower";
@@ -167,11 +155,6 @@ type PdfDocument = {
   getPage: (pageNumber: number) => Promise<PdfPage>;
   destroy?: () => Promise<void>;
 };
-type PdfJsModule = {
-  GlobalWorkerOptions: { workerSrc: string };
-  getDocument: (options: { data: ArrayBuffer }) => { promise: Promise<PdfDocument>; destroy?: () => void };
-};
-
 function projectionIsActive(course: Course, resource: CourseResource): boolean {
   return course.uiState?.resourceProjection?.resourceId === resource.id;
 }
@@ -210,7 +193,8 @@ function isPresentationPdf(resource: CourseResource): boolean {
 }
 
 function resourcePreviewUrl(resource: CourseResource): string | undefined {
-  return resource.previewUrl ?? resource.url;
+  const url = resource.previewUrl ?? resource.url;
+  return url && browserAppUrl(url);
 }
 
 function resourceSizeBytes(resource: CourseResource): number | undefined {
@@ -378,7 +362,7 @@ export function SimplifiedTeacherStageView({
         form.append("stageKey", stageKey);
         form.append("bindAsCourseResource", "true");
         if (pdfDisplayMode) form.append("pdfDisplayMode", pdfDisplayMode);
-        const response = await uploadMultipartWithReceipt(`course-resource:${course.id}:${stageKey}`, file, form);
+        const response = await uploadMultipartWithReceipt(`course-resource:${course.id}:${stageKey}`, file, form, { onProgress: setUploadProgress });
         payload = await response.json().catch(() => null) as UploadResponse | null;
         if (!response.ok) {
           const requestHint = payload?.requestId ? `（请求编号：${payload.requestId}）` : "";
@@ -521,7 +505,7 @@ export function SimplifiedTeacherStageView({
   const uploadControl = (
     <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-teacher)] px-4 text-sm font-semibold text-white transition hover:bg-[var(--pbl-teacher-hover)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">
       {uploading ? <LoaderCircle className="animate-spin" size={16} /> : <Upload size={16} />}
-      {uploading ? (uploadProgress === undefined ? "上传中…" : `上传 ${uploadProgress}%`) : "上传资料"}
+      {uploading ? uploadProgressLabel(uploadProgress) : "上传资料"}
       <input
         aria-label="上传资料"
         accept={UPLOAD_ACCEPT}
@@ -1328,16 +1312,12 @@ function PdfViewer({
   useEffect(() => {
     const controller = new AbortController();
     let loadedPdf: PdfDocument | undefined;
-    void fetch(previewUrl!, { cache: "no-store", signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`PDF 读取失败（${response.status}）`);
-        const data = await response.arrayBuffer();
-        const pdfjs = await loadPdfRuntime() as PdfJsModule;
-        loadedPdf = await pdfjs.getDocument({ data }).promise;
-        if (!controller.signal.aborted) {
-          setPdf(loadedPdf);
-          onReadyRef.current?.();
-        }
+    void openPreviewPdf<PdfDocument>(previewUrl!, controller.signal)
+      .then((document) => {
+        if (controller.signal.aborted) { void document.destroy?.(); return; }
+        loadedPdf = document;
+        setPdf(document);
+        onReadyRef.current?.();
       })
       .catch((caught) => {
         if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "PDF 读取失败");
@@ -2111,7 +2091,7 @@ function VideoViewer({
         // a paused video opened, which could delay later control messages.
         preload="metadata"
         ref={videoRef}
-        src={resource.url}
+        src={resource.url && browserAppUrl(resource.url)}
       />
       {!mediaReady && !mediaError ? (
         <div className="pointer-events-none absolute inset-0 grid place-items-center bg-black/45 text-sm font-semibold text-white"><span className="inline-flex items-center gap-2"><LoaderCircle className="animate-spin" size={18} />正在加载视频…</span></div>

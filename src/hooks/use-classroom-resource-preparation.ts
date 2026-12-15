@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { boundedFetch } from '@/lib/browser/bounded-fetch';
+import { browserAppUrl, campusGatewayPrefix } from '@/lib/browser/campus-path';
+import { GatewaySessionError } from '@/lib/browser/campus-gateway';
 import {
   activateClassroomResourceCache,
   clearClassroomResourcesForCourse,
@@ -38,7 +40,7 @@ export function useClassroomResourcePreparation({
       void clearClassroomResourcesForCourse(courseId, studentId).catch(() => undefined);
       return;
     }
-    if (!enabled || !['scheduled', 'teaching'].includes(status ?? '') || typeof caches === 'undefined') return;
+    if (!enabled || !['scheduled', 'teaching'].includes(status ?? '') || (!campusGatewayPrefix() && typeof caches === 'undefined')) return;
     let disposed = false;
     let denied = false;
     let controller: AbortController | undefined;
@@ -55,6 +57,15 @@ export function useClassroomResourcePreparation({
       retryTimer = setTimeout(() => { retryTimer = undefined; refresh(); }, ceiling * (0.75 + Math.random() * 0.25));
     };
 
+    const revoke = async () => {
+      denied = true;
+      if (currentHandle) await currentHandle.dispose({ clear: true });
+      currentHandle = undefined;
+      if (disposed) return;
+      if (handle.current?.key === key) handle.current = null;
+      setPrepared(undefined);
+      await clearClassroomResourcesForCourse(courseId, studentId).catch(() => undefined);
+    };
     const refresh = (revalidate = false) => {
       if (disposed || denied && !revalidate || controller || navigator.onLine === false || document.hidden) return;
       // Explicit foreground revalidation may follow a real classroom entry;
@@ -68,18 +79,12 @@ export function useClassroomResourcePreparation({
         try {
           const search = new URLSearchParams({ courseId });
           if (classroomId) search.set('id', classroomId);
-          const response = await boundedFetch(`/api/openmaic/classroom-preparation?${search}`, {
+          const response = await boundedFetch(browserAppUrl(`/api/openmaic/classroom-preparation?${search}`), {
             cache: 'no-store', headers: { 'X-OpenPBL-Role': 'student' }, signal: request.signal,
           });
           if (disposed || request.signal.aborted) return null;
           if ([400, 401, 403, 404, 409, 410].includes(response.status)) {
-            denied = true;
-            if (currentHandle) await currentHandle.dispose({ clear: true });
-            currentHandle = undefined;
-            if (disposed) return null;
-            if (handle.current?.key === key) handle.current = null;
-            setPrepared(undefined);
-            await clearClassroomResourcesForCourse(courseId, studentId).catch(() => undefined);
+            await revoke();
             return null;
           }
           if (!response.ok) {
@@ -92,13 +97,7 @@ export function useClassroomResourcePreparation({
           if (!data.success || manifest?.protocol !== 1 || manifest.courseId !== courseId
             || !manifest.studentId || !manifest.classroomId || !manifest.version
             || studentId && manifest.studentId !== studentId || classroomId && manifest.classroomId !== classroomId) {
-            denied = true;
-            if (currentHandle) await currentHandle.dispose({ clear: true });
-            currentHandle = undefined;
-            if (disposed) return null;
-            if (handle.current?.key === key) handle.current = null;
-            setPrepared(undefined);
-            await clearClassroomResourcesForCourse(courseId, studentId).catch(() => undefined);
+            await revoke();
             return null;
           }
           const next = activateClassroomResourceCache(manifest);
@@ -116,6 +115,7 @@ export function useClassroomResourcePreparation({
           });
           return next.scope;
         } catch (error) {
+          if (!disposed && !request.signal.aborted && error instanceof GatewaySessionError) await revoke();
           retryable = !request.signal.aborted && error instanceof TypeError;
           return null;
         }

@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, LoaderCircle, RotateCcw, X, Minus, Plus } fr
 import type { TextbookDetailPayload, TextbookSourceBlock } from "@/app/teacher/textbooks/textbook-view-types";
 import { textbookBlockBbox, textbookBlockPage } from "@/app/teacher/textbooks/textbook-view-types";
 import { teacherPlatformFetch } from "@/lib/platform/client";
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import { loadPdfRuntime } from "@/lib/browser/pdf-runtime";
 import "katex/dist/katex.min.css";
 import styles from "./textbook-pdf-review.module.css";
@@ -78,7 +79,7 @@ export function TextbookPdfPreview({ url, pageNumber, block, zoom = 1 }: { url: 
         const runtime = await loadPdfRuntime() as PdfRuntime;
         if (!active) return;
         // Disable eager streaming so large books load only the ranges needed for this page.
-        task = runtime.getDocument({ url, withCredentials: true, rangeChunkSize: 65536, disableAutoFetch: true, disableStream: true });
+        task = runtime.getDocument({ url: browserAppUrl(url), withCredentials: true, rangeChunkSize: 65536, disableAutoFetch: true, disableStream: true });
         document = await task.promise;
         if (active) setPdf(document);
       } catch (reason) { if (active) setError(reason instanceof Error ? reason.message : "原页加载失败"); }

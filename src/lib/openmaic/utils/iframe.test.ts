@@ -8,6 +8,20 @@ describe('patchHtmlForIframe activity bridge', () => {
     vi.restoreAllMocks();
   });
 
+  it('maps sandbox runtime dependencies once without changing external URLs behind WebVPN', () => {
+    const prefix = '/https/77726476706e69737468656265737421abc123';
+    vi.stubGlobal('location', new URL('https://webvpn.bnu.edu.cn' + prefix + '/student/ai-learning/example'));
+    try {
+      const page = patchHtmlForIframe('<script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>' +
+        '<script>loadPyodide()</script><img src="https://external.invalid/api/openmaic/interactive-runtime/image">' +
+        '<link href="' + prefix + '/api/openmaic/interactive-runtime/katex/0.18.2/katex.min.css">');
+      expect(page).toContain(prefix + '/api/openmaic/interactive-runtime/pyodide/0.25.0/pyodide.js');
+      expect(page).toContain("new URL('" + prefix + '/api/openmaic/interactive-runtime/pyodide/0.25.0/');
+      expect(page).toContain('https://external.invalid/api/openmaic/interactive-runtime/image');
+      expect(page).not.toContain(prefix + prefix);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   function runPage(html: string, options?: Parameters<typeof patchHtmlForIframe>[1]) {
     vi.useFakeTimers();
     const iframe = document.createElement('iframe');

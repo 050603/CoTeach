@@ -1,5 +1,6 @@
 "use client";
 
+import { browserAppPathname, browserAppUrl } from "@/lib/browser/campus-path";
 import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
 import Link from "next/link";
 import { WorkspaceReminderMenu } from "./workspace-reminder-menu";
@@ -46,7 +47,7 @@ export function WorkspaceAccountMenu({
   themeClassName?: string;
 }) {
   const teacher = role === "teacher";
-  const pathname = usePathname();
+  const pathname = browserAppPathname(usePathname());
   const [identity, setIdentity] = useState<TeacherIdentity | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [accountError, setAccountError] = useState("");
@@ -81,7 +82,7 @@ export function WorkspaceAccountMenu({
       });
       if (!response.ok) throw new Error("退出失败");
       if (!teacher) await clearAllClassroomResourceCaches().catch(() => undefined);
-      window.location.assign(teacher ? "/teacher/login" : "/student/login");
+      window.location.assign(browserAppUrl(teacher ? "/teacher/login" : "/student/login"));
     } catch {
       setAccountError("退出失败，请重试");
       setLoggingOut(false);
@@ -142,7 +143,7 @@ function defaultBackTarget(pathname: string, role: WorkspaceNavProps["role"]) {
 }
 
 export function WorkspaceNav({ role, active = "classes", backHref, backLabel, brandHref, compact = false, themeClassName, fallbackDisplayName, onNavigate }: WorkspaceNavProps) {
-  const pathname = usePathname();
+  const pathname = browserAppPathname(usePathname());
   const teacher = role === "teacher";
   const defaultBack = defaultBackTarget(pathname, role);
   const back = { href: backHref ?? defaultBack.href, label: backLabel ?? defaultBack.label };

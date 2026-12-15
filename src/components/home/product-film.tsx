@@ -2,12 +2,14 @@
 
 import { useRef, useState } from "react";
 import { Play } from "lucide-react";
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import { CosmicReveal } from "./cosmic-reveal";
 import styles from "./product-film.module.css";
 
 const VIDEO_SRC = "/media/coteach/overview-v8.mp4";
 
 export function ProductFilm() {
+  const src = browserAppUrl(VIDEO_SRC);
   const video = useRef<HTMLVideoElement>(null);
   const [started, setStarted] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -32,16 +34,16 @@ export function ProductFilm() {
       </div>
       <div className={styles.player}>
         <video ref={video} controls playsInline preload="none" width={1920} height={1080}
-          poster="/media/coteach/overview-v8.webp" aria-label="CoTeach 系统介绍视频"
+          poster={browserAppUrl("/media/coteach/overview-v8.webp")} aria-label="CoTeach 系统介绍视频"
           onPlay={() => setStarted(true)} onError={() => setFailed(true)}>
-          <source src={VIDEO_SRC} type="video/mp4" onError={() => setFailed(true)} />
-          当前浏览器不支持视频播放，请<a href={VIDEO_SRC}>打开视频</a>观看。
+          <source src={src} type="video/mp4" onError={() => setFailed(true)} />
+          当前浏览器不支持视频播放，请<a href={src}>打开视频</a>观看。
         </video>
         {!started && !failed && <button type="button" className={styles.play} onClick={play} aria-label="播放 CoTeach 介绍短片">
           <Play size={28} fill="currentColor" strokeWidth={1.5} aria-hidden="true" />
         </button>}
       </div>
-      {failed && <p className={styles.fallback} role="status">视频暂时无法播放，<a href={VIDEO_SRC}>打开视频文件</a>观看。</p>}
+      {failed && <p className={styles.fallback} role="status">视频暂时无法播放，<a href={src}>打开视频文件</a>观看。</p>}
     </CosmicReveal>
   </section>;
 }

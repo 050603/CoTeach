@@ -592,6 +592,29 @@ describe('AudioPlayer playback', () => {
     player.stop();
   });
 
+  it('keeps gateway audio preload, playback, and compact negotiation on the current mapped path', async () => {
+    const prefix = '/https/77726476706e69737468656265737421ab1234';
+    vi.stubGlobal('location', new URL(`https://webvpn.bnu.edu.cn${prefix}/student/classroom/course`));
+    const source = '/api/openmaic/classroom-media/lesson/audio/';
+    const player = new AudioPlayer();
+    const current = player.play('', source + 'current.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await current;
+    const audio = (player as unknown as { audio: FakeAudio }).audio;
+    expect(audio.src).toBe(prefix + source + 'current.mp3');
+    audio.buffered = { length: 1, start: () => 0, end: () => 10 };
+    audio.dispatchEvent(new Event('progress'));
+    player.preloadNext(source + 'next.wav?version=2#speech');
+    const next = (player as unknown as { prefetchedAudio: { audio: FakeAudio } }).prefetchedAudio.audio;
+    expect(next.src).toBe(prefix + source + 'next.wav?version=2&audio=compact#speech');
+    await expect(player.play('', prefix + source + 'next.wav?version=2#speech')).resolves.toBe(true);
+    expect((player as unknown as { audio: FakeAudio }).audio).toBe(next);
+    const other = '/https/different123456789' + source + 'next.wav';
+    await expect(player.play('', other)).resolves.toBe(true);
+    expect((player as unknown as { audio: FakeAudio }).audio.src).toBe(other);
+    player.stop();
+  });
+
   it('uses the same compact URL for preload and play without creating another request', async () => {
     const instances: FakeAudio[] = [];
     class PreloadAudio extends FakeAudio {

@@ -1,5 +1,7 @@
 "use client";
 
+import { uploadMultipartWithReceipt } from "@/lib/browser/upload-request";
+import { uploadProgressLabel } from "@/lib/browser/upload-transport";
 import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
 import { browserRandomUUID } from "@/lib/browser/random-uuid";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -96,6 +98,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
   const [draft, setDraft] = useState<ResourcePackageDraft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>();
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string>();
   const [selections, setSelections] = useState<Partial<Record<ResourcePackageRole, string>>>({});
@@ -237,7 +240,9 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
       form.append("file", file);
       form.append("courseId", courseId);
       form.append("purpose", "course-resource-package");
-      const uploadResponse = await fetch("/api/uploads", { method: "POST", body: form });
+      const uploadResponse = await uploadMultipartWithReceipt(`course-resource-package:${teacherId}:${courseId}`, file, form, {
+        receiptShape: "attachment", onProgress: setUploadProgress,
+      });
       const uploaded = await readJsonResponse<{ id?: string; error?: string; message?: string }>(uploadResponse, "资源包上传失败，请重试。");
       if (!uploadResponse.ok || !uploaded.id) throw new Error(teacherCourseRequestError(uploadResponse.status, uploaded.message, "暂时无法上传资源包"));
       const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uploadId: uploaded.id }) });
@@ -248,7 +253,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
       applySnapshot(payload.job, true);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "资源包上传失败");
-    } finally { setBusy(false); }
+    } finally { setBusy(false); setUploadProgress(undefined); }
   }
 
   return <section aria-label="课堂资源包" className="mb-6 space-y-5 rounded-[14px] border border-stone-300 bg-white p-4 sm:p-6">
@@ -261,7 +266,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
         </div>
         <label className={`${snapshot ? BUTTON : PRIMARY_BUTTON} ${locked ? "cursor-not-allowed opacity-45" : "cursor-pointer"}`}>
           {busy ? <LoaderCircle aria-hidden className="size-4 animate-spin motion-reduce:animate-none" /> : <FileArchive aria-hidden className="size-4" />}
-          {snapshot ? "更换资源包" : "上传资源包（必填）"}
+          {uploadProgress !== undefined ? uploadProgressLabel(uploadProgress) : snapshot ? "更换资源包" : "上传资源包（必填）"}
           <input accept=".zip,application/zip,application/x-zip-compressed" aria-label="上传课堂资源包" className="sr-only" disabled={locked} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file); }} type="file" />
         </label>
       </div>

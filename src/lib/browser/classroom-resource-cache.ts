@@ -5,6 +5,7 @@ import {
   CLASSROOM_RESOURCE_PREPARE_HEADER,
   type ClassroomResourceManifest,
 } from './classroom-resource-contract';
+import { browserAppPathname, browserAppUrl, campusGatewayPrefix } from './campus-path';
 
 export type ClassroomResourceCacheScope = Pick<ClassroomResourceManifest, 'studentId' | 'courseId' | 'classroomId' | 'version'>;
 export type { ClassroomResourceManifest } from './classroom-resource-contract';
@@ -16,6 +17,7 @@ const BYTES_PER_SECOND = 16 * 1024;
 // Web Locks coordinate four bounded lesson caches across supported tabs.
 // Browsers without locks retain a conservative best-effort per-tab limit.
 const MAX_CACHE_COUNT = 4;
+const GATEWAY_LESSON_BYTES = 16 * 1024 * 1024;
 const STORED_AT = 'X-OpenPBL-Cached-At';
 const MAX_RETRY_DELAY_MS = 15_000;
 const STORAGE_TIMEOUT_MS = 1_000;
@@ -48,13 +50,18 @@ function retryAfter(response: Response): number {
 }
 type Resource = { url: string; version: string; bytes: number | null; classroom?: boolean };
 type PartialResource = { chunks: Blob[]; offset: number; total?: number; etag?: string };
+type ResourceCache = {
+  match(url: string): Promise<Response | undefined>;
+  put(url: string, response: Response): Promise<void>;
+  delete(url: string): Promise<boolean>;
+};
 type State = {
   scope: ClassroomResourceCacheScope; manifest: ClassroomResourceManifest; name: string;
   resources: Resource[]; queue: Resource[]; references: number; started: boolean; disabled: boolean; expiresAt: number;
-  ready: Promise<Cache | undefined>; used: number; index: number; partial?: PartialResource;
+  ready: Promise<ResourceCache | undefined>; used: number; byteLimit: number; index: number; partial?: PartialResource;
   controller?: AbortController; notBefore: number; failures: number;
   unavailable: Set<string>;
-  releaseLock?: () => void;
+  releaseStorage?: () => void;
 };
 const states = new Map<string, State>();
 let running: State | undefined;
@@ -71,7 +78,7 @@ function disableStorage(state: State) {
   state.disabled = true;
   state.partial = undefined;
   state.controller?.abort();
-  state.releaseLock?.();
+  state.releaseStorage?.();
 }
 
 /** CacheStorage/Web Locks are optional and may never settle in restricted or
@@ -103,7 +110,7 @@ function localUrl(value: string): string | undefined {
     const url = new URL(value, location.href);
     if (url.origin !== location.origin || url.username || url.password) return undefined;
     url.hash = '';
-    return url.href;
+    return browserAppUrl(url.href);
   } catch { return undefined; }
 }
 function metadataUrl() { return new URL(META_PATH, location.origin).href; }
@@ -112,15 +119,15 @@ function classroomResourceUrl(manifest: ClassroomResourceManifest) {
   const value = localUrl(manifest.classroom.url);
   if (!value) return undefined;
   const url = new URL(value);
-  return url.pathname === '/api/openmaic/classroom' && url.searchParams.get('id') === manifest.classroomId
+  return browserAppPathname(url.pathname) === '/api/openmaic/classroom' && url.searchParams.get('id') === manifest.classroomId
     && (!url.searchParams.has('courseId') || url.searchParams.get('courseId') === manifest.courseId) ? value : undefined;
 }
-function assetResourceUrl(value: string, manifest: ClassroomResourceManifest) {
-  const canonical = localUrl(value);
+function manifestAssetUrl(asset: ClassroomResourceManifest['assets'][number]) {
+  const canonical = localUrl(asset.url);
   if (!canonical) return undefined;
   const url = new URL(canonical);
-  const match = /^\/api\/openmaic\/classroom-media\/([a-zA-Z0-9_-]+)\/(.+)$/.exec(url.pathname);
-  if (!match || !manifest.assets.some(asset => localUrl(asset.url) === canonical)) return undefined;
+  const match = /^\/api\/openmaic\/classroom-media\/([a-zA-Z0-9_-]+)\/(.+)$/.exec(browserAppPathname(url.pathname));
+  if (!match) return undefined;
   try {
     if (!match[2].split('/').every(part => {
       const decoded = decodeURIComponent(part);
@@ -198,7 +205,7 @@ async function holdScopeLock(state: State) {
   if (!locks) return;
   let announceReady!: () => void;
   const ready = new Promise<void>(resolve => { announceReady = resolve; });
-  const held = new Promise<void>(resolve => { state.releaseLock = resolve; });
+  const held = new Promise<void>(resolve => { state.releaseStorage = resolve; });
   void locks.request(`${PREFIX}active:${state.name}`, { mode: 'shared' }, async () => {
     announceReady(); await held;
   }).catch(() => { announceReady(); });
@@ -213,7 +220,25 @@ async function evictInactive(name: string, expired = false): Promise<boolean> {
   if (!locks) return expired ? remove() : false;
   return locks.request(`${PREFIX}active:${name}`, { ifAvailable: true }, lock => lock ? remove() : false);
 }
-async function initialize(state: State): Promise<Cache | undefined> {
+async function initialize(state: State): Promise<ResourceCache | undefined> {
+  // Different applications behind a path-based gateway can share one browser
+  // origin. Keep authorized lessons in this page only, never its CacheStorage.
+  if (campusGatewayPrefix()) {
+    if (state.disabled || states.size > MAX_CACHE_COUNT) { state.disabled = true; return undefined; }
+    const entries = new Map<string, { body: Blob; headers: Headers }>();
+    state.releaseStorage = () => entries.clear();
+    return {
+      async match(url) {
+        const entry = entries.get(url);
+        return entry && new Response(entry.body, { headers: entry.headers });
+      },
+      async put(url, response) {
+        const body = await response.blob();
+        if (!state.disabled && states.get(state.name) === state) entries.set(url, { body, headers: response.headers });
+      },
+      async delete(url) { return entries.delete(url); },
+    };
+  }
   await holdScopeLock(state);
   if (states.get(state.name) !== state) return undefined;
   return withNamespaceLock(() => initializeUnlocked(state)).catch(() => { state.disabled = true; return undefined; });
@@ -299,11 +324,17 @@ export function activateClassroomResourceCache(manifest: ClassroomResourceManife
   if (!state) {
     const classroomUrl = classroomResourceUrl(manifest);
     const resources: Resource[] = classroomUrl ? [{ url: classroomUrl, version: manifest.classroom.etag, bytes: manifest.classroom.bytes, classroom: true }] : [];
+    // Only manifest.assets grants access. Normalize each entry once, even if
+    // the gateway has already rewritten some URLs in a long narration.
+    const authorized = new Set<string>();
     for (const asset of manifest.assets) {
-      const url = assetResourceUrl(asset.url, manifest);
-      if (url && !resources.some(resource => resource.url === url)) resources.push({ url, version: asset.version, bytes: asset.bytes });
+      const url = manifestAssetUrl(asset);
+      if (!url || authorized.has(url)) continue;
+      authorized.add(url);
+      resources.push({ url, version: asset.version, bytes: asset.bytes });
     }
     state = { scope, manifest, name, resources, queue: [], references: 0, started: false, disabled: !classroomUrl,
+      byteLimit: campusGatewayPrefix() ? GATEWAY_LESSON_BYTES : CLASSROOM_RESOURCE_CACHE_MAX_BYTES,
       expiresAt: Date.now() + CLASSROOM_RESOURCE_CACHE_TTL_MS, ready: Promise.resolve(undefined), used: 0,
       index: 0, notBefore: Date.now() + Math.floor(Math.random() * 5_000), failures: 0, unavailable: new Set() };
     state.queue = resourceWindow(state);
@@ -322,7 +353,8 @@ export function activateClassroomResourceCache(manifest: ClassroomResourceManife
       disposed = true;
       current.references--;
       if (!current.references) {
-        current.started = false; current.controller?.abort(); current.releaseLock?.(); states.delete(name);
+        current.started = false; current.controller?.abort(); current.releaseStorage?.(); current.partial = undefined;
+        if (states.get(name) === current) states.delete(name);
         schedule();
       }
       if (options.clear) await clearClassroomResourceCache(scope);
@@ -429,7 +461,7 @@ export function acquireClassroomForeground(url: string, scope?: ClassroomResourc
   const canonical = localUrl(url);
   // Playback may start before the optional manifest arrives. This is only a
   // scheduling reservation, never permission to read or cache a resource.
-  const classroomMedia = canonical && /^\/api\/openmaic\/classroom-media\/[a-zA-Z0-9_-]+\//.test(new URL(canonical).pathname);
+  const classroomMedia = canonical && /^\/api\/openmaic\/classroom-media\/[a-zA-Z0-9_-]+\//.test(browserAppPathname(new URL(canonical).pathname));
   if (!classroomMedia && !isClassroomResourceCacheActive(url, scope)) return () => {};
   const token = Symbol();
   foreground.add(token);
@@ -458,9 +490,9 @@ export async function retainCachedClassroomResource(url: string, response: Respo
     if (!cache || states.get(state.name) !== state) return;
     const previous = await storageWork(state, cache.match(canonical));
     if (previous && responseMatches(previous, resource)) return;
-    const blob = await readBody(response.clone(), CLASSROOM_RESOURCE_CACHE_MAX_BYTES);
+    const blob = await readBody(response.clone(), state.byteLimit);
     const previousBytes = Number(previous?.headers.get('Content-Length')) || 0;
-    if (blob.size !== resource.bytes || state.used - previousBytes + blob.size > CLASSROOM_RESOURCE_CACHE_MAX_BYTES
+    if (blob.size !== resource.bytes || state.used - previousBytes + blob.size > state.byteLimit
       || state.disabled || states.get(state.name) !== state || state.expiresAt <= Date.now()) return;
     await storageWork(state, cache.put(canonical, new Response(blob, { headers: {
       'Content-Type': 'application/json', 'Content-Length': String(blob.size), ETag: resource.version, [STORED_AT]: String(Date.now()),
@@ -487,12 +519,18 @@ async function readBody(response: Response, maxBytes: number): Promise<Blob> {
   return new Blob(chunks, { type: response.headers.get('Content-Type') ?? '' });
 }
 
-async function downloadBlock(state: State, resource: Resource, cache: Cache, signal: AbortSignal) {
+function rejectBlock(response: Response, reason: string): never {
+  // A gateway may have replaced a requested block with a complete large file.
+  void response.body?.cancel().catch(() => {});
+  throw new Error(reason);
+}
+
+async function downloadBlock(state: State, resource: Resource, cache: ResourceCache, signal: AbortSignal) {
   if (state.unavailable.has(resource.url)) { state.index++; state.partial = undefined; return 0; }
   const cached = await storageWork(state, cache.match(resource.url));
   if (signal.aborted) throw signal.reason;
   if (cached && responseMatches(cached, resource)) { state.index++; state.partial = undefined; return 0; }
-  if (resource.bytes !== null && (resource.bytes <= 0 || state.used + resource.bytes > CLASSROOM_RESOURCE_CACHE_MAX_BYTES)) {
+  if (resource.bytes !== null && (resource.bytes <= 0 || state.used + resource.bytes > state.byteLimit)) {
     state.unavailable.add(resource.url);
     state.index++; state.partial = undefined; return 0;
   }
@@ -508,35 +546,36 @@ async function downloadBlock(state: State, resource: Resource, cache: Cache, sig
     void response.body?.cancel().catch(() => {});
     throw new TransientResourceError(retryAfter(response));
   }
-  if (!response.ok || response.headers.get(resource.classroom ? 'ETag' : CLASSROOM_ASSET_VERSION_HEADER) !== resource.version) {
-    void response.body?.cancel().catch(() => {});
-    throw new Error('Classroom cache resource version changed or unavailable');
+  const contentType = response.headers.get('Content-Type') ?? '';
+  if (!response.ok || response.headers.get(resource.classroom ? 'ETag' : CLASSROOM_ASSET_VERSION_HEADER) !== resource.version
+    || (resource.classroom ? response.status !== 200 || !/^application\/json\b/i.test(contentType)
+      : /^(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType))) {
+    rejectBlock(response, 'Classroom cache resource version changed or unavailable');
   }
   let total = resource.bytes;
   let expectedBlock: number | undefined;
   if (!resource.classroom) {
     const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range') ?? '');
     if (response.status === 206 && range) {
-      if (Number(range[1]) !== partial.offset || Number(range[2]) - partial.offset + 1 > CHUNK_BYTES) throw new Error('Invalid classroom cache byte range');
       total = Number(range[3]);
       expectedBlock = Number(range[2]) - partial.offset + 1;
+      if (Number(range[1]) !== partial.offset || expectedBlock <= 0 || expectedBlock > CHUNK_BYTES
+        || Number(range[2]) >= total) rejectBlock(response, 'Invalid classroom cache byte range');
       // The representation returned by this versioned response is authoritative;
       // manifest byte counts are sizing hints, not byte-integrity proofs.
-      if (partial.total !== undefined && total !== partial.total) throw new Error('Classroom cache size changed');
-    } else if (response.status !== 200 || partial.offset || resource.bytes === null || resource.bytes > CHUNK_BYTES) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error('Classroom cache requires bounded range responses');
+      if (partial.total !== undefined && total !== partial.total) rejectBlock(response, 'Classroom cache size changed');
+    } else if (response.status !== 200 || response.headers.has('Content-Range') || partial.offset || resource.bytes === null || resource.bytes > CHUNK_BYTES) {
+      rejectBlock(response, 'Classroom cache requires bounded range responses');
     }
     const etag = response.headers.get('ETag');
-    if (!etag || etag.startsWith('W/') || partial.etag && partial.etag !== etag) throw new Error('Classroom cache requires a stable strong validator');
+    if (!etag || etag.startsWith('W/') || partial.etag && partial.etag !== etag) rejectBlock(response, 'Classroom cache requires a stable strong validator');
     partial.etag = etag;
   }
-  if (!total || total < 0 || total + state.used > CLASSROOM_RESOURCE_CACHE_MAX_BYTES) throw new Error('Classroom cache quota exceeded');
+  if (!total || total < 0 || total + state.used > state.byteLimit) rejectBlock(response, 'Classroom cache quota exceeded');
   partial.total = total;
   const block = await transport(() => readBody(response, resource.classroom ? total : Math.min(CHUNK_BYTES, total - partial.offset)), signal);
   if (signal.aborted) throw signal.reason;
-  if (!block.size || expectedBlock !== undefined && block.size !== expectedBlock
-    || partial.offset + block.size > total) throw new Error('Invalid classroom cache body size');
+  if (!block.size || block.size !== (expectedBlock ?? total)) throw new Error('Invalid classroom cache body size');
   partial.chunks.push(block); partial.offset += block.size;
   if (partial.offset === total) {
     const blob = new Blob(partial.chunks, { type: block.type });
@@ -602,13 +641,14 @@ async function pump() {
 
 async function clearMatching(match: (scope: ClassroomResourceCacheScope) => boolean) {
   const removed = [...states.values()].filter(state => match(state.scope));
-  const priorNames = typeof caches === 'undefined' ? Promise.resolve([]) : caches.keys().catch(() => []);
+  const persistent = !campusGatewayPrefix() && typeof caches !== 'undefined';
+  const priorNames = persistent ? caches.keys().catch(() => []) : Promise.resolve([]);
   for (const state of removed) {
-    state.started = false; state.controller?.abort(); state.releaseLock?.(); states.delete(state.name);
+    state.started = false; state.controller?.abort(); state.releaseStorage?.(); state.partial = undefined; states.delete(state.name);
   }
   schedule();
   await Promise.allSettled(removed.map(state => state.ready));
-  if (typeof caches === 'undefined') return;
+  if (!persistent) return;
   try { await withNamespaceLock(async () => {
     for (const name of new Set([...await priorNames, ...removed.map(state => state.name)])) {
       const scope = scopeFromName(name);

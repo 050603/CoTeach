@@ -2,6 +2,7 @@
 
 /* eslint-disable react-hooks/set-state-in-effect */
 
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -123,7 +124,7 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
       const response = await fetch(`/api/platform/activities/${activityId}/instance`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ templateVersionId }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message ?? "无法创建新场次");
-      window.location.assign(new URL(`/teacher/teach/${data.instance.id}/setup`, window.location.origin).href);
+      window.location.assign(new URL(browserAppUrl(`/teacher/teach/${data.instance.id}/setup`), window.location.origin).href);
     } catch (error) { setStartError(error instanceof Error ? error.message : "无法创建新场次"); }
     finally { setRestarting(false); }
   }

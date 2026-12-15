@@ -9,6 +9,7 @@ vi.mock('@/lib/browser/classroom-resource-cache', () => ({
   clearClassroomResourcesForCourse: cache.clearCourse,
 }));
 import { useClassroomResourcePreparation } from './use-classroom-resource-preparation';
+import { gatewayFetch } from '@/lib/browser/campus-gateway';
 
 const manifest: ClassroomResourceManifest = { protocol: 1, studentId: 'student', courseId: 'course', classroomId: 'classroom', version: 'v1',
   classroom: { url: '/api/openmaic/classroom?id=classroom', etag: '"content"', bytes: 120 }, assets: [] };
@@ -29,6 +30,25 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('student classroom preparation lifecycle', () => {
+  it('uses page-only gateway preparation without CacheStorage and revokes it on a login document', async () => {
+    const prefix = '/https/77726476706e69737468656265737421ab1234';
+    vi.stubGlobal('location', new URL(`https://webvpn.bnu.edu.cn${prefix}/student/classroom/course`));
+    vi.stubGlobal('caches', undefined);
+    const transport = vi.mocked(fetch);
+    vi.stubGlobal('fetch', gatewayFetch(transport));
+    const view = renderHook(() => useClassroomResourcePreparation(options));
+    await waitFor(() => expect(view.result.current.scope?.studentId).toBe('student'));
+    expect(transport).toHaveBeenCalledWith(prefix + '/api/openmaic/classroom-preparation?courseId=course&id=classroom',
+      expect.objectContaining({ cache: 'no-store' }));
+    transport.mockResolvedValueOnce(new Response('<html>login</html>', { headers: { 'Content-Type': 'text/html' } }));
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(view.result.current.scope).toBeNull());
+    expect(cache.handles[0].dispose).toHaveBeenCalledWith({ clear: true });
+    expect(cache.clearCourse).toHaveBeenCalledWith('course', 'student');
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
   it('authorizes a waiting-page course without automatically entering it and keeps durable bytes across navigation', async () => {
     const view = renderHook(() => useClassroomResourcePreparation({ courseId: 'course', status: 'scheduled' }));
     await waitFor(() => expect(view.result.current.scope?.studentId).toBe('student'));

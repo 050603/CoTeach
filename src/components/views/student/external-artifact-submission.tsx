@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { uploadMultipartWithReceipt } from '@/lib/browser/upload-request';
+import { uploadProgressLabel } from '@/lib/browser/upload-transport';
 import { CheckCircle2, Download, FileArchive, FileAudio2, FileImage, FileText, FileUp, FileVideo2, LoaderCircle, UploadCloud } from "lucide-react";
 import { Pill } from "@/components/ui";
 import type { Course, ProjectPdfVersion } from "@/lib/session/types";
@@ -58,6 +59,7 @@ function versionTime(version: ProjectPdfVersion): string {
 
 export function ExternalArtifactSubmission({ course, studentId }: { course: Course; studentId: string }) {
   const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>();
   const [message, setMessage] = useState<UploadMessage>();
   const [localVersions, setLocalVersions] = useState<ProjectPdfVersion[]>([]);
   const versions = useMemo(() => {
@@ -79,13 +81,14 @@ export function ExternalArtifactSubmission({ course, studentId }: { course: Cour
       return;
     }
     setBusy(true);
+    setUploadProgress(undefined);
     setMessage(undefined);
     try {
       const body = new FormData();
       body.set("file", file);
       body.set("title", file.name);
       const response = await uploadMultipartWithReceipt(`local-artifact:${course.id}`, file, body, {
-        endpoint: `/api/courses/${encodeURIComponent(course.id)}/showcase/artifacts/pdf`, requestIdField: 'requestId', receiptShape: 'artifact',
+        endpoint: `/api/courses/${encodeURIComponent(course.id)}/showcase/artifacts/pdf`, requestIdField: 'requestId', receiptShape: 'artifact', onProgress: setUploadProgress,
       });
       const payload = await response.json().catch(() => ({})) as {
         message?: string;
@@ -143,7 +146,7 @@ export function ExternalArtifactSubmission({ course, studentId }: { course: Cour
         </div>
         <label data-pbl-control-feedback="action" data-pbl-focus-surface className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-student)] px-4 text-sm font-semibold text-white transition hover:bg-[var(--pbl-student-hover)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">
           {busy ? <LoaderCircle className="animate-spin" size={16} /> : <FileUp size={16} />}
-          {busy ? "上传中…" : "选择文件上传"}
+          {busy ? uploadProgressLabel(uploadProgress) : "选择文件上传"}
           <input accept={ACCEPT} className="sr-only" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void submit(file); }} type="file" />
         </label>
       </div>

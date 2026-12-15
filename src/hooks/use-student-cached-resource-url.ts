@@ -2,10 +2,12 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useClassroomResourceCacheScope } from '@/components/classroom/student-resource-cache-context';
+import { browserAppUrl } from '@/lib/browser/campus-path';
 import { invalidateClassroomResource, isClassroomResourceCacheActive, readCachedClassroomResource } from '@/lib/browser/classroom-resource-cache';
 
 /** Resolve at the DOM boundary only: canonical slide/chat/export URLs stay intact. */
-export function useStudentCachedResourceUrl(source: string | undefined) {
+export function useStudentCachedResourceUrl(authoredUrl: string | undefined) {
+  const source = authoredUrl && browserAppUrl(authoredUrl);
   const scope = useClassroomResourceCacheScope();
   const active = Boolean(scope && source && isClassroomResourceCacheActive(source, scope));
   const key = JSON.stringify([active ? scope : null, source]);

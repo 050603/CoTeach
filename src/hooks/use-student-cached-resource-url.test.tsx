@@ -26,6 +26,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('student material DOM URLs', () => {
+  it('maps the gateway image exactly once on a cache miss and after a blob decode error', async () => {
+    const prefix = '/https/77726476706e69737468656265737421ab1234';
+    vi.stubGlobal('location', new URL(`https://webvpn.bnu.edu.cn${prefix}/student/classroom/course`));
+    cache.read.mockResolvedValueOnce(undefined);
+    const view = renderHook(({ src }) => useStudentCachedResourceUrl(src), { wrapper, initialProps: { src: source } });
+    await waitFor(() => expect(view.result.current.src).toBe(prefix + source));
+    const next = prefix + source + '?version=next';
+    view.rerender({ src: next });
+    await waitFor(() => expect(view.result.current.src).toBe('blob:cached-slide'));
+    act(() => { view.result.current.fallback(); });
+    expect(view.result.current.src).toBe(next);
+    expect(cache.invalidate).toHaveBeenCalledWith(next, scope);
+  });
+
   it('leaves teacher/editor renders on the canonical URL with no cache reads', () => {
     const view = renderHook(() => useStudentCachedResourceUrl(source));
     expect(view.result.current.src).toBe(source);

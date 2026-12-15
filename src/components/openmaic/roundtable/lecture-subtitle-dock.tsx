@@ -1,5 +1,6 @@
 'use client';
 
+import { browserAppUrl } from '@/lib/browser/campus-path';
 import responsiveStyles from './lecture-subtitle-dock.module.css';
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -465,7 +466,7 @@ export function LectureSubtitleDock({
           data-lecture-chat-active={lectureChat.active ? 'true' : undefined}>
         <header className="flex items-center gap-3 px-4 pt-3 xl:items-start xl:px-5 xl:pt-4" data-rail-header>
           <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-[14px] bg-[#edf5f2] ring-1 ring-slate-900/8 dark:ring-white/10 xl:h-12 xl:w-12">
-            <img alt={teacherName} className="h-full w-full object-cover" src={teacherAvatar} />
+            <img alt={teacherName} className="h-full w-full object-cover" src={browserAppUrl(teacherAvatar)} />
             <span
               className={cn(
                 'absolute bottom-1 right-1 h-2.5 w-2.5 rounded-full ring-2 ring-white dark:ring-slate-950',

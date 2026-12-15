@@ -1,5 +1,6 @@
 "use client";
 
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import type { PlaybackSyncState, StageExperience } from "@openmaic/components/stage-experience";
@@ -78,7 +79,7 @@ export function OpenMaicResourcePlayer({
   }, [ready, attempt]);
 
   return <div className={cn("relative flex min-h-0 flex-col overflow-hidden bg-white", className)}>
-    <iframe key={attempt} ref={frameRef} src="/internal/resource-player" title="授课资源播放器"
+    <iframe key={attempt} ref={frameRef} src={browserAppUrl("/internal/resource-player")} title="授课资源播放器"
       allow="autoplay; fullscreen" className="h-full min-h-0 w-full flex-1 border-0" onLoad={sendConfiguration} />
     {!ready ? <div className="absolute inset-0 grid place-items-center bg-stone-50 p-4 text-center text-sm text-stone-600" role={failed ? "alert" : "status"}>
       {failed ? <div><p>播放器加载失败，请重试。</p><button className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-md border px-4" type="button" onClick={() => { setFailed(false); setReady(false); setAttempt(value => value + 1); }}><RefreshCw size={16} />重新加载播放器</button></div>

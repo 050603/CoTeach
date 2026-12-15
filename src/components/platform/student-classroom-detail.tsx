@@ -1,5 +1,6 @@
 "use client";
 
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import Link from "next/link";
 import { ArrowRight, BookOpen, Check, ChevronDown, Circle, Clock3, History, LoaderCircle, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -90,7 +91,7 @@ export function StudentClassroomDetail({ initialActivity }: { initialActivity: S
       if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(data.message || "无法进入课堂，请重试。");
       if (!data.participation?.id || !data.instance?.id) throw new Error("未能获取课堂入口，请重试。");
-      window.location.assign(studentClassroomHref(data.instance.id, data.participation.id, data.instance.templateVersion?.snapshot?.kind, data.instance.status));
+      window.location.assign(browserAppUrl(studentClassroomHref(data.instance.id, data.participation.id, data.instance.templateVersion?.snapshot?.kind, data.instance.status)));
     } catch (reason) {
       if (controller.signal.aborted) return;
       setEntryError({ instanceId: target.id, message: reason instanceof Error ? reason.message : "无法进入课堂，请重试。" });

@@ -15,6 +15,13 @@ const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || "http://127.0.0.1:3
 if (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname)) {
   throw new Error("Student projection fixtures require a local acceptance service");
 }
+// Optional path-rewriting proxy replay. Browser requests are intercepted below.
+// Only a disposable loopback preview receives the fixture cookie.
+const mapping = process.env.OPENPBL_E2E_MOCK_WEBVPN === "1" ? "/https/0123456789abcdef0123456789abcdef0123456789abc" : "";
+if (mapping && (!process.env.OPENPBL_RESOURCE_E2E_BASE_URL || !process.env.OPENPBL_E2E_JWT_SECRET_FILE)) {
+  throw new Error("WebVPN projection replay requires an isolated preview and its fixture key");
+}
+const browserOrigin = mapping ? "https://webvpn.bnu.edu.cn" : new URL(baseURL).origin;
 test.use({ baseURL, serviceWorkers: "block", reducedMotion: "reduce", navigationTimeout: 60_000 });
 const courseId = "student-teacher-projection-course";
 const classroomId = "student-teacher-projection-classroom";
@@ -39,7 +46,7 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
   const token = await new SignJWT({ role: "student", sv: 1, userId: studentId, studentName: "投屏验收学生" })
     .setProtectedHeader({ alg: "HS256" }).setSubject(studentId).setIssuer("openpbl").setAudience("openpbl-app")
     .setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(secret));
-  await page.context().addCookies([{ name: "openpbl_student", value: token, url: baseURL }]);
+  if (!mapping) await page.context().addCookies([{ name: "openpbl_student", value: token, url: baseURL }]);
   const scenes = ["观察事实", "说明判断依据", "个人学习保留页"].map((title, index) => ({
     id: `projection-scene-${index + 1}`, stageId: classroomId, outlineId: `projection-outline-${index + 1}`,
     title, type: "slide", order: index, audience: "student", stageKey: "ai-learning", generationPurpose: "knowledge-teaching", actions: [],
@@ -63,7 +70,7 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
     id: "projection-interactive", stageId: classroomId, outlineId: "projection-outline-interactive",
     title: interactiveTitle, type: "interactive", order: 3, audience: "student", stageKey: "ai-learning",
     generationPurpose: "knowledge-teaching", actions: [],
-    content: { type: "interactive", url: `${baseURL}${interactiveDocumentPath}` },
+    content: { type: "interactive", url: `${browserOrigin}${mapping}${interactiveDocumentPath}` },
   };
   const classroomScenes = options.interactive ? [...scenes, interactiveScene] : scenes;
   const initialInteraction = { decision: { value: "保持同一观察条件" }, evidence: { checked: true, value: "recorded" },
@@ -128,6 +135,11 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
   const snapshot = () => projectionSnapshotFromUiState({ courseId, courseVersion: course.version ?? 1, uiState: course.uiState });
   page.on("pageerror", (error) => errors.push(error.message));
   await page.context().routeWebSocket(/.*/, (socket) => {
+    if (mapping && new URL(socket.url()).pathname !== mapping + "/ws") {
+      unexpected.push("unmapped classroom socket");
+      socket.close();
+      return;
+    }
     if (new URL(socket.url()).pathname.startsWith("/_next/")) { socket.connectToServer(); return; }
     const send = (message: string) => socket.send(message);
     sockets.add(send);
@@ -138,9 +150,13 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
     });
   });
   await page.context().route("**/*", async (route) => {
-    const request = route.request(), url = new URL(request.url()), path = url.pathname, method = request.method();
+    const request = route.request(), url = new URL(request.url()), method = request.method();
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-    if (url.origin !== new URL(baseURL).origin) { unexpected.push(`${method} ${request.url()}`); return route.abort(); }
+    if (url.origin !== browserOrigin || !url.pathname.startsWith(mapping + "/")) {
+      unexpected.push(`${method} ${url.pathname}`);
+      return route.abort();
+    }
+    const path = url.pathname.slice(mapping.length);
     if (options.interactive && path === interactiveDocumentPath && method === "GET") {
       interactiveRequests++;
       await interactiveDocumentGate;
@@ -148,6 +164,15 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
     }
     if (!path.startsWith("/api/") && ["GET", "HEAD"].includes(method)) {
       if (path === "/internal/resource-player" && request.isNavigationRequest()) playerDocuments++;
+      if (mapping) {
+        const response = await route.fetch({
+          url: new URL(baseURL).origin + path + url.search, maxRedirects: 0,
+          headers: { cookie: "openpbl_student=" + token },
+        });
+        if (!response.headers()["content-type"]?.startsWith("text/html")) return route.fulfill({ response });
+        const body = (await response.text()).replace(/(src|href|poster)="\/(?!\/)/g, '$1="' + mapping + '/');
+        return route.fulfill({ response, body });
+      }
       return route.continue();
     }
     if (path === `/api/uploads/${resourceId}` && method === "GET") return route.fulfill({ contentType: "application/pdf", body: pdfBytes });
@@ -196,7 +221,7 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
     unexpected.push(`${method} ${path}`);
     return json({ error: "Unconfigured isolated student projection fixture" }, 404);
   });
-  await page.goto(`/student/classroom/${courseId}`, { waitUntil: options.interactive ? "domcontentloaded" : "load" });
+  await page.goto(`${browserOrigin}${mapping}/student/classroom/${courseId}`, { waitUntil: options.interactive ? "domcontentloaded" : "load" });
   return { errors, unexpected, actions, progressPosts, eventBatches, course: () => course, playerDocuments: () => playerDocuments,
     interactiveRequests: () => interactiveRequests, holdInteractiveDocument,
     releaseInteractiveDocument: () => releaseInteractiveDocument(),

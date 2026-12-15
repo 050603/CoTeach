@@ -1,29 +1,75 @@
 import { browserRandomUUID } from './random-uuid';
 import { boundedFetch } from './bounded-fetch';
+import { browserAppUrl } from '@/lib/browser/campus-path';
+import { sendUpload } from './upload-transport';
 
 const PREFIX = 'openpbl.upload-request.v1:';
+// Sandboxed browsers may deny sessionStorage. Keep unresolved operations
+// available for an explicit retry in the same tab without retaining file data.
+const pendingInMemory = new Map<string, string>();
+function uploadIdentity(key: string) {
+  let requestId = pendingInMemory.get(key);
+  try { requestId ??= sessionStorage.getItem(key) ?? undefined; } catch { /* Storage unavailable. */ }
+  requestId ||= browserRandomUUID();
+  try { sessionStorage.setItem(key, requestId); }
+  catch {
+    if (pendingInMemory.size >= 64 && !pendingInMemory.has(key)) pendingInMemory.delete(pendingInMemory.keys().next().value!);
+    pendingInMemory.set(key, requestId);
+  }
+  return requestId;
+}
+
+function acknowledgeUpload(key: string, requestId: string) {
+  if (pendingInMemory.get(key) === requestId) pendingInMemory.delete(key);
+  try { if (sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key); }
+  catch { /* A confirmed upload remains successful if storage is restricted. */ }
+}
+
+async function postMultipart(endpoint: string, file: File, body: FormData, requestId: string, onProgress?: (percent: number) => void) {
+  // Keep small requests on the existing fetch path. For larger transfers XHR
+  // exposes actual byte progress so a slow but active upload can keep going.
+  if (file.size < 1024 * 1024) {
+    return boundedFetch(endpoint, { method: 'POST', headers: { 'Idempotency-Key': requestId }, body }, 180_000);
+  }
+  const request = new XMLHttpRequest();
+  request.open('POST', browserAppUrl(endpoint));
+  request.setRequestHeader('Idempotency-Key', requestId);
+  await sendUpload(request, body, onProgress);
+  const headers = new Headers();
+  for (const line of request.getAllResponseHeaders().trim().split(/\r?\n/)) {
+    const colon = line.indexOf(':');
+    if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
+  }
+  return new Response([204, 205, 304].includes(request.status) ? null : request.responseText, {
+    status: request.status, statusText: request.statusText, headers,
+  });
+}
+
 /** Keep the logical operation across response loss, reselection and a page reload.
  * The server checks a cryptographic content fingerprint; this local key identifies
  * the pending file selection and never decides whether two uploads are equal. */
 export async function uploadMultipartWithReceipt(scope: string, file: File, body: FormData,
-  options: { endpoint?: string; requestIdField?: string; receiptShape?: 'upload' | 'artifact' } = {},
+  options: { endpoint?: string; requestIdField?: string; receiptShape?: 'upload' | 'artifact' | 'attachment'; onProgress?: (percent: number) => void } = {},
 ): Promise<Response> {
   const endpoint = options.endpoint ?? '/api/uploads';
   const metadata = Array.from(body.entries()).filter(([name, value]) => typeof value === 'string' && name !== options.requestIdField).sort(([a], [b]) => a.localeCompare(b));
   const key = PREFIX + encodeURIComponent(JSON.stringify([options.endpoint ? `${scope}:${endpoint}` : scope, file.name, file.size, file.type, file.lastModified, metadata]));
-  const requestId = sessionStorage.getItem(key) || browserRandomUUID();
-  sessionStorage.setItem(key, requestId);
+  const requestId = uploadIdentity(key);
   if (options.requestIdField) body.set(options.requestIdField, requestId);
-  const acknowledge = () => { if (sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key); };
-  const response = await boundedFetch(endpoint, { method: 'POST', headers: { 'Idempotency-Key': requestId }, body }, 180_000);
+  const response = await postMultipart(endpoint, file, body, requestId, options.onProgress);
   if (response.ok) {
-    const payload = await response.clone().json() as { id?: string; url?: string; requestId?: string; versionId?: string; uploadId?: string };
-    if (options.receiptShape === 'artifact' ? !payload.versionId || !payload.uploadId : !payload.id || !payload.url) throw new Error('上传结果尚未确认，请重新选择同一文件重试。');
-    acknowledge();
+    const payload = await response.clone().json().catch(() => null) as { id?: string; url?: string; requestId?: string; versionId?: string; uploadId?: string } | null;
+    const valid = options.receiptShape === 'artifact'
+      ? payload?.versionId && payload.uploadId
+      : payload?.id && (options.receiptShape === 'attachment' || payload.url);
+    if (!valid || (payload?.requestId && payload.requestId !== requestId)) {
+      throw new Error('上传结果尚未确认，请检查登录状态并核对文件是否已保存。');
+    }
+    acknowledgeUpload(key, requestId);
   } else if ([400, 403, 404, 409, 413, 415, 422].includes(response.status)) {
     // Explicit rejection did not accept this operation. A new selection may retry
     // with changed content/metadata, while 5xx/network failures retain the key.
-    acknowledge();
+    acknowledgeUpload(key, requestId);
   }
   return response;
 }

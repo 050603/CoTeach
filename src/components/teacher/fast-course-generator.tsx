@@ -1,5 +1,7 @@
 "use client";
 
+import { uploadMultipartWithReceipt } from "@/lib/browser/upload-request";
+import { uploadProgressLabel } from "@/lib/browser/upload-transport";
 import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
 import { courseDetailHref } from "@/lib/courses/preparation-navigation";
 import type { GenerationRecoveryCapability } from '@/lib/course-generation/recovery-policy';
@@ -401,6 +403,7 @@ export function FastCourseGenerator({
   const [backgroundEnabled, setBackgroundEnabled] = useState<boolean | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [uploadingReference, setUploadingReference] = useState(false);
+  const [referenceProgress, setReferenceProgress] = useState<number>();
   const [referenceMaterials, setReferenceMaterials] = useState<UploadedKnowledgeReference[]>([]);
   const [textbookSelections, setTextbookSelections] = useState<CourseTextbookSelection[]>([]);
   const [classroomRetrying, setClassroomRetrying] = useState(false);
@@ -762,7 +765,10 @@ export function FastCourseGenerator({
         form.append("file", file);
         form.append("courseId", course.id);
         form.append("purpose", "generation-reference");
-        const response = await fetch("/api/uploads", { method: "POST", body: form });
+        setReferenceProgress(undefined);
+        const response = await uploadMultipartWithReceipt(`generation-reference:${teacherId}:${course.id}`, file, form, {
+          receiptShape: "attachment", onProgress: setReferenceProgress,
+        });
         const payload = await readJsonResponse<UploadedKnowledgeReference & { message?: string; error?: string }>(
           response,
           "知识资料上传后没有收到响应，请重试。",
@@ -781,6 +787,7 @@ export function FastCourseGenerator({
       setError(cause instanceof Error ? cause.message : "知识资料上传失败，请重试。");
     } finally {
       setUploadingReference(false);
+      setReferenceProgress(undefined);
     }
   }
 
@@ -1215,7 +1222,7 @@ export function FastCourseGenerator({
         textbookTopic={textbookTopic} onTextbookChange={changeCollaborativeTextbooks} onRestoreSources={restoreCollaborativeSources} onConfirmed={start}
         generationSettings={settings} generationSettingsControls={renderCollaborativeGenerationSettings} generationOptions={collaborativeOptions}
         sourceControls={<section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-          <CompactKnowledgeUpload disabled={submitting || collaborativeReferences.length >= MAX_GENERATION_REFERENCE_FILES} uploading={uploadingReference} onFiles={(files) => void uploadKnowledgeReferences(files)} />
+          <CompactKnowledgeUpload progress={referenceProgress} disabled={submitting || collaborativeReferences.length >= MAX_GENERATION_REFERENCE_FILES} uploading={uploadingReference} onFiles={(files) => void uploadKnowledgeReferences(files)} />
           {collaborativeReferences.length ? <ul aria-label="已上传知识资料" className="flex flex-wrap gap-2">{collaborativeReferences.map((item) => <li key={item.id} className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 pl-3 text-sm"><span className="max-w-60 truncate">{item.fileName}</span><button className="grid size-11 shrink-0 place-items-center" aria-label={`移除知识资料 ${item.fileName}`} disabled={submitting || uploadingReference} type="button" onClick={() => void removeKnowledgeReference(item)}><X className="size-4" /></button></li>)}</ul> : null}
         </section>}
       /> : <>
@@ -1244,7 +1251,7 @@ export function FastCourseGenerator({
           <label className="block"><span className="text-base font-semibold text-slate-900">补充教学要求 <span className="text-sm font-normal text-slate-500">（可选）</span></span><span className="mt-2 block text-sm leading-6 text-slate-600">已有资料足够时可以直接生成，也可以补充教学重点、学生困难或案例偏好。</span>
             <textarea aria-label="补充课程生成要求（可选）" className="mt-4 min-h-32 w-full resize-y rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm leading-7 text-slate-900 focus-visible:outline-2 focus-visible:outline-[var(--pbl-teacher)]" disabled={submitting} maxLength={4000} onChange={(event) => setBrief(event.target.value)} placeholder="例如：重点解释概念之间的区别，采用贴近学生生活的案例。" value={brief} />
           </label>
-          <div className="mt-4"><CompactKnowledgeUpload disabled={submitting || referenceMaterials.length >= MAX_GENERATION_REFERENCE_FILES} onFiles={(files) => void uploadKnowledgeReferences(files)} uploading={uploadingReference} /></div>
+          <div className="mt-4"><CompactKnowledgeUpload progress={referenceProgress} disabled={submitting || referenceMaterials.length >= MAX_GENERATION_REFERENCE_FILES} onFiles={(files) => void uploadKnowledgeReferences(files)} uploading={uploadingReference} /></div>
           {referenceMaterials.length ? <ul aria-label="已上传知识资料" className="mt-3 flex flex-wrap gap-2">{referenceMaterials.map((material) => <li className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 pl-3 text-sm text-slate-700" key={material.id}><span className="max-w-72 truncate">{material.fileName}</span><button aria-label={`移除知识资料 ${material.fileName}`} className="grid size-11 shrink-0 place-items-center rounded-lg hover:bg-slate-200" disabled={submitting || uploadingReference} onClick={() => void removeKnowledgeReference(material)} type="button"><X className="size-4" /></button></li>)}</ul> : null}
         </section>
         <details className="rounded-xl border border-slate-200 bg-white px-5 py-3 sm:px-6"><summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">选用教材（可选）<span className="ml-2 font-normal text-slate-500">{textbookSelections.length ? `已选 ${textbookSelections.length} 本` : "使用教材原文作为课程依据"}</span></summary><div className="pb-2 pt-3"><CourseTextbookSelector disabled={submitting} onChange={setTextbookSelections} value={textbookSelections} returnTo={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`} /></div></details>
@@ -1338,14 +1345,16 @@ function CompactKnowledgeUpload({
   disabled,
   onFiles,
   uploading,
+  progress,
 }: {
+  progress?: number;
   disabled: boolean;
   onFiles: (files: File[]) => void;
   uploading: boolean;
 }) {
   return <div className="space-y-2">
     <label className={cn("inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 px-4 text-sm font-medium text-slate-700", disabled || uploading ? "cursor-not-allowed opacity-50" : "cursor-pointer hover:bg-slate-50")}>
-      {uploading ? <LoaderCircle className="size-4 animate-spin" /> : <Paperclip className="size-4" />}{uploading ? "正在上传…" : "添加参考资料（可选）"}
+      {uploading ? <LoaderCircle className="size-4 animate-spin" /> : <Paperclip className="size-4" />}{uploading ? uploadProgressLabel(progress) : "添加参考资料（可选）"}
       <input accept={GENERATION_REFERENCE_ACCEPT} aria-describedby="generation-reference-types" aria-label="上传知识资料" className="sr-only" disabled={disabled || uploading} multiple onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; if (files.length) onFiles(files); }} type="file" />
     </label>
     <p className="text-xs leading-5 text-slate-500" id="generation-reference-types">支持 PDF、Word（DOCX）、PPT（PPTX）、TXT 和 Markdown，最多上传 {MAX_GENERATION_REFERENCE_FILES} 份。资料仅作为课程生成依据，不会直接发布给学生。</p>

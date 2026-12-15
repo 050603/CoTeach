@@ -1,5 +1,7 @@
 "use client";
 
+import { uploadMultipartWithReceipt } from "@/lib/browser/upload-request";
+import { uploadProgressLabel } from "@/lib/browser/upload-transport";
 import { useState, type FormEvent } from "react";
 import { FileUp, LoaderCircle } from "lucide-react";
 import type { Course } from "@/lib/session/types";
@@ -19,6 +21,7 @@ export function LaunchPresentationReplacement({
   const [file, setFile] = useState<File>();
   const [uploadedId, setUploadedId] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const currentId = course.content.resourcePackage?.launchResourceId;
@@ -46,7 +49,9 @@ export function LaunchPresentationReplacement({
         form.append("file", file);
         form.append("courseId", course.id);
         form.append("purpose", "launch-presentation-replacement");
-        const upload = await fetch("/api/uploads", { method: "POST", body: form });
+        const upload = await uploadMultipartWithReceipt(`launch-presentation:${course.id}`, file, form, {
+          receiptShape: "attachment", onProgress: setUploadProgress,
+        });
         const result = await upload.json().catch(() => ({})) as UploadResult;
         if (!upload.ok || !result.id) throw new Error(result.message || "PPT 上传或课堂预览生成失败。");
         uploadId = result.id;
@@ -68,6 +73,7 @@ export function LaunchPresentationReplacement({
       setError(cause instanceof Error ? cause.message : "替换启动课件失败。");
     } finally {
       setBusy(false);
+      setUploadProgress(undefined);
     }
   }
 
@@ -83,7 +89,7 @@ export function LaunchPresentationReplacement({
           <input accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation" className="mt-1.5 block w-full min-w-0 text-xs text-stone-600 file:mr-2 file:rounded-[6px] file:border file:border-stone-300 file:bg-white file:px-3 file:py-2 file:text-xs file:font-semibold" disabled={busy} onChange={(event) => { setFile(event.target.files?.[0]); setUploadedId(undefined); setError(""); }} type="file" />
         </label>
         <p className="text-xs leading-5 text-stone-500">上传后将整份 PPT 用作第一阶段课件，并生成 PDF 课堂版。资源包中的知识点和教案文档保持原样。</p>
-        <button className="inline-flex min-h-10 items-center gap-2 rounded-[8px] bg-[var(--pbl-teacher)] px-4 text-xs font-bold text-white disabled:opacity-50" disabled={!file || busy || disabled} type="submit">{busy ? <LoaderCircle className="animate-spin" size={15} /> : <FileUp size={15} />}{busy ? "正在上传并替换…" : "上传并替换"}</button>
+        <button className="inline-flex min-h-10 items-center gap-2 rounded-[8px] bg-[var(--pbl-teacher)] px-4 text-xs font-bold text-white disabled:opacity-50" disabled={!file || busy || disabled} type="submit">{busy ? <LoaderCircle className="animate-spin" size={15} /> : <FileUp size={15} />}{busy ? uploadProgress === undefined ? "正在上传并替换…" : uploadProgressLabel(uploadProgress) : "上传并替换"}</button>
       </form> : null}
       {error ? <p className="mt-2 text-xs font-semibold text-red-700" role="alert">{error}</p> : null}
       {notice ? <p className="mt-2 text-xs font-semibold text-emerald-700" role="status">{notice}</p> : null}

@@ -31,10 +31,11 @@ describe('authorized classroom resource cache', () => {
     storage = new Map(); requests = [];
     visibility = Object.assign(new EventTarget(), { hidden: false, readyState: 'complete' });
     connection = Object.assign(new EventTarget(), { saveData: false, effectiveType: '4g' });
-    vi.stubGlobal('document', visibility); vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', visibility);
     vi.stubGlobal('BroadcastChannel', undefined);
     vi.stubGlobal('navigator', { connection });
     vi.stubGlobal('location', new URL('https://classroom.example/student/classroom/course'));
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { location }));
     vi.stubGlobal('caches', {
       open: async (name: string) => { if (!storage.has(name)) storage.set(name, new MemoryCache()); return storage.get(name)!; },
       keys: async () => [...storage.keys()], delete: async (name: string) => storage.delete(name),
@@ -61,6 +62,83 @@ describe('authorized classroom resource cache', () => {
   afterEach(async () => {
     await manager.clearAllClassroomResourceCaches();
     vi.clearAllTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers();
+  });
+
+  const gateway = 'https://webvpn.bnu.edu.cn';
+  const prefix = '/https/77726476706e69737468656265737421ab1234';
+  function enterGateway() {
+    const address = new URL(`${gateway}${prefix}/student/classroom/course`);
+    vi.stubGlobal('location', address);
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { location: address }));
+  }
+
+  it('maps mixed gateway URLs once, prepares only authorized media, and keeps the bytes in this page', async () => {
+    enterGateway();
+    const lesson = manifest.classroom.url;
+    const media = manifest.assets[0].url;
+    manifest.classroom.url = prefix + lesson;
+    manifest.assets.push({ ...manifest.assets[0], url: gateway + prefix + media });
+    manifest.sceneResources![0].urls = [gateway + prefix + media, media, prefix + '/api/openmaic/classroom-media/classroom/not-authorized.mp3'];
+    for (const url of ['/https/different123456789' + media, 'https://external.example' + media,
+      prefix + '/api/openmaic/classroom-media/classroom/%2Eprivate']) {
+      manifest.assets.push({ ...manifest.assets[0], url });
+      manifest.sceneResources![0].urls.push(url);
+    }
+    const keys = vi.spyOn(caches, 'keys');
+    const release = manager.acquireClassroomForeground(prefix + media);
+    const handle = manager.activateClassroomResourceCache(manifest); handle.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(requests).toHaveLength(0);
+    release(); await vi.advanceTimersByTimeAsync(12_000);
+    expect(requests.map(r => r.url)).toEqual([gateway + prefix + lesson, ...Array(3).fill(gateway + prefix + media)]);
+    expect((await manager.readCachedClassroomResource(media, { scope: handle.scope }))?.size).toBe(body.length);
+    expect((await manager.readCachedClassroomResource(prefix + media, { scope: handle.scope }))?.size).toBe(body.length);
+    expect(await (await manager.readCachedClassroomResource(lesson, { scope: handle.scope }))?.text()).toBe(json);
+    expect(await manager.readCachedClassroomResource(media, { scope: { ...handle.scope, studentId: 'other' } })).toBeUndefined();
+    await manager.clearClassroomResourcesForCourse('course', 'student');
+    expect(manager.isClassroomResourceCacheActive(media, handle.scope)).toBe(false);
+    const next = manager.activateClassroomResourceCache(manifest);
+    await handle.dispose();
+    expect(manager.isClassroomResourceCacheActive(media, next.scope)).toBe(true);
+    expect(await manager.readCachedClassroomResource(media, { scope: next.scope })).toBeUndefined();
+    await manager.clearAllClassroomResourceCaches();
+    expect(manager.isClassroomResourceCacheActive(media, next.scope)).toBe(false);
+    expect(keys).not.toHaveBeenCalled();
+    expect(storage.size).toBe(0);
+  });
+
+  it('leaves oversized gateway media on native HTTP without disabling the lesson', async () => {
+    enterGateway();
+    manifest.assets[0].bytes = 16 * 1024 * 1024 + 1;
+    const handle = manager.activateClassroomResourceCache(manifest); handle.start();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(requests).toHaveLength(1);
+    expect(manager.isClassroomResourcePreparationActive(manifest.assets[0].url, handle.scope)).toBe(false);
+    expect(await manager.readCachedClassroomResource(manifest.classroom.url, { scope: handle.scope })).toBeDefined();
+  });
+
+  it.each(['ignored Range', 'HTML', 'changed ETag', 'missing version'])('stops gateway preparation on %s and restores HTTP fallback', async failure => {
+    enterGateway();
+    const normal = fetchResource.getMockImplementation()!;
+    const cancel = vi.fn();
+    fetchResource.mockImplementation(async (url, init) => {
+      const response = await normal(url, init);
+      if (new Headers(init.headers).get('Range') !== 'bytes=65536-131071') return response;
+      if (failure === 'ignored Range') {
+        response.headers.delete('Content-Range');
+        return new Response(new ReadableStream({ cancel }), { headers: response.headers });
+      }
+      if (failure === 'HTML') response.headers.set('Content-Type', 'text/html; charset=utf-8');
+      if (failure === 'changed ETag') response.headers.set('ETag', '"new"');
+      if (failure === 'missing version') response.headers.delete(CLASSROOM_ASSET_VERSION_HEADER);
+      return response;
+    });
+    const handle = manager.activateClassroomResourceCache(manifest); handle.start();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(requests).toHaveLength(3);
+    if (failure === 'ignored Range') expect(cancel).toHaveBeenCalledOnce();
+    expect(await manager.readCachedClassroomResource(manifest.assets[0].url, { scope: handle.scope })).toBeUndefined();
+    expect(manager.isClassroomResourcePreparationActive(manifest.assets[0].url, handle.scope)).toBe(false);
   });
 
   it('downloads one bounded Range at a time, verifies versions, and reuses complete blobs across remounts', async () => {

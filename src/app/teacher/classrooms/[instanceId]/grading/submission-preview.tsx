@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import { useEffect, useState } from "react";
 import { RichDocumentPreview } from "@/components/teacher/rich-document-preview";
 import type { ProjectGradeArtifact } from "@/lib/evaluation/project-grade-contract";
@@ -41,7 +42,7 @@ function PresentationText({ url }: { url: string }) {
 }
 
 export function SubmissionPreview({ artifact, previewEndpoint }: { artifact: ProjectGradeArtifact; previewEndpoint: string }) {
-  const url = artifact.fileUrl;
+  const url = artifact.fileUrl && browserAppUrl(artifact.fileUrl);
   const title = artifact.fileName || artifact.title;
   const mime = artifact.mimeType?.toLowerCase() || "";
   const extension = title.toLowerCase().split(".").at(-1) || "";

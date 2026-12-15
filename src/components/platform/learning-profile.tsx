@@ -1,5 +1,6 @@
 "use client";
 
+import { browserAppPathname } from "@/lib/browser/campus-path";
 import Link from "next/link";
 import { ProjectGradeResult } from "@/components/evaluation/student-project-grade";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -141,7 +142,7 @@ function LearningProfileContent({ offeringId, enrollmentId, role, initialView = 
   const selectClassroom = (id: string) => { setClassroomId(id); updateLocation(view, id); };
   const selectView = (next: ProfileView) => { setStudentView(next); updateLocation(next, selectedId); };
   const detailHref = (href: string, query: Record<string, string> = {}) => {
-    const returnTo = role === "teacher" && typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}`
+    const returnTo = role === "teacher" && typeof window !== "undefined" ? `${browserAppPathname()}${window.location.search}`
       : `/student/courses/${encodeURIComponent(offeringId)}?tab=records&profileView=${view}&classroom=${encodeURIComponent(selectedId || "all")}`;
     return withQuery(href, { ...query, returnTo });
   };

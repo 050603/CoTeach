@@ -1,3 +1,4 @@
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import pdfRuntimeVersion from "./pdf-runtime-version.json";
 
 export const PDF_RUNTIME_VERSION = pdfRuntimeVersion.version;
@@ -21,14 +22,14 @@ export function createPdfRuntimeLoader(importModule: PdfModuleImporter): () => P
     const load = async () => {
       let pdfjs: unknown;
       try {
-        pdfjs = await importModule(PDF_RUNTIME_MODULE_URL);
+        pdfjs = await importModule(browserAppUrl(PDF_RUNTIME_MODULE_URL));
       } catch (error) {
         if (!isModuleFetchFailure(error)) throw error;
         // Browsers can remember a failed module URL. Retry once with a new URL;
         // later explicit attempts also get a fresh URL if this attempt fails.
-        pdfjs = await importModule(`${PDF_RUNTIME_MODULE_URL}?retry=${++retryNumber}`);
+        pdfjs = await importModule(browserAppUrl(`${PDF_RUNTIME_MODULE_URL}?retry=${++retryNumber}`));
       }
-      (pdfjs as PdfWorkerConfiguration).GlobalWorkerOptions.workerSrc = PDF_RUNTIME_WORKER_URL;
+      (pdfjs as PdfWorkerConfiguration).GlobalWorkerOptions.workerSrc = browserAppUrl(PDF_RUNTIME_WORKER_URL);
       return pdfjs;
     };
     runtime = load().catch((error: unknown) => {

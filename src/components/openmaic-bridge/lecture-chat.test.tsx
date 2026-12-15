@@ -312,12 +312,15 @@ describe('lecture questions in the teaching rail', () => {
     expect(within(log).getAllByRole('status')).toHaveLength(1);
     expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveAttribute('placeholder', '这页没听懂？随手问问');
     await act(async () => controlled.push({ type: 'status', message: '正在查阅教材…' }));
+    await act(async () => controlled.push({ type: 'heartbeat' }));
     expect(within(log).getAllByRole('status')).toHaveLength(1);
     await act(async () => controlled.push({ type: 'delta', text: ' \n ' }));
     expect(within(log).getAllByRole('status')).toHaveLength(1);
     expect(log.querySelector('[data-incomplete-answer]')).toBeNull();
 
     await act(async () => controlled.push({ type: 'delta', text: '先观察共同特征。' }));
+    await act(async () => controlled.push({ type: 'heartbeat' }));
+    expect(log).toHaveTextContent('先观察共同特征。');
     expect(within(log).queryByRole('status')).toBeNull();
     await act(async () => controlled.push({ type: 'status', message: '正在组织回答…' }));
     expect(within(log).queryByRole('status')).toBeNull();
@@ -646,7 +649,7 @@ describe('lecture questions in the teaching rail', () => {
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
       if (init?.method !== 'POST') return history();
       inputs.push(JSON.parse(init.body as string) as LectureChatInput);
-      if (inputs.length === 1) return stream([{ type: 'delta', text: '这是尚未完成的解释。' }]);
+      if (inputs.length === 1) return stream([{ type: 'delta', text: '这是尚未完成的解释。' }, { type: 'heartbeat' }]);
       return stream([{ type: 'done', thread: completedThread(inputs.at(-1)!) }]);
     }));
     render(view());

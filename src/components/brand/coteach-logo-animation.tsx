@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef } from "react";
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import styles from "./coteach-logo-animation.module.css";
 
 /** Entrance/exit and ambient light use separate CSS timelines; no React frames. */
@@ -12,6 +13,7 @@ export function CoTeachLogoAnimation({
   playback?: "loop" | "once";
 }) {
   const id = useId().replace(/:/g, "");
+  const artwork = browserAppUrl("/brand/coteach/horizontal-color.png");
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -91,7 +93,7 @@ export function CoTeachLogoAnimation({
             <path d="M1090 220H1982V500H1140V299H1090Z" />
           </clipPath>
           <mask id={`${id}-word-ink`} maskUnits="userSpaceOnUse" x="682" y="220" width="1300" height="280" style={{ maskType: "alpha" }}>
-            <image href="/brand/coteach/horizontal-color.png" width="2048" height="683" />
+            <image href={artwork} width="2048" height="683" />
           </mask>
         </defs>
 
@@ -152,12 +154,12 @@ export function CoTeachLogoAnimation({
         <g>
           <g data-coteach-part="word-co" className={styles.wordCo}>
             <svg x="330" y="135" width="540" height="116" viewBox="682 220 1300 280">
-              <image href="/brand/coteach/horizontal-color.png" width="2048" height="683" clipPath={`url(#${id}-word-co)`} />
+              <image href={artwork} width="2048" height="683" clipPath={`url(#${id}-word-co)`} />
             </svg>
           </g>
           <g data-coteach-part="word-teach" className={styles.wordTeach}>
             <svg x="330" y="135" width="540" height="116" viewBox="682 220 1300 280">
-              <image href="/brand/coteach/horizontal-color.png" width="2048" height="683" clipPath={`url(#${id}-word-teach)`} />
+              <image href={artwork} width="2048" height="683" clipPath={`url(#${id}-word-teach)`} />
             </svg>
           </g>
           <svg x="330" y="135" width="540" height="116" viewBox="682 220 1300 280">

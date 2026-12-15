@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Download, Edit3, FileText, Maximize2, Minimize2, PlayCircle } from "lucide-react";
@@ -17,6 +18,7 @@ import { courseResourceTypeLabel } from "@/lib/user-facing-labels";
 import type { Course, CourseResource, OpenMaicSceneOutlineSnapshot, TeacherResourceScene } from "@/lib/session/types";
 import { getEnabledResourcePackageStages, RESOURCE_PACKAGE_STAGE_KEYS, RESOURCE_PACKAGE_STAGE_LABELS, type ResourcePackageStage } from "@/lib/resource-package/types";
 import { uploadMultipartWithReceipt } from "@/lib/browser/upload-request";
+import { uploadProgressLabel } from "@/lib/browser/upload-transport";
 import { useSession } from "@/lib/session/store";
 import { useTeacherPresentation } from "@/hooks/use-teacher-presentation";
 import styles from "./page.module.css";
@@ -193,6 +195,7 @@ function CourseLessonPreview({ course, selectedOutline, returnTo, children }: {
 function StageResourceUpload({ courseId, courseVersion, stageKey }: { courseId: string; courseVersion?: number; stageKey: string }) {
   const session = useSession();
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>();
   const [error, setError] = useState("");
   const receiptKey = `openpbl:stage-resource-binding:${encodeURIComponent(courseId)}:${encodeURIComponent(stageKey)}`;
   const [pending, setPending] = useState<{ id: string; fileName: string } | null>(null);
@@ -231,7 +234,7 @@ function StageResourceUpload({ courseId, courseVersion, stageKey }: { courseId: 
     try {
       const body = new FormData();
       body.append("file", file); body.append("title", file.name); body.append("courseId", courseId); body.append("stageKey", stageKey); body.append("bindAsCourseResource", "true");
-      const response = await uploadMultipartWithReceipt(`course-resource:${courseId}:${stageKey}`, file, body);
+      const response = await uploadMultipartWithReceipt(`course-resource:${courseId}:${stageKey}`, file, body, { onProgress: setUploadProgress });
       const payload = await response.json() as { id: string; message?: string; error?: string; boundToCourse?: boolean };
       if (!response.ok) throw new Error(payload.message || payload.error || "资料上传失败，请重试。");
       if (payload.boundToCourse) await session.refresh("teacher");
@@ -241,10 +244,10 @@ function StageResourceUpload({ courseId, courseVersion, stageKey }: { courseId: 
         await attach(receipt);
       }
     } catch (cause) { setError(cause instanceof Error ? cause.message : "资料上传失败，请重试。"); }
-    finally { setUploading(false); }
+    finally { setUploading(false); setUploadProgress(undefined); }
   }
   return <div className="mb-3">
-    <label className={`${styles.textAction} cursor-pointer`}>{uploading ? "保存中…" : "补充阶段资料"}<input aria-label="补充阶段资料" className="sr-only" disabled={!receiptLoaded || uploading || Boolean(pending)} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file); }} type="file" /></label>
+    <label className={`${styles.textAction} cursor-pointer`}>{uploading ? uploadProgress === undefined ? "保存中…" : uploadProgressLabel(uploadProgress) : "补充阶段资料"}<input aria-label="补充阶段资料" className="sr-only" disabled={!receiptLoaded || uploading || Boolean(pending)} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file); }} type="file" /></label>
     {pending ? <div className="text-sm text-slate-600"><span>{pending.fileName} · 尚未保存到课程</span><button className={`${styles.textAction} ml-3`} disabled={uploading} onClick={() => {
       setUploading(true); setError("");
       void attach(pending).catch((cause) => setError(cause instanceof Error ? cause.message : "资料保存失败，请重试。")).finally(() => setUploading(false));
@@ -264,7 +267,8 @@ function TeacherResourcePreview({ classroomId, resource }: { classroomId?: strin
 
 function CourseAttachment({ courseId, resource }: { courseId: string; resource: CourseResource }) {
   const [expanded, setExpanded] = useState(false);
-  const url = resource.previewUrl || resource.url;
+  const preview = resource.previewUrl || resource.url;
+  const url = preview && browserAppUrl(preview);
   const type = `${resource.previewType || resource.type} ${resource.previewUrl || resource.title}`.toLowerCase();
   const pdf = /pdf/.test(type);
   const video = /mp4|webm|mov|video/.test(type);

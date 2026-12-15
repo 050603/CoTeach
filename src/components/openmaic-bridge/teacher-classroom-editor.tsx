@@ -1,5 +1,6 @@
 'use client';
 
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Loader2, RefreshCw, Save } from 'lucide-react';
 import { Stage } from '@openmaic/components/stage';
@@ -52,7 +53,7 @@ export function TeacherClassroomEditor({
   const [pendingLeave, setPendingLeave] = useState<{ proceed: () => void } | null>(null);
   const allowNavigation = useUnsavedNavigation({
     dirty,
-    navigate: (href) => window.location.assign(href),
+    navigate: (href) => window.location.assign(browserAppUrl(href)),
     onRequest: ({ proceed }) => setPendingLeave({ proceed }),
   });
   const savedFingerprintRef = useRef('');
@@ -288,7 +289,7 @@ export function TeacherClassroomEditor({
   }, [courseId, dirty, revision]);
 
   function leaveEditor() {
-    const proceed = () => allowNavigation(() => window.location.assign(backHref));
+    const proceed = () => allowNavigation(() => window.location.assign(browserAppUrl(backHref)));
     if (dirty) setPendingLeave({ proceed });
     else proceed();
   }

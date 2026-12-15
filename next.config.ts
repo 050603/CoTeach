@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import type { webpack as Webpack } from "next/dist/compiled/webpack/webpack";
 import { contentSecurityPolicy } from "./src/lib/security/content-security-policy";
 import { defaultHttpResponseHeaders } from "./src/lib/security/response-headers";
 import { MONACO_STATIC_RUNTIME_BASE, MONACO_BUNDLE_RUNTIME_BASE } from "./src/lib/browser/runtime-asset-versions";
@@ -19,11 +20,32 @@ const nextConfig: NextConfig = {
     webpackBuildWorker: true,
     webpackMemoryOptimizations: true,
   },
-  webpack(config, { dev, nextRuntime }) {
+  webpack(config, { dev, nextRuntime, isServer, webpack }) {
     // Hydrating multi-GiB filesystem packs can exhaust RAM before Webpack
     // starts useful compilation on a serving host. Production is a cold build;
     // development keeps Next's incremental cache.
     if (!dev) config.cache = false;
+    if (!dev && !isServer) {
+      // Relative references resolve to exactly the same static/media files
+      // on campus and retain a gateway prefix when CSS is served under one.
+      const name = "RelativeStylesheetMedia";
+      config.plugins.push({
+        apply(compiler: Webpack.Compiler) {
+          compiler.hooks.thisCompilation.tap(name, (compilation: Webpack.Compilation) => {
+            compilation.hooks.processAssets.tap({
+              name, stage: webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
+            }, () => {
+              for (const asset of compilation.getAssets()) {
+                if (!/^static\/css\/[^/]+\.css$/.test(asset.name)) continue;
+                const css = asset.source.source().toString();
+                const mapped = css.replace(/(url\(\s*["']?)\/_next\/static\/media\//g, "$1../media/");
+                if (mapped !== css) compilation.updateAsset(asset.name, new webpack.sources.RawSource(mapped));
+              }
+            });
+          });
+        },
+      });
+    }
     if (!dev && nextRuntime === "nodejs") {
       // Next 16 applies outputFileTracingExcludes after compilation. Its
       // entry trace must also avoid traversing mutable data and old releases.

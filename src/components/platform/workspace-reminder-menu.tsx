@@ -1,5 +1,6 @@
 "use client";
 
+import { browserAppPathname } from "@/lib/browser/campus-path";
 import Link from "next/link";
 import { Bell, ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -60,7 +61,7 @@ export function WorkspaceReminderMenu({ themeClassName, onNavigate }: {
       onNavigate={(event) => {
         setOpen(false);
         if (onNavigate) { event.preventDefault(); onNavigate(href); }
-        else if (new URL(href, window.location.origin).pathname === window.location.pathname) {
+        else if (new URL(href, window.location.origin).pathname === browserAppPathname()) {
           window.dispatchEvent(new CustomEvent("workspace-todo-opened", { detail: { href } }));
         }
       }}>

@@ -1,3 +1,4 @@
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import { INTERACTIVE_RUNTIME_VERSIONS } from '@/lib/browser/runtime-asset-versions';
 import { insertInteractiveHeadMarkup } from '@openmaic/generation/interactive-html';
 
@@ -584,5 +585,13 @@ export function patchHtmlForIframe(html: string, options: {
   );
   const injection = '\n' + errorCaptureShim(options.documentRevision) + '\n' + STORAGE_SHIM + '\n' + syncShim + pyodideLoader + '\n' + iframeCss;
 
-  return insertInteractiveHeadMarkup(runtimePatchedHtml, injection);
+  const page = insertInteractiveHeadMarkup(runtimePatchedHtml, injection);
+  // A sandboxed srcdoc has its own fetch and cannot inherit the page adapter.
+  // Rewrite only root-relative, allowlisted runtime references, never third-party
+  // URLs, unrelated document text or an already mapped path.
+  const runtimeBase = browserAppUrl(INTERACTIVE_RUNTIME_BASE);
+  return runtimeBase === INTERACTIVE_RUNTIME_BASE ? page : page.replace(
+    /(["'`(=]\s*)\/api\/openmaic\/interactive-runtime(?=\/)/g,
+    (_match, separator: string) => separator + runtimeBase,
+  );
 }

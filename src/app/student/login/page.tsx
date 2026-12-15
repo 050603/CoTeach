@@ -1,5 +1,7 @@
 "use client";
 
+import { browserAppUrl, campusGatewayPrefix } from "@/lib/browser/campus-path";
+import { GatewaySessionError, GATEWAY_SESSION_ERROR, GATEWAY_ORIGIN_ERROR } from "@/lib/browser/campus-gateway";
 import Link from "next/link";
 import { useState } from "react";
 import { Eye, EyeOff, LoaderCircle, ArrowRight, Lock, UserRound } from "lucide-react";
@@ -27,16 +29,28 @@ export default function StudentLoginPage() {
       });
       const data = await response.json();
       if (!response.ok) {
-        setError(data.message ?? "登录失败");
+        setError(campusGatewayPrefix() && data?.code === "CSRF_REJECTED" ? GATEWAY_ORIGIN_ERROR : data?.message ?? "登录失败");
         return;
+      }
+      if (campusGatewayPrefix()) {
+        // A path-rewriting proxy may lose the host-only cookie or return an
+        // older session. Check the authenticated account before leaving login.
+        const response = await fetch("/api/auth/me", {
+          cache: "no-store", credentials: "same-origin", headers: { "X-OpenPBL-Role": "student" },
+        });
+        const session = await response.json().catch(() => null);
+        if (!response.ok || !data?.user?.id || session?.user?.role !== "student" || session.user.sub !== data.user.id) {
+          setError(GATEWAY_SESSION_ERROR);
+          return;
+        }
       }
       const requestedPage = normalizeStudentRedirect(new URLSearchParams(window.location.search).get("redirect"));
       const defaultPage = data.enrollments?.length === 1
         ? `/student/courses/${data.enrollments[0].offeringId}`
         : "/student";
-      window.location.replace(requestedPage ?? defaultPage);
-    } catch {
-      setError("网络错误，请稍后重试");
+      window.location.replace(browserAppUrl(requestedPage ?? defaultPage));
+    } catch (error) {
+      setError(error instanceof GatewaySessionError ? error.message : "网络错误，请稍后重试");
     } finally {
       setBusy(false);
     }

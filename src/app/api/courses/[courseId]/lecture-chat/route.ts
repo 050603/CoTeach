@@ -140,16 +140,32 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
         message: '上次答复未完成，请重新发送问题。' }, { status: 409, headers: privateHeaders });
     }
     const encoder = new TextEncoder();
-    let disconnected = false;
+    let cancelDelivery: () => void;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
+        let disconnected = false;
+        cancelDelivery = () => {
+          disconnected = true;
+          clearInterval(heartbeat);
+          request.signal.removeEventListener('abort', close);
+        };
+        function close() {
+          if (disconnected) return;
+          cancelDelivery();
+          try { controller.close(); } catch { /* Browser already closed. */ }
+        }
         const emit = (event: LectureChatStreamEvent) => {
           if (disconnected) return;
           try { controller.enqueue(encoder.encode(JSON.stringify(event) + '\n')); }
-          catch { disconnected = true; }
+          catch { cancelDelivery(); }
         };
-        const close = () => { if (!disconnected) { try { controller.close(); } catch { /* Browser already closed. */ } } };
+        // Keep quiet retrieval/model periods below proxy idle timeouts. Heartbeats
+        // carry no answer or status so both live and preview clients ignore them.
+        const heartbeat = claim.run ? setInterval(() => emit({ type: 'heartbeat' }), 15_000) : undefined;
         if (!claim.run) { emit({ type: 'done', thread: claim.thread! }); close(); return; }
+        heartbeat?.unref?.();
+        request.signal.addEventListener('abort', close, { once: true });
+        if (request.signal.aborted) close();
         // A browser disconnect stops delivery, while a server-owned deadline controls execution.
         void (async () => {
           const signal = AbortSignal.timeout(TUTOR_EXECUTION_MS);
@@ -263,9 +279,10 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
           } finally { close(); }
         })();
       },
-      cancel() { disconnected = true; },
+      cancel() { cancelDelivery(); },
     });
-    return new Response(stream, { headers: { ...privateHeaders, 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' } });
+    return new Response(stream, { headers: { ...privateHeaders, 'Cache-Control': 'private, no-store, no-transform',
+      'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' } });
   } catch (error) { return errorResponse(error); }
 }
 

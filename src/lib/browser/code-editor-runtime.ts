@@ -1,3 +1,4 @@
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import { loader } from "@monaco-editor/react";
 import { MONACO_RUNTIME_BASE, MONACO_BUNDLE_RUNTIME_BASE } from "./runtime-asset-versions";
 
@@ -5,12 +6,12 @@ const LOCALE_URL = `${MONACO_RUNTIME_BASE}/nls/lang/zh-cn.js`;
 const LOAD_TIMEOUT_MS = 20_000;
 let runtime: Promise<void> | undefined;
 
-loader.config({ paths: { vs: MONACO_RUNTIME_BASE,
+loader.config({ paths: { vs: browserAppUrl(MONACO_RUNTIME_BASE),
   ...(process.env.NODE_ENV === "production" ? {
-    "vs/editor/editor.main": `${MONACO_BUNDLE_RUNTIME_BASE}/editor.main`,
+    "vs/editor/editor.main": browserAppUrl(`${MONACO_BUNDLE_RUNTIME_BASE}/editor.main`),
     // SDK paths use startsWith rather than a slash boundary. This longer rule
     // keeps require.toUrl('vs/editor/editor.main.css') on the original tree.
-    "vs/editor/editor.main.css": `${MONACO_RUNTIME_BASE}/editor/editor.main.css`,
+    "vs/editor/editor.main.css": browserAppUrl(`${MONACO_RUNTIME_BASE}/editor/editor.main.css`),
   } : {}),
 } });
 
@@ -47,7 +48,7 @@ export function loadCodeEditorRuntime(): Promise<void> {
       loadEditor();
       return;
     }
-    script.src = LOCALE_URL;
+    script.src = browserAppUrl(LOCALE_URL);
     script.dataset.openpblMonacoLocale = "zh-cn";
     script.addEventListener("load", loadEditor);
     script.addEventListener("error", onScriptError);

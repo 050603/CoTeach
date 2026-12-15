@@ -1,5 +1,6 @@
 "use client";
 
+import { browserAppPathname } from "@/lib/browser/campus-path";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
 import { startPhasedPolling } from "@/lib/browser/scoped-read-lane";
@@ -19,7 +20,7 @@ type HookState = {
 };
 
 function isTeacherPage(): boolean {
-  return typeof window !== "undefined" && window.location.pathname.startsWith("/teacher");
+  return typeof window !== "undefined" && browserAppPathname().startsWith("/teacher");
 }
 
 function mergeSnapshot(

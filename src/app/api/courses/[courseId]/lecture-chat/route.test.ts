@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlatformError } from '@/lib/platform/repository';
 import type { LectureChatContext } from '@/lib/courses/lecture-chat-context';
 import type { LectureChatInput, LectureChatStreamEvent, LectureChatThread } from '@/lib/courses/lecture-chat-types';
@@ -453,7 +453,55 @@ describe('private page-scoped lecture chat route', () => {
     expect(mocks.evidence).toHaveBeenCalledOnce();
   });
 
-  it('continues generating and saving after the browser disconnects', async () => {
+  it('uses only completed page-local history to resolve follow-up questions', async () => {
+    const oldPosition = { actionIndex: 0 };
+    mocks.history.mockResolvedValue({ thread: { ...thread, messages: [
+      { id: '1', role: 'student', requestId: 'old', content: '上一个问题', position: oldPosition, createdAt: '2026-01-01' },
+      { id: '2', role: 'assistant', requestId: 'old', content: '上一个教材回答', position: oldPosition, createdAt: '2026-01-01' },
+      { id: '3', role: 'student', requestId: 'failed', content: '失败的问题', position: oldPosition, createdAt: '2026-01-01' },
+      { id: '4', role: 'student', requestId: 'request', content: input.message, position: context.position, createdAt: '2026-01-01' },
+    ] }, requests: [], writable: true });
+    await events(await POST(request(), route));
+    expect(mocks.stream.mock.calls[0][0].messages).toEqual([
+      { role: 'user', content: '上一个问题' }, { role: 'assistant', content: '上一个教材回答' }, { role: 'user', content: input.message },
+    ]);
+    expect(mocks.evidence).toHaveBeenCalledWith(context, `当前问题：${input.message}\n本页上一问题：上一个问题`, expect.any(AbortSignal));
+  });
+});
+
+describe('lecture chat stream lifecycle', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each(['done', 'error'])('keeps a quiet response alive until %s, then releases the timer', async outcome => {
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    mocks.evidence.mockImplementationOnce(async () => {
+      await waiting;
+      if (outcome === 'error') throw new Error('retrieval failed');
+      return { citations: [citation], prompt: '真实教材原文', degraded: false };
+    });
+    const response = await POST(request(), route);
+    expect(response.headers.get('Cache-Control')).toContain('no-transform');
+    expect(response.headers.get('X-Accel-Buffering')).toBe('no');
+    const reader = response.body!.getReader();
+    const readEvent = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value)) as LectureChatStreamEvent;
+    expect((await readEvent()).type).toBe('status');
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await readEvent()).toEqual({ type: 'heartbeat' });
+    }
+    expect(mocks.stream).not.toHaveBeenCalled();
+    release();
+    let terminal = await readEvent();
+    while (terminal.type === 'delta') terminal = await readEvent();
+    expect(terminal.type).toBe(outcome);
+    expect((await reader.read()).done).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(mocks.stream).toHaveBeenCalledTimes(outcome === 'done' ? 1 : 0);
+  });
+
+  it.each(['abort', 'cancel'])('stops heartbeats on browser %s while still generating and saving once', async mode => {
     let release!: () => void;
     const waiting = new Promise<void>(resolve => { release = resolve; });
     let saved!: () => void;
@@ -470,28 +518,17 @@ describe('private page-scoped lecture chat route', () => {
     const response = await POST(request(input, { signal: browser.signal }), route);
     const reader = response.body!.getReader();
     await reader.read();
-    browser.abort();
-    await reader.cancel();
+    expect(vi.getTimerCount()).toBe(1);
+    if (mode === 'abort') browser.abort();
+    else await reader.cancel();
+    expect(vi.getTimerCount()).toBe(0);
+    expect((await reader.read()).done).toBe(true);
     release();
     await completed;
+    expect(mocks.stream).toHaveBeenCalledOnce();
     expect(mocks.stream.mock.calls[0][0].abortSignal.aborted).toBe(false);
     expect(mocks.finish).toHaveBeenCalledOnce();
     expect(mocks.fail).not.toHaveBeenCalled();
-  });
-
-  it('uses only completed page-local history to resolve follow-up questions', async () => {
-    const oldPosition = { actionIndex: 0 };
-    mocks.history.mockResolvedValue({ thread: { ...thread, messages: [
-      { id: '1', role: 'student', requestId: 'old', content: '上一个问题', position: oldPosition, createdAt: '2026-01-01' },
-      { id: '2', role: 'assistant', requestId: 'old', content: '上一个教材回答', position: oldPosition, createdAt: '2026-01-01' },
-      { id: '3', role: 'student', requestId: 'failed', content: '失败的问题', position: oldPosition, createdAt: '2026-01-01' },
-      { id: '4', role: 'student', requestId: 'request', content: input.message, position: context.position, createdAt: '2026-01-01' },
-    ] }, requests: [], writable: true });
-    await events(await POST(request(), route));
-    expect(mocks.stream.mock.calls[0][0].messages).toEqual([
-      { role: 'user', content: '上一个问题' }, { role: 'assistant', content: '上一个教材回答' }, { role: 'user', content: input.message },
-    ]);
-    expect(mocks.evidence).toHaveBeenCalledWith(context, `当前问题：${input.message}\n本页上一问题：上一个问题`, expect.any(AbortSignal));
   });
 });
 

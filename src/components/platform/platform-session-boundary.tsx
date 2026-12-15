@@ -1,5 +1,6 @@
 "use client";
 
+import { browserAppPathname } from "@/lib/browser/campus-path";
 import "./platform.css";
 import "./desktop-layout.css";
 import "./mobile-layout.css";
@@ -19,7 +20,7 @@ function StandaloneLearningSession({ children }: { children: ReactNode }) {
 /** Course-platform pages use their own authenticated API, while classroom
  * implementation routes retain their existing session provider. */
 export function PlatformSessionBoundary({ children }: { children: ReactNode }) {
-  const pathname = usePathname();
+  const pathname = browserAppPathname(usePathname());
   if (/^\/student\/classroom\/[^/]+\/materials\/?$/u.test(pathname)) {
     return <StudentClassroomThemeProvider>{children}</StudentClassroomThemeProvider>;
   }

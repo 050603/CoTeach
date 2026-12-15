@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { uploadMultipartWithReceipt } from '@/lib/browser/upload-request';
+import { uploadProgressLabel } from '@/lib/browser/upload-transport';
 import { LoaderCircle, Upload } from "lucide-react";
 import { Pill } from "@/components/ui";
 import type { Course } from "@/lib/session/types";
@@ -20,6 +21,7 @@ export function FinalArtifactSubmission({
   compact?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>();
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string }>();
 
   async function submit(file: File) {
@@ -34,13 +36,14 @@ export function FinalArtifactSubmission({
       return;
     }
     setBusy(true);
+    setUploadProgress(undefined);
     setMessage(undefined);
     try {
       const body = new FormData();
       body.append("file", file);
       body.append("title", file.name);
       const response = await uploadMultipartWithReceipt(`local-artifact:${course.id}`, file, body, {
-        endpoint: `/api/courses/${encodeURIComponent(course.id)}/showcase/artifacts/pdf`, requestIdField: 'requestId', receiptShape: 'artifact',
+        endpoint: `/api/courses/${encodeURIComponent(course.id)}/showcase/artifacts/pdf`, requestIdField: 'requestId', receiptShape: 'artifact', onProgress: setUploadProgress,
       });
       const payload = await response.json().catch(() => null) as { message?: string; sequence?: number } | null;
       if (!response.ok) throw new Error(payload?.message ?? `提交失败（${response.status}）`);
@@ -53,7 +56,7 @@ export function FinalArtifactSubmission({
     }
   }
 
-  const uploadControl = <label data-pbl-control-feedback="action" data-pbl-focus-surface className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-student)] px-4 text-sm font-semibold text-[var(--pbl-on-color)] transition hover:bg-[var(--pbl-student-hover)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">{busy ? <LoaderCircle className="animate-spin" size={17} /> : <Upload size={17} />}{busy ? "上传中…" : compact ? "上传材料" : "选择成果文件"}<input accept=".pdf,.doc,.docx,.pptx,.xlsx,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.txt,.md,.csv,.json,.xml,.yaml,.yml,.sql,.py,.js,.jsx,.ts,.tsx,.html,.css,.java,.c,.cpp,.h" className="sr-only" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void submit(file); }} type="file" />
+  const uploadControl = <label data-pbl-control-feedback="action" data-pbl-focus-surface className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-student)] px-4 text-sm font-semibold text-[var(--pbl-on-color)] transition hover:bg-[var(--pbl-student-hover)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">{busy ? <LoaderCircle className="animate-spin" size={17} /> : <Upload size={17} />}{busy ? uploadProgressLabel(uploadProgress) : compact ? "上传材料" : "选择成果文件"}<input accept=".pdf,.doc,.docx,.pptx,.xlsx,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.txt,.md,.csv,.json,.xml,.yaml,.yml,.sql,.py,.js,.jsx,.ts,.tsx,.html,.css,.java,.c,.cpp,.h" className="sr-only" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void submit(file); }} type="file" />
   </label>;
 
   if (compact) return <div className="flex min-w-0 flex-wrap items-center gap-2">{uploadControl}{message ? <span aria-live="polite" className={`max-w-[22rem] text-xs ${message.tone === "ok" ? "text-emerald-700" : "text-rose-700"}`} role={message.tone === "error" ? "alert" : undefined}>{message.text}</span> : null}</div>;

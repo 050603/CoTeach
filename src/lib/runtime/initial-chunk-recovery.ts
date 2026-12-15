@@ -1,3 +1,5 @@
+import { BNU_GATEWAY, BNU_MAPPING } from "@/lib/browser/campus-path";
+
 // This native inline script must run even when the Next.js bootstrap itself is missing.
 // Keep its source static so server bundling cannot introduce runtime dependencies.
 export const INITIAL_CHUNK_RECOVERY_SCRIPT = String.raw`
@@ -6,6 +8,25 @@ export const INITIAL_CHUNK_RECOVERY_SCRIPT = String.raw`
   const doc = document;
   const path = location.pathname;
   const page = path + location.search;
+  const gateway = location.origin === ${JSON.stringify(BNU_GATEWAY)} ? path.match(${BNU_MAPPING})?.[0] : "";
+  if (gateway && doc.head) {
+    // The parser may already have attempted critical styles before this
+    // script. React adds more stylesheets during hydration and navigation.
+    const head = doc.head;
+    function routeAsset(link) {
+      if (!(link instanceof HTMLLinkElement) || !["stylesheet", "preload"].includes(link.rel)) return;
+      const href = link.getAttribute("href");
+      if (href && /^\/(?:_next\/static\/|brand\/|media\/|fonts\/)/.test(href)) link.href = gateway + href;
+    }
+    head.querySelectorAll('link[rel="stylesheet"],link[rel="preload"]').forEach(routeAsset);
+    for (const method of ["appendChild", "insertBefore"]) {
+      const insert = head[method];
+      head[method] = function(node, ...rest) {
+        routeAsset(node);
+        return insert.call(this, node, ...rest);
+      };
+    }
+  }
   const attemptKey = "openpbl:chunk-recovery-at";
   const pathKey = "openpbl:initial-chunk-recovery-path";
   const historyKey = "__openPblInitialChunkAttempt";
@@ -20,7 +41,8 @@ export const INITIAL_CHUNK_RECOVERY_SCRIPT = String.raw`
         script.hasAttribute("data-webpack") || script.hasAttribute("data-nscript")) return false;
     if (script.parentElement !== doc.head && script.parentElement !== doc.body) return false;
     const url = new URL(script.src, doc.baseURI);
-    return url.origin === location.origin && url.pathname.startsWith("/_next/static/chunks/") &&
+    return url.origin === location.origin && (url.pathname.startsWith("/_next/static/chunks/") ||
+      (gateway && url.pathname.startsWith(gateway + "/_next/static/chunks/"))) &&
       /\.m?js$/i.test(url.pathname);
   }
   function rememberScripts() {
@@ -90,7 +112,27 @@ export const INITIAL_CHUNK_RECOVERY_SCRIPT = String.raw`
     }
     return false;
   }
-  function resourceError(event) { failed(event.target); }
+  // Next emits entry scripts before the application can install its fetch
+  // adapter. Only retry a failed, unmapped, same-origin static asset once.
+  function resourceError(event) {
+    const el = event.target;
+    if (gateway && !mounted && state === "starting" && !interacted && location.pathname === path) {
+      if (el instanceof HTMLLinkElement && el.rel === "stylesheet" &&
+          el.getAttribute("href")?.startsWith("/_next/static/css/")) {
+        el.href = gateway + el.getAttribute("href");
+        return;
+      }
+      if (isEntry(el) && el.getAttribute("src").startsWith("/_next/static/chunks/")) {
+        const replacement = doc.createElement("script");
+        for (const attr of el.attributes) if (attr.name !== "src") replacement.setAttribute(attr.name, attr.value);
+        replacement.src = gateway + el.getAttribute("src");
+        parsedScripts?.add(replacement);
+        el.replaceWith(replacement);
+        return;
+      }
+    }
+    failed(el);
+  }
   function rejection(event) { report(event.reason); }
   function interaction() { interacted = true; }
   function onLoad() { loaded = true; finish(); }

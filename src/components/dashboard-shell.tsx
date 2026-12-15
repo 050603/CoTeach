@@ -1,5 +1,6 @@
 "use client";
 
+import { browserAppPathname, browserAppUrl } from "@/lib/browser/campus-path";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
@@ -143,7 +144,7 @@ export function DashboardTopBar({
   backHref,
   backLabel,
 }: DashboardTopBarProps) {
-  const pathname = usePathname();
+  const pathname = browserAppPathname(usePathname());
   const session = useSession();
   const [openPanel, setOpenPanel] = useState<OpenPanel>(null);
   const readStorageKey = notificationReadStorageKey(role, session.studentId);
@@ -233,7 +234,7 @@ export function DashboardTopBar({
     });
     if (!response.ok) return;
     if (!isTeacher) await clearAllClassroomResourceCaches().catch(() => undefined);
-    window.location.assign(isTeacher ? "/teacher/login" : "/student");
+    window.location.assign(browserAppUrl(isTeacher ? "/teacher/login" : "/student"));
   }
 
   return (

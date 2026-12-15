@@ -69,6 +69,7 @@ export type LectureChatInput = LectureChatPage & LectureChatPosition & {
 };
 
 export type LectureChatStreamEvent =
+  | { type: 'heartbeat' }
   | { type: 'status'; message: string }
   | { type: 'delta'; text: string }
   | { type: 'done'; thread: LectureChatThread }

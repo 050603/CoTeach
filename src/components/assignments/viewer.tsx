@@ -1,5 +1,6 @@
 "use client";
 
+import { browserAppUrl } from "@/lib/browser/campus-path";
 import dynamic from "next/dynamic";
 import { ChevronLeft, ChevronRight, Minus, Plus, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -160,7 +161,7 @@ function FilePreview({ file, role, positions, adjacent, presenting, canRegenerat
         kind === "image" ? <div className={styles.image}>
           {/* Authenticated original images are streamed from the assignment endpoint. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={url} alt={presenting ? "作品图片" : file.name} onError={mediaError} style={{width:scale * 100 + "%", height:scale * 100 + "%"}}/>
+          <img src={browserAppUrl(url)} alt={presenting ? "作品图片" : file.name} onError={mediaError} style={{width:scale * 100 + "%", height:scale * 100 + "%"}}/>
         </div> :
         kind === "video" || kind === "audio" ? <MediaViewer kind={kind} url={url} title={presenting ? "作品媒体" : file.name} time={saved.time} remember={remember} onError={mediaError}/> :
         <TextFile url={url} remember={remember} top={saved.scrollTop} scale={scale} onRetry={reload}/>}
@@ -187,7 +188,7 @@ function FilePreview({ file, role, positions, adjacent, presenting, canRegenerat
 function MediaViewer({kind: Media, url, title, time, remember, onError}: {
   kind: "video" | "audio"; url: string; title: string; time?: number; remember: (patch: Position) => void; onError: () => void;
 }) {
-  return <Media controls preload="metadata" src={url} aria-label={title} onError={onError}
+  return <Media controls preload="metadata" src={browserAppUrl(url)} aria-label={title} onError={onError}
     onLoadedMetadata={e => {if (time) e.currentTarget.currentTime = time;}}
     onTimeUpdate={e => remember({time:e.currentTarget.currentTime})}/>;
 }

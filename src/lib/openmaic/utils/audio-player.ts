@@ -9,6 +9,7 @@
 import { db } from '@openmaic/lib/utils/database';
 import { createLogger } from '@openmaic/lib/logger';
 import { hasWavHeader, normalizePlayableWav } from '@openmaic/lib/audio/wav-container';
+import { browserAppPathname, browserAppUrl } from '@/lib/browser/campus-path';
 import {
   acquireClassroomForeground,
   isClassroomResourceCacheActive,
@@ -31,9 +32,10 @@ const NETWORK_RECOVERY_DELAYS_MS = [500, 1_500];
 function classroomPlaybackUrl(audioUrl?: string): string | undefined {
   if (!audioUrl) return audioUrl;
   try {
-    const url = new URL(audioUrl, window.location.href);
-    if (url.origin !== window.location.origin
-      || !/^\/api\/openmaic\/classroom-media\/[^/]+\/.+\.wav$/i.test(url.pathname)) return audioUrl;
+    const playbackUrl = browserAppUrl(audioUrl);
+    const url = new URL(playbackUrl, window.location.href);
+    if (url.origin !== window.location.origin || url.username || url.password
+      || !/^\/api\/openmaic\/classroom-media\/[^/]+\/.+\.wav$/i.test(browserAppPathname(url.pathname))) return playbackUrl;
     url.searchParams.set('audio', 'compact');
     return `${url.pathname}${url.search}${url.hash}`;
   } catch {

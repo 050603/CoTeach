@@ -1,5 +1,8 @@
+"use client";
+
 import Image from "next/image";
 import type { CSSProperties } from "react";
+import { browserAppUrl, campusGatewayPrefix } from "@/lib/browser/campus-path";
 
 /**
  * CoTeach 品牌标识。
@@ -64,14 +67,14 @@ export function CoTeachLogo({
       }}
     >
       <Image
-        src={SOURCES[variant]}
+        src={browserAppUrl(SOURCES[variant])}
         alt="CoTeach"
         width={width}
         height={height}
         priority={priority}
         // Classroom marks render at 28–36px; avoid transferring the 1254px
         // original to every student. Next shares and caches sized variants.
-        unoptimized={variant !== "icon"}
+        unoptimized={variant !== "icon" || !!campusGatewayPrefix()}
         style={{
           display: "block",
           height,

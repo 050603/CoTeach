@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, Upload } from "lucide-react";
+import { browserAppUrl } from "@/lib/browser/campus-path";
+import { sendUpload } from "@/lib/browser/upload-transport";
 import type { AssignmentFileInfo } from "@/lib/assignments/contract";
 import styles from "./fields.module.css";
 
@@ -24,21 +26,12 @@ export function validateFiles(files: File[], count: number, maxMiB: number, exte
   return "";
 }
 
-function postFile(request: XMLHttpRequest, scope: Scope, file: File, progress: (percent: number) => void) {
-  return new Promise<AssignmentFileInfo>((resolve, reject) => {
-    request.open("POST", `/api/platform/assignment-files?${new URLSearchParams({ ...scope, name: file.name })}`);
-    request.responseType = "json";
-    request.upload.onprogress = event => {
-      if (event.lengthComputable) progress(Math.round(event.loaded * 100 / event.total));
-    };
-    request.onload = () => {
-      if (request.status >= 200 && request.status < 300 && request.response?.file?.id) resolve(request.response.file);
-      else reject(new Error(request.response?.message ?? (request.status === 413 ? "文件过大，请换用较小的文件。" : "文件上传失败，请重试。")));
-    };
-    request.onerror = () => reject(new Error("网络异常，文件上传失败。"));
-    request.onabort = () => reject(new Error("上传已取消。"));
-    request.send(file);
-  });
+async function postFile(request: XMLHttpRequest, scope: Scope, file: File, progress: (percent: number) => void): Promise<AssignmentFileInfo> {
+  request.open("POST", browserAppUrl(`/api/platform/assignment-files?${new URLSearchParams({ ...scope, name: file.name })}`));
+  request.responseType = "json";
+  await sendUpload(request, file, progress);
+  if (request.status >= 200 && request.status < 300 && request.response?.file?.id) return request.response.file;
+  throw new Error(request.response?.message ?? (request.status === 413 ? "文件过大，请换用较小的文件。" : "文件上传未确认，请检查登录状态后重试。"));
 }
 
 export function AssignmentUpload({ label, scope, extensions, count, maxMiB, disabled, onFiles, onPending, dropHint }: {
@@ -82,7 +75,7 @@ export function AssignmentUpload({ label, scope, extensions, count, maxMiB, disa
         complete.push(await postFile(xhr, scope, file, report));
       } catch (error) {
         if (request.current !== xhr) return;
-        if (error instanceof Error && error.message === "上传已取消。") {
+        if (error instanceof DOMException && error.name === "AbortError") {
           setFailure(null);
         } else {
           setFailure({ message: error instanceof Error ? error.message : "上传失败，请重试。", remaining: files.slice(complete.length) });

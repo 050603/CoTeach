@@ -1,6 +1,8 @@
 "use client";
 
 import { Suspense, useState } from "react";
+import { browserAppUrl, campusGatewayPrefix } from "@/lib/browser/campus-path";
+import { GATEWAY_SESSION_ERROR, GATEWAY_ORIGIN_ERROR } from "@/lib/browser/campus-gateway";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ArrowRight, Eye, EyeOff, Lock, User } from "lucide-react";
@@ -40,7 +42,7 @@ function TeacherLoginPageContent() {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        setError(data?.message ?? "登录失败");
+        setError(campusGatewayPrefix() && data?.code === "CSRF_REJECTED" ? GATEWAY_ORIGIN_ERROR : data?.message ?? "登录失败");
         setApplicationBlocked(data?.code === "TEACHER_PENDING" || data?.code === "TEACHER_REJECTED");
         return;
       }
@@ -50,11 +52,15 @@ function TeacherLoginPageContent() {
         headers: { "X-OpenPBL-Role": "teacher" },
       });
       const session = await sessionResponse.json().catch(() => null);
+      if (campusGatewayPrefix() && (!sessionResponse.ok || !data?.user?.id || session?.user?.sub !== data.user.id)) {
+        setError(GATEWAY_SESSION_ERROR);
+        return;
+      }
       if (!sessionResponse.ok || !["teacher", "admin"].includes(session?.user?.role)) {
         setError("浏览器未能保存登录状态。请允许本站使用 Cookie，并确认通过 HTTPS 地址访问后重试。");
         return;
       }
-      window.location.replace(redirect);
+      window.location.replace(browserAppUrl(redirect));
     } catch (err) {
       setError(err instanceof Error ? err.message : "网络错误,请重试");
     } finally {

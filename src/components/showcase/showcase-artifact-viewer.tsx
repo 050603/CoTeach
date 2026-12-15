@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, FileText, LoaderCircle } from "lucide-react";
 import { RichDocumentPreview } from "@/components/teacher/rich-document-preview";
-import { loadPdfRuntime } from "@/lib/browser/pdf-runtime";
+import { openPreviewPdf } from "@/lib/browser/pdf-document";
 import type { FinalArtifactSummary, ShowcaseDisplayMode, ShowcasePresentationSnapshot } from "@/lib/session/types";
 import { applyViewPosition, indexDocumentBlocks, readViewPosition } from "@/lib/showcase/view-position";
 import styles from "./showcase-viewer.module.css";
@@ -268,16 +268,10 @@ export function PdfArtifactViewer({
   useEffect(() => {
     const controller = new AbortController();
     let loaded: PdfDocument | undefined;
-    const bytes = readBytes ? readBytes(contentUrl, controller.signal)
-      : fetch(contentUrl, { cache: "no-store", signal: controller.signal }).then(response => {
-        if (!response.ok) throw new Error(`PDF 读取失败（${response.status}）`);
-        return response.arrayBuffer();
-      });
-    void bytes.then(async data => {
-        const pdfjs = await loadPdfRuntime() as PdfJsModule;
-        if (controller.signal.aborted) return;
-        loaded = await pdfjs.getDocument({ data }).promise;
-        if (controller.signal.aborted) { await loaded.destroy?.(); return; }
+    void openPreviewPdf<PdfDocument>(contentUrl, controller.signal, readBytes)
+      .then((document) => {
+        if (controller.signal.aborted) { void document.destroy?.(); return; }
+        loaded = document;
         onPageCount?.(loaded.numPages);
         setPdf(loaded);
       })
@@ -560,4 +554,3 @@ function ViewerError({ message, onRetry }: { message: string; onRetry?: () => vo
 
 type PdfPage = { getViewport: (input: { scale: number }) => { width: number; height: number }; render: (input: { canvas: HTMLCanvasElement; canvasContext: CanvasRenderingContext2D; viewport: { width: number; height: number } }) => { promise: Promise<void>; cancel?: () => void } };
 type PdfDocument = { numPages: number; getPage: (pageNumber: number) => Promise<PdfPage>; destroy?: () => Promise<void> };
-type PdfJsModule = { GlobalWorkerOptions: { workerSrc: string }; getDocument: (input: { data: ArrayBuffer }) => { promise: Promise<PdfDocument> } };
