@@ -10,6 +10,7 @@ export type GenerationCallTiming = {
 };
 export type GenerationPerformanceSnapshot = {
   schemaVersion: 1; executionId: string; queuedAt: number; startedAt: number; updatedAt: number;
+  designHandoffId?: string;
   /** Sum of concurrent work is not course wall time. */
   phases: Partial<Record<GenerationTimingPhase, { count: number; totalMs: number; maxMs: number }>>;
   waiting?: Partial<Record<GenerationResourceKind, number>>;
@@ -87,7 +88,9 @@ export async function runWithGenerationPerformance<T>(operation: () => Promise<T
 }): Promise<T> {
   const now = options.now ?? Date.now;
   const startedAt = now();
+  const handoff = currentGenerationExecution()?.designHandoffId;
   const store: Store = { now, snapshot: { schemaVersion: 1, executionId: options.executionId,
+    ...(handoff ? { designHandoffId: handoff } : {}),
     queuedAt: options.queuedAt, startedAt, updatedAt: startedAt, phases: {}, milestones: {},
     courseQueueMs: Math.max(0, startedAt - options.queuedAt), wallMs: 0, settled: false } };
   let writes = Promise.resolve();

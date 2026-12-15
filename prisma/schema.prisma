@@ -200,6 +200,8 @@ model CourseOffering {
   domainEvents          DomainEvent[]
   fileAssets            FileAsset[]
 
+  assignmentFiles AssignmentFile[]
+
   @@index([status, startsAt])
 }
 
@@ -256,6 +258,9 @@ model Enrollment {
   learningSignals       LearningSignal[]
   interventions         Intervention[]
 
+  assignmentStates AssignmentState[]
+  assignmentFiles  AssignmentFile[]
+
   @@unique([userId, offeringId])
   @@index([offeringId, status])
 }
@@ -307,6 +312,9 @@ model Activity {
   workPlanItems      WorkPlanItem[]
   learningEvents     LearningEvent[]
 
+  assignmentStates AssignmentState[]
+  assignmentFiles  AssignmentFile[]
+
   @@unique([chapterId, position])
   @@index([chapterId, type, isOpen])
 }
@@ -346,6 +354,9 @@ model ActivitySubmission {
 
   enrollment Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
   activity   Activity   @relation(fields: [activityId], references: [id], onDelete: Restrict)
+
+  assignmentGrade       AssignmentGrade?
+  assignmentAttachments AssignmentAttachment[]
 
   @@index([enrollmentId, activityId, submittedAt])
   @@index([activityId, submittedAt, id])
@@ -1389,6 +1400,9 @@ model FileAsset {
   textbookRevisions TextbookRevision[] @relation("TextbookRevisionSource")
   textbookFigures   TextbookFigure[]   @relation("TextbookFigureAsset")
 
+  assignmentFile    AssignmentFile? @relation("AssignmentSource")
+  assignmentPreview AssignmentFile? @relation("AssignmentPreview")
+
   @@index([offeringId, createdAt])
   @@index([sha256])
   @@index([sourceAssetId])
@@ -1781,4 +1795,71 @@ model PeerReviewAssignment {
   @@unique([instanceId, reviewerParticipationId, targetParticipationId])
   @@index([reviewerParticipationId, status])
   @@index([targetParticipationId, status])
+}
+
+// Assignment drafts are private. Only a committed ActivitySubmission is work handed in.
+model AssignmentState {
+  activityId      String
+  enrollmentId    String
+  extendedUntil   DateTime?
+  draft           Json?
+  draftVersion    Int       @default(0)
+  lastRequestId   String?
+  lastFingerprint String?
+  updatedAt       DateTime  @updatedAt
+
+  activity   Activity   @relation(fields: [activityId], references: [id], onDelete: Restrict)
+  enrollment Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
+
+  @@id([activityId, enrollmentId])
+  @@index([enrollmentId])
+}
+
+model AssignmentFile {
+  id           String    @id
+  offeringId   String
+  activityId   String?
+  enrollmentId String?
+  fieldId      String?
+  status       String
+  previewId    String?   @unique
+  startedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  error        String?
+
+  offering    CourseOffering         @relation(fields: [offeringId], references: [id], onDelete: Restrict)
+  activity    Activity?              @relation(fields: [activityId], references: [id], onDelete: Restrict)
+  enrollment  Enrollment?            @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
+  asset       FileAsset              @relation("AssignmentSource", fields: [id], references: [id], onDelete: Restrict)
+  preview     FileAsset?             @relation("AssignmentPreview", fields: [previewId], references: [id], onDelete: Restrict)
+  attachments AssignmentAttachment[]
+
+  @@index([activityId, enrollmentId])
+  @@index([status, createdAt])
+}
+
+model AssignmentAttachment {
+  submissionId String
+  fileId       String
+  fieldId      String
+
+  submission ActivitySubmission @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  file       AssignmentFile     @relation(fields: [fileId], references: [id], onDelete: Restrict)
+
+  @@id([submissionId, fileId])
+  @@index([fileId])
+}
+
+model AssignmentGrade {
+  submissionId     String    @id
+  score            Float
+  comment          String    @db.Text
+  version          Int       @default(1)
+  teacherId        String
+  publishedAt      DateTime?
+  publishedScore   Float?
+  publishedComment String?   @db.Text
+  updatedAt        DateTime  @updatedAt
+
+  submission ActivitySubmission @relation(fields: [submissionId], references: [id], onDelete: Restrict)
 }

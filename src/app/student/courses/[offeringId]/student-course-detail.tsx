@@ -29,6 +29,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import type { AssignmentStatus } from "@/lib/assignments/contract";
+import { formatCourseTimestamp } from "@/lib/platform/course-identity";
 import { activityTypeLabel } from "@/lib/platform/labels";
 import { loadJSON, saveJSON } from "@/lib/session/storage";
 import { WorkspaceAccountMenu } from "@/components/platform/workspace-nav";
@@ -52,6 +54,8 @@ type Activity = {
   description: string | null;
   isOpen: boolean;
   classroomStatus?: string | null;
+  assignment?: AssignmentStatus;
+  opensAt?: string | null;
   progress: ActivityProgress;
 };
 
@@ -116,12 +120,24 @@ function normalized(value?: string | null) {
   return value?.toLowerCase() ?? "";
 }
 
+function assignmentState(status: AssignmentStatus) {
+  if (status.submittedAt) {
+    if (status.canSubmit && status.hasDraft) return "已提交 · 有新草稿";
+    if (status.published) return "已批阅 · 查看成绩";
+    return status.canSubmit ? "已提交 · 可更新" : "已提交";
+  }
+  if (status.expired) return "已截止 · 未交";
+  if (!status.canSubmit) return "未提交 · 只读";
+  return status.hasDraft ? "草稿 · 继续完成" : "未提交 · 去完成";
+}
+
 function isCompleted(activity: Activity) {
+  if (activity.assignment) return Boolean(activity.assignment.submittedAt);
   return normalized(activity.progress.status) === "completed";
 }
 
 function isInProgress(activity: Activity) {
-  return normalized(activity.progress.status) === "in_progress";
+  return Boolean(activity.assignment?.hasDraft) || normalized(activity.progress.status) === "in_progress";
 }
 
 function classroomActivityLabel(activity: Activity, courseFinished: boolean) {
@@ -146,7 +162,7 @@ function flattenTasks(course: Course): CourseTask[] {
 
 function findNextTask(tasks: CourseTask[]) {
   const unfinished = tasks.filter(
-    ({ chapter, activity }) => chapter.isOpen && activity.isOpen && !isCompleted(activity),
+    ({ chapter, activity }) => chapter.isOpen && activity.isOpen && activity.assignment?.canSubmit !== false && !isCompleted(activity),
   );
   const learningTasks = unfinished.filter(({ activity }) => activity.classroomStatus !== "finished");
   return (
@@ -516,6 +532,7 @@ export default function StudentCoursePage({ initial }: { initial?: InitialCourse
                 >
                   {courseFinished
                     ? "查看学习记录"
+                    : nextTask.activity.assignment ? nextTask.activity.assignment.hasDraft ? "继续完成作业" : "去完成作业"
                     : viewClassroom ? "查看课堂"
                     : completed || isInProgress(nextTask.activity) ? "继续学习" : "开始学习"}
                   <ArrowRight size={16} />
@@ -629,11 +646,16 @@ export default function StudentCoursePage({ initial }: { initial?: InitialCourse
                                           {chapterIndex + 1}.{taskIndex + 1} · {activityTypeLabel(activity.type)}
                                         </span>
                                         <strong title={activity.title}>{activity.title}</strong>
+                                        {isOpen && activity.assignment?.dueAt ? <span className="mt-1">
+                                          {activity.assignment.extended ? "个人延期至 " : "截止 "}{formatCourseTimestamp(activity.assignment.dueAt).slice(0, 16)}
+                                        </span> : !isOpen && chapter.isOpen && activity.type === "Assignment" && activity.opensAt ? <span className="mt-1">
+                                          计划开放 {formatCourseTimestamp(activity.opensAt).slice(0, 16)}
+                                        </span> : null}
                                       </span>
                                       <span className={`pbl-student-task-state${inProgress ? " is-progress" : ""}`}>
                                         {!isOpen ? (
                                           <><LockKeyhole size={14} /> 未解锁</>
-                                        ) : classroomLabel ?? (isCompleted(activity) ? (
+                                        ) : activity.assignment ? assignmentState(activity.assignment) : classroomLabel ?? (isCompleted(activity) ? (
                                           <><Check size={15} /> 已完成</>
                                         ) : isInProgress(activity) ? (
                                           courseFinished ? "未完成" : "已开始"

@@ -231,7 +231,7 @@ export function RegistrationForm({ username, onUsernameChange, busy, onBusyChang
             <button className="pbl-auth-secondary" type="button" onClick={reloadOrganizations}>重新连接</button>
           </div>
         ) : (
-          <form className={styles.form} onSubmit={verifyOrganization}>
+          <form method="post" className={styles.form} onSubmit={verifyOrganization}>
             {organizations.length > 0 ? (
               <div className="pbl-auth-field">
                 <label htmlFor={organizationFieldId} id={`${organizationFieldId}-label`}>加入组织</label>
@@ -291,7 +291,7 @@ export function RegistrationForm({ username, onUsernameChange, busy, onBusyChang
         )}
       </>
     ) : (
-      <form className={styles.form} onSubmit={submitProfile} noValidate>
+      <form method="post" className={styles.form} onSubmit={submitProfile} noValidate>
         <div className={styles.organizationSummary}>
           {selectedOrganization ? <>
             <Building2 size={18} aria-hidden="true"/>

@@ -11,12 +11,13 @@ import { activityTypeLabel, progressStatusLabel } from "@/lib/platform/labels";
 
 import { StudentClassroomDetail, StudentClassroomDetailSkeleton } from "@/components/platform/student-classroom-detail";
 import type { StudentClassroomActivity } from "@/components/platform/student-classroom-detail.types";
-import { SurveyQuestionFields } from "@/components/platform/survey-question-fields";
 import { surveyTextAnswer, type SurveyAnswer, type SurveyQuestion } from "@/lib/platform/survey";
 import { StudentExperimentAssessment } from "@/components/platform/student-experiment-assessment";
+import type { StudentAssignment } from "@/lib/assignments/contract";
+import { StudentAssignmentPage } from "@/components/assignments/student";
 import { StudentSurveyExperience } from "@/components/platform/student-survey-experience";
 import { StudentPdfResourceViewer } from "@/components/classroom/simple-stage-resources";
-type Activity = StudentClassroomActivity & { type: string; description: string | null; config?: { content?: string; url?: string; resourceKind?: "link" | "file"; fileName?: string; questions?: SurveyQuestion[] }; progress: { status: string; progressData?: { answer?: string; answers?: Record<string, SurveyAnswer> } } };
+type Activity = StudentClassroomActivity & { type: string; assignment?: StudentAssignment; description: string | null; config?: { content?: string; url?: string; resourceKind?: "link" | "file"; fileName?: string; questions?: SurveyQuestion[] }; progress: { status: string; progressData?: { answer?: string; answers?: Record<string, SurveyAnswer> } } };
 
 async function fetchActivity(activityId: string, signal: AbortSignal): Promise<Activity> {
   recordWorkspaceRequest("student.activity");
@@ -37,7 +38,9 @@ function StudentActivityContent({ activityId }: { activityId: string }) {
   const [busy, setBusy] = useState(false);
   const [answer, setAnswer] = useState("");
   const [answers, setAnswers] = useState<Record<string, SurveyAnswer>>({});
-  const [saved, setSaved] = useState(false);
+  const [lastSubmission, setLastSubmission] = useState<{ answer: string; answers: Record<string, SurveyAnswer> }>();
+  const saveStatus = !lastSubmission ? "idle"
+    : lastSubmission.answer === answer && lastSubmission.answers === answers ? "saved" : "changed";
   const recordingResource = useRef<string | null>(null);
 
   useEffect(() => {
@@ -56,12 +59,14 @@ function StudentActivityContent({ activityId }: { activityId: string }) {
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (busy || !activity?.isOpen) return;
-    setBusy(true); setError(null); setSaved(false);
+    const submitted = { answer, answers };
+    setBusy(true); setError(null);
     try {
-      const response = await fetch(`/api/platform/activities/${activity.id}/submit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ answer, answers }) });
+      const response = await fetch(`/api/platform/activities/${activity.id}/submit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(submitted) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message ?? "提交失败");
-      setActivity({ ...activity, progress: { status: "completed", progressData: data.progress.progressData } }); setSaved(true);
+      setActivity({ ...activity, progress: { status: "completed", progressData: data.progress.progressData } });
+      setLastSubmission(submitted);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "提交失败，请重试"); }
     finally { setBusy(false); }
   }
@@ -106,7 +111,18 @@ function StudentActivityContent({ activityId }: { activityId: string }) {
       <StudentExperimentAssessment activityId={activity.id} layout="full" phase="posttest" />
     </div>
   </StudentShell>;
-  if (activity.type === "Form") return <StudentSurveyExperience activity={activity} answers={answers} busy={busy} error={error} saved={saved} onAnswersChange={(next) => { setAnswers(next); setSaved(false); }} onSubmit={submit} />;
+  if (activity.type === "Assignment") {
+    if (activity.assignment) return <StudentAssignmentPage initial={activity.assignment} />;
+    return <StudentShell backHref={`/student/courses/${activity.offering.id}`} backLabel="返回课程">
+      <section className="mx-auto max-w-3xl py-8">
+        <h1 className="text-2xl font-semibold">{activity.title}</h1>
+        {activity.isOpen
+          ? <p className="mt-4" role="alert">暂时无法读取作业，请刷新后重试。</p>
+          : <p className="mt-4" role="status">作业尚未开放或已暂停，请等待教师开放。</p>}
+      </section>
+    </StudentShell>;
+  }
+  if (activity.type === "Form") return <StudentSurveyExperience activity={activity} answers={answers} busy={busy} error={error} saveStatus={saveStatus} onAnswersChange={setAnswers} onSubmit={submit} />;
   if (activity.type === "Resource") {
     const resourceUrl = activity.config?.url;
     const uploadedPdf = Boolean(resourceUrl && /^\/api\/uploads\/[0-9a-f-]+$/i.test(resourceUrl));
@@ -158,9 +174,10 @@ function StudentActivityContent({ activityId }: { activityId: string }) {
           {!activity.isOpen ? <p role="status">此任务尚未解锁，请等待教师开放。</p> : <>
             {activity.config?.content && <div className="whitespace-pre-wrap text-sm leading-8">{activity.config.content}</div>}
             {activity.config?.url && (/^https?:\/\//i.test(activity.config.url) || /^\/api\/uploads\/[0-9a-f-]+$/i.test(activity.config.url)) && <a href={activity.config.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center text-[var(--pbl-student)] underline underline-offset-4">{activity.config.resourceKind === "file" ? `打开 ${activity.config.fileName || "PDF 参考资料"}` : "打开参考资料"} ↗</a>}
-            {activity.type !== "Resource" && (activity.config?.questions?.length ? activity.type === "Form" ? <SurveyQuestionFields answers={answers} onChange={(next) => { setAnswers(next); setSaved(false); }} questions={activity.config.questions.map((question) => ({ ...question, type: question.type ?? "short-text", chartType: question.chartType ?? "donut", options: question.options ?? [] }))} /> : activity.config.questions.map((question, index) => <label key={question.id} className="block text-sm font-medium">{index + 1}. {question.title}{question.required !== false ? "（必答）" : "（选答）"}<textarea required={question.required !== false} maxLength={10000} className="mt-3 min-h-28 w-full rounded-[10px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-3" value={surveyTextAnswer(answers[question.id])} onChange={(event) => { setAnswers({ ...answers, [question.id]: event.target.value }); setSaved(false); }} /></label>) : <label className="block text-sm font-medium">{activity.type === "Assignment" ? "作业内容" : "你的回答"}<textarea required maxLength={30000} className="mt-3 min-h-48 w-full rounded-[10px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-3" value={answer} onChange={(event) => { setAnswer(event.target.value); setSaved(false); }} /></label>)}
+            {activity.type !== "Resource" && (activity.config?.questions?.length ? activity.config.questions.map((question, index) => <label key={question.id} className="block text-sm font-medium">{index + 1}. {question.title}{question.required !== false ? "（必答）" : "（选答）"}<textarea required={question.required !== false} maxLength={10000} className="mt-3 min-h-28 w-full rounded-[10px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-3" value={surveyTextAnswer(answers[question.id])} onChange={(event) => setAnswers({ ...answers, [question.id]: event.target.value })} /></label>) : <label className="block text-sm font-medium">你的回答<textarea required maxLength={30000} className="mt-3 min-h-48 w-full rounded-[10px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-3" value={answer} onChange={(event) => setAnswer(event.target.value)} /></label>)}
             {error && <p role="alert" className="text-sm text-[var(--pbl-danger)]">{error}</p>}
-            {saved && <p role="status" className="text-sm text-[var(--pbl-student)]">已保存，课程学习进度已更新。</p>}
+            {saveStatus === "saved" && <p role="status" className="text-sm text-[var(--pbl-student)]">已保存，课程学习进度已更新。</p>}
+            {saveStatus === "changed" && <p role="status" className="text-sm text-[var(--pbl-text-muted)]">有未提交的修改。</p>}
             <button disabled={busy || activity.offering.status !== "open"} className="min-h-11 rounded-[6px] bg-[var(--pbl-student)] px-6 text-sm font-semibold text-white disabled:opacity-50" type="submit">{busy ? "保存中…" : activity.type === "Resource" ? "标记为已学习" : activity.progress.status === "completed" ? "更新提交" : "提交"}</button>
             {activity.offering.status !== "open" && <p className="text-sm text-[var(--pbl-text-muted)]">课程已结束，可查看已提交的内容。</p>}
           </>}

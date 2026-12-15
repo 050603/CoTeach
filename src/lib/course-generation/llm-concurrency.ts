@@ -5,6 +5,8 @@ import { randomUUID } from "node:crypto";
 export type CourseGenerationCallUsage = {
   callId: string;
   source: string;
+  designHandoffId?: string;
+  recoveryRequestId?: string;
   modelId?: string;
   provider?: string;
   requestFingerprint?: string;
@@ -37,7 +39,7 @@ export type CourseGenerationTokenUsageDetails = Partial<CourseGenerationCallUsag
 };
 
 type CallMetadata = Pick<CourseGenerationCallUsage,
-  "callId" | "source" | "modelId" | "provider" | "attempt" | "transportRetry"
+  "callId" | "source" | "modelId" | "provider" | "attempt" | "transportRetry" | "recoveryRequestId"
   | "requestFingerprint" | "pageId" | "sectionId" | "purpose" | "queuedAt" | "startedAt" | "queueMs">;
 
 type CourseGenerationLlmContext = {
@@ -78,8 +80,11 @@ export async function reportCourseGenerationTokenUsage(
   const totalTokens = providerTotal ?? estimateCourseGenerationTokens(fallbackCharacterCount);
   const usageSource = details.usageSource ?? (providerTotal !== undefined ? "provider" : "estimated");
   const metadata = { ...details, ...store?.call };
+  const handoff = currentGenerationExecution()?.designHandoffId;
   const usage: CourseGenerationCallUsage = {
     callId: metadata.callId ?? randomUUID(),
+    ...(handoff ? { designHandoffId: handoff } : {}),
+    ...(metadata.recoveryRequestId ? { recoveryRequestId: metadata.recoveryRequestId } : {}),
     source: metadata.source ?? "unknown",
     ...(metadata.provider ? { provider: metadata.provider } : {}),
     ...(metadata.modelId ? { modelId: metadata.modelId } : {}),

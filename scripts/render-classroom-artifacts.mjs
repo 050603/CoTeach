@@ -3,6 +3,7 @@
  * Optional --match <title-regexp> restricts screenshots; measurements always cover all slides.
  */
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -18,6 +19,11 @@ const output = path.resolve(arg('--output') ?? path.join(path.dirname(file), 'vi
 const runtime = path.join(output, 'browser');
 const baseUrl = arg('--base-url') ?? 'http://127.0.0.1:3000';
 const isolatedMediaRoot = arg('--isolated-media-root') ? path.resolve(arg('--isolated-media-root')) : undefined;
+const frozenMediaFile = arg('--frozen-media');
+if (frozenMediaFile && (isolatedMediaRoot || arg('--storage-state') || arg('--base-url'))) {
+  throw new Error('Frozen media cannot be combined with live media or authorization');
+}
+const frozenMedia = frozenMediaFile ? new Map(Object.entries(JSON.parse(await readFile(frozenMediaFile, 'utf8')))) : undefined;
 if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(baseUrl).hostname)) throw new Error('Use an explicitly local deployment for authorized media reads');
 const require = createRequire(import.meta.url);
 const { build } = createRequire(require.resolve('tsx'))('esbuild');
@@ -42,33 +48,75 @@ await build({
 });
 const staticRoot = path.join(root, process.env.NEXT_DIST_DIR || '.next-build', 'static');
 const cssFiles = (await readdir(path.join(staticRoot, 'css'), { recursive: true })).filter((item) => item.endsWith('.css'));
+const servedAssets = new Map();
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const renderAssets = [];
+const mathAssets = new Map();
+if (frozenMedia) {
+  const files = (await readdir(staticRoot, { recursive: true })).filter(name => /\.(css|woff2?|ttf|otf)$/i.test(name)).sort();
+  for (const name of files) renderAssets.push([name, digest(await readFile(path.join(staticRoot, name)))]);
+  renderAssets.push(['render.js', digest(await readFile(path.join(runtime, 'render.js')))]);
+  const pkg = require.resolve('katex/package.json'), mathRoot = path.join(path.dirname(pkg), 'dist');
+  const prefix = '/api/openmaic/interactive-runtime/katex/' + require(pkg).version + '/';
+  const fonts = (await readdir(path.join(mathRoot, 'fonts'))).filter(name => /\.(woff2?|ttf)$/.test(name)).sort();
+  for (const name of ['katex.min.css', ...fonts.map(file => 'fonts/' + file)]) {
+    const bytes = await readFile(path.join(mathRoot, name)), key = prefix + name;
+    const type = name.endsWith('.css') ? 'text/css' : 'font/' + path.extname(name).slice(1);
+    mathAssets.set(key, { bytes, type }); renderAssets.push([key, digest(bytes)]);
+  }
+}
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://localhost');
     if (request.method !== 'GET') { response.writeHead(405); response.end(); return; }
     if (url.pathname === '/') {
       response.setHeader('Content-Type', 'text/html');
+      if (frozenMedia) response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: http: https:; frame-src 'none'; connect-src 'none'; form-action 'none'");
       response.end('<!doctype html><html><head><meta charset="utf-8">' + cssFiles.map((css) => '<link rel="stylesheet" href="/_next/static/css/' + css + '">').join('')
         + '<style>html,body{margin:0;width:1000px;height:563px;overflow:hidden}#root{width:1000px;height:563px}</style></head><body><div id="root"></div><script src="/render.js"></script></body></html>');
     } else if (url.pathname === '/render.js') {
-      response.setHeader('Content-Type', 'text/javascript'); response.end(await readFile(path.join(runtime, 'render.js')));
+      const bytes = await readFile(path.join(runtime, 'render.js'));
+      if (frozenMedia) servedAssets.set(url.pathname, digest(bytes));
+      response.setHeader('Content-Type', 'text/javascript'); response.end(bytes);
     } else if (url.pathname.startsWith('/_next/static/')) {
       const asset = path.resolve(staticRoot, '.' + url.pathname.slice('/_next/static'.length));
       if (!asset.startsWith(staticRoot + path.sep)) throw new Error('Invalid static path');
       response.setHeader('Content-Type', asset.endsWith('.css') ? 'text/css' : asset.endsWith('.woff2') ? 'font/woff2' : 'application/octet-stream');
-      response.end(await readFile(asset));
+      const bytes = await readFile(asset);
+      if (frozenMedia) servedAssets.set(url.pathname, digest(bytes));
+      response.end(bytes);
     } else { response.writeHead(404); response.end(); }
   } catch { response.writeHead(404); response.end(); }
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({ headless: true, ...(frozenMedia ? {
+  args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+} : {}) });
 const context = await browser.newContext({ viewport: { width: 1000, height: 563 }, deviceScaleFactor: 1,
+  ...(frozenMedia ? { serviceWorkers: 'block' } : {}),
   ...(arg('--storage-state') ? { storageState: arg('--storage-state') } : {}) });
 const page = await context.newPage();
 const reports = [];
+const animationFrames = [];
 const pageErrors = [];
 page.on('pageerror', (error) => pageErrors.push(error.message));
-await context.route('**/api/**', async (route) => {
+const origin = 'http://127.0.0.1:' + server.address().port;
+const unavailableResources = new Set();
+if (frozenMedia) {
+  await context.routeWebSocket('**/*', socket => socket.close());
+  await context.route('**/*', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() !== 'GET') return route.abort();
+    if (url.origin === origin && (url.pathname === '/' || url.pathname === '/render.js' || url.pathname.startsWith('/_next/static/'))) return route.continue();
+    const key = url.origin === origin ? url.pathname + url.search : request.url();
+    const math = mathAssets.get(key);
+    if (math) { servedAssets.set(key, digest(math.bytes)); return route.fulfill({ body: math.bytes, contentType: math.type }); }
+    const asset = frozenMedia.get(key);
+    if (!asset) { unavailableResources.add(key); return route.abort(); }
+    return route.fulfill({ body: await readFile(asset.file), contentType: asset.type });
+  });
+} else await context.route('**/api/**', async (route) => {
   const request = route.request();
   if (request.method() !== 'GET' || !/^\/api\/(?:openmaic\/|uploads\/)/.test(new URL(request.url()).pathname)) {
     await route.abort(); return;
@@ -90,7 +138,7 @@ await context.route('**/api/**', async (route) => {
   await route.fulfill({ response });
 });
 try {
-  await page.goto('http://127.0.0.1:' + server.address().port);
+  await page.goto(origin);
   await page.waitForFunction(() => typeof window.benchmarkRender === 'function');
   for (const [index, scene] of slides.entries()) {
     pageErrors.length = 0;
@@ -131,10 +179,26 @@ try {
     reports.push({ index: index + 1, sceneId: scene.id, title: scene.title, ...report, screenshot, errors: [...pageErrors] });
     console.log(JSON.stringify({ page: index + 1, title: scene.title, issues: report.issues.length, orphanElements: report.orphanLines.length, screenshot }));
   }
+  if (frozenMedia) {
+    await mkdir(path.join(output, 'animation-frames'), { recursive: true });
+    for (const [sceneIndex, scene] of classroom.scenes.entries()) {
+      for (const [resourceIndex, resource] of (scene.teachingAnimations ?? []).entries()) {
+        for (const [beatIndex, beat] of resource.beats.entries()) {
+          await page.evaluate(cursor => window.benchmarkAnimationFrame(cursor), { resource, beatIndex, progress: 1 });
+          const screenshot = 'animation-frames/' + [sceneIndex + 1, resourceIndex + 1, beatIndex + 1].join('-') + '.png';
+          await page.screenshot({ path: path.join(output, screenshot) });
+          animationFrames.push({ sceneId: scene.id, screenshot, title: resource.title, goal: beat.goal, speechId: beat.speechId, quote: beat.speechAnchor?.quote });
+        }
+      }
+    }
+  }
   const summary = { source: path.resolve(file), createdAt: new Date().toISOString(), renderer: 'actual ReadonlySlideCanvas with deployed CSS and font assets', slides: reports.length,
     orphanElements: reports.reduce((sum, report) => sum + report.orphanLines.length, 0),
     missingImages: reports.flatMap((report) => report.issues.filter((issue) => issue.id.includes('image-missing'))).length,
-    issues: reports.reduce((sum, report) => sum + report.issues.length, 0), reports };
+    issues: reports.reduce((sum, report) => sum + report.issues.length, 0), ...(frozenMedia ? {
+      unavailableResources: [...unavailableResources], browserVersion: browser.version(), animationFrames,
+      servedAssets: Object.fromEntries([...servedAssets].sort()), renderFingerprint: digest(JSON.stringify([browser.version(), cssFiles, renderAssets])),
+    } : {}), reports };
   await writeFile(path.join(output, 'report.json'), JSON.stringify(summary, null, 2));
   const escape = (text) => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
   await writeFile(path.join(output, 'index.html'), '<!doctype html><meta charset="utf-8"><title>课堂页面实际渲染验收</title><style>body{font:16px sans-serif;margin:24px;background:#eee}.page{margin-bottom:32px}img{max-width:100%;width:1000px;border:1px solid #bbb}pre{white-space:pre-wrap}</style>'

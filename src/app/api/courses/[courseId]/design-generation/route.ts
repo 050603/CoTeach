@@ -1,6 +1,7 @@
 import { courseQueueMessage, readCourseQueueStatus } from '@/lib/course-generation/course-queue';
 import { SHORT_LECTURE_ASSESSMENT_POLICY } from "@/lib/course-design/lecture-assessment";
 import { CURRENT_SECTION_LECTURE_POLICY } from '@/lib/course-design/section-lecture-policy';
+import { PRIOR_TEACHING_EVIDENCE_POLICY } from '@/lib/course-design/prior-teaching-evidence';
 import { templateGenerationPermissions, getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { withOrganizationMediaPermissions } from "@/lib/organizations/media-policy";
 import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT, isValidStudentTimeReservePercent } from "@/lib/classroom/knowledge-lecture-budget";
@@ -122,6 +123,7 @@ async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.f
         : "full-course",
       testSectionId: typeof request.testSectionId === "string" ? request.testSectionId : undefined,
       ...(request.testLessonPlanning ? { testLessonPlanning: request.testLessonPlanning } : {}),
+      ...(request.priorTeachingEvidencePolicy ? { priorTeachingEvidencePolicy: request.priorTeachingEvidencePolicy } : {}),
       generationMode: request.generationMode === "deep-interaction"
         ? "deep-interaction"
         : "standard",
@@ -348,6 +350,7 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
       ...(previousRequest?.demoInteractionPolicy ? { demoInteractionPolicy: previousRequest.demoInteractionPolicy } : {}),
       ...(previousRequest?.hostMicrocoursePolicy ? { hostMicrocoursePolicy: previousRequest.hostMicrocoursePolicy } : {}),
       ...(previousRequest?.sectionLecturePolicy ? { sectionLecturePolicy: previousRequest.sectionLecturePolicy } : {}),
+      ...(previousRequest?.priorTeachingEvidencePolicy ? { priorTeachingEvidencePolicy: previousRequest.priorTeachingEvidencePolicy } : {}),
       ...(previousRequest?.lectureAssessmentPolicy ? { lectureAssessmentPolicy: previousRequest.lectureAssessmentPolicy } : {}),
       ...(previousRequest?.learningEntryPolicy ? { learningEntryPolicy: previousRequest.learningEntryPolicy }
         : !previousRequest ? { learningEntryPolicy: 'budgeted-concrete-learning-entry-v1' as const } : {}),
@@ -434,6 +437,13 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
       quickRequest.lectureAssessmentPolicy = SHORT_LECTURE_ASSESSMENT_POLICY;
       quickRequest.learningEntryPolicy = 'budgeted-concrete-learning-entry-v1';
       quickRequest.sectionLecturePolicy = CURRENT_SECTION_LECTURE_POLICY;
+      // Only the first job of the explicitly selected unpublished trial can acquire this pin.
+      if (!job && (course.status === 'draft' || course.status === 'preparing')
+        && course.id === process.env.OPENPBL_PRIOR_TEACHING_EVIDENCE_TRIAL_COURSE_ID) {
+        quickRequest.priorTeachingEvidencePolicy = PRIOR_TEACHING_EVIDENCE_POLICY;
+      } else {
+        delete quickRequest.priorTeachingEvidencePolicy;
+      }
       quickRequest.imageGuidanceVersion = IMAGE_GUIDANCE_VERSION;
       delete quickRequest.hostMicrocoursePolicy;
     }

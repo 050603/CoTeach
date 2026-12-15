@@ -315,7 +315,9 @@ export async function getStudentActivitySubmissions(
   const where = { enrollmentId, activityId };
   const [total, records, progress] = await Promise.all([
     db.activitySubmission.count({ where }),
-    db.activitySubmission.findMany({ where, orderBy: [{ submittedAt: "desc" }, { id: "desc" }], skip: (page - 1) * 20, take: 20, select: { id: true, activityVersion: true, activitySnapshot: true, payload: true, submittedAt: true } }),
+    db.activitySubmission.findMany({ where, orderBy: [{ submittedAt: "desc" }, { id: "desc" }], skip: (page - 1) * 20, take: 20, select: { id: true, activityVersion: true, activitySnapshot: true, payload: true, submittedAt: true,
+      assignmentAttachments: {select:{fileId:true,fieldId:true,file:{select:{asset:{select:{originalName:true}}}}}},
+    } }),
     page === 1 ? db.activityProgress.findUnique({ where: { enrollmentId_activityId: { enrollmentId, activityId } }, select: { progressData: true, completedAt: true } }) : Promise.resolve(null),
   ]);
   const legacy = activity.type.toUpperCase() !== "POSTTEST" && total === 0 && progress?.progressData ? [{
@@ -325,7 +327,7 @@ export async function getStudentActivitySubmissions(
   }] : [];
   return {
     activity: { id: activity.id, title: activity.title, type: activity.type, config: activity.config },
-    submissions: [...records.map((record) => ({ ...record, submittedAt: record.submittedAt.toISOString(), snapshotSource: "submission" as const })), ...legacy.map((record) => ({ ...record, submittedAt: record.submittedAt.toISOString() }))],
+    submissions: [...records.map((record,index) => ({ ...record, sequence: total - (page - 1) * 20 - index, submittedAt: record.submittedAt.toISOString(), snapshotSource: "submission" as const })), ...legacy.map((record) => ({ ...record, submittedAt: record.submittedAt.toISOString() }))],
     pagination: { page, pageSize: 20, total: total || legacy.length, hasMore: page * 20 < total },
   };
 }

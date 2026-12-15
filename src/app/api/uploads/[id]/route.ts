@@ -46,7 +46,9 @@ async function getUpload(
     where: { id: parsed.data.id, deletedAt: null, offeringId: null, artifactVersions: { none: {} } },
     include: { resource: true },
   }) : null);
-  if (!file) return new Response(null, { status: 404 });
+  // Assignment access depends on the activity, submission and enrollment.
+  // Neither file ownership nor a course-level grant is sufficient here.
+  if (!file || file.assetRole?.startsWith("ASSIGNMENT")) return new Response(null, { status: 404 });
   const cacheControl = libraryAllowed ? "private, no-cache, must-revalidate" : "private, max-age=3600, immutable";
   const classroomVariant = new URL(request.url).searchParams.get('variant') === 'classroom';
   const metadata = assetMetadata(file.resource?.metadata);
@@ -60,7 +62,8 @@ async function getUpload(
   const selectedMimeType = classroomVariant ? preview?.mimeType : file.mimeType;
   const download = new URL(request.url).searchParams.get("download") === "1";
   if (
-    !selectedStoredName
+    preview?.assetRole?.startsWith("ASSIGNMENT")
+    || !selectedStoredName
     || !selectedMimeType
     || path.basename(selectedStoredName) !== selectedStoredName
   ) {
@@ -183,7 +186,7 @@ export async function PATCH(
   }
   const resource = await prisma.resource.findFirst({ where: { fileAssetId: parsedParams.data.id }, include: { fileAsset: true } });
   const metadata = assetMetadata(resource?.metadata);
-  if (!resource || resource.fileAsset?.deletedAt || !(resource.type.toUpperCase() === 'PDF' || metadata.previewType === 'PDF')) {
+  if (!resource || resource.fileAsset?.deletedAt || resource.fileAsset?.assetRole?.startsWith("ASSIGNMENT") || !(resource.type.toUpperCase() === 'PDF' || metadata.previewType === 'PDF')) {
     return Response.json({ message: '只有 PDF 资源可以切换展示方式。' }, { status: 404 });
   }
   if (!(await canAccessLegacyCourse(auth.claims, resource.offeringId, 'write'))) return new Response(null, { status: 403 });
@@ -204,7 +207,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   const parsed = ParamsSchema.safeParse(await context.params);
   if (!parsed.success) return new Response(null, { status: 404 });
   const file = await prisma.fileAsset.findFirst({ where: { id: parsed.data.id, deletedAt: null }, include: { resource: true } });
-  if (!file || (!isAdminRole(auth.claims.role) && !file.offeringId && file.uploadedById !== auth.claims.sub)
+  if (!file || file.assetRole?.startsWith("ASSIGNMENT") || (!isAdminRole(auth.claims.role) && !file.offeringId && file.uploadedById !== auth.claims.sub)
     || (auth.claims.role === 'student' && file.uploadedById !== auth.claims.sub)) return new Response(null, { status: 404 });
   if (file.offeringId && !(await canAccessLegacyCourse(auth.claims, file.offeringId, 'write'))) return new Response(null, { status: 403 });
   if (file.resource && !isTeacherRole(auth.claims.role)) return new Response(null, { status: 403 });
@@ -217,7 +220,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
       const previewId = assetMetadata(file.resource.metadata).previewAssetId;
       if (typeof previewId === 'string' && !await tx.artifactVersion.count({ where: { fileAssetId: previewId } })
         && !await hasSnapshotReference(tx, previewId)) {
-        await tx.fileAsset.updateMany({ where: { id: previewId, offeringId: file.offeringId, resource: null }, data: { deletedAt: new Date() } });
+        await tx.fileAsset.updateMany({ where: { id: previewId, offeringId: file.offeringId, resource: null, assetRole: { notIn: ["ASSIGNMENT", "ASSIGNMENT_PREVIEW"] } }, data: { deletedAt: new Date() } });
       }
       await tx.resource.delete({ where: { id: file.resource.id } });
       await recordOfferingMutation(tx, file.offeringId, auth.claims.sub!, 'resource-delete');

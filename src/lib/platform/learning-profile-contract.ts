@@ -27,6 +27,7 @@ export type LearningProfileSummary = {
   offering: { id: string; name: string; term: string | null };
   student: { id: string; enrollmentId: string; displayName: string; username: string; status: string };
   metrics: { participatedClassrooms: number; completedOpenActivities: number; openActivityCount: number; submittedArtifacts: number; publishedEvaluations: number };
+  assignmentFeedback?: {id:string; title:string; score:number; maxScore:number; comment:string; href:string; publishedAt:string}[];
   classrooms: LearningProfileClassroom[]; defaultInstanceId: string | null; todos: LearningProfileTodo[]; updatedAt: string;
 };
 export type LearningProfileTimelineItem = {

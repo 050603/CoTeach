@@ -12,7 +12,7 @@ export const MAX_RECOVERY_CONTENT_CALLS = 2;
  * an explicit pre-output provider refusal can reuse its transport allowance. */
 export async function reserveRecoveryContentCall(source: string, call: {
   pageId?: string; sectionId?: string; purpose?: string; requestFingerprint?: string;
-}, system: string, prompt: string, transportAttempt: number): Promise<void> {
+}, system: string, prompt: string, transportAttempt: number, providerCallId?: string): Promise<void> {
   const execution = currentGenerationExecution();
   const recovery = execution?.recovery;
   if (!execution || !recovery || !isRecoveryAuthoringTarget(recovery, source, call)) return;
@@ -28,14 +28,24 @@ export async function reserveRecoveryContentCall(source: string, call: {
     if (job?.status !== 'RUNNING' || trace?.state?.executionId !== execution.executionId) throw new Error('GENERATION_JOB_EXECUTION_LOST');
     const receipts = await tx.generationCheckpoint.findMany({ where: { jobId: execution.jobId, step: { startsWith: prefix } }, select: { step: true } });
     if (receipts.some((row) => row.step === step)) {
-      if (transportAttempt > 1) return;
+      if (transportAttempt > 1) {
+        if (providerCallId) {
+          // A permitted transport retry uses a new physical call ID within the same reservation.
+          await tx.$executeRaw`UPDATE "GenerationCheckpoint" SET state = jsonb_set(state, '{transportCallIds}',
+            COALESCE(state->'transportCallIds', '[]'::jsonb) || jsonb_build_array(${providerCallId}::text))
+            WHERE "jobId" = ${execution.jobId} AND step = ${step}
+            AND NOT (COALESCE(state->'transportCallIds', '[]'::jsonb) ? ${providerCallId}::text)`;
+        }
+        return;
+      }
       throw Object.assign(new Error('该局部修复请求已发送或结果未知，不能重复购买。'), { code: 'LLM_RETRY_BUDGET_EXHAUSTED', isRetryable: false });
     }
     if (receipts.length >= MAX_RECOVERY_CONTENT_CALLS) throw Object.assign(
       new Error('该失败资源已用完两次新增内容调用，原稿与诊断均已保留。'), { code: 'GENERATION_RECOVERY_BUDGET_EXHAUSTED', isRetryable: false });
     await tx.generationCheckpoint.create({ data: { jobId: execution.jobId, step, state: {
       schemaVersion: 1, cycleId: recovery.cycleId, requestId: recovery.requestId, strategy: recovery.strategy,
-      artifactId: recovery.artifactId, stage: recovery.stage, source, status: 'started', at: new Date().toISOString(),
+      artifactId: recovery.artifactId, stage: recovery.stage, source, ...(providerCallId ? { providerCallId } : {}),
+      ...(execution.designHandoffId ? { designHandoffId: execution.designHandoffId } : {}), status: 'started', at: new Date().toISOString(),
     } as Prisma.InputJsonValue } });
   });
 }

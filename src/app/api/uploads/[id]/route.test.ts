@@ -1,7 +1,20 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+
+const uploadDir = await vi.hoisted(async () => {
+  const { mkdtemp } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const directory = await mkdtemp(join(tmpdir(), 'coteach-uploads-'));
+  vi.stubEnv('UPLOAD_DIR', directory);
+  return directory;
+});
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await rm(uploadDir, { recursive: true, force: true });
+});
 
 const mocks = vi.hoisted(() => ({ file: vi.fn(), resource: vi.fn(), update: vi.fn(), remove: vi.fn(), count: vi.fn(),
   access: vi.fn(), projectionAccess: vi.fn(), peerAccess: vi.fn(), downloadScope: vi.fn(), templateAccess: vi.fn(), libraryAccess: vi.fn(), query: vi.fn(), claims: { sub: 'teacher-1', role: 'teacher' }, event: vi.fn(), resourceUpdate: vi.fn() }));
@@ -22,10 +35,21 @@ const id = '11111111-1111-4111-8111-111111111111';
 const context = { params: Promise.resolve({ id }) };
 const resource = { id, offeringId: 'offering-1', type: 'PDF', metadata: { stageKey: 'practice' }, fileAsset: { deletedAt: null } };
 const file = { id, offeringId: 'offering-1', uploadedById: 'teacher-1', originalName: 'lesson.pdf', storageKey: `${id}.pdf`, mimeType: 'application/pdf', resource, artifactVersions: [] };
-const target = path.resolve('.openpbl-data/uploads', file.storageKey);
+const target = path.join(uploadDir, file.storageKey);
 beforeEach(() => { vi.clearAllMocks(); mocks.claims = { sub: 'teacher-1', role: 'teacher' }; mocks.downloadScope.mockResolvedValue({ kind: 'legacy' }); mocks.access.mockResolvedValue(true); mocks.templateAccess.mockResolvedValue(false); mocks.libraryAccess.mockResolvedValue(false); mocks.peerAccess.mockResolvedValue(false); mocks.file.mockResolvedValue(file); mocks.resource.mockResolvedValue(resource); mocks.count.mockResolvedValue(0); mocks.event.mockResolvedValue({ id: 'event' }); mocks.query.mockResolvedValue([{ referenced: false }]); });
 afterEach(async () => { await rm(target, { force: true }); });
 describe('V2 FileAsset routes', () => {
+  it.each(['ASSIGNMENT', 'ASSIGNMENT_PREVIEW'])('keeps %s out of generic downloads, previews and deletion', async assetRole => {
+    mocks.claims = { sub: 'admin', role: 'admin' };
+    mocks.file.mockResolvedValue({ ...file, assetRole });
+    await mkdir(path.dirname(target), { recursive: true }); await writeFile(target, '%PDF private');
+    const url = `http://localhost/api/uploads/${id}`;
+    expect((await GET(new Request(url), context)).status).toBe(404);
+    expect((await DELETE(new Request(url, { method: 'DELETE' }), context)).status).toBe(404);
+    expect(mocks.update).not.toHaveBeenCalled();
+    mocks.file.mockResolvedValueOnce({ ...file, resource: { ...resource, metadata: { previewAssetId: 'other' } } });
+    expect((await GET(new Request(`${url}?variant=classroom`), context)).status).toBe(404);
+  });
   it('serves empty uploads and rejects ranges against an empty representation', async () => {
     await mkdir(path.dirname(target), { recursive: true }); await writeFile(target, '');
     const full = await GET(new Request(`http://localhost/api/uploads/${id}`), context);

@@ -39,6 +39,7 @@ type Activity = {
     description?: string | null;
     version?: number;
     hasResponses?: boolean;
+    assignment?: { submitted: number; total: number; dueAt: string | null };
     templateId?: string | null;
     templateTitle?: string | null;
     templateVersionId?: string | null;
@@ -104,13 +105,16 @@ const typeDescriptions: Record<string, string> = {
     Classroom: "关联课程库中已发布的教案，由原授课工作台完成配置与授课。",
     Form: "收集学生反馈，提交结果将在教师数据看板中汇总。",
     PostTest: "发布课后知识与学习体验测评，支持选择题、量表题和简答题，可应用 CoTeach 后测模板。",
-    Assignment: "向学生发布任务要求，供学生提交过程或成果。",
+    Assignment: "在作业配置页设置提交内容、文件要求和开放时间。",
     Quiz: "创建文字回答题目，用于快速检查学习理解。",
     Resource: "发布说明、外部链接或 PDF 文档，供学生随时查阅。",
 };
 const field = "min-h-11 w-full rounded-[6px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 py-2 text-sm";
 const button = "pbl-teacher-button inline-flex min-h-10 items-center justify-center gap-2 rounded-[8px] border border-[var(--pbl-border)] px-3 text-sm font-medium disabled:opacity-50";
 const rowAction = `${button} pbl-row-secondary-action`;
+function newAssignmentHref(offeringId: string, chapterId: string) {
+    return `/teacher/assignments/new?${new URLSearchParams({ offeringId, chapterId })}`;
+}
 const EMPTY_TEMPLATES: Template[] = [];
 const readyVersion = (template?: Template) => publishedClassroomVersion(template?.versions);
 const classDateInput = new Intl.DateTimeFormat("sv-SE", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Asia/Shanghai" });
@@ -291,6 +295,10 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
         }, "课程封面已上传", false);
     }
     const openActivity = useCallback((chapter: Chapter, item?: Activity) => {
+        if (item?.type === "Assignment") {
+            router.push(`/teacher/assignments/${encodeURIComponent(item.id)}/edit`);
+            return;
+        }
         setChapterId(chapter.id);
         setEditActivity(item ?? null);
         setError(null);
@@ -303,7 +311,7 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
         const resourceKind = item?.config?.resourceKind ?? (item?.config?.url?.startsWith("/api/uploads/") ? "file" : "link");
         setActivity({ title: item?.title ?? preferredTemplate?.title ?? "", type: item?.type ?? "Classroom", templateVersionId: item?.templateVersionId ?? preferredVersion?.id ?? "", content: item?.config?.content ?? item?.description ?? "", url: item?.config?.url ?? "", resourceKind, file: null, fileId: item?.config?.fileId ?? "", fileName: item?.config?.fileName ?? "", fileSize: item?.config?.fileSize ?? "", questions: configuredQuestions.map((question) => question.title).join("\n"), surveyQuestions: configuredQuestions.length ? configuredQuestions : [createEmptySurveyQuestion()], posttest });
         setDialog("activity");
-    }, [preferredTemplateVersionId, templates]);
+    }, [preferredTemplateVersionId, templates, router]);
     function clearArrangement() {
         setPreferredTemplateVersionId("");
         const url = new URL(window.location.href);
@@ -333,6 +341,10 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
     }
     function save(event: FormEvent) {
         event.preventDefault();
+        if (dialog === "activity" && activity.type === "Assignment") {
+            router.push(newAssignmentHref(offeringId, chapterId));
+            return;
+        }
         const arranging = dialog === "activity" && !editActivity && activity.type === "Classroom"
             && activity.templateVersionId === preferredTemplateVersionId && Boolean(preferredTemplateVersionId);
         const arrangementChapter = offering?.chapters.find((chapter) => chapter.id === chapterId)?.title;
@@ -419,7 +431,7 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
     const dialogTitle = dialog === "info" ? "课程设置" : dialog === "chapter" ? editChapter ? "编辑章节" : "添加章节" : editActivity ? "编辑学习内容" : "添加学习内容";
     const dialogEyebrow = dialog === "info" ? "课程主页与开放周期" : dialog === "chapter" ? "组织学习路径" : editActivity ? "更新当前内容" : `添加到 · ${activeChapterTitle}`;
     const dialogDescription = dialog === "info" ? "集中维护学生在课程主页看到的信息，以及本期课程的起止时间。" : dialog === "chapter" ? "用清晰的学习阶段命名章节，帮助学生理解课程推进路径。" : typeDescriptions[activity.type];
-    const dialogSubmitLabel = dialog === "info" ? "保存课程设置" : dialog === "chapter" ? editChapter ? "保存章节名称" : "添加章节" : editActivity ? "保存内容修改" : "添加到章节";
+    const dialogSubmitLabel = dialog === "info" ? "保存课程设置" : dialog === "chapter" ? editChapter ? "保存章节名称" : "添加章节" : editActivity ? "保存内容修改" : activity.type === "Assignment" ? "配置作业" : "添加到章节";
     const availableTemplates = templates.filter((template) => template.status?.toLowerCase() === "active" && readyVersion(template));
     const preferredTemplate = availableTemplates.find((template) => template.versions.some((version) => version.id === preferredTemplateVersionId && version.status.toLowerCase() === "published"));
     const preferredVersion = preferredTemplate?.versions.find((version) => version.id === preferredTemplateVersionId);
@@ -555,10 +567,11 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
                         const gradingHref = instance && item.type === "Classroom" ? teacherProjectGradingHref(instance) : null;
                         const version = readyVersion(template);
                         const checkingVersion = item.type === "Classroom" && !instance && Boolean(item.templateId) && picker === null;
-                        const resultsHref = teacherActivityResultsHref(item.id, item.type);
+                        const assignment = item.type === "Assignment";
+                        const resultsHref = assignment ? `/teacher/assignments/${encodeURIComponent(item.id)}` : teacherActivityResultsHref(item.id, item.type);
                         const primaryLabel = item.type === "Classroom"
                           ? entry?.label ?? (checkingVersion ? "等待确认教案" : version ? "进入课堂" : "前往课程库")
-                          : resultsHref ? "查看结果" : "编辑内容";
+                          : assignment ? "作业看板" : resultsHref ? "查看结果" : "编辑内容";
                         const primaryHref = item.type === "Classroom"
                           ? entry?.href ?? (checkingVersion || version ? null : "/teacher/templates")
                           : resultsHref;
@@ -585,7 +598,9 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
                               <span>{types[item.type] || item.type}</span>
                             </span>
                             <span className="pbl-teacher-activity-title" title={item.title}>{item.title}</span>
-                            {item.type === "Classroom" ? (
+                            {assignment && item.assignment ? (
+                              <small>已交 {item.assignment.submitted} / {item.assignment.total} 人 · {item.assignment.dueAt ? `${formatCourseTimestamp(item.assignment.dueAt).slice(0, 16)} 截止` : "不设截止时间"}</small>
+                            ) : item.type === "Classroom" ? (
                               <small>
                                 {item.templateTitle || template?.title || "待选择课程库课堂"}
                                 {instance ? " · " + instanceStatusLabel(instance.status) : ""}
@@ -635,8 +650,8 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
                               )
                             ) : resultsHref ? (
                               <>
-                                <Link className={rowAction} href={resultsHref}><BarChart3 size={14} />查看结果</Link>
-                                <button className={rowAction} onClick={() => openActivity(chapter, item)}><PencilLine size={14}/>编辑内容</button>
+                                <Link className={rowAction} href={resultsHref}><BarChart3 size={14} />{assignment ? "作业看板" : "查看结果"}</Link>
+                                {assignment ? <Link className={rowAction} href={`${resultsHref}/edit`}><PencilLine size={14}/>作业设置</Link> : <button className={rowAction} onClick={() => openActivity(chapter, item)}><PencilLine size={14}/>编辑内容</button>}
                               </>
                             ) : (
                               <button className={rowAction} onClick={openDefaultActivity}><PencilLine size={14}/>编辑内容</button>
@@ -662,7 +677,7 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
                                 </button>
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end" className="pbl-platform-theme pbl-platform-dialog">
-                                <DropdownMenuItem onSelect={() => openActivity(chapter, item)}>{item.type === "Classroom" ? "编辑课堂设置" : "编辑内容"}</DropdownMenuItem>
+                                <DropdownMenuItem onSelect={() => openActivity(chapter, item)}>{item.type === "Classroom" ? "编辑课堂设置" : assignment ? "作业设置" : "编辑内容"}</DropdownMenuItem>
                                 {item.type === "Classroom" ? <DropdownMenuItem asChild><Link href={`/teacher/classes/${offeringId}/activities/${item.id}/experiment`}>设置实验前后测</Link></DropdownMenuItem> : null}
                                 {item.type === "Form" ? (
                                   <DropdownMenuItem asChild>
@@ -691,6 +706,9 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
                       </div>
                       <div className="flex flex-wrap items-center gap-3">
                         {preferredTemplate && preferredVersion ? <button className="inline-flex min-h-11 items-center gap-2 rounded-[8px] bg-[var(--pbl-teacher)] px-4 text-sm font-medium text-white" type="button" disabled={busy} aria-label={`将《${preferredTemplate.title}》安排到“${chapter.title}”`} onClick={() => openActivity(chapter)}><Plus size={15} />安排到本章</button> : null}
+                        <Link className="pbl-teacher-add-activity" href={newAssignmentHref(offeringId, chapter.id)}>
+                          <Plus size={15} />添加作业
+                        </Link>
                         <button className="pbl-teacher-add-activity" onClick={() => openActivity(chapter)}>
                           <Plus size={15} />添加学习内容
                         </button>
@@ -824,10 +842,10 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
                   <div className="pbl-dialog-section-heading"><div><h3>内容身份</h3><p>先确定学习内容类型与学生看到的名称。</p></div><span>01</span></div>
                   <div className="pbl-activity-identity-grid">
                     <label className="pbl-dialog-field"><span>内容类型 <small>{editActivity ? "编辑时不可更改" : "必填"}</small></span><select aria-label="内容类型" disabled={Boolean(editActivity)} className={field} value={activity.type} onChange={(event) => setActivity({ ...activity, type: event.target.value, title: event.target.value === "PostTest" && !activity.title ? COTEACH_POSTTEST_TEMPLATE.title : activity.title })}>{Object.entries(types).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><small>{typeDescriptions[activity.type]}</small></label>
-                    <label className="pbl-dialog-field"><span>内容标题 <small>必填</small></span><input aria-label="标题" autoFocus={!editActivity} required maxLength={160} className={field} value={activity.title} onChange={(event) => setActivity({ ...activity, title: event.target.value })} placeholder={activity.type === "Form" ? "例如：课堂即时反馈" : "输入学生将在目录中看到的名称"}/></label>
+                    {activity.type !== "Assignment" ? <label className="pbl-dialog-field"><span>内容标题 <small>必填</small></span><input aria-label="标题" autoFocus={!editActivity} required maxLength={160} className={field} value={activity.title} onChange={(event) => setActivity({ ...activity, title: event.target.value })} placeholder={activity.type === "Form" ? "例如：课堂即时反馈" : "输入学生将在目录中看到的名称"}/></label> : null}
                   </div>
                 </section>
-                <section className="pbl-course-dialog-section">
+                {activity.type !== "Assignment" ? <section className="pbl-course-dialog-section">
                   <div className="pbl-dialog-section-heading"><div><h3>{activity.type === "Classroom" ? "关联课堂" : "学习要求"}</h3><p>{activity.type === "Classroom" ? "选择备课阶段已发布的教案，进入课堂后仍由原工作台完成配置。" : "填写学生进入内容后需要理解和完成的信息。"}</p></div><span>02</span></div>
                   {activity.type === "Classroom" ? (
                     <>
@@ -836,7 +854,7 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
                     </>
                   ) : (
                     <>
-                      <label className="pbl-dialog-field"><span>{activity.type === "Assignment" ? "作业要求" : activity.type === "Form" ? "问卷说明（可选）" : activity.type === "PostTest" ? "后测说明（可选）" : "内容说明"}</span><textarea maxLength={activity.type === "PostTest" ? 1000 : undefined} className={`${field} min-h-24`} value={activity.content} onChange={(event) => setActivity({ ...activity, content: event.target.value })} placeholder={activity.type === "Form" ? "向学生说明本次问卷的目的，鼓励真实表达。" : "说明学习目标、完成要求或使用方式"}/></label>
+                      <label className="pbl-dialog-field"><span>{activity.type === "Form" ? "问卷说明（可选）" : activity.type === "PostTest" ? "后测说明（可选）" : "内容说明"}</span><textarea maxLength={activity.type === "PostTest" ? 1000 : undefined} className={`${field} min-h-24`} value={activity.content} onChange={(event) => setActivity({ ...activity, content: event.target.value })} placeholder={activity.type === "Form" ? "向学生说明本次问卷的目的，鼓励真实表达。" : "说明学习目标、完成要求或使用方式"}/></label>
                       {activity.type === "Resource" ? <div className="pbl-dialog-field">
                         <span>资料来源 <small>必填</small></span>
                         <div className="flex gap-2" role="group" aria-label="资料来源">
@@ -854,7 +872,7 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
                       {activity.type === "Form" ? <fieldset disabled={Boolean(editActivity?.hasResponses)}>{editActivity?.hasResponses ? <p className="mb-3 text-sm text-[var(--pbl-text-muted)]">已有学生提交此问卷，题目和选项已锁定；可以修改标题、说明或开放状态。新题目请创建新问卷。</p> : null}<SurveyBuilder questions={activity.surveyQuestions} onChange={(surveyQuestions) => setActivity({ ...activity, surveyQuestions })}/></fieldset> : activity.type === "Quiz" ? <label className="pbl-dialog-field"><span>测验题目 <small>每行一题</small></span><textarea required className={`${field} min-h-32`} value={activity.questions} onChange={(event) => setActivity({ ...activity, questions: event.target.value })} placeholder="请写出本节课的核心概念。"/></label> : null}
                     </>
                   )}
-                </section>
+                </section> : null}
               </>
             ) : null}
             {dialog === "info" ? (

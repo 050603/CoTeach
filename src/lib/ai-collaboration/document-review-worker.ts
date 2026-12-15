@@ -85,16 +85,20 @@ export function startDocumentReviewWorker(): void {
   const tick = async () => {
     try {
       if (!retired) { await cancelRetiredDocumentReviews(); retired = true; }
-      const { executeQueuedDocumentReview } = await import('./document-handlers');
+      let backlog = await readDocumentReviewBacklog();
+      let attemptedClaim = false;
       const execute: Executor = async (job, signal) => job.snapshot.version === 2
         ? (await import('./code-handlers')).executeQueuedCodeReview({ ...job, snapshot: job.snapshot }, signal)
-        : executeQueuedDocumentReview({ ...job, snapshot: job.snapshot }, signal);
-      while (!controller.signal.aborted && runtime.tasks.size < resolveProactiveReviewConcurrency()) {
+        : (await import('./document-handlers')).executeQueuedDocumentReview({ ...job, snapshot: job.snapshot }, signal);
+      // Waiting includes expired leases. An empty queue needs only the health
+      // read; newly committed work is visible on the next normal poll.
+      while (backlog.queued > 0 && !controller.signal.aborted && runtime.tasks.size < resolveProactiveReviewConcurrency()) {
         // Do not repeatedly claim/write every waiting task during foreground
         // saturation. Actual gates still arbitrate races after this cheap hint.
         const global = classroomAiCapacitySnapshot();
         const background = proactiveReviewCapacitySnapshot();
         if (global.pending || global.active >= Math.max(1, global.limit - 2) || background.active >= background.limit) break;
+        attemptedClaim = true;
         const job = await claimQueuedDocumentReview();
         if (!job) break;
         const work = runQueuedDocumentReview(job, controller.signal, execute)
@@ -104,7 +108,8 @@ export function startDocumentReviewWorker(): void {
           }).finally(() => { runtime.tasks.delete(work); runtime.snapshot.active = runtime.tasks.size; });
         runtime.tasks.add(work); runtime.snapshot.active = runtime.tasks.size;
       }
-      const backlog = await readDocumentReviewBacklog();
+      // A claim can also recover leases or terminalize an exhausted task.
+      if (attemptedClaim) backlog = await readDocumentReviewBacklog();
       runtime.snapshot.queued = backlog.queued;
       runtime.snapshot.oldestQueuedAt = backlog.oldestQueuedAt;
       runtime.snapshot.leaseRecoveryTotal = documentReviewRecoveredLeases();

@@ -76,7 +76,8 @@ it('uses a timestamp and ID seek predicate for equal-time events', async () => {
   const response = await GET(new Request(`http://localhost/api/courses/instance/events?after=${encodeURIComponent(cursor)}`), context);
   expect(response.status).toBe(200);
   const query = mocks.query.mock.calls[0][0] as Prisma.Sql;
-  expect(query.values).toEqual(['instance', new Date(timestamp), new Date(timestamp), id, 200]);
+  expect(query.strings.join('?')).toContain('(d."createdAt", d.id) > (?, ?)');
+  expect(query.values).toEqual(['instance', new Date(timestamp), id, 200]);
 });
 it('delivers the compact projection payload for direct client application', async () => {
   mocks.query.mockResolvedValue([{

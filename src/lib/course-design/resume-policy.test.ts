@@ -259,6 +259,7 @@ describe("quick-design resume policy", () => {
       },
     };
     expect(isSameCourseDesignRequest(request, { ...request })).toBe(true);
+    expect(isSameCourseDesignRequest(request, { ...request, priorTeachingEvidencePolicy: 'direct-spoken-prerequisites-v1' })).toBe(false);
     expect(isSameCourseDesignRequest(request, {
       ...request,
       teacherBrief: "设计一节机器人课程",

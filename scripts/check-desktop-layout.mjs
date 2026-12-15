@@ -6,8 +6,10 @@ import { workspaceReminderFixture } from './lib/workspace-reminder-fixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { require as requireTypeScript } from 'tsx/cjs/api';
 import { chromium, firefox, webkit, devices } from '@playwright/test';
 import { desktopSizes, selectLayoutCases, runLayoutCases, deployedLayoutBuild, settleLayoutAssets, openLayoutContext, measureLayoutEnvironment, captureLayoutScreenshot, resizeLayoutWindow } from './lib/layout-browser.mjs';
+const { learningProfileFixture, learningTimelineFixture } = requireTypeScript('../e2e/fixtures/learning-profile.ts', import.meta.url);
 const browserName = process.env.LAYOUT_BROWSER || 'chromium';
 if (!['chromium', 'firefox', 'webkit'].includes(browserName)) throw new Error('LAYOUT_BROWSER must be chromium, firefox or webkit');
 const browserLabel = process.env.LAYOUT_BROWSER_LABEL || browserName;
@@ -39,6 +41,7 @@ const fixtures = {
   [workspaceReminderFixture.path]: workspaceReminderFixture.empty,
   '/api/auth/me': { user: { id: 'layout-teacher', username: 'layout', displayName: '布局测试教师', role: 'teacher' } },
   '/api/platform/auth/teacher-register': { available: true, organizations: [registrationOrganization] },
+  '/api/platform/auth/password-reset-request': { request: null },
   '/api/platform/auth/student-profile': { user: { id: 'layout-student', username: 'layout', displayName: '布局测试学生', role: 'student' } },
   '/api/platform/courses': { courses, viewer: { id: 'layout-student', displayName: '布局测试学生' } },
   '/api/platform/offerings': { offerings: [course, ...courses.slice(1)].map(item => ({ ...item, chapterCount: item.chapters.length, activityCount: item.chapters.reduce((sum, chapter) => sum + chapter.activities.length, 0) })) },
@@ -46,6 +49,7 @@ const fixtures = {
   '/api/platform/templates': { templates: courses.map(c => ({ id: c.id, title: c.name, description: c.description, status: 'ACTIVE', versions: [{ id: 'v1', version: 1, status: 'published', createdAt: '2026-09-01', snapshot: {} }] })) },
   '/api/platform/activities/layout-survey': { activity },
   '/api/platform/activities/layout-survey/survey-results': survey,
+  '/api/platform/activities/layout-classroom/experiment': { instances: [] },
   '/api/platform/auth/invite': { invitation: { code: 'A7B9C2', offering: course } },
   '/api/textbooks': { items: [] },
 };
@@ -54,6 +58,11 @@ const student = { id: 'layout-student', enrollmentId: 'layout-enrollment', usern
 const memberActivity = { id: 'a0', chapterId: 'ch0', chapterTitle: course.chapters[0].title, chapterPosition: 1, position: 1, title: course.chapters[0].activities[0].title, type: 'FORM', isOpen: true, archived: false };
 fixtures['/api/platform/offerings/layout-course/students'] = { offering: course, activities: [memberActivity], totals: { members: 1, participated: 1, incomplete: 1, pendingEvaluation: 0 }, updatedAt: '2026-09-10T08:00:00Z', students: [student] };
 fixtures['/api/platform/offerings/layout-course/students/layout-enrollment'] = { student, activities: [{ ...memberActivity, progress: { status: 'completed' } }], classrooms: [] };
+const learningProfilePath = '/api/platform/offerings/layout-course/students/layout-enrollment/learning-profile';
+const memberProfile = learningProfileFixture('teacher', student, course.id);
+fixtures[learningProfilePath] = { ...memberProfile, offering: { id: course.id, name: course.name, term: course.term },
+  metrics: { ...memberProfile.metrics, participatedClassrooms: student.classroomParticipationCount, completedOpenActivities: student.completedOpenActivities, openActivityCount: student.openActivityCount },
+  classrooms: memberProfile.classrooms.slice(0, student.classroomParticipationCount) };
 fixtures['/api/openmaic/provider-config'] = { providers: {} };
 fixtures['/api/server-providers'] = { providers: {}, tts: {}, asr: {}, pdf: {}, image: {}, video: {}, webSearch: {} };
 fixtures['/api/platform/survey-settings'] = { mode: 'local' };
@@ -82,7 +91,7 @@ fixtures['/api/course-quality-review/settings'] = { settings: {} };
     { ...devices['iPhone SE landscape'], defaultBrowserType: undefined, id: 'phone-small-landscape', viewport: { width: 568, height: 320 } },
   ];
   const scenarios = [
-    ['home', '/', '.pbl-aurora-light'],
+    ['home', '/', 'main #home-title'],
     ['teacher-root', '/teacher', '.pbl-teacher-class-card', async page => { await page.waitForURL('**/teacher/classes'); }],
     ['student-root', '/student', '.pbl-student-course-card'],
     ['teacher-settings', '/teacher/settings', '.pbl-settings-section-nav'],
@@ -103,9 +112,16 @@ fixtures['/api/course-quality-review/settings'] = { settings: {} };
       await modelHeading.scrollIntoViewIfNeeded();
     }],
     ['teacher-students', '/teacher/classes/layout-course/students', '[data-enrollment-id]'],
-    ['teacher-student-detail', '/teacher/classes/layout-course/students', '[data-enrollment-id]', async (page) => { await page.locator('[data-enrollment-id]').first().click(); await page.getByRole('navigation', { name: '学生档案内容' }).filter({ visible: true }).waitFor(); }],
+    ['teacher-student-detail', '/teacher/classes/layout-course/students', '[data-enrollment-id]', async (page) => {
+      await page.locator('[data-enrollment-id]').first().click();
+      const navigation = page.getByRole('navigation', { name: '学生档案内容' }).filter({ visible: true });
+      await navigation.waitFor();
+      if (await navigation.evaluate(el => Boolean(el.closest('[role="dialog"]')))) {
+        await page.getByRole('dialog', { name: '学生学习档案', exact: true }).waitFor();
+      }
+    }],
     ['student-login', '/student/login', '.pbl-auth-input'],
-    ['student-reset-password', '/student/reset-password?token=layout-placeholder-token', '.pbl-auth-input'],
+    ['student-reset-password', '/student/reset-password', '.pbl-auth-input'],
     ['student-login-rotation', '/student/login', '.pbl-auth-input', async (page) => {
       const original = nativeZoom ? await page.evaluate(() => ({ width: outerWidth, height: outerHeight })) : page.viewportSize();
       const username = page.getByPlaceholder('输入你的学号');
@@ -242,6 +258,10 @@ fixtures['/api/course-quality-review/settings'] = { settings: {} };
           if (!readOnly) blockedMutations.push({ pathname, method: request.method() });
           else if (!fixtures[pathname]) missingFixtures.push(pathname);
           let fixture = fixtures[pathname];
+          if (pathname === learningProfilePath) {
+            const params = new URL(request.url()).searchParams;
+            if (params.get('view') === 'timeline') fixture = learningTimelineFixture(params.get('cursor'), 'teacher');
+          }
           if (fixture && pathname === '/api/platform/courses') {
             const params = new URL(request.url()).searchParams;
             if (params.has('offeringId')) {
@@ -267,7 +287,16 @@ fixtures['/api/course-quality-review/settings'] = { settings: {} };
               if (fs.existsSync(cssPath)) await page.addStyleTag({ content: fs.readFileSync(cssPath, 'utf8') });
             }
           }
-          await page.locator(ready).first().waitFor();
+          const readyElement = page.locator(ready).first();
+          if (id === 'student-survey') {
+            const displayNotice = page.getByRole('dialog', { name: /建议使用电脑或平板学习|建议将浏览器缩放恢复到 100%/ });
+            await readyElement.or(displayNotice).first().waitFor();
+            if (await displayNotice.isVisible()) {
+              await displayNotice.getByRole('button', { name: '关闭提醒，继续学习', exact: true }).click();
+              await displayNotice.waitFor({ state: 'hidden' });
+            }
+          }
+          await readyElement.waitFor();
           if (prepare) await prepare(page);
           Object.assign(report, await measureLayoutEnvironment(page, { zoom, dpr, nativeZoom, physicalWidth: profile.viewport.width, physicalHeight: profile.viewport.height }));
           await settleLayoutAssets(page);
@@ -329,7 +358,11 @@ fixtures['/api/course-quality-review/settings'] = { settings: {} };
                 return new Set(tops).size > 1;
               });
             }).map(heading => ({ width: heading.clientWidth, scrollWidth: heading.scrollWidth, text: heading.textContent.trim() }));
-            const headings = [...document.querySelectorAll('h1,h2,h3,.pbl-course-chapter-title,.survey-question-title')].filter(visible).map(el => {
+            const headings = [...document.querySelectorAll('h1,h2,h3,.pbl-course-chapter-title,.survey-question-title')].filter(visible).filter(el => {
+              const css = getComputedStyle(el);
+              return !(el.classList.contains('sr-only') && css.position === 'absolute' && css.overflow === 'hidden'
+                && el.clientWidth <= 1 && el.clientHeight <= 1);
+            }).map(el => {
               const css = getComputedStyle(el), rect = el.getBoundingClientRect();
               const range = document.createRange(); range.selectNodeContents(el);
               const lines = new Set([...range.getClientRects()].filter(r => r.width > 0).map(r => Math.round(r.top))).size;

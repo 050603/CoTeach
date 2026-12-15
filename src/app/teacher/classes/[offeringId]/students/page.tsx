@@ -2,6 +2,7 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 
 import Link from "next/link";
+import { assignmentFileUrl } from "@/lib/assignments/contract";
 import { useParams, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -563,6 +564,24 @@ function SubmissionRecord({ submission, currentConfig, defaultOpen }: { submissi
   const snapshot = asObject(submission.activitySnapshot);
   const config = submission.snapshotSource === "legacy" ? asObject(currentConfig) : asObject(snapshot.config);
   const answers = asObject(payload.answers);
+  if (Array.isArray(config.fields) && "assignmentAttachments" in submission) {
+    return <details open={defaultOpen} className="border-b border-[var(--pbl-border)] pb-4">
+      <summary className="flex min-h-11 items-center justify-between gap-3 text-sm font-medium">
+        <span>{formatTime(submission.submittedAt)}</span><span>第 {submission.sequence} 次提交</span>
+      </summary>
+      <dl className="space-y-3">{config.fields.map(asObject).map(field => {
+        const id = String(field.id);
+        const value = answers[id];
+        const files = submission.assignmentAttachments.filter(ref => ref.fieldId === id);
+        return <div key={id}>
+          <dt className="text-xs text-[var(--pbl-text-muted)]">{String(field.label)}</dt>
+          <dd className="mt-1 whitespace-pre-wrap break-words text-sm">{field.type === "file"
+            ? files.length ? files.map(ref => <a key={ref.fileId} className="block underline" href={assignmentFileUrl(ref.fileId,"teacher",true)}>{ref.file.asset.originalName}</a>) : "未上传"
+            : (Array.isArray(value) ? value.join("、") : String(value ?? "")) || "未填写"}</dd>
+        </div>;
+      })}</dl>
+    </details>;
+  }
   const questions = Array.isArray(config.questions) ? config.questions.map(asObject) : [];
   return <details open={defaultOpen} className="border-b border-[var(--pbl-border)] pb-4"><summary className="flex min-h-11 items-center justify-between gap-3 text-sm font-medium"><span>{formatTime(submission.submittedAt)}</span><span className="text-xs text-[var(--pbl-text-muted)]">版本 {submission.activityVersion}</span></summary>{submission.snapshotSource === "legacy" ? <p className="mb-3 text-xs text-amber-700">旧记录未保存题目快照，以下题目来自当前活动配置。</p> : null}{typeof payload.answer === "string" && payload.answer ? <p className="whitespace-pre-wrap text-sm leading-7">{payload.answer}</p> : null}{Object.keys(answers).length ? <dl className="space-y-3">{Object.entries(answers).map(([questionId, answer]) => {
     const question = questions.find((item) => item.id === questionId);

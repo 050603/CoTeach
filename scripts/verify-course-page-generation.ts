@@ -2,6 +2,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import type { PrismaClient } from '@prisma/client';
 import type { GenerateClassroomInput, GenerateClassroomOptions } from '../src/lib/openmaic/server/classroom-generation';
 import type { SceneOutline } from '../src/lib/openmaic/types/generation';
@@ -68,6 +70,44 @@ function durationBySection(outlines: readonly SceneOutline[]): Map<string, numbe
 async function main(): Promise<void> {
   if (process.argv.includes('--help')) {
     console.log('只读重放实际课堂页面，不排队生产任务、不保存课程、不生成媒体资产。\nNODE_OPTIONS=--conditions=import pnpm exec tsx scripts/verify-course-page-generation.ts --snapshot-dir <目录> [--output <目录>] [--deployment-secrets] [--job-id <任务>] [--section-id <完整小节>] [--generate]\n快照目录需含 recent-jobs.json 与 content-checkpoints.json。默认只测量页面；--generate 必须指定 job-id，使用原模型运行实际页面、讲稿和组装链路。section-id 仅限定完整小节，不改变原请求教学内容。');
+    console.log('冻结验收（全程离线）：\n  --register <实验清单.json>\n  --freeze <registration.json 或历史实验清单.json>\n  --replay-only --snapshot-dir <freeze 目录>\n  --score-reviews <invocation 目录>\n这四种模式均可用 --output 指定 .openpbl-runtime 下的归档根目录。注册后按原路径收集各分组的真实生成产物。原始响应、实际作品和每次执行分别保存。每个案例计入分母，未配对案例可独立回放。\n清单 version=1，cases=[{id,arms:{baseline,candidate}}]。每个分组提供 policy、sectionIndex（默认 0）、files={sectionInput,contentInput,configuration,response,classroom,priorSections?}、media={原 URL:本地文件}、stageResponses=[页面原回执文件]。配置记录 modelIdentity（含 model 与 thinking）、executionBudget、outputBudget。所有文件路径相对清单。');
+    console.log('前瞻留出需在候选创作前 --register。案例设置 purpose=holdout、courseGroup、source、variedPolicyField=priorTeachingEvidencePolicy。files.sourceSnapshot 提供实际采用原件（须匹配 configuration.sourceSelection 的 revision、sha256、source）；media["figure:<figureId>"] 提供教材原图。files.mediaInventory 可指向生成后写出的“实际 URL 或 audio:<audioId> 到本地文件”映射。可直接提供含 wireReceipt 的设计原稿 checkpoint，也支持 files.wireReceipt。有效发送凭据包含 origin=course-generation-ai-call:onResponse、callId、requestFingerprint、modelFingerprint、systemSha256、promptSha256、responseSha256。两位学科教师分开领取 review/reviewer-*，各案例将填写后的表保存为 rating.json。--score-reviews 可附加 --require-teaching-pass，在留出组教学质量条件未满足时返回非零。运行稳定性与发布采用独立验收。');
+    console.log('带实际音色的正式留出课可设置 files.plannedRequest、files.speechCalibration。旧登记会识别 sectionInput 同目录的 planned-request.json、speech-calibration-receipt.json。校验依据为原登记、选声、校准实测记录和语速曲线。盲评资料包含两臂共同的前序逐页讲词。');
+    return;
+  }
+  const modes = ['--register', '--freeze', '--replay-only', '--score-reviews'].filter(mode => process.argv.includes(mode));
+  if (modes.length) {
+    const mode = modes[0];
+    const flags = new Set([mode, '--output', ...(mode === '--replay-only' ? ['--snapshot-dir'] : []),
+      ...(mode === '--score-reviews' ? ['--require-teaching-pass'] : [])]);
+    if (modes.length !== 1 || process.argv.slice(2).some(value => value.startsWith('--') && !flags.has(value))) throw new Error('冻结验收参数冲突');
+    const output = argument('--output') ?? '.openpbl-runtime/frozen-course-acceptance';
+    if (mode === '--register' || mode === '--freeze') {
+      const { registerRecipe, freezeRecipe } = await import('./lib/frozen-course-input');
+      const dir = await (mode === '--register' ? registerRecipe : freezeRecipe)(argument(mode)!, output);
+      console.log(JSON.stringify({ mode, destination: dir }));
+    } else if (mode === '--score-reviews') {
+      const { scoreReviews } = await import('./lib/frozen-course-review');
+      const { destination, report } = await scoreReviews(argument(mode)!, output);
+      console.log(JSON.stringify({ mode, destination, requested: report.requestedCases, reviewed: report.reviewedCases,
+        accepted: report.acceptedCases, teachingGatePassed: report.teachingGate.passed }));
+      if (process.argv.includes('--require-teaching-pass') && !report.teachingGate.passed) process.exitCode = 1;
+    } else {
+      const snapshot = argument('--snapshot-dir');
+      if (!snapshot) throw new Error('--replay-only 需要 --snapshot-dir <冻结包>');
+      // The workspace generation package exposes an import-only root. tsx
+      // otherwise loads its transitive TypeScript callers as CommonJS here.
+      if (!process.execArgv.includes('--conditions=import') && !/(?:^|\s)--conditions=import(?:\s|$)/u.test(process.env.NODE_OPTIONS ?? '')) {
+        const child = spawn(process.execPath, ['--conditions=import', '--import', 'tsx', ...process.argv.slice(1)], { stdio: 'inherit' });
+        const [code] = await once(child, 'close');
+        process.exitCode = typeof code === 'number' ? code : 1;
+        return;
+      }
+      const { replayBundle } = await import('./lib/frozen-course-replay');
+      const { destination, manifest } = await replayBundle(path.resolve(snapshot), output);
+      console.log(JSON.stringify({ mode, destination, cases: manifest.requestedCases, replayedArms: manifest.replayedArms, paired: manifest.pairedCases, providerCalls: manifest.providerCalls }));
+      if (manifest.failedOrMissingDeclaredArms) process.exitCode = 1;
+    }
     return;
   }
   const allowed = new Set(['--snapshot-dir', '--output', '--deployment-secrets', '--job-id', '--section-id', '--generate']);

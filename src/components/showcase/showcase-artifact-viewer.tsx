@@ -222,7 +222,15 @@ function DocumentArtifactViewer({
   );
 }
 
-function PdfArtifactViewer({
+/** A local presentation may supply a page toolbar without a classroom session. */
+type LocalPdfControls = {
+  page: number;
+  onPageCount: (count: number) => void;
+  readBytes?: (url: string, signal: AbortSignal) => Promise<ArrayBuffer>;
+};
+
+export function PdfArtifactViewer({
+  localControls,
   contentUrl,
   mode,
   presentation,
@@ -235,6 +243,7 @@ function PdfArtifactViewer({
   onLoadStateChange,
   onRetry,
 }: {
+  localControls?: LocalPdfControls;
   contentUrl: string;
   mode: ShowcaseViewerMode;
   presentation?: ShowcasePresentationSnapshot;
@@ -250,6 +259,8 @@ function PdfArtifactViewer({
   const [pdf, setPdf] = useState<PdfDocument>();
   const [error, setError] = useState<string>();
   const hadRenderError = useRef(false);
+  const readBytes = localControls?.readBytes;
+  const onPageCount = localControls?.onPageCount;
   const reportRender = useCallback((state: ShowcaseLoadState, message?: string) => {
     if (state === "error") hadRenderError.current = true;
     if (state !== "ready" || !hadRenderError.current) onLoadStateChange(state, message);
@@ -257,13 +268,18 @@ function PdfArtifactViewer({
   useEffect(() => {
     const controller = new AbortController();
     let loaded: PdfDocument | undefined;
-    void fetch(contentUrl, { cache: "no-store", signal: controller.signal })
-      .then(async (response) => {
+    const bytes = readBytes ? readBytes(contentUrl, controller.signal)
+      : fetch(contentUrl, { cache: "no-store", signal: controller.signal }).then(response => {
         if (!response.ok) throw new Error(`PDF 读取失败（${response.status}）`);
-        const data = await response.arrayBuffer();
+        return response.arrayBuffer();
+      });
+    void bytes.then(async data => {
         const pdfjs = await loadPdfRuntime() as PdfJsModule;
+        if (controller.signal.aborted) return;
         loaded = await pdfjs.getDocument({ data }).promise;
-        if (!controller.signal.aborted) setPdf(loaded);
+        if (controller.signal.aborted) { await loaded.destroy?.(); return; }
+        onPageCount?.(loaded.numPages);
+        setPdf(loaded);
       })
       .catch((caught) => {
         if (!controller.signal.aborted) {
@@ -275,12 +291,13 @@ function PdfArtifactViewer({
       controller.abort();
       void loaded?.destroy?.();
     };
-  }, [contentUrl, onLoadStateChange]);
+  }, [contentUrl, onLoadStateChange, readBytes, onPageCount]);
   if (error) return <ViewerError message={error} onRetry={onRetry} />;
   if (!pdf) return <ViewerLoading label="正在解析最终 PDF…" />;
   const slides = (presentation?.displayMode ?? displayMode) === "slides";
   return slides ? (
     <PdfSlidesViewer
+      controlledPage={localControls?.page}
       canScroll={canScroll}
       follow={follow}
       mode={mode}
@@ -294,6 +311,7 @@ function PdfArtifactViewer({
     />
   ) : (
     <PdfContinuousViewer
+      lazyPages={Boolean(localControls)}
       canScroll={canScroll}
       follow={follow}
       mode={mode}
@@ -309,6 +327,7 @@ function PdfArtifactViewer({
 }
 
 function PdfContinuousViewer({
+  lazyPages,
   pdf,
   mode,
   presentation,
@@ -320,6 +339,7 @@ function PdfContinuousViewer({
   onLoadStateChange,
   onRetry,
 }: {
+  lazyPages?: boolean;
   pdf: PdfDocument;
   mode: ShowcaseViewerMode;
   presentation?: ShowcasePresentationSnapshot;
@@ -393,14 +413,41 @@ function PdfContinuousViewer({
     <div className="relative h-full min-h-0 overflow-hidden bg-stone-200">
       <div className={`h-full overflow-y-auto ${mode === "self" ? "p-2" : "p-3 sm:p-5"} ${canScroll ? "" : "pointer-events-none overscroll-none"}`} onScroll={queueSync} ref={scrollRef}>
         <div className="mx-auto space-y-4" style={{ width: `${scale * 100}%` }}>
-          {Array.from({ length: pdf.numPages }, (_, index) => <div data-showcase-page={index + 1} key={index + 1}><PdfPageCanvas pageNumber={index + 1} pdf={pdf} onLoadStateChange={onLoadStateChange} onRetry={onRetry} /></div>)}
+          {Array.from({ length: pdf.numPages }, (_, index) => {
+            const page = <PdfPageCanvas pageNumber={index + 1} pdf={pdf} onLoadStateChange={onLoadStateChange} onRetry={onRetry} />;
+            return lazyPages ? <LazyPdfPage key={index} page={index + 1}>{page}</LazyPdfPage>
+              : <div data-showcase-page={index + 1} key={index + 1}>{page}</div>;
+          })}
         </div>
       </div>
     </div>
   );
 }
 
+// Keep the last measured ratio so freeing offscreen canvases does not shift the reading position.
+function LazyPdfPage({ page, children }: {page: number; children: React.ReactNode}) {
+  const container = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(() => page === 1 || typeof IntersectionObserver === "undefined");
+  const [ratio, setRatio] = useState("210 / 297");
+  useEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) {
+        const canvas = element.querySelector("canvas");
+        if (canvas?.width && canvas.height) setRatio(`${canvas.width}/${canvas.height}`);
+      }
+      setVisible(entry.isIntersecting);
+    }, { rootMargin: "900px 0px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={container} data-showcase-page={page} style={visible ? undefined : {aspectRatio: ratio}}>{visible ? children : null}</div>;
+}
+
 function PdfSlidesViewer({
+  controlledPage,
   pdf,
   mode,
   presentation,
@@ -412,6 +459,7 @@ function PdfSlidesViewer({
   onLoadStateChange,
   onRetry,
 }: {
+  controlledPage?: number;
   pdf: PdfDocument;
   mode: ShowcaseViewerMode;
   presentation?: ShowcasePresentationSnapshot;
@@ -425,7 +473,7 @@ function PdfSlidesViewer({
 }) {
   const [localPage, setLocalPage] = useState(() => initialViewState?.page ?? presentation?.viewState?.page ?? 1);
   const projectedPage = presentation?.viewState?.page ?? 1;
-  const page = follow ? projectedPage : localPage;
+  const page = follow ? projectedPage : controlledPage ?? localPage;
   const safePage = Math.min(pdf.numPages, Math.max(1, page));
   function changePage(next: number) {
     const value = Math.min(pdf.numPages, Math.max(1, next));
@@ -437,11 +485,11 @@ function PdfSlidesViewer({
       <div className={`min-h-0 flex-1 items-center justify-center overflow-auto p-2 ${canScroll ? "flex" : "pointer-events-none flex"}`}>
         <PdfSlideCanvas key={safePage} pageNumber={safePage} pdf={pdf} scale={scale} onLoadStateChange={onLoadStateChange} onRetry={onRetry} />
       </div>
-      <div className="flex h-14 shrink-0 items-center justify-center gap-4 border-t border-white/10 bg-stone-900 px-4 text-white">
+      {controlledPage === undefined ? <div className="flex h-14 shrink-0 items-center justify-center gap-4 border-t border-white/10 bg-stone-900 px-4 text-white">
         {canScroll ? <button aria-label="上一页" className="grid size-11 place-items-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30" disabled={safePage <= 1} onClick={() => changePage(safePage - 1)} type="button"><ChevronLeft size={19} /></button> : null}
         <span className="min-w-32 text-center text-sm font-semibold">{safePage} / {pdf.numPages}{follow ? " · 跟随汇报" : ""}</span>
         {canScroll ? <button aria-label="下一页" className="grid size-11 place-items-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30" disabled={safePage >= pdf.numPages} onClick={() => changePage(safePage + 1)} type="button"><ChevronRight size={19} /></button> : null}
-      </div>
+      </div> : null}
     </div>
   );
 }

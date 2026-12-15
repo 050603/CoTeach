@@ -24,9 +24,9 @@ describe("code editor runtime loading", () => {
     vi.stubEnv("NODE_ENV", "production");
     const { loadCodeEditorRuntime } = await import("./code-editor-runtime");
     const runtime = loadCodeEditorRuntime();
-    const base = `/_next/static/openpbl-runtime/monaco/${monacoManifest.version}/${monacoManifest.treeSha256}/vs`;
+    const base = `/_next/static/openpbl-runtime/monaco/http-v2/${monacoManifest.version}/${monacoManifest.treeSha256}/vs`;
     expect(monacoManifest.treeSha256).toMatch(/^[a-f0-9]{64}$/);
-    const entry = `/_next/static/openpbl-runtime/monaco/${monacoManifest.version}/${monacoBundle.bundleSha256}/vs/editor.main`;
+    const entry = `/_next/static/openpbl-runtime/monaco/http-v2/${monacoManifest.version}/${monacoBundle.bundleSha256}/vs/editor.main`;
     expect(mocks.config).toHaveBeenCalledWith({ paths: { vs: base,
       "vs/editor/editor.main": entry,
       "vs/editor/editor.main.css": `${base}/editor/editor.main.css`,

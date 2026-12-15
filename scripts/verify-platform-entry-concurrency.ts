@@ -26,7 +26,7 @@ async function main() {
     const activity = await prisma.activity.create({ data: { chapterId: chapter.id, title: "entry", type: "CLASSROOM", position: 0, isOpen: true, config } });
     const template = await prisma.classroomTemplate.create({ data: { title: "entry", ownerId: teacher.id } });
     const version = await prisma.classroomTemplateVersion.create({ data: { templateId: template.id, version: 1, snapshot: { title: "entry" }, status: "PUBLISHED" } });
-    const instance = await prisma.classroomInstance.create({ data: { activityId: activity.id, templateVersionId: version.id, status: "TEACHING" } });
+    const entryInstance = await prisma.classroomInstance.create({ data: { activityId: activity.id, templateVersionId: version.id, status: "TEACHING" } });
     const students = await Promise.all(Array.from({ length: 40 }, async (_, index) => {
       const user = await prisma.user.create({ data: { username: `entry-${index}`, usernameKey: `entry-${index}`, displayName: `Student ${index}`, role: "STUDENT", passwordHash: "unusable" } });
       const enrollment = await prisma.enrollment.create({ data: { userId: user.id, offeringId: offering.id } });
@@ -36,22 +36,25 @@ async function main() {
     const started = performance.now();
     const entries = await Promise.allSettled(students.map(async student => {
       await getStudentActivity(student.claims, activity.id);
-      const assessment = await getStudentExperimentAssessment(student.claims, instance.id, "pretest");
+      const assessment = await getStudentExperimentAssessment(student.claims, entryInstance.id, "pretest");
       assert.equal(assessment.available, true);
-      await saveExperimentAssessmentDraft(student.claims, instance.id, { phase: "pretest", answers: { q: "measurement" }, currentPage: 0, version: 0 });
-      await submitExperimentAssessment(student.claims, instance.id, { phase: "pretest", answers: { q: "measurement" } });
-      await enterClassroom(student.claims, instance.id);
+      await saveExperimentAssessmentDraft(student.claims, entryInstance.id, { phase: "pretest", answers: { q: "measurement" }, currentPage: 0, version: 0 });
+      await submitExperimentAssessment(student.claims, entryInstance.id, { phase: "pretest", answers: { q: "measurement" } });
+      await enterClassroom(student.claims, entryInstance.id);
     }));
     assert.ok(entries.every(result => result.status === "fulfilled"), JSON.stringify(entries.filter(result => result.status === "rejected")));
-    assert.equal(await prisma.experimentAssessmentAssignment.count({ where: { instanceId: instance.id } }), 40);
-    assert.equal(await prisma.experimentAssessmentSubmission.count({ where: { instanceId: instance.id } }), 40);
+    assert.equal(await prisma.experimentAssessmentAssignment.count({ where: { instanceId: entryInstance.id } }), 40);
+    assert.equal(await prisma.experimentAssessmentSubmission.count({ where: { instanceId: entryInstance.id } }), 40);
     assert.equal(await prisma.learningEvent.count({ where: { offeringId: offering.id } }), 80);
-    assert.equal(await prisma.classroomParticipation.count({ where: { instanceId: instance.id } }), 40);
+    assert.equal(await prisma.classroomParticipation.count({ where: { instanceId: entryInstance.id } }), 40);
     console.log(`PASS full 40-student activity entry, assignment, pretest draft/submit, participation and 80 durable events in ${Math.round(performance.now() - started)}ms`);
 
-    // A slow student's assessment row must not block another student's writes.
+    // Keep the first run's submissions and immutable draft revisions. The
+    // contention scenarios start with genuinely unsubmitted assignments.
+    await prisma.classroomInstance.update({ where: { id: entryInstance.id }, data: { status: "FINISHED" } });
+    const instance = await prisma.classroomInstance.create({ data: { activityId: activity.id, templateVersionId: version.id, runNo: 2, status: "TEACHING" } });
+    await Promise.all(students.map(student => ensureExperimentAssignment(instance.id, student.enrollment.id)));
     const assignment = await prisma.experimentAssessmentAssignment.findUniqueOrThrow({ where: { instanceId_enrollmentId: { instanceId: instance.id, enrollmentId: students[0].enrollment.id } } });
-    await prisma.experimentAssessmentSubmission.deleteMany({ where: { instanceId: instance.id } });
     let release!: () => void;
     let entered!: () => void;
     const held = new Promise<void>(resolve => { entered = resolve; });

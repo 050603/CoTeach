@@ -112,6 +112,27 @@ describe("student classroom player ownership", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "查看投屏" }));
   });
 
+  it.each([true, false])("asks before following a new optional broadcast after joining the previous one (stop seen: %s)", (sawStop) => {
+    const first = projection("optional");
+    course.uiState = { teacherResourceProjection: first };
+    const view = render(<StudentClassroomPage />);
+    fireEvent.click(screen.getByRole("button", { name: "查看投屏" }));
+    course.uiState = { teacherResourceProjection: { ...first, sceneId: "next-slide", version: 2 } };
+    view.rerender(<StudentClassroomPage />);
+    expect(screen.getByText("教师投屏播放器")).toBeTruthy();
+    if (sawStop) {
+      course.uiState = { teacherResourceProjection: null };
+      view.rerender(<StudentClassroomPage />);
+      expect(screen.getByText("个人学习播放器")).toBeTruthy();
+    }
+    course.uiState = { teacherResourceProjection: { ...first, startedAt: "2026-09-26T00:05:00Z" } };
+    view.rerender(<StudentClassroomPage />);
+    expect(screen.queryByText("教师投屏播放器")).toBeNull();
+    expect(screen.getByText("个人学习播放器")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "查看投屏" }));
+    expect(screen.getByText("教师投屏播放器")).toBeTruthy();
+  });
+
   it("preserves uploaded resource projection and ignores teacher projection from a different stage", () => {
     course.uiState = { teacherResourceProjection: { ...projection("forced"), stageKey: "launch" } };
     const view = render(<StudentClassroomPage />);

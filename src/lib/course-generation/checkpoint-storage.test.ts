@@ -174,7 +174,7 @@ describe("generation checkpoint execution ownership", () => {
     await resetGenerationCheckpoints('job-1');
     expect(mocks.deleteMany).toHaveBeenCalledWith({
       where: { jobId: 'job-1', NOT: [
-        'classroom-media-origin:', 'model-usage:', 'provider-quota:', 'authoring-history:', 'recovery-call:', 'source-diagram-repair:', 'source-widget-repair:', 'animation-resource-repair:', 'adaptive-resource:', 'authoring-response:',
+        'classroom-media-origin:', 'model-usage:', 'performance:v1:', 'provider-quota:', 'authoring-history:', 'recovery-call:', 'source-diagram-repair:', 'source-widget-repair:', 'animation-resource-repair:', 'adaptive-resource:', 'authoring-response:',
         'aux-authoring:', 'stage-attempt:', 'native-render-repair:', 'course-design:', 'course-design-attempt:', 'design-authoring:', 'teaching-blueprint',
       ].map((prefix) => ({ step: { startsWith: prefix } })) },
     });

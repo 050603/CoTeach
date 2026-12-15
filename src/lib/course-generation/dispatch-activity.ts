@@ -25,6 +25,8 @@ export function readCourseDispatchActivity() {
     LEFT JOIN LATERAL (SELECT state,
       min((state#>>'{milestones,first-preview}')::double precision) OVER () AS "firstPreviewAt"
       FROM "GenerationCheckpoint"
-      WHERE "jobId" = j.id AND step LIKE 'performance:v1:%' ORDER BY "createdAt" DESC LIMIT 1) p ON true
+      WHERE "jobId" = j.id AND step LIKE 'performance:v1:%'
+        AND (ticket."submittedAt" IS NULL OR "createdAt" >= ticket."submittedAt")
+      ORDER BY "createdAt" DESC LIMIT 1) p ON true
     ORDER BY (j.status IN ('QUEUED','PENDING','RUNNING')) DESC, j."updatedAt" DESC`;
 }

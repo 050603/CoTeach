@@ -106,7 +106,7 @@ function StudentResetPasswordPageContent() {
         </p>
         {(request.state === "pending" || request.state === "approved") ? <p className="text-[var(--pbl-text-muted)]">有效至 {requestTime(request.expiresAt)}。请保留此浏览器，教师允许后只能在提交申请的浏览器设置密码。</p> : null}
       </section> : null}
-      {canApply || request?.state === "approved" ? <form className="pbl-auth-fields" onSubmit={submit} aria-busy={busy}>
+      {canApply || request?.state === "approved" ? <form method="post" className="pbl-auth-fields" onSubmit={submit} aria-busy={busy}>
         {canApply ? <>
           <p className="text-sm leading-6 text-[var(--pbl-text-muted)]">填写学号和姓名提交申请。教师核实本人身份并允许后，在此浏览器设置新密码。</p>
           <label className="pbl-auth-field"><span>学号</span><span className="pbl-auth-input-wrap" data-pbl-focus-surface><UserRound aria-hidden="true" className="pbl-auth-input-icon" size={17}/><input className="pbl-auth-input" autoComplete="username" maxLength={64} placeholder="输入你的学号" required value={username} onChange={event => setUsername(event.target.value)}/></span></label>

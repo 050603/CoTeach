@@ -3,6 +3,7 @@ import { prisma } from '@/lib/db/client';
 
 export type DownloadFile = {
   id: string; offeringId: string | null; uploadedById: string;
+  assetRole?: string;
   originalName: string; storageKey: string; mimeType: string;
   resource: { metadata: Prisma.JsonValue | null } | null;
 };
@@ -16,7 +17,7 @@ export async function readStudentOfferingDownload(
 ): Promise<StudentDownloadScope> {
   const [row] = await db.$queryRaw<Array<Omit<DownloadFile, 'resource'> & {
     resourceId: string | null; resourceMetadata: Prisma.JsonValue | null; allowed: boolean;
-  }>>`SELECT f.id, f."offeringId", f."uploadedById", f."originalName", f."storageKey", f."mimeType",
+  }>>`SELECT f.id, f."offeringId", f."uploadedById", f."originalName", f."storageKey", f."mimeType", f."assetRole",
       r.id AS "resourceId", r.metadata AS "resourceMetadata",
       (EXISTS (SELECT 1 FROM "User" u WHERE u.id = ${studentId}
           AND lower(u.status) = 'active' AND lower(u.role) = 'student')
@@ -31,7 +32,7 @@ export async function readStudentOfferingDownload(
           WHERE v."fileAssetId" = f.id AND e."userId" <> ${studentId})) AS allowed
     FROM "FileAsset" f LEFT JOIN "Resource" r ON r."fileAssetId" = f.id
     WHERE f.id = ${fileId} AND f."deletedAt" IS NULL`;
-  if (!row) return { kind: 'denied' };
+  if (!row || row.assetRole?.startsWith('ASSIGNMENT')) return { kind: 'denied' };
   if (!row.offeringId) return { kind: 'legacy' };
   if (!row.allowed) return { kind: 'denied' };
   return { kind: 'allowed', file: {

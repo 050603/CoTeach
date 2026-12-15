@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -38,6 +39,12 @@ afterEach(() => {
 });
 
 describe("teacher login", () => {
+  it("keeps the native form private and waits for the submit handler before enabling login", () => {
+    const html = new DOMParser().parseFromString(renderToString(<TeacherLoginPage />), "text/html");
+    expect(html.querySelector("form")?.method).toBe("post");
+    expect(html.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+  });
+
   it("submits values written by browser autofill and verifies the session before navigating", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

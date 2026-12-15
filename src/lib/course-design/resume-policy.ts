@@ -1,4 +1,5 @@
 import { usesSourceGroundedLecture } from './section-lecture-policy';
+import { PRIOR_TEACHING_EVIDENCE_POLICY } from './prior-teaching-evidence';
 import { isTeachingAnimationPolicy, isTeachingAnimationAuthoringVersion, type TeachingAnimationPolicy, type TeachingAnimationAuthoringVersion } from '../openmaic/teaching-animation/policy';
 import { evaluateLessonOutlines } from "@/lib/course-design/quality-gates";
 import type { PblActivityCatalogEntry, SceneOutline } from "@/lib/openmaic/types/generation";
@@ -78,6 +79,7 @@ function normalizedRequest(value: unknown): {
   lectureAssessmentPolicy?: string;
   learningEntryPolicy: string | null;
   sectionLecturePolicy: string | null;
+  priorTeachingEvidencePolicy?: typeof PRIOR_TEACHING_EVIDENCE_POLICY;
   whiteboardTeachingPolicy: 'reasoning-board-v1' | null;
   whiteboardDemonstrationPolicy: 'demonstration-board-v1' | null;
   teachingAnimationPolicy: TeachingAnimationPolicy | null;
@@ -118,6 +120,8 @@ function normalizedRequest(value: unknown): {
     learningEntryPolicy: request.learningEntryPolicy === 'budgeted-concrete-learning-entry-v1' ? request.learningEntryPolicy : null,
     sectionLecturePolicy: request.sectionLecturePolicy === 'progressive-explanation-v1'
       || usesSourceGroundedLecture(request.sectionLecturePolicy) ? request.sectionLecturePolicy : null,
+    ...(request.priorTeachingEvidencePolicy === PRIOR_TEACHING_EVIDENCE_POLICY
+      ? { priorTeachingEvidencePolicy: PRIOR_TEACHING_EVIDENCE_POLICY } : {}),
     whiteboardTeachingPolicy: request.whiteboardTeachingPolicy === 'reasoning-board-v1' ? 'reasoning-board-v1' : null,
     whiteboardDemonstrationPolicy: request.whiteboardDemonstrationPolicy === 'demonstration-board-v1' ? 'demonstration-board-v1' : null,
     teachingAnimationPolicy: isTeachingAnimationPolicy(request.teachingAnimationPolicy) ? request.teachingAnimationPolicy : null,

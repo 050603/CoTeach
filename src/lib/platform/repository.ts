@@ -1,3 +1,5 @@
+import { assignmentConfig, assignmentConfigSchema, assignmentWindow } from "@/lib/assignments/config";
+import { bindMaterials, checkWindow, validateAssignmentEdit } from "@/lib/assignments/management";
 import { isAdminRole } from "@/lib/auth/roles";
 import { enqueueKnowledgeExplanationSnapshot } from "@/lib/courses/knowledge-explanation-enqueue";
 import { publicResourcePackageSnapshot } from "@/lib/resource-package/privacy";
@@ -96,6 +98,7 @@ function parsedActivityConfig(type: string, input: unknown): Record<string, unkn
       if (type.toUpperCase() !== "CLASSROOM") throw new Error("experiment is only available for classrooms");
       ExperimentConfigSchema.parse(config.experiment);
     }
+    if (type.toUpperCase() === "ASSIGNMENT" && ("fields" in config || config.schemaVersion !== 1 || "dueAt" in config)) return assignmentConfigSchema.parse(config);
     if (type.toUpperCase() === "POSTTEST") return PostTestConfigSchema.parse(config);
     return type.toUpperCase() === "FORM" ? SurveyConfigSchema.parse(config) : config;
   } catch {
@@ -117,7 +120,7 @@ async function bindActivityResource(db: PlatformDb, input: { activityId: string;
 }
 
 
-async function teacherForOffering(claims: AuthClaims, offeringId: string, db: PlatformDb = prisma): Promise<PlatformUser> {
+export async function teacherForOffering(claims: AuthClaims, offeringId: string, db: PlatformDb = prisma): Promise<PlatformUser> {
   const teacher = await requireTeacherUser(claims, db);
   const link = await db.courseTeacher.findFirst({ where: { offeringId, userId: teacher.id } });
   if (!isAdminRole(teacher.role) && !link) throw new PlatformError("FORBIDDEN", "无权操作该教学班", 403);
@@ -296,9 +299,16 @@ export async function listStudentOfferings(claims: AuthClaims, offeringId?: stri
         },
       },
       activityProgress: { select: { activityId: true, status: true, startedAt: true, completedAt: true, lastAccessedAt: true } },
+      assignmentStates: {select:{activityId:true, extendedUntil:true, draftVersion:true}},
+      submissions: {where:{activity:{type:{in:["ASSIGNMENT","Assignment"]}}}, distinct:["activityId"],
+        orderBy:[{submittedAt:"desc"},{id:"desc"}],select:{activityId:true,submittedAt:true,assignmentGrade:{select:{publishedAt:true}}}},
     },
     orderBy: { joinedAt: "asc" },
   });
+  const ids = offeringId ? rows.flatMap(row => row.offering.chapters.flatMap(chapter =>
+    chapter.activities.filter(a => a.type.toUpperCase() === "ASSIGNMENT").map(a => a.id))) : [];
+  const configs = new Map((ids.length ? await prisma.activity.findMany({where:{id:{in:ids}},select:{id:true,config:true}}) : [])
+    .map(item => [item.id,assignmentConfig(item.config)]));
   const covers = await studentCourseCovers(rows);
   const at = new Date();
   return rows.map((row) => {
@@ -325,9 +335,17 @@ export async function listStudentOfferings(claims: AuthClaims, offeringId?: stri
           const open = courseReleased && isActivityOpen(chapter, activity, at);
           const type = activityTypeForApi(activity.type);
           const classroomRun = activity.classroomInstances[0];
+          const state = row.assignmentStates?.find(entry => entry.activityId === activity.id);
+          const latest = row.submissions?.find(entry => entry.activityId === activity.id);
+          const window = type === "Assignment" ? assignmentWindow((configs.get(activity.id) ?? assignmentConfig(activity.config)).dueAt, state?.extendedUntil, at) : null;
           return {
-            id: activity.id, type, title: activity.title, description: activity.description, position: activity.position, opensAt: activity.opensAt?.toISOString() ?? null, isOpen: open,
+            id: activity.id, type, title: activity.title, description: !open && type === "Assignment" ? null : activity.description, position: activity.position, opensAt: activity.opensAt?.toISOString() ?? null, isOpen: open,
             progress: progress ? { status: normalizedStatus(progress.status), startedAt: progress.startedAt?.toISOString() ?? null, completedAt: progress.completedAt?.toISOString() ?? null, lastAccessedAt: progress.lastAccessedAt?.toISOString() ?? null } : { status: "not_started" },
+            ...(window ? {assignment: {...window,
+              canSubmit: open && !window.expired && normalizedStatus(row.offering.status) === "open" && normalizedStatus(row.status) === "active",
+              hasDraft: Boolean(state?.draftVersion), submittedAt:latest?.submittedAt.toISOString() ?? null,
+              published:Boolean(latest?.assignmentGrade?.publishedAt),
+            }} : {}),
             ...(open && offeringId === undefined ? { config: publicActivityConfig(activity.config) } : {}),
             ...(open && type === "Classroom" ? { classroomStatus: classroomRun ? normalizedStatus(classroomRun.status) : null } : {}),
           };
@@ -427,7 +445,7 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string,
     id: activity.id,
     type: activityTypeForApi(activity.type),
     title: activity.title,
-    description: activity.description,
+    description: !open && activity.type.toUpperCase() === "ASSIGNMENT" ? null : activity.description,
     config: open ? publicActivityConfig(activity.config) : null,
     experiment: instances[0]?.experiment ?? null,
     isOpen: open,
@@ -514,6 +532,14 @@ export async function getTeacherOfferingDetail(claims: AuthClaims, offeringId: s
   const coverByVersion = await readClassroomVersionCovers(offering.chapters.flatMap(chapter => chapter.activities.flatMap(
     activity => activity.classroomInstances.map(instance => instance.templateVersionId),
   )));
+  const assignmentIds = offering.chapters.flatMap(chapter => chapter.activities.filter(row => row.type.toUpperCase() === "ASSIGNMENT").map(row => row.id));
+  const countsByAssignment = new Map<string, number>();
+  if (assignmentIds.length) {
+    const records = await prisma.activitySubmission.groupBy({by:["activityId","enrollmentId"],where:{
+      activityId:{in:assignmentIds},enrollment:{offeringId,status:{in:ACTIVE_ENROLLMENT_STATUSES}},
+    }});
+    for (const row of records) countsByAssignment.set(row.activityId,(countsByAssignment.get(row.activityId) ?? 0)+1);
+  }
   const { settings, resources, invitations, chapters, _count, ...fields } = offering;
   return {
     ...fields, startsAt: fields.startsAt?.toISOString() ?? null, endsAt: fields.endsAt?.toISOString() ?? null,
@@ -523,6 +549,8 @@ export async function getTeacherOfferingDetail(claims: AuthClaims, offeringId: s
       ...chapter, activities: chapter.activities.map(({ _count: counts, classroomInstances, ...activity }) => {
         const latest = classroomInstances[0];
         return {
+          ...(activity.type.toUpperCase() === "ASSIGNMENT" ? {assignment:{submitted:countsByAssignment.get(activity.id) ?? 0,
+            total:_count.enrollments, dueAt:assignmentConfig(activity.config).dueAt}} : {}),
           ...activity, type: activityTypeForApi(activity.type), hasResponses: counts.submissions > 0 || counts.progress > 0,
           config: activity.config && typeof activity.config === "object" && !Array.isArray(activity.config) ? activity.config : undefined,
           templateId: latest?.templateVersion.template.id ?? null, templateTitle: latest?.templateVersion.template.title ?? null,
@@ -641,7 +669,7 @@ function classroomVersionResponse<T extends { libraryAssets?: unknown; mediaRefs
   };
 }
 
-export async function createActivity(claims: AuthClaims, offeringId: string, chapterId: string, input: { type: ActivityType; title: string; description?: string; position?: number; templateVersionId?: string; config?: unknown }) {
+export async function createActivity(claims: AuthClaims, offeringId: string, chapterId: string, input: { type: ActivityType; title: string; description?: string; isOpen?: boolean; opensAt?: string | null; position?: number; templateVersionId?: string; config?: unknown }) {
   return runMutationTransaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "Chapter" WHERE "id" = ${chapterId} FOR UPDATE`;
     const teacher = await teacherForOffering(claims, offeringId, tx);
@@ -655,7 +683,17 @@ export async function createActivity(claims: AuthClaims, offeringId: string, cha
       const { version } = selectedVersion;
       await assertTemplateReviewForPublication(version.snapshot, version.template.ownerId, version.templateId);
     }
-    const created = await tx.activity.create({ data: { chapterId, type: input.type.toUpperCase(), title: input.title, description: input.description, position, isOpen: false, config: config === undefined ? undefined : jsonValue(config) } });
+    const assignment = input.type === "Assignment" ? assignmentConfig(config) : null;
+    if (assignment) {
+      checkWindow(assignment,input.opensAt);
+      const offering = await tx.courseOffering.findUniqueOrThrow({where:{id:offeringId},select:{status:true}});
+      if (offering.status.toUpperCase() === "ARCHIVED") throw new PlatformError("READ_ONLY","教学班已归档",409);
+      if (input.isOpen && !chapter.isOpen) await tx.chapter.update({where:{id:chapterId},data:{isOpen:true,version:{increment:1}}});
+    }
+    const created = await tx.activity.create({ data: { chapterId, type: input.type.toUpperCase(), title: input.title, description: input.description, position,
+      isOpen: assignment ? Boolean(input.isOpen) : false, opensAt: assignment ? dateOrNull(input.opensAt) : undefined,
+      config: config === undefined ? undefined : jsonValue(config) } });
+    if (assignment) await bindMaterials(tx,assignment,offeringId,created.id,teacher.id);
     if (input.type.toUpperCase() === "CLASSROOM" && selectedVersion) {
       const { version, libraryReuse } = selectedVersion;
       await tx.classroomInstance.create({ data: { activityId: created.id, templateVersionId: version.id, libraryReuse, runNo: 1, status: "SCHEDULED", runtimeConfig: classroomRuntimeConfigFromSnapshot(version.snapshot) } });
@@ -692,6 +730,13 @@ export async function updateActivity(claims: AuthClaims, activityId: string, dat
     const activity = await activityForTeacher(claims, activityId, tx);
     if (data.version !== undefined && data.version !== activity.version) throw new PlatformError("VERSION_CONFLICT", "活动已被其他操作更新", 409);
     const config = data.config === undefined ? undefined : parsedActivityConfig(activity.type, data.config);
+    if (activity.type.toUpperCase() === "ASSIGNMENT") {
+      if (data.templateVersionId || (config && assignmentConfigSchema.safeParse(activity.config).success && !assignmentConfigSchema.safeParse(config).success)) {
+        throw new PlatformError("INVALID_ACTIVITY_CONFIG","请通过作业设置修改作业",400);
+      }
+      await validateAssignmentEdit(tx,activity,{config,opensAt:data.opensAt});
+      if (config) await bindMaterials(tx,assignmentConfig(config),activity.chapter.offeringId,activityId,claims.sub!);
+    }
     if (["FORM", "POSTTEST"].includes(activity.type.toUpperCase()) && config !== undefined) {
       const posttest = activity.type.toUpperCase() === "POSTTEST";
       const previous = posttest ? PostTestConfigSchema.safeParse(activity.config) : SurveyConfigSchema.safeParse(activity.config);

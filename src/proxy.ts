@@ -28,14 +28,14 @@ export const config = {
     "/teacher/:path*",
     // /student 裸路径仍公开；仅受保护的子路径需要认证。
     "/student/:path*",
-    // Upload, textbook and slide-image handlers enforce same-origin writes and auth.
+    // Assignment, resource, textbook and slide-image uploads enforce same-origin writes and auth.
     // Keep them out of Proxy: Next.js buffers matched request bodies and
     // truncates them at 10 MiB by default, which corrupts large uploads.
     // These exact API route modules retain the complete optimistic gate,
     // live authorization and every method boundary; APIs use static CSP. HTML
     // pages retain the request-specific Proxy CSP.
     // No broader courses pattern may OR-match these paths back into Proxy.
-    "/api/((?!uploads|textbooks/?$|server-providers/?$|courses/?$|courses/[^/]+/(?:state|events|projection|presence|public-discussion|showcase/(?:presentation|artifacts/pdf))/?$|openmaic/(?:classroom|progress|export/slide-image)/?$|learning-events/?$|ai-collaboration/(?:code|document|memory)/?$).*)",
+    "/api/((?!uploads|platform/assignment-files/?$|textbooks/?$|server-providers/?$|courses/?$|courses/[^/]+/(?:state|events|projection|presence|public-discussion|showcase/(?:presentation|artifacts/pdf))/?$|openmaic/(?:classroom|progress|export/slide-image)/?$|learning-events/?$|ai-collaboration/(?:code|document|memory)/?$).*)",
   ],
 };
 

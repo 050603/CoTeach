@@ -6,7 +6,7 @@ import { jsonError } from "@/lib/platform/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-const schema = z.object({ type: ActivityTypeSchema, title: z.string().trim().min(1).max(160), description: z.string().max(20_000).optional(), position: z.number().int().min(0).optional(), templateVersionId: z.string().trim().optional(), config: z.unknown().optional() });
+const schema = z.object({ type: ActivityTypeSchema, isOpen: z.boolean().optional(), opensAt: z.string().datetime().nullable().optional(), title: z.string().trim().min(1).max(160), description: z.string().max(20_000).optional(), position: z.number().int().min(0).optional(), templateVersionId: z.string().trim().optional(), config: z.unknown().optional() });
 
 export async function POST(request: Request, context: { params: Promise<{ offeringId: string; chapterId: string }> }) {
   const csrf = requireSameOrigin(request); if (csrf) return csrf;

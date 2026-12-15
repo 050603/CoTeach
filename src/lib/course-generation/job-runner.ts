@@ -25,7 +25,7 @@ import { readFile } from "node:fs/promises";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
 import type { CourseGenerationJob } from "@/lib/course-generation/job-storage";
-import { COURSE_FINALIZATION_STEP, COURSE_MIND_MAP_STEP, loadGenerationCheckpoints, loadGenerationCheckpoint, saveGenerationCheckpoint, saveSourceNarrationBaselineCheckpoint, resetGenerationCheckpoints, resetPreparedOutlinesCheckpoint, countGenerationPageCheckpoints } from "./checkpoint-storage";
+import { COURSE_FINALIZATION_STEP, COURSE_MIND_MAP_STEP, loadGenerationCheckpoints, loadGenerationCheckpoint, loadGenerationRecoveryCheckpoints, saveGenerationCheckpoint, saveSourceNarrationBaselineCheckpoint, resetGenerationCheckpoints, resetPreparedOutlinesCheckpoint, countGenerationPageCheckpoints } from "./checkpoint-storage";
 import { contentGenerationJobs } from "@/lib/course-generation/job-storage";
 import { AUTHORING_RESPONSE_PREFIX, restoreAuthoringResponse, indexSceneStageAuthoringCheckpoints, previousStageAuthoringPrompts,
   deferAuthoringResponse, type AuthoringResponseCheckpoint, type IndexedAuthoringResponseCheckpoint } from './authoring-checkpoints';
@@ -1971,12 +1971,12 @@ export async function requeueCourseGenerationFromCheckpoints(
   const request = job.request as unknown as PersistedCourseGenerationRequest;
   const resetSteps: string[] = [];
   if (options.regenerateFailedStages) {
-    const saved = await loadGenerationCheckpoints(job.id);
+    const saved = await loadGenerationRecoveryCheckpoints(job.id, 'content');
     for (const value of saved.auxiliaryAuthoringStates ?? []) {
       const state = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
       if (typeof state?.key !== 'string' || !['freeform-outlines', 'agent-profiles', 'search-query'].includes(state.key)) continue;
       if ((!options.generationRecovery || options.generationRecovery.current?.artifactId === `aux:${state.key}`)
-        && ((typeof state.attemptsStarted === 'number' && state.attemptsStarted > 0 && typeof state.rawResponse !== 'string')
+        && ((typeof state.attemptsStarted === 'number' && state.attemptsStarted > 0 && typeof state.rawResponse !== 'string' && state.recoveryHasRawResponse !== true)
         || job.error?.includes(`辅助阶段 ${state.key}`))) resetSteps.push(`aux-authoring:${state.key}`);
     }
     const replacement = planFailedStageRegeneration({ saved, request, reviewContent: false });
@@ -2026,9 +2026,11 @@ export async function requeueCourseGenerationFromCheckpoints(
 
 function runJob(job: CourseGenerationJob): Promise<void> {
   const usageRecorder = createCourseGenerationUsageRecorder({ jobId: job.id, executionId: job.executionId ?? '' });
+  const runRequest = job.request as unknown as PersistedCourseGenerationRequest;
   const execution = runWithCourseGenerationLlmContext(
     () => runWithGenerationExecution({ jobId: job.id, queueTicketId: job.queueTicketId, courseId: job.courseId, executionId: job.executionId ?? '',
-      recovery: (job.request as unknown as PersistedCourseGenerationRequest).generationRecovery?.current },
+      designHandoffId: runRequest?.updateTarget ? undefined : runRequest?.designHandoffId,
+      recovery: runRequest?.generationRecovery?.current },
       () => runWithGenerationPerformance(() => runJobWithCourseGenerationContext(job), {
         executionId: job.executionId ?? '', queuedAt: job.createdAt.getTime(),
         onSnapshot: snapshot => saveGenerationCheckpoint(job.id, `performance:v1:${job.executionId}`, snapshot),

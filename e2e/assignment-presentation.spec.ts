@@ -1,0 +1,141 @@
+import { expect, test, type BrowserContext } from "@playwright/test";
+import { SignJWT } from "jose";
+import { readFileSync } from "node:fs";
+import { PDFDocument } from "pdf-lib";
+import type { AssignmentAttempt, AssignmentBoard, AssignmentFileInfo } from "../src/lib/assignments/contract";
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from "../src/lib/auth/deployment";
+
+test.use({ serviceWorkers: "block", viewport: { width: 1366, height: 768 } });
+
+async function assignmentFixture(context: BrowserContext, baseURL: string | undefined, view: "student" | "board" | "present") {
+  if (!baseURL || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname)) {
+    throw new Error("Assignment presentation fixtures require a local acceptance server.");
+  }
+  const secret = process.env.OPENPBL_E2E_JWT_SECRET_FILE
+    ? readFileSync(process.env.OPENPBL_E2E_JWT_SECRET_FILE, "utf8").trim()
+    : process.env.JWT_SECRET || readFileSync("deploy/secrets/jwt_secret.txt", "utf8").trim();
+  const role = view === "student" ? "student" : "teacher";
+  const sub = "assignment-fixture-" + role;
+  const user = { role, sub, id: sub, sv: 1, username: "assignment-fixture", displayName: role === "student" ? "陈同学" : "讲评教师",
+    ...(role === "student" ? { userId: sub, studentName: "陈同学" } : {}) };
+  const token = await new SignJWT(user)
+    .setProtectedHeader({ alg: "HS256" }).setSubject(sub)
+    .setIssuer("openpbl").setAudience(authTokenAudience()).setIssuedAt().setExpirationTime("15m")
+    .sign(new TextEncoder().encode(secret));
+  await context.addCookies([{ name: authCookieName(role), value: token, domain: new URL(baseURL).hostname,
+    path: "/", secure: isSecureCookieDeployment(), httpOnly: true, sameSite: "Lax" }]);
+
+  const pdf = await PDFDocument.create();
+  for (const label of ["Observation", "Evidence", "Conclusion"]) pdf.addPage([720, 405]).drawText(label, { x: 45, y: 235 });
+  const bytes = Buffer.from(await pdf.save());
+  const files: AssignmentFileInfo[] = ["演示.pptx", "说明.docx"].map((name, i) => ({
+    id: "file-" + i, name, mimeType: "application/octet-stream", size: bytes.length, status: "ready",
+  }));
+  const board: AssignmentBoard = {
+    activity: {
+      id: "presentation-fixture", title: "学生作品讲评", description: "", offeringId: "fixture", offeringName: "课堂",
+      chapterId: "chapter", chapterTitle: "观察", isOpen: true, opensAt: null, locked: true, readOnly: false,
+      version: 1, files: [], config: { schemaVersion: 2, dueAt: null, materials: [], maxScore: 100,
+        fields: [{ id: "work", type: "file", label: "演示材料", required: false }, { id: "text", type: "long", label: "观察", required: false }] },
+    },
+    students: ["陈同学", "李同学"].map((name, i) => ({
+      name, username: "", enrollmentId: "student-" + i, dueAt: null, extended: false,
+      attempts: [{ id: "attempt-" + i, submittedAt: "2026-12-15T01:00:00Z", sequence: 1, grade: null,
+        answers: (i ? { text: "第二份观察记录" } : { work: files.map(file => file.id) }) as AssignmentAttempt["answers"], files: i ? [] : files }],
+    })),
+  };
+  if (view === "board") {
+    for (let i = 2; i < 32; i++) {
+      board.students.push({ ...board.students[0], name: "同学" + i, enrollmentId: "student-" + i, attempts: [] });
+    }
+  }
+  if (view === "student") {
+    board.activity.description = "请选择一条校园路线，描述沿途的通行障碍，标注具体位置并提出改进建议。".repeat(5);
+    board.activity.config.fields = [{ id: "work", type: "file", label: "调研报告", required: true, extensions: ["pptx", "pdf"], maxFiles: 1, maxMiB: 50 }];
+  }
+  const unexpected: string[] = [];
+  await context.route("**/api/**", route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() === "GET") {
+      if (view !== "present" && ["/api/auth/me", "/api/platform/auth/student-profile"].includes(url.pathname)) return route.fulfill({ json: { user } });
+      if (view === "board" && url.pathname === "/api/platform/workspace/reminders") {
+        return route.fulfill({ json: { teacherApplicationCount: 0, passwordResets: [] } });
+      }
+      if (view === "student" && url.pathname === "/api/platform/activities/presentation-fixture") {
+        const activity = board.activity;
+        const status = { submittedAt: null, dueAt: null, canSubmit: true, extended: false, expired: false, hasDraft: false, published: false };
+        return route.fulfill({ json: { activity: { ...activity, type: "Assignment", progress: { status: "not_started" },
+          offering: { id: activity.offeringId, name: activity.offeringName, status: "open" },
+          chapter: { id: activity.chapterId, title: activity.chapterTitle },
+          assignment: { activity, status, attempts: [], draft: null } } } });
+      }
+      if (view !== "student" && url.pathname === "/api/platform/activities/presentation-fixture/assignment"
+          && url.searchParams.get("present") === (view === "present" ? "1" : null)) {
+        return route.fulfill({ json: board });
+      }
+      if (files.some(file => url.pathname === "/api/platform/assignment-files/" + file.id)
+          && url.searchParams.get("role") === "teacher" && !url.searchParams.has("download")) {
+        return route.fulfill({ contentType: "application/pdf", body: bytes });
+      }
+    }
+    unexpected.push(request.method() + " " + url.pathname);
+    return route.fulfill({ status: 404 });
+  });
+  return unexpected;
+}
+
+test("手机上长作业要求可以展开，上传和提交入口在首屏", async ({ page, context, baseURL }) => {
+  const unexpected = await assignmentFixture(context, baseURL, "student");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/student/activities/presentation-fixture");
+  await expect(page.getByRole("heading", { name: "学生作品讲评" })).toBeVisible({ timeout: 15000 });
+  await expect(page.getByRole("button", { name: "选择文件" })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("button", { name: "提交作业" })).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "查看作业要求" }).click();
+  await expect(page.getByRole("heading", { name: "作业要求" })).toBeVisible();
+  await page.getByRole("button", { name: "收起作业要求" }).click();
+  await expect(page.getByRole("heading", { name: "作业要求" })).toBeHidden();
+  expect(unexpected).toEqual([]);
+});
+
+test("平板看板的长名单不会把作品推到首屏下方", async ({ page, context, baseURL }) => {
+  const unexpected = await assignmentFixture(context, baseURL, "board");
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto("/teacher/assignments/presentation-fixture");
+  await expect(page.getByLabel("PDF 第 1 页")).toBeInViewport({ ratio: 0.9 });
+  await page.getByRole("button", { name: /未交/ }).first().click();
+  await expect(page.getByText("同学2", { exact: true })).toBeVisible();
+  expect(unexpected).toEqual([]);
+});
+
+test("课堂讲评全屏换人后恢复 PPT 页码，切换 Word 时保持站内阅读", async ({ page, context, baseURL }) => {
+  const unexpected = await assignmentFixture(context, baseURL, "present");
+  const path = "/teacher/assignments/presentation-fixture/present";
+  await page.goto(path);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(button("下一页")).toBeEnabled();
+  await button("全屏展示").click();
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
+  await page.keyboard.press("PageDown");
+  await expect(page.getByLabel("PDF 第 2 页")).toBeVisible();
+  await button("下一位").click();
+  await expect(page.getByText("第二份观察记录")).toBeVisible();
+  await button("上一位").click();
+  await expect(page.getByLabel("跳转页码")).toHaveValue("2");
+  await expect(page.getByLabel("PDF 第 2 页")).toBeVisible();
+  await page.getByLabel("切换材料").selectOption("file-1");
+  await expect(button("逐页放映")).toBeVisible();
+  await expect(page.getByLabel("PDF 第 1 页")).toBeVisible();
+  await page.mouse.move(650, 350);
+  await page.mouse.wheel(0, 500);
+  await expect.poll(() => page.locator("main *").evaluateAll(nodes => nodes.some(node => node.scrollTop > 30))).toBe(true);
+  await expect(page.locator("main")).not.toContainText(/批阅|学号|成绩|评语|未提交/);
+  expect(await page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
+  await page.mouse.move(130, 20);
+  await button("退出全屏").click();
+  await expect(button("全屏展示")).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe(path);
+  expect(context.pages()).toHaveLength(1);
+  expect(unexpected).toEqual([]);
+});

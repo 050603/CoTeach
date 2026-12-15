@@ -111,6 +111,21 @@ it("opens the student's own learning profile and restores its course tab on retu
 });
 
 describe("学生课程工作区", () => {
+  it("keeps closed assignments readable, shows personal deadlines and links to the next writable assignment", () => {
+    const status = { canSubmit: false, dueAt: "2026-12-17T15:40:00Z", extended: false, expired: true, hasDraft: false, submittedAt: null, published: false };
+    const activity = { id: "closed", type: "Assignment", title: "已截止作业", description: null, isOpen: true, progress: { status: "in_progress" }, assignment: status };
+    const activities = [
+      activity,
+      { ...activity, id: "graded", title: "展示作业", assignment: { ...status, published: true, submittedAt: "2026-12-16T00:00:00Z" } },
+      { ...activity, id: "open", title: "课堂报告", assignment: { ...status, canSubmit: true, hasDraft: true, expired: false, extended: true } },
+    ];
+    render(<StudentCoursePage initial={{ course: { ...course, courseReferences: [], chapters: [{ ...course.chapters[0], activities }] }, viewer: { id: "student-1" } }} />);
+    expect(screen.getByRole("link", { name: /已截止 · 未交/ })).toHaveAttribute("href", "/student/activities/closed");
+    expect(screen.getByRole("link", { name: /已批阅 · 查看成绩/ })).toHaveAttribute("href", "/student/activities/graded");
+    expect(screen.getByRole("link", { name: "继续完成作业" })).toHaveAttribute("href", "/student/activities/open");
+    expect(screen.getByText(/个人延期至/)).toHaveTextContent("23:40");
+    expect(screen.getByText("已完成 1 / 3 项任务")).toBeVisible();
+  });
   it("opens the server-selected chapter immediately without a second detail request", () => {
     const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ user: null }) }));
     vi.stubGlobal("fetch", fetcher);

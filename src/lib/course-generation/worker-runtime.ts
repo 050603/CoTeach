@@ -1,6 +1,7 @@
+import { startAssignmentPreviews, stopAssignmentPreviews } from "@/lib/assignments/preview-worker";
 import { startCourseResourceRepairWorker, stopCourseResourceRepairWorker } from './resource-repair-queue';
 import { prisma, providerPrisma } from '@/lib/db/client';
-import { COURSE_WORKER_LEADER_LOCK } from './worker-scheduler';
+import { COURSE_WORKER_LEADER_LOCK, heartbeatCourseWorkerLeader } from './worker-scheduler';
 import { initializeEventBus, closeEventBus } from '@/lib/realtime/event-bus';
 import { closeRedisClient } from '@/lib/redis/client';
 import { closeSlideLayoutAuditBrowser } from '@/lib/openmaic/generation/slide-layout-audit';
@@ -34,6 +35,7 @@ export async function runCourseGenerationWorker(signal: AbortSignal): Promise<vo
       let sweep: Promise<void> | undefined;
       let nextSweep = 0;
       try {
+        await heartbeatCourseWorkerLeader(leader);
         if (signal.aborted) return;
         await initializeEventBus();
         if (signal.aborted) return;
@@ -45,6 +47,7 @@ export async function runCourseGenerationWorker(signal: AbortSignal): Promise<vo
           await start();
         }
         if (signal.aborted) return;
+        startAssignmentPreviews();
         console.info('Course generation worker ready; durable design/content queues are active');
         while (!signal.aborted) {
           if (!sweep && Date.now() >= nextSweep) {
@@ -60,17 +63,17 @@ export async function runCourseGenerationWorker(signal: AbortSignal): Promise<vo
             signal.addEventListener('abort', finish, { once: true });
             if (signal.aborted) finish();
           });
-          if (!signal.aborted) await leader.$queryRaw`SELECT 1 AS worker_heartbeat`;
+          if (!signal.aborted) await heartbeatCourseWorkerLeader(leader);
         }
       } finally {
         // Both unregister synchronously before waiting, so one source cannot
         // claim new work while the other's cancellation checkpoints flush.
         const drained = await Promise.allSettled([stopCourseGenerationWorker(), stopCourseDesignWorker(),
-          stopCourseQualityReviewWorker(), stopCourseResourceRepairWorker(), sweep]);
+          stopCourseQualityReviewWorker(), stopCourseResourceRepairWorker(), stopAssignmentPreviews(), sweep]);
         const failure = drained.find(result => result.status === 'rejected');
         if (failure?.status === 'rejected') throw failure.reason;
       }
-    }, { maxWait: 10_000, timeout: 24 * 60 * 60_000 });
+    }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 24 * 60 * 60_000 });
   } finally {
     try {
       if (schedulingStarted) await stopGenerationScheduling();

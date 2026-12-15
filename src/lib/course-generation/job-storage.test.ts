@@ -102,7 +102,7 @@ describe("V2 generation job persistence", () => {
     ]);
     expect(mocks.saveCheckpoint.mock.invocationCallOrder.at(-1)).toBeLessThan(mocks.deleteCheckpoints.mock.invocationCallOrder[0]);
     expect(mocks.deleteCheckpoints).toHaveBeenCalledWith({ where: checkpointPolicy === 'all'
-      ? { jobId: 'job', NOT: [{ step: { startsWith: 'classroom-media-origin:' } }, { step: { startsWith: 'model-usage:' } }, { step: { startsWith: 'provider-quota:' } }, { step: { startsWith: 'authoring-history:' } }, { step: { startsWith: 'recovery-call:' } }, { step: { startsWith: 'source-diagram-repair:' } }, { step: { startsWith: 'source-widget-repair:' } }, { step: { startsWith: 'animation-resource-repair:' } }, { step: { startsWith: 'adaptive-resource:' } }] }
+      ? { jobId: 'job', NOT: [{ step: { startsWith: 'classroom-media-origin:' } }, { step: { startsWith: 'model-usage:' } }, { step: { startsWith: 'performance:v1:' } }, { step: { startsWith: 'provider-quota:' } }, { step: { startsWith: 'authoring-history:' } }, { step: { startsWith: 'recovery-call:' } }, { step: { startsWith: 'source-diagram-repair:' } }, { step: { startsWith: 'source-widget-repair:' } }, { step: { startsWith: 'animation-resource-repair:' } }, { step: { startsWith: 'adaptive-resource:' } }] }
       : { jobId: 'job', step: 'prepared-outlines' } });
     expect(mocks.deleteCheckpoints.mock.invocationCallOrder[0]).toBeLessThan(mocks.update.mock.invocationCallOrder[0]);
   });
@@ -317,7 +317,7 @@ describe("V2 generation job persistence", () => {
       data: { status: "running" },
     });
     expect(mocks.deleteCheckpoints).toHaveBeenCalledWith({
-      where: { jobId: "job", NOT: [{ step: { startsWith: "model-usage:" } }, { step: { startsWith: "provider-quota:" } }, { step: { startsWith: "authoring-history:" } }, { step: { startsWith: "recovery-call:" } }, { step: { startsWith: "source-diagram-repair:" } }, { step: { startsWith: "source-widget-repair:" } }, { step: { startsWith: "animation-resource-repair:" } }, { step: { startsWith: "adaptive-resource:" } }], OR: [{ step: { startsWith: "stage-attempt:" } }] },
+      where: { jobId: "job", NOT: [{ step: { startsWith: "model-usage:" } }, { step: { startsWith: "performance:v1:" } }, { step: { startsWith: "provider-quota:" } }, { step: { startsWith: "authoring-history:" } }, { step: { startsWith: "recovery-call:" } }, { step: { startsWith: "source-diagram-repair:" } }, { step: { startsWith: "source-widget-repair:" } }, { step: { startsWith: "animation-resource-repair:" } }, { step: { startsWith: "adaptive-resource:" } }], OR: [{ step: { startsWith: "stage-attempt:" } }] },
     });
     expect(mocks.deleteCheckpoints.mock.invocationCallOrder[0])
       .toBeLessThan(mocks.update.mock.invocationCallOrder[0]!);
@@ -331,7 +331,7 @@ describe("V2 generation job persistence", () => {
     expect(mocks.deleteCheckpoints).toHaveBeenCalledWith({
       where: {
         jobId: "job",
-        NOT: [{ step: { startsWith: "model-usage:" } }, { step: { startsWith: "provider-quota:" } }, { step: { startsWith: "authoring-history:" } }, { step: { startsWith: "recovery-call:" } }, { step: { startsWith: "source-diagram-repair:" } }, { step: { startsWith: "source-widget-repair:" } }, { step: { startsWith: "animation-resource-repair:" } }, { step: { startsWith: "adaptive-resource:" } }],
+        NOT: [{ step: { startsWith: "model-usage:" } }, { step: { startsWith: "performance:v1:" } }, { step: { startsWith: "provider-quota:" } }, { step: { startsWith: "authoring-history:" } }, { step: { startsWith: "recovery-call:" } }, { step: { startsWith: "source-diagram-repair:" } }, { step: { startsWith: "source-widget-repair:" } }, { step: { startsWith: "animation-resource-repair:" } }, { step: { startsWith: "adaptive-resource:" } }],
         OR: [
           { step: { startsWith: "course-design-attempt:" } },
           { state: { path: ["status"], equals: "response-complete" } },

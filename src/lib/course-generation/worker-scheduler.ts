@@ -1,8 +1,16 @@
+import type { Prisma } from '@prisma/client';
 import { parkOneWaitingCourse } from './parked-admission';
 import type { GenerationResourceKind } from './scheduling-config';
 import type { CourseGenerationJob, JobWhere } from './job-storage';
 import { GENERATION_PARTICIPATING_COURSES_MAXIMUM } from './scheduling-config';
 export const COURSE_WORKER_LEADER_LOCK = { namespace: 1936749164, key: 1734702437 } as const;
+
+/** A SELECT on this Prisma connection leaves a statement snapshot between
+ * heartbeats. The utility command tests the same connection without a snapshot,
+ * including while queues initialize or drain under the transaction lock. */
+export function heartbeatCourseWorkerLeader(leader: Pick<Prisma.TransactionClient, '$executeRaw'>) {
+  return leader.$executeRaw`SET LOCAL application_name = 'openpbl-course-worker-leader'`;
+}
 
 export type WorkerCandidate = Pick<CourseGenerationJob, 'id' | 'courseId' | 'requestedBy'>;
 type Source = {

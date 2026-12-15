@@ -1,8 +1,17 @@
 import path from 'node:path';
+import bundle from '@/lib/browser/monaco-browser-bundle-manifest.json';
 import { encodedMonacoRuntime } from './encoded-monaco-runtime';
 import { encodedMonacoBundle } from './encoded-monaco-bundle';
 
 export type PinnedMonacoTarget = { kind: 'tree' | 'bundle'; parts: string[] };
+
+export function pinnedMonacoTarget(parts: string[]): PinnedMonacoTarget {
+  return { kind: parts[1] === bundle.bundleSha256 ? 'bundle' : 'tree', parts };
+}
+
+export function isSafeInteractiveRuntimePath(parts: string[]): boolean {
+  return parts.length > 0 && parts.every(part => /^[A-Za-z0-9@_+.,-]+$/.test(part) && part !== '.' && part !== '..');
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.css': 'text/css; charset=utf-8', '.data': 'application/octet-stream',

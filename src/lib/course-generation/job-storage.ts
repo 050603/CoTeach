@@ -279,6 +279,7 @@ async function deleteCheckpoints(
     await tx.generationCheckpoint.deleteMany({ where: { jobId, NOT: [
       { step: { startsWith: CLASSROOM_MEDIA_ORIGIN_PREFIX } },
       { step: { startsWith: 'model-usage:' } },
+      { step: { startsWith: 'performance:v1:' } },
       { step: { startsWith: 'provider-quota:' } },
       { step: { startsWith: 'authoring-history:' } },
       { step: { startsWith: 'recovery-call:' } },
@@ -297,7 +298,7 @@ async function deleteCheckpoints(
   await tx.generationCheckpoint.deleteMany({
     where: {
       jobId,
-      NOT: [{ step: { startsWith: 'model-usage:' } }, { step: { startsWith: 'provider-quota:' } }, { step: { startsWith: 'authoring-history:' } },
+      NOT: [{ step: { startsWith: 'model-usage:' } }, { step: { startsWith: 'performance:v1:' } }, { step: { startsWith: 'provider-quota:' } }, { step: { startsWith: 'authoring-history:' } },
         { step: { startsWith: 'recovery-call:' } }, { step: { startsWith: 'source-diagram-repair:' } }, { step: { startsWith: 'source-widget-repair:' } }, { step: { startsWith: 'animation-resource-repair:' } }, { step: { startsWith: 'adaptive-resource:' } }],
       OR: [
         ...(steps.length ? [{ step: { in: steps } }] : []),
@@ -509,7 +510,9 @@ function storage(kind: JobKind) {
           where: { jobId_step: { jobId: row.id, step: `authoring-history:v${row.version}:usage-summary` } },
           create: { jobId: row.id, step: `authoring-history:v${row.version}:usage-summary`,
             state: json({ tokenUsage: row.tokenUsage, tokenUsageCalls: row.tokenUsageCalls,
-              tokenUsageIncomplete: row.tokenUsageIncomplete ?? null, request: row.request }) },
+              tokenUsageIncomplete: row.tokenUsageIncomplete ?? null, request: row.request,
+              queueTicketId: row.queueTicketId, requestedBy: row.requestedBy, status: row.status,
+              attempt: row.attempt, completedAt: row.completedAt, classroomId: object(row.result).id }) },
           update: {},
         });
         await deleteCheckpoints(tx, row.id, input.checkpointPolicy);
@@ -531,6 +534,16 @@ function storage(kind: JobKind) {
     },
   };
 }
+/** A reclaimed design owner only needs the latest handoff identity. The
+ * downstream result can already contain a complete classroom. */
+export async function readCourseContentHandoff(courseId: string) {
+  const [row] = await prisma.$queryRaw<Array<{ identity: string | null }>>`
+    SELECT request->>'designHandoffId' AS identity FROM "GenerationJob"
+    WHERE "targetType" = 'CLASSROOM_TEMPLATE' AND "jobType" = 'COURSE_CONTENT' AND "targetId" = ${courseId}
+    ORDER BY "createdAt" DESC LIMIT 1`;
+  return row?.identity ?? null;
+}
+
 export const contentGenerationJobs = storage("COURSE_CONTENT");
 export const designGenerationJobs = storage("COURSE_DESIGN");
 export const resourcePackageJobs = storage("COURSE_RESOURCE_PACKAGE");

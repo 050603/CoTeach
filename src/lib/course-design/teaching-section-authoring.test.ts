@@ -1,5 +1,9 @@
 import { SHORT_LECTURE_ASSESSMENT_POLICY, usesLectureEndAssessment } from './lecture-assessment';
 import { bindTeachingManuscript, teachingManuscripts } from './teaching-manuscript';
+import { PRIOR_TEACHING_EVIDENCE_POLICY } from './prior-teaching-evidence';
+import { compatibleSpokenSectionRequestFingerprints } from './spoken-section-request-identity';
+import { createSpokenSectionOutputBudget } from './spoken-section-output-budget';
+import { assertCourseContextCapacity, createCourseOutputBudget } from '@/lib/openmaic/generation/course-output-budget';
 import { buildAssessmentContext } from '@/lib/openmaic/generation/assessment-dependencies';
 import { deriveKnowledgeLectureSectionsFromOutlines } from '@/lib/knowledge-lecture';
 import { selectClassroomGenerationOutlines } from '@/lib/course-generation/generation-scope';
@@ -125,6 +129,112 @@ function response(index: number) {
       entryPoint: { kind: 'direct-explanation', object: '本节的实际用途', bridge: '通过案例建立用途' },
       resourceNeeds: [] }] });
 }
+
+describe('isolated prior teaching evidence trial', () => {
+  function threeSections(): TeachingBlueprintInput {
+    const baseline = input();
+    return { ...baseline, generationModelFingerprint: 'fixture-model',
+      knowledgePoints: [...baseline.knowledgePoints, { id: 'k3', name: '迁移', description: '', level: 'core' }],
+      knowledgeGraph: { nodes: [], edges: [{ id: 'e13', source: 'k1', target: 'k3', label: '支持', type: 'supports', strength: 'required' }] },
+      sectionPlans: [...baseline.sectionPlans!, { title: '迁移', knowledgePointIds: ['k3'], teachingBudgetSec: 264 }] };
+  }
+
+  it('carries page-bound original speech only to an explicitly dependent section in the existing authoring call', async () => {
+    const baseline = threeSections(), candidate = { ...baseline, priorTeachingEvidencePolicy: PRIOR_TEACHING_EVIDENCE_POLICY } as const;
+    const before: ReturnType<typeof buildSpokenSectionRequest>[] = [], after: typeof before = [];
+    const run = (source: TeachingBlueprintInput, calls: typeof before) => generateSpokenTeachingBlueprint(source,
+      teachingBlueprintInputFingerprint(source), async (request, index) => { calls.push(request); return response(index); });
+    const base = await run(baseline, before), trial = await run(candidate, after);
+    expect(after).toHaveLength(3);
+    expect(after.slice(0, 2)).toEqual(before.slice(0, 2));
+    expect(trial.sections).toEqual(base.sections);
+    const evidence = JSON.parse(after[2]!.prompt).priorTeachingEvidence;
+    const first = trial.sections[0]!;
+    expect(evidence.dependencies).toEqual([{ knowledgePointId: 'k1', requiredBy: ['k3'], status: 'spoken' }]);
+    expect(evidence.passages).toEqual(first.units[0]!.explanationNodes!.map(node => ({
+      sectionId: first.id, pageId: first.pages[0]!.id, nodeId: node.id, knowledgePointIds: ['k1'], text: node.content,
+    })));
+    expect(JSON.parse(before[2]!.prompt).priorTeachingEvidence).toBeUndefined();
+    const revised = structuredClone(trial.sections.slice(0, 2));
+    revised[0]!.units[0]!.explanationNodes![0]!.content = '这里改换了训练集独立划分的必要条件。';
+    expect(buildSpokenSectionRequest(baseline, 2, revised)).toEqual(before[2]);
+    const changed = buildSpokenSectionRequest(candidate, 2, revised);
+    expect(compatibleSpokenSectionRequestFingerprints(changed, baseline.generationModelFingerprint))
+      .not.toContain(after[2]!.fingerprint);
+    expect(compatibleSpokenSectionRequestFingerprints(after[2]!, baseline.generationModelFingerprint)).not.toContain(before[2]!.fingerprint);
+    expect(buildSpokenSectionRequest(candidate, 2, trial.sections.slice(0, 2))).toEqual(after[2]);
+    expect(buildSpokenSectionRequest(candidate, 2, revised, PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY))
+      .toEqual(buildSpokenSectionRequest(baseline, 2, revised, PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY));
+    expect(teachingBlueprintInputFingerprint(candidate)).not.toBe(teachingBlueprintInputFingerprint(baseline));
+  });
+
+  it('keeps unlocated prerequisites explicit and excludes helpful, future, indirect and background knowledge', () => {
+    const source = threeSections();
+    const edge = source.knowledgeGraph!.edges[0]!;
+    source.knowledgePoints = [...source.knowledgePoints, { ...source.knowledgePoints[0]!, id: 'future' }];
+    source.knowledgeGraph = { nodes: [{ id: 'outside', label: '课前', description: '', instructionalRole: 'prerequisite' }], edges: [
+      { ...edge, target: 'k2' }, { ...edge, source: 'k2', target: 'k3' },
+      { ...edge, strength: 'helpful' }, { ...edge, type: 'contrast' }, { ...edge, source: 'future' },
+      { ...edge, source: 'outside', type: 'required-prerequisite' },
+    ] };
+    const candidate = { ...source, priorTeachingEvidencePolicy: PRIOR_TEACHING_EVIDENCE_POLICY } as const;
+    const first = compileSpokenSection(response(0), source, 0, buildSpokenSectionRequest(source, 0));
+    const second = compileSpokenSection(response(1), source, 1, buildSpokenSectionRequest(source, 1, [first]));
+    second.pages[0]!.introducesNodeIds = [];
+    const request = buildSpokenSectionRequest(candidate, 2, [first, second]);
+    const payload = JSON.parse(request.prompt);
+    expect(payload.priorTeachingEvidence).toEqual({ policy: PRIOR_TEACHING_EVIDENCE_POLICY, dependencies: [
+      { knowledgePointId: 'k2', requiredBy: ['k3'], status: 'planned-only' }], passages: [] });
+    expect(payload.learningBoundary.prerequisiteKnowledge[0].id).toBe('outside');
+    const unrelated = { ...candidate, knowledgeGraph: { nodes: [], edges: [] } };
+    expect(buildSpokenSectionRequest(unrelated, 2, [first, second]))
+      .toEqual(buildSpokenSectionRequest({ ...unrelated, priorTeachingEvidencePolicy: undefined }, 2, [first, second]));
+  });
+
+  it('fixes the production output and reasoning budget to the original wire while measuring the larger actual candidate input', () => {
+    const source = threeSections();
+    const first = compileSpokenSection(response(0), source, 0, buildSpokenSectionRequest(source, 0));
+    first.units[0]!.explanationNodes![0]!.content = '这是按时序训练时需要保留的完整条件。'.repeat(60);
+    const baseline = buildSpokenSectionRequest(source, 2, [first]);
+    const trial = buildSpokenSectionRequest({ ...source, priorTeachingEvidencePolicy: PRIOR_TEACHING_EVIDENCE_POLICY }, 2, [first]);
+    expect(trial.priorTeachingBudgetBaseline).toEqual({ system: baseline.system, prompt: baseline.prompt });
+    expect(trial.budgetReference).toEqual(baseline.budgetReference);
+    expect(trial.fingerprint).not.toBe(baseline.fingerprint);
+    const largeModel = { modelOutputWindow: 512_000, thinking: { effort: 'high' as const } };
+    const original = createCourseOutputBudget({ ...largeModel, resource: 'narration', minimumInput: baseline.budgetReference });
+    const output = original(baseline.system, baseline.prompt);
+    expect(original(trial.system, trial.prompt)).toBeGreaterThan(output);
+    for (const model of [largeModel, { ...largeModel, modelOutputWindow: 60_000 },
+      { ...largeModel, thinking: { mode: 'enabled' as const, budgetTokens: 8_192 } }]) {
+      const before = createSpokenSectionOutputBudget(baseline, model), after = createSpokenSectionOutputBudget(trial, model);
+      expect(after(trial.system, trial.prompt)).toBe(before(baseline.system, baseline.prompt));
+      expect(after(trial.system + '\n恢复指令', trial.prompt + '\n恢复数据')).toBe(before(baseline.system + '\n恢复指令', baseline.prompt + '\n恢复数据'));
+    }
+    const historical = { system: '旧合同'.repeat(100_000), prompt: '历史下限' };
+    const fixed = createSpokenSectionOutputBudget({ ...trial, budgetReference: historical }, largeModel);
+    expect(fixed(trial.system, trial.prompt)).toBe(createCourseOutputBudget({ ...largeModel, resource: 'narration' })(historical.system, historical.prompt));
+    const originalSize = assertCourseContextCapacity({ ...baseline, maxOutputTokens: output }).estimatedInputTokens;
+    expect(() => assertCourseContextCapacity({ ...trial, maxOutputTokens: output, modelContextWindow: originalSize + output }))
+      .toThrow(/超过模型上下文容量/);
+  });
+
+  it('never splits a speech segment or duplicates it to fill the passage and Unicode character budgets', () => {
+    const source = threeSections();
+    const first = compileSpokenSection(response(0), source, 0, buildSpokenSectionRequest(source, 0));
+    const template = first.units[0]!.explanationNodes![0]!;
+    const texts = ['错'.repeat(1201), '🧠'.repeat(1197), '甲', '乙', '丙', '余'];
+    first.units[0]!.explanationNodes = texts.map((content, i) => ({ ...template, id: 's' + i, content }));
+    first.pages[0]!.introducesNodeIds = first.units[0]!.explanationNodes.map(node => node.id);
+    const candidate = { ...source, priorTeachingEvidencePolicy: PRIOR_TEACHING_EVIDENCE_POLICY } as const;
+    const evidence = () => JSON.parse(buildSpokenSectionRequest(candidate, 2, [first]).prompt).priorTeachingEvidence;
+    expect(evidence().passages.map((p: { text: string }) => p.text)).toEqual(texts.slice(1, 5));
+    expect(evidence().dependencies[0]).toMatchObject({ status: 'spoken', omittedPassages: 2 });
+    first.pages[0]!.introducesNodeIds = ['s0'];
+    expect(evidence().dependencies[0]).toMatchObject({ status: 'omitted-for-budget', omittedPassages: 1 });
+    first.pages.push({ ...first.pages[0]!, id: 'other-page' });
+    expect(evidence().dependencies[0]).toMatchObject({ status: 'planned-only' });
+  });
+});
 
 it.each(['adaptive', 'constructed-response'] as const)('compiles, reviews and resumes one lecture-end %s assessment', async assessmentMode => {
   const source: TeachingBlueprintInput = { ...input(), assessmentPlacement: 'lecture-end', assessmentMode };

@@ -3,6 +3,13 @@ import { contentSecurityPolicy } from "./src/lib/security/content-security-polic
 import { defaultHttpResponseHeaders } from "./src/lib/security/response-headers";
 import { MONACO_STATIC_RUNTIME_BASE, MONACO_BUNDLE_RUNTIME_BASE } from "./src/lib/browser/runtime-asset-versions";
 
+const monacoRewrites = [`${MONACO_STATIC_RUNTIME_BASE}/:path*`, `${MONACO_BUNDLE_RUNTIME_BASE}/editor.main.js`]
+  .flatMap(source => {
+    const previousSource = source.replace('/monaco/http-v2/', '/monaco/');
+    const destination = previousSource.replace('/_next/static/openpbl-runtime/', '/api/openmaic/interactive-runtime/');
+    return [{ source, destination }, { source: previousSource, destination }];
+  });
+
 const nextConfig: NextConfig = {
   compress: true,
   experimental: {
@@ -194,13 +201,7 @@ const nextConfig: NextConfig = {
   },
   async rewrites() {
     return {
-      beforeFiles: [{
-        source: `${MONACO_STATIC_RUNTIME_BASE}/:path*`,
-        destination: `${MONACO_STATIC_RUNTIME_BASE.replace('/_next/static/openpbl-runtime/', '/api/openmaic/interactive-runtime/')}/:path*`,
-      }, {
-        source: `${MONACO_BUNDLE_RUNTIME_BASE}/editor.main.js`,
-        destination: `${MONACO_BUNDLE_RUNTIME_BASE.replace('/_next/static/openpbl-runtime/', '/api/openmaic/interactive-runtime/')}/editor.main.js`,
-      }],
+      beforeFiles: monacoRewrites,
       afterFiles: [
         {
           source: "/logos/:path*",
@@ -241,23 +242,14 @@ const nextConfig: NextConfig = {
           { key: "Content-Security-Policy", value: contentSecurityPolicy().replace("frame-ancestors 'none'", "frame-ancestors 'self'") },
         ],
       },
-      {
-        // Only this pinned public package tree may be read cross-origin.
-        // Next sets immutable caching for existing /_next/static files itself;
-        // do not attach a year-long cache lifetime to missing resources.
-        source: `${MONACO_STATIC_RUNTIME_BASE}/:path*`,
+      // Only the pinned resources receive these cross-origin headers.
+      ...monacoRewrites.map(({ source }) => ({
+        source,
         headers: [
           { key: "Access-Control-Allow-Origin", value: "*" },
           { key: "Cross-Origin-Resource-Policy", value: "cross-origin" },
         ],
-      },
-      {
-        source: `${MONACO_BUNDLE_RUNTIME_BASE}/editor.main.js`,
-        headers: [
-          { key: "Access-Control-Allow-Origin", value: "*" },
-          { key: "Cross-Origin-Resource-Policy", value: "cross-origin" },
-        ],
-      },
+      })),
     ];
   },
 };

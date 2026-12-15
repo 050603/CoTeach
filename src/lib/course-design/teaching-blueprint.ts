@@ -101,6 +101,7 @@ export type TeachingBlueprintInput = {
   /** null explicitly selects a PPT-only demonstration course. */
   demoInteractionTarget?: { knowledgePointId: string; reason: string } | null;
   sectionLecturePolicy?: TeachingBlueprintSection['sectionLecturePolicy'];
+  priorTeachingEvidencePolicy?: typeof import('./prior-teaching-evidence').PRIOR_TEACHING_EVIDENCE_POLICY;
   manuscriptPptCues?: true | 'native-targets-v1' | 'planned-ppt-v1';
   firstPassMicrocourse?: {
     speechTarget?: TeacherSpeechTarget;
@@ -586,6 +587,7 @@ function blueprintFingerprint(
     ...(input.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: input.whiteboardDemonstrationPolicy } : {}),
     ...(input.teachingAnimationPolicy ? { teachingAnimationPolicy: input.teachingAnimationPolicy } : {}),
     ...(input.sectionLecturePolicy ? { sectionLecturePolicy: input.sectionLecturePolicy } : {}),
+    ...(input.priorTeachingEvidencePolicy ? { priorTeachingEvidencePolicy: input.priorTeachingEvidencePolicy } : {}),
     ...(input.demoInteractionTarget !== undefined ? { demoInteractionTarget: input.demoInteractionTarget } : {}),
     ...(input.manuscriptPptCues ? { manuscriptPptCues: input.manuscriptPptCues } : {}),
     ...(input.firstPassMicrocourse ? { firstPassMicrocourse: input.firstPassMicrocourse } : {}),

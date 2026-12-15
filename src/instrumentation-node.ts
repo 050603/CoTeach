@@ -61,7 +61,12 @@ async function initialize(): Promise<void> {
     await edge.initializeNginxEdgeMetrics();
   } catch { console.warn("Nginx edge telemetry initialization unavailable"); }
 
-  const { isBackgroundCourseGenerationEnabled, shouldStartCourseGenerationWorkers } = await import("@/lib/course-generation/capability");
+  const { isBackgroundCourseGenerationEnabled, isExternalCourseGenerationWorkerEnabled, shouldStartCourseGenerationWorkers } = await import("@/lib/course-generation/capability");
+  if (process.env.DATABASE_URL && !isExternalCourseGenerationWorkerEnabled()) {
+    const { startAssignmentPreviews, stopAssignmentPreviews } = await import("@/lib/assignments/preview-worker");
+    startAssignmentPreviews();
+    registerShutdownHook("assignment-previews", stopAssignmentPreviews);
+  }
   if (isBackgroundCourseGenerationEnabled()) {
     const { startResourcePackageWorker } = await import("@/lib/resource-package/job-runner");
     const { startTextbookIngestWorker } = await import("@/lib/textbook/worker");

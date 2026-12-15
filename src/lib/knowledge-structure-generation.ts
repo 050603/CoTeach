@@ -1,6 +1,7 @@
 import { callLLM, normalizeKnowledgeGraphOutput, parseLLMJson } from "@/lib/llm/client";
 import { buildKnowledgeGraphPrompt } from "@/lib/llm/prompts";
 import { normalizeTeachingMaterialSelection } from "@/lib/course-design/teaching-material-selection";
+import { directLessonDependencies } from '@/lib/course-design/learning-boundary';
 import type { GenerateInput } from "@/lib/llm/types";
 import type {
   CourseContent,
@@ -269,20 +270,7 @@ function orderKnowledgeStructureForTeaching(
     pointIdsByGroup.set(groupId, [...(pointIdsByGroup.get(groupId) ?? []), point.id]);
   }
 
-  const pointDependencies = new Map<string, Set<string>>();
-  const addDependency = (source: string, target: string) => {
-    if (!pointById.has(source) || !pointById.has(target)) return;
-    pointDependencies.set(target, new Set([...(pointDependencies.get(target) ?? []), source]));
-  };
-  for (const point of knowledgePoints) {
-    for (const parentId of point.parentKnowledgePointIds ?? []) addDependency(parentId, point.id);
-  }
-  for (const edge of knowledgeGraph.edges) {
-    if (edge.strength === "required" && (edge.type === "required-prerequisite"
-      || edge.type === "supports" || edge.type === "application" || edge.type === "transfer")) {
-      addDependency(edge.source, edge.target);
-    }
-  }
+  const pointDependencies = directLessonDependencies(knowledgePoints, knowledgeGraph);
   // A content conflict is a teacher-review concern. Preserve the entire draft
   // and authored path rather than pruning a cycle or requesting a correction.
   if (!stableTopologicalOrder(knowledgePoints.map((point) => point.id), pointDependencies)) {

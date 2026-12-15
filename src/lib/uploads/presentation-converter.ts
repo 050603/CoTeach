@@ -7,7 +7,7 @@ import {
   mkdtemp,
   open,
   rm,
-  stat,
+  lstat,
   unlink,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -52,16 +52,19 @@ export async function convertPresentationToPdf({
   sourcePath,
   targetPath,
   signal,
+  assignment = false,
 }: {
   sourcePath: string;
   targetPath: string;
   signal?: AbortSignal;
+  /** Untrusted student and teacher attachments must never run on the host directly. */
+  assignment?: boolean;
 }): Promise<PresentationConversionResult> {
   signal?.throwIfAborted();
   const workDir = await mkdtemp(path.join(tmpdir(), "openpbl-presentation-"));
   const profileDir = path.join(workDir, "profile");
   const outputDir = path.join(workDir, "output");
-  const generatedPath = path.join(outputDir, `${path.parse(sourcePath).name}.pdf`);
+  const generatedPath = path.join(outputDir, assignment ? "assignment.pdf" : `${path.parse(sourcePath).name}.pdf`);
   const converter = process.env.OPENPBL_PRESENTATION_CONVERTER_BIN?.trim() || "libreoffice";
   const timeoutMs = readBoundedInteger(
     process.env.OPENPBL_PRESENTATION_CONVERSION_TIMEOUT_MS,
@@ -76,6 +79,7 @@ export async function convertPresentationToPdf({
     200 * 1024 * 1024,
   );
 
+  let copied = false;
   try {
     await mkdir(profileDir, { mode: 0o700 });
     await mkdir(outputDir, { mode: 0o700 });
@@ -86,9 +90,10 @@ export async function convertPresentationToPdf({
       profileDir,
       timeoutMs,
       signal,
+      assignment,
     });
 
-    const info = await stat(generatedPath).catch(() => null);
+    const info = await lstat(generatedPath).catch(() => null);
     if (!info?.isFile() || info.size <= 0 || info.size > maxPreviewBytes) {
       throw new PresentationConversionError(
         "INVALID_PDF_OUTPUT",
@@ -106,11 +111,12 @@ export async function convertPresentationToPdf({
 
     signal?.throwIfAborted();
     await copyFile(generatedPath, targetPath, constants.COPYFILE_EXCL);
+    copied = true;
     signal?.throwIfAborted();
-    await chmod(targetPath, 0o644);
+    await chmod(targetPath, assignment ? 0o600 : 0o644);
     return { size: info.size, mimeType: "application/pdf" };
   } catch (error) {
-    await unlink(targetPath).catch(() => undefined);
+    if (copied) await unlink(targetPath).catch(() => undefined);
     signal?.throwIfAborted();
     if (error instanceof PresentationConversionError) throw error;
     throw new PresentationConversionError(
@@ -130,6 +136,7 @@ async function runConverter({
   profileDir,
   timeoutMs,
   signal,
+  assignment,
 }: {
   converter: string;
   sourcePath: string;
@@ -137,9 +144,33 @@ async function runConverter({
   profileDir: string;
   timeoutMs: number;
   signal?: AbortSignal;
+  assignment: boolean;
 }): Promise<string> {
+  const extension = path.extname(sourcePath).toLowerCase();
+  if (assignment && ![".doc", ".docx", ".ppt", ".pptx"].includes(extension)) {
+    throw new PresentationConversionError("CONVERSION_FAILED", "不支持该作业文件格式。");
+  }
+  const input = assignment ? `/tmp/assignment${extension}` : sourcePath;
+  // Fail closed if the host cannot isolate an Office process. Only this source
+  // and a fresh output directory cross the boundary, never the uploads tree.
   const args = [
-    `-env:UserInstallation=${pathToFileURL(profileDir).href}`,
+    ...(assignment ? [
+      "--die-with-parent", "--new-session", "--unshare-all", "--clearenv",
+      "--ro-bind", "/usr", "/usr", "--ro-bind", "/bin", "/bin",
+      "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64",
+      "--ro-bind", "/etc/fonts", "/etc/fonts",
+      "--ro-bind-try", "/etc/libreoffice", "/etc/libreoffice",
+      "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
+      "--ro-bind-try", "/var/cache/fontconfig", "/var/cache/fontconfig",
+      "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+      "--ro-bind", path.resolve(sourcePath), input,
+      "--bind", outputDir, "/out", "--chdir", "/tmp",
+      "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin:/bin",
+      "--setenv", "LANG", "C.UTF-8", "--setenv", "SAL_USE_VCLPLUGIN", "svp",
+      "/usr/bin/prlimit", "--cpu=90", "--as=4294967296", "--fsize=209715200",
+      "--nofile=512", "--core=0", "--", converter,
+    ] : []),
+    `-env:UserInstallation=${assignment ? "file:///tmp/profile" : pathToFileURL(profileDir).href}`,
     "--headless",
     "--nologo",
     "--nodefault",
@@ -147,17 +178,17 @@ async function runConverter({
     "--nolockcheck",
     "--norestore",
     "--convert-to",
-    "pdf:impress_pdf_Export",
+    assignment && extension.startsWith(".doc") ? "pdf:writer_pdf_Export" : "pdf:impress_pdf_Export",
     "--outdir",
-    outputDir,
-    sourcePath,
+    assignment ? "/out" : outputDir,
+    input,
   ];
 
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const separateGroup = Boolean(signal) && process.platform !== "win32";
-    const child = spawn(converter, args, {
-      env: { ...process.env, SAL_USE_VCLPLUGIN: "svp" },
+    const separateGroup = (assignment || Boolean(signal)) && process.platform !== "win32";
+    const child = spawn(assignment ? "/usr/bin/bwrap" : converter, args, {
+      env: assignment ? { NODE_ENV: process.env.NODE_ENV, PATH: "/usr/bin:/bin" } : { ...process.env, SAL_USE_VCLPLUGIN: "svp" },
       stdio: ["ignore", "pipe", "pipe"],
       detached: separateGroup,
     });

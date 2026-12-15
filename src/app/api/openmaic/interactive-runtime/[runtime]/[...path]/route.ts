@@ -8,8 +8,7 @@ import {
 import { INTERACTIVE_RUNTIME_VERSIONS } from '@/lib/browser/runtime-asset-versions';
 import { withHttpMetrics } from '@/lib/observability/http';
 import { streamFileBytes } from '@/lib/uploads/file-stream';
-import { servePinnedMonaco } from '@/lib/openmaic/server/pinned-monaco-handler';
-import monacoBundle from '@/lib/browser/monaco-browser-bundle-manifest.json';
+import { isSafeInteractiveRuntimePath, pinnedMonacoTarget, servePinnedMonaco } from '@/lib/openmaic/server/pinned-monaco-handler';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -44,13 +43,6 @@ const MIME_TYPES: Record<string, string> = {
   '.whl': 'application/zip',
   '.zip': 'application/zip',
 };
-
-function isSafePath(parts: string[]): boolean {
-  return (
-    parts.length > 0 &&
-    parts.every((part) => /^[A-Za-z0-9@_+.,-]+$/.test(part) && part !== '.' && part !== '..')
-  );
-}
 
 async function responseFor(asset: RuntimeAsset, fileName: string, immutable: boolean, version: string, request: Request): Promise<Response> {
   const local = 'filePath' in asset;
@@ -144,7 +136,7 @@ async function getRuntimeAsset(
   context: { params: Promise<{ runtime: string; path: string[] }> },
 ) {
   const { runtime: runtimeName, path: pathParts } = await context.params;
-  if (!isSafePath(pathParts)) {
+  if (!isSafeInteractiveRuntimePath(pathParts)) {
     return new Response('Invalid interactive runtime path', { status: 400 });
   }
 
@@ -152,9 +144,7 @@ async function getRuntimeAsset(
     // Exact build fingerprint URLs are also the target of the public static
     // rewrite. Legacy unversioned/version-only API paths keep their contract.
     if (runtimeName === 'monaco' && /^[a-f0-9]{64}$/.test(pathParts[1] ?? '')) {
-      return await servePinnedMonaco(request, {
-        kind: pathParts[1] === monacoBundle.bundleSha256 ? 'bundle' : 'tree', parts: pathParts,
-      });
+      return await servePinnedMonaco(request, pinnedMonacoTarget(pathParts));
     }
     const expectedVersion = INTERACTIVE_RUNTIME_VERSIONS[runtimeName];
     const versioned = Boolean(expectedVersion && pathParts[0] === expectedVersion);

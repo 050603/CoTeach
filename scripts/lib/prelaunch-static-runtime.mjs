@@ -75,7 +75,7 @@ async function expectedRuntime(root) {
   const bundleTemplate = versions.match(/export const MONACO_BUNDLE_RUNTIME_BASE\s*=\s*`([^`]+)`/);
   assert.ok(bundleTemplate, 'Cannot resolve MONACO_BUNDLE_RUNTIME_BASE from the runtime version helper');
   const bundleBase = bundleTemplate[1].replaceAll('${MONACO_RUNTIME_VERSION}', manifest.version).replaceAll('${monacoBundle.bundleSha256}', bundle.bundleSha256);
-  assert.equal(bundleBase, `/_next/static/openpbl-runtime/monaco/${manifest.version}/${bundle.bundleSha256}/vs`, 'Unexpected public Monaco bundle base');
+  assert.equal(bundleBase, publicBase.replace(manifest.treeSha256, bundle.bundleSha256), 'Unexpected public Monaco bundle base');
   assets.push({ kind: 'browser-bundle', path: `${bundleBase}/${bundle.file}`, bytes: bundle.bytes, sha256: bundle.bundleSha256 });
   return { manifest, publicBase, bundleBase, assets };
 }

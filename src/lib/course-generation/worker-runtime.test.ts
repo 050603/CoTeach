@@ -1,9 +1,10 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ query: vi.fn(), transaction: vi.fn(), disconnect: vi.fn(), provider: vi.fn(),
+const mocks = vi.hoisted(() => ({ query: vi.fn(), heartbeat: vi.fn(), transaction: vi.fn(), disconnect: vi.fn(), provider: vi.fn(),
   initializeScheduling: vi.fn(), stopScheduling: vi.fn(), closeRedis: vi.fn(), sweep: vi.fn(),
   stopArchived: vi.fn(),
   startResource: vi.fn(), stopResource: vi.fn(), startContent: vi.fn(), stopContent: vi.fn(), startDesign: vi.fn(), stopDesign: vi.fn(), startReview: vi.fn(), stopReview: vi.fn() }));
+vi.mock('@/lib/assignments/preview-worker', () => ({ startAssignmentPreviews: vi.fn(), stopAssignmentPreviews: vi.fn() }));
 vi.mock('@/lib/db/client', () => { const prisma = { $transaction: mocks.transaction, $disconnect: mocks.disconnect }; return { prisma, providerPrisma: prisma }; });
 vi.mock('@/lib/realtime/event-bus', () => ({ initializeEventBus: vi.fn(), closeEventBus: vi.fn() }));
 vi.mock('@/lib/redis/client', () => ({ closeRedisClient: mocks.closeRedis }));
@@ -23,7 +24,8 @@ beforeEach(() => {
   mocks.initializeScheduling.mockReset().mockResolvedValue(undefined);mocks.stopScheduling.mockResolvedValue(undefined);
   mocks.sweep.mockReset().mockResolvedValue(0);
   mocks.query.mockReset().mockResolvedValue([{ acquired: true }]);
-  mocks.transaction.mockImplementation((fn: (transaction: unknown) => Promise<void>) => fn({ $queryRaw: mocks.query }));
+  mocks.heartbeat.mockReset().mockResolvedValue(0);
+  mocks.transaction.mockImplementation((fn: (transaction: unknown) => Promise<void>) => fn({ $queryRaw: mocks.query, $executeRaw: mocks.heartbeat }));
   vi.spyOn(console, 'info').mockImplementation(() => {});
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -33,6 +35,9 @@ it('holds the DB transaction leader lock while both durable queues run and drain
   const { runCourseGenerationWorker } = await import('./worker-runtime');
   await runCourseGenerationWorker(controller.signal);
   expect(mocks.query.mock.calls[0]![0].join('')).toContain('pg_try_advisory_xact_lock');
+  expect(mocks.heartbeat.mock.calls[0]![0].join('')).toContain("SET LOCAL application_name = 'openpbl-course-worker-leader'");
+  expect(mocks.heartbeat.mock.invocationCallOrder[0]).toBeLessThan(mocks.initializeScheduling.mock.invocationCallOrder[0]!);
+  expect(mocks.transaction.mock.calls[0]?.[1]).toMatchObject({ isolationLevel: 'ReadCommitted' });
   expect(mocks.startContent).toHaveBeenCalledOnce(); expect(mocks.startDesign).toHaveBeenCalledOnce(); expect(mocks.startReview).toHaveBeenCalledOnce();
   expect(mocks.stopContent).toHaveBeenCalledOnce(); expect(mocks.stopDesign).toHaveBeenCalledOnce(); expect(mocks.stopReview).toHaveBeenCalledOnce();
   expect(mocks.startResource).toHaveBeenCalledOnce(); expect(mocks.stopResource).toHaveBeenCalledOnce();
@@ -49,10 +54,11 @@ it('a second process cannot start additional queues or paid calls', async () => 
   await expect(runCourseGenerationWorker(new AbortController().signal)).rejects.toMatchObject({ code: 'COURSE_WORKER_ALREADY_RUNNING' });
   expect(mocks.startContent).not.toHaveBeenCalled(); expect(mocks.startDesign).not.toHaveBeenCalled(); expect(mocks.disconnect).toHaveBeenCalledOnce();
   expect(mocks.sweep).not.toHaveBeenCalled();
+  expect(mocks.heartbeat).not.toHaveBeenCalled();
   expect(mocks.initializeScheduling).not.toHaveBeenCalled();expect(mocks.stopScheduling).not.toHaveBeenCalled();
 });
 it('leader connection loss stops every queue instead of continuing without global limits', async () => {
-  mocks.query.mockResolvedValueOnce([{ acquired: true }]).mockRejectedValueOnce(new Error('leader connection lost'));
+  mocks.heartbeat.mockResolvedValueOnce(0).mockRejectedValueOnce(new Error('leader connection lost'));
   const { runCourseGenerationWorker } = await import('./worker-runtime');
   await expect(runCourseGenerationWorker(new AbortController().signal)).rejects.toThrow('leader connection lost');
   expect(mocks.stopContent).toHaveBeenCalledOnce(); expect(mocks.stopDesign).toHaveBeenCalledOnce(); expect(mocks.stopReview).toHaveBeenCalledOnce();
@@ -92,7 +98,7 @@ it('keeps Redis, the database and the leader lock alive until the other queues d
   mocks.stopDesign.mockImplementationOnce(() => new Promise<void>(resolve => { finishDesign = resolve; }));
   const unlock = vi.fn();
   mocks.transaction.mockImplementationOnce(async fn => {
-    try { return await fn({ $queryRaw: mocks.query }); } finally { unlock(); }
+    try { return await fn({ $queryRaw: mocks.query, $executeRaw: mocks.heartbeat }); } finally { unlock(); }
   });
   const { runCourseGenerationWorker } = await import('./worker-runtime');
   const stopped = runCourseGenerationWorker(controller.signal).catch(error => error);

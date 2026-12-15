@@ -106,7 +106,7 @@ function ApplicationStatus({ username, onUsernameChange, initialApplication, bus
   }
 
   return <>
-    <form className={styles.form} onSubmit={(event) => void requestApplication(event, "POST")}>
+    <form method="post" className={styles.form} onSubmit={(event) => void requestApplication(event, "POST")}>
       <div className={styles.fieldGrid}>
         <RegistrationField label="登录账号" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false}
           maxLength={64} value={username} readOnly={busy} onChange={(event) => {
@@ -136,7 +136,7 @@ function ApplicationStatus({ username, onUsernameChange, initialApplication, bus
       {application.status === "APPROVED" && <Link className={styles.resultLink} href="/teacher/login">审核已通过，前往教师登录</Link>}
       {application.status === "REJECTED" && <>
         <p>拒绝原因：{application.reason || "请联系管理员确认。"}</p>
-        <form className={styles.form} onSubmit={(event) => void requestApplication(event, "PATCH")}>
+        <form method="post" className={styles.form} onSubmit={(event) => void requestApplication(event, "PATCH")}>
           <div className={styles.fieldGrid}>
             <RegistrationField label="真实姓名" name="displayName" autoComplete="name" maxLength={80} value={displayName} readOnly={busy} onChange={(event) => setDisplayName(event.target.value)}/>
             <RegistrationField label="学校或单位" name="school" autoComplete="organization" maxLength={160} value={school} readOnly={busy} onChange={(event) => setSchool(event.target.value)}/>

@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useState } from "react";
 import { Eye, EyeOff, LoaderCircle, ArrowRight, Lock, UserRound } from "lucide-react";
 import { StudentAuthShell } from "@/components/platform/student-auth-shell";
+import { useFormReady } from "@/hooks/use-form-ready";
 import { normalizeStudentRedirect } from "./login-navigation";
 
 export default function StudentLoginPage() {
+  const formReady = useFormReady();
   const [username, setUsername] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [password, setPassword] = useState("");
@@ -44,7 +46,7 @@ export default function StudentLoginPage() {
       mode="login"
       title="学生登录"
     >
-      <form className="pbl-auth-fields" onSubmit={submit} aria-busy={busy}>
+      <form method="post" className="pbl-auth-fields" onSubmit={submit} aria-busy={busy}>
         <label className="pbl-auth-field">
           <span>学号</span>
           <span className="pbl-auth-input-wrap" data-pbl-focus-surface>
@@ -85,7 +87,7 @@ export default function StudentLoginPage() {
         ) : null}
         <button
           className="pbl-auth-primary"
-          disabled={busy}
+          disabled={!formReady || busy}
           type="submit"
         >
           <span>{busy ? "登录中…" : "登录"}</span>

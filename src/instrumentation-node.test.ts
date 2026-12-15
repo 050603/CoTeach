@@ -12,7 +12,10 @@ vi.mock('@/lib/runtime/lifecycle', () => ({ registerShutdownHook: mocks.shutdown
 vi.mock('@/lib/observability/metrics', () => ({}));
 vi.mock('@/lib/observability/nginx-edge-metrics', () => ({ initializeNginxEdgeMetrics: mocks.edgeInitialize, closeNginxEdgeMetrics: mocks.edgeClose }));
 vi.mock('@/lib/observability/node-http-ingress', () => ({ startNodeHttpIngressClock: mocks.ingressStart, stopNodeHttpIngressClock: mocks.ingressStop }));
-vi.mock('@/lib/course-generation/capability', () => ({ isBackgroundCourseGenerationEnabled: () => false, shouldStartCourseGenerationWorkers: () => false }));
+const previews = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), external: vi.fn() }));
+vi.mock('@/lib/assignments/preview-worker', () => ({ startAssignmentPreviews: previews.start, stopAssignmentPreviews: previews.stop }));
+vi.mock('@/lib/course-generation/capability', () => ({ isBackgroundCourseGenerationEnabled: () => false,
+  isExternalCourseGenerationWorkerEnabled: previews.external, shouldStartCourseGenerationWorkers: () => false }));
 vi.mock('@/lib/realtime/event-bus', () => ({ initializeEventBus: mocks.eventBus }));
 vi.mock('@/lib/realtime/websocket-server', () => ({ startWebSocketServer: mocks.ws }));
 vi.mock('@/lib/courses/knowledge-explanation-warmup', () => ({ startKnowledgeExplanationWorker: mocks.warmup, stopKnowledgeExplanationWorker: vi.fn() }));
@@ -24,6 +27,7 @@ vi.mock('@/lib/ai-collaboration/audit-outbox', () => ({ startAiAuditOutbox: mock
 vi.mock('@/lib/observability/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn() } }));
 beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks(); mocks.ws.mockReset();
+  previews.external.mockReturnValue(false);
   mocks.ingressStart.mockReset().mockReturnValueOnce(true).mockReturnValue(false);
   mocks.edgeInitialize.mockReset().mockResolvedValue(undefined); mocks.edgeClose.mockReset().mockResolvedValue(undefined);
   vi.stubEnv('ENABLE_WEBSOCKET', 'true'); vi.stubEnv('ENABLE_TLDRAW_SYNC', 'false');
@@ -51,6 +55,17 @@ it('does not start a websocket listener when disabled', async () => {
   vi.stubEnv('ENABLE_WEBSOCKET', 'false');
   const { register } = await import('./instrumentation-node'); await register();
   expect(mocks.ws).not.toHaveBeenCalled(); expect(mocks.audit).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])('only starts embedded assignment previews when no external worker is configured (external=%s)', async external => {
+  vi.stubEnv('DATABASE_URL', 'postgresql://localhost/fixture');
+  previews.external.mockReturnValue(external);
+  const { register } = await import('./instrumentation-node');
+  await register(); await register();
+  expect(previews.start).toHaveBeenCalledTimes(external ? 0 : 1);
+  const hooks = mocks.shutdown.mock.calls.filter(call => call[0] === 'assignment-previews');
+  expect(hooks).toHaveLength(external ? 0 : 1);
+  if (!external) expect(hooks[0][1]).toBe(previews.stop);
 });
 
 it('rejects the retired whiteboard prototype setting before starting services', async () => {

@@ -516,3 +516,32 @@ TTS 使用最终语音正文和配置的提供方、音色。正文变化使旧�
 快速生成和协同备课的设计、课堂内容共用数据库排号。已开始的课程切换资源、教师确认以及从检查点恢复时沿用原顺序。教师页面分别显示尚未开始的排位和运行课程数。已排队的操作只在所需资源可用时领取名额，已发出的请求按原许可结算。管理端按型号展示执行数、等待数、型号配置和短时预算。资源池的当前限额可随压力回升或退避。
 
 比较真实批次时从排号的提交时间起算，按页数、语音和互动开关分组。分别统计到首个可预览页及完整交付的 P50、P95、队尾最长等待、成功页数、失败和限流。保留样本量、连续稳定并发区间和观测窗口。离线模拟供应商验证可达的派发上限，服务器稳定吞吐须以同类真实课程验证。
+
+### 冻结回放和教学策略对照
+
+这里借鉴了 harness 工程的两个做法。其一，把下一阶段需要的进度写成可以核对的产物。课程设计已有蓝图、讲稿、检查点和设计交接，因此可直接从已编译讲稿提取前置内容，按原请求恢复中断任务。其二，用运行后的实际结果评价一次尝试。对课程而言，需要同时看学生看到的页面、听到的讲解、节末题目，以及后台交付或失败的真实原因。冻结回放检验执行和来源，学科教师判断讲授质量，按原教师提交汇总的批次衡量稳定性。这三种证据分别回答不同的问题。[OpenAI 的 harness 工程实践](https://openai.com/index/harness-engineering/) · [Anthropic 的长任务交接实验](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents) · [Anthropic 的评测方法](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)
+
+跨小节讲稿候选可在隔离 Web 进程上通过 `OPENPBL_PRIOR_TEACHING_EVIDENCE_TRIAL_COURSE_ID=<新草稿ID>` 启用。首次提交固定 `direct-spoken-prerequisites-v1`，之后 worker 和重试从原请求读回。对存在直接知识依赖的后续小节，作者会收到前节已绑定页面的讲稿原段，以及节、页、节点和知识点 ID。最多四个完整段落、合计 1,200 个 Unicode 字符。仅在排课计划出现的知识、因预算省略的段落和教师声明的课前先备分别标识。模型仍依据采用原文判断事实和条件。输出额度沿用同一小节的基线与思考设置，容量检查根据实际增补后的输入执行。首节与没有相关前置依赖的小节沿用原请求。[候选证据投影](../src/lib/course-design/prior-teaching-evidence.ts)
+
+先登记课程与对照条件，再用同一份来源修订、模型、思考设置、输出额度、媒体设置和前序讲稿生成两版。每个场次在本机忽略目录内独立保存。实际原稿、最终课堂、图片和音频只在本机验收材料中流转。以下命令均从仓库根运行，清单规范见 `--help`。[冻结与回放入口](../scripts/verify-course-page-generation.ts)
+
+```bash
+pnpm exec tsx scripts/verify-course-page-generation.ts --register <实验清单.json>
+pnpm exec tsx scripts/verify-course-page-generation.ts --freeze <注册目录/registration.json>
+pnpm exec tsx scripts/verify-course-page-generation.ts --replay-only --snapshot-dir <冻结目录>
+pnpm exec tsx scripts/verify-course-page-generation.ts --score-reviews <回放场次目录> --require-teaching-pass
+```
+
+清单为每个案例指定 `purpose`、`courseGroup`、`source`、`variedPolicyField` 和两组文件。本次变量为 `priorTeachingEvidencePolicy`。`files.sourceSnapshot` 指向确认修订的采用材料原件，`configuration.sourceSelection.sha256` 记录它的字节摘要。教材原图按 `media["figure:<figureId>"]` 冻结，生成后才有地址的音频和图片写入预登记的 `files.mediaInventory`。新小节原稿的 `wireReceipt` 将实际发送的提示、返回正文的 SHA-256、模型身份与供应商调用编号绑定。`--require-teaching-pass` 在教学证据不足时返回非零。保留库中的《人工智能的决策》和《智能体的交互》用于校准。留出样本至少覆盖四门独立课程、两类备课来源。回放重新计算原请求身份、重新编译小节、渲染实际 PPT 并核对页面讲词和小测。启用语音的课堂须带实际音频。缺件、单臂样本和回顾性资料保留其可验证范围。两名学科教师各自领取随机排序的评审包，根据实际页、讲词和题目记录判断与预计返工时间。留出课程的前置承接评价须胜多于负，整课可授性不降，新增严重事实错误、必要条件遗漏和关键题目未教先考均为零。[教师评阅与汇总](../scripts/lib/frozen-course-review.ts)
+
+恢复判定用数据库投影读取作答状态、身份与完整性，需要验证旧口播结构时再读取该节原稿。隔离 PostgreSQL 的新旧判定对照运行 `node scripts/run-course-recovery.mjs`。五处硬退出验收运行 `node scripts/run-course-recovery.mjs --worker-crash`，用本机 PostgreSQL、Redis、计数供应商和真实 worker 核对收单次数、课堂关联、媒体与旧执行写入。晋级前还要用至少两对空检查点整课走完正常入口，记录真实模型首次交付与恢复交付结果。两项验收均达标后才逐批扩大新草稿范围。已保存草稿保留其策略和请求身份。
+
+### 按教师原始提交核算
+
+使用只读事务从设计原请求、设计与制作交接、阶段原稿、计时和模型用量回执生成匿名报告。纳入窗口按最初提交时间左闭右开，试课与整课按初始范围归组。结果反映查询时保留的状态，历史任务槽与一次原始提交的分母不同。请将报告随实验保存，以便复核当时的状态与缺口。[整课统计入口](../scripts/report-course-generation-submissions.ts)
+
+```bash
+pnpm exec tsx scripts/report-course-generation-submissions.ts --since 2026-11-03T00:00:00+08:00 --until 2026-12-02T10:58:00+08:00 --deployment-secrets
+```
+
+每组列出可证首次整课完成、小节首稿可执行的已知与未知数、显式恢复、本地蓝图重编译回执、定向替换收单证据，以及从提交到首个可预览页和全部完成的 P50/P95。时长附有样本数。技术交付、首稿交付签章记录、教师针对该课堂签认的记录和实验双盲评分各自留存。旧任务无法确认原提交、交接、时间或教师身份时列出未归属数量。模型调用用物理 `callId` 去重，区分供应商回报与估算。可选 `--charges <文件>` 接收形如 `[{"callId":"供应商可对账的调用编号","amountMicroCny":12000}]` 的账单明细，单位为百万分之一元。金额汇总只覆盖配对成功的账单行，未提供的媒体费用和未知费用保留为空。

@@ -34,7 +34,7 @@ async function installClassroom(page: Page) {
   page.on("request", (request) => {
     if (new URL(request.url()).pathname.includes("/public-discussion")) discussionRequests.push(request.url());
   });
-  await page.routeWebSocket("**/*", (socket) => socket.close());
+  await page.routeWebSocket(url => !url.pathname.startsWith("/_next/"), socket => socket.close());
   await page.route("**/*", async (route) => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
     const json = (body: unknown, status = 200) => route.fulfill({ status, json: body });
@@ -77,6 +77,84 @@ async function installClassroom(page: Page) {
     return json({ message: "Unknown fixture endpoint" }, 404);
   });
   return { fault, errors, unexpected, finishRequests, discussionRequests, course };
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`creating a class opens its chapter editor despite an active filter at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const fixture = await installClassroom(page);
+    const offering = { id: "class-create-fixture", name: "证据研习教学班", status: "DRAFT", chapters: [] };
+    const submitted: unknown[] = [];
+    await page.route("**/api/platform/offerings?*", route => route.fulfill({ json: { offerings: [] } }));
+    await page.route("**/api/platform/offerings", route => {
+      if (route.request().method() !== "POST") return route.fallback();
+      submitted.push(route.request().postDataJSON());
+      return route.fulfill({ status: 201, json: { offering } });
+    });
+    await page.route(`**/api/platform/offerings/${offering.id}`, route => route.fulfill({ json: { offering } }));
+    await page.goto("/teacher/classes", { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("button", { name: "教师账号：课堂恢复验收" })).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("textbox", { name: "搜索教学班" }).fill("已筛选的其他班级");
+    await page.getByRole("button", { name: "新建教学班" }).click();
+    const dialog = page.getByRole("dialog", { name: "新建教学班" });
+    await dialog.getByRole("textbox", { name: /课程名称/ }).fill(offering.name);
+    await dialog.getByRole("button", { name: "创建并继续" }).click();
+    await expect(page).toHaveURL(new RegExp(`/teacher/classes/${offering.id}$`), { timeout: 25_000 });
+    await expect(page.getByRole("heading", { name: offering.name })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "添加章节" }).first()).toBeVisible();
+    expect(submitted).toEqual([{ name: offering.name, term: "" }]);
+    await page.screenshot({ path: info.outputPath("new-class-detail.png") });
+    expect(fixture.errors).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+  });
+
+  test(`course version history retries failed reads without starting a restore at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const fixture = await installClassroom(page);
+    const versions = [2, 1].map(version => ({
+      version, status: "PUBLISHED", createdAt: at, name: `证据研习 v${version}`, subject: "科学", grade: "六年级",
+      pageCount: 1, resourceCount: 0, stageMinutes: 45, measuredSpeechSeconds: null, restorable: true,
+    }));
+    const failInitialRead = viewport.width === 390;
+    let failingVersion: number | null = failInitialRead ? 2 : 1;
+    const reads: number[] = [];
+    await page.route(`**/api/courses/${courseId}/versions*`, route => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const version = Number(new URL(route.request().url()).searchParams.get("version") ?? 2);
+      reads.push(version);
+      if (version === failingVersion) return route.fulfill({ status: 503, json: { error: "版本记录读取中断" } });
+      return route.fulfill({ json: {
+        courseVersion: 2, latestVersion: 2, versions,
+        selected: { ...versions.find(item => item.version === version), summary: "", drivingQuestion: "",
+          learningObjectives: [], classroomId: null, stagePlan: [], pages: [], resources: [], timingAudit: null, classroomAvailable: true },
+      } });
+    });
+    await page.goto(`/teacher/prepare/${courseId}/versions`, { waitUntil: "domcontentloaded" });
+    const alert = page.getByRole("alert").filter({ hasText: "版本记录读取中断" });
+    if (failInitialRead) {
+      await expect(alert).toBeVisible({ timeout: 30_000 });
+      await page.screenshot({ path: info.outputPath("version-history-read-error.png") });
+      failingVersion = 1;
+      const retry = alert.getByRole("button", { name: "重新加载" });
+      await expect(retry).toBeVisible();
+      await retry.click();
+    }
+    await expect(page.getByRole("heading", { level: 2, name: "证据研习 v2", exact: true })).toBeVisible({ timeout: 30_000 });
+    const historical = page.getByRole("button", { name: /^v1.*已发布/ });
+    await historical.click();
+    await expect(alert).toBeVisible();
+    await page.screenshot({ path: info.outputPath("historical-version-read-error.png") });
+    failingVersion = null;
+    await historical.click();
+    await expect(page.getByRole("heading", { level: 2, name: "证据研习 v1", exact: true })).toBeVisible();
+    await expect(alert).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "恢复为新草稿" })).toBeVisible();
+    expect(reads.filter(version => version === 1)).toEqual([1, 1]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(2);
+    await page.screenshot({ path: info.outputPath("version-history-recovered.png") });
+    expect(fixture.errors).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+  });
 }
 
 for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768 }]) {

@@ -167,6 +167,18 @@ function LearningProfileContent({ offeringId, enrollmentId, role, initialView = 
         {data.todos.length ? <section className={styles.todos} aria-label="待跟进事项"><h3>待跟进</h3><ul>{data.todos.map(todo => <li key={todo.id}><Link href={detailHref(todo.href)}><span><strong>{todo.title}</strong><small>{todo.detail}</small></span><ChevronRight size={17} aria-hidden /></Link></li>)}</ul></section> : <p className={styles.clear}><Check size={15} aria-hidden />目前没有待跟进事项</p>}
       </> : null}
 
+      {view === "evaluation" && Boolean(data.assignmentFeedback?.length) && (
+        <section className={styles.panel} aria-label="作业反馈">
+          <h3>作业反馈</h3>
+          {data.assignmentFeedback?.map(item => <div key={item.id} className={styles.inlineDetail}>
+            <div><strong>{item.title} · {item.score} / {item.maxScore} 分</strong>
+              {item.comment && <p className="whitespace-pre-wrap break-words">{item.comment}</p>}
+              <small>{dateLabel(item.publishedAt, true)} 发布</small>
+            </div>
+            <Link className={styles.textAction} href={detailHref(item.href)}>查看作业<ArrowRight size={15} aria-hidden /></Link>
+          </div>)}
+        </section>
+      )}
       <div className={styles.contextbar}><label htmlFor={`profile-classroom-${role}`}>课堂<select id={`profile-classroom-${role}`} value={selectedId} onChange={event => selectClassroom(event.target.value)}><option value="">全部课堂与活动</option>{missingClassroom ? <option value={selectedId}>所选课堂不可用</option> : null}{data.classrooms.map(item => <option value={item.instanceId} key={item.instanceId}>{item.title} · 第 {item.runNo} 次{item.status.toLowerCase() === "teaching" ? " · 授课中" : ""}</option>)}</select></label>{classroom ? <Link className={styles.textAction} href={detailHref(classroom.href)}>{role === "student" && classroom.status.toLowerCase() !== "finished" ? "进入课堂" : "查看课堂档案"}<ArrowRight size={15} aria-hidden /></Link> : null}</div>
 
       {missingClassroom ? <div className={styles.error} role="alert"><p>未找到所选课堂的学习记录。</p><button type="button" className={styles.button} onClick={() => selectClassroom(data.defaultInstanceId ?? "")}>查看最近课堂</button></div> : view === "timeline" ? <LearningTimeline key={`${endpoint}:${selectedId}:${revision}`} endpoint={endpoint} role={role} instanceId={selectedId} detailHref={detailHref} /> : view === "evaluation" ? <EvaluationFeedback classrooms={classroom ? [classroom] : data.classrooms} role={role} detailHref={detailHref} /> : <>

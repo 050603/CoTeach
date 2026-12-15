@@ -17,12 +17,12 @@ type SurveyActivity = {
   progress: { status: string };
 };
 
-export function StudentSurveyExperience({ activity, answers, busy, error, saved, onAnswersChange, onSubmit }: {
+export function StudentSurveyExperience({ activity, answers, busy, error, saveStatus, onAnswersChange, onSubmit }: {
   activity: SurveyActivity;
   answers: Record<string, SurveyAnswer>;
   busy: boolean;
   error: string | null;
-  saved: boolean;
+  saveStatus: "idle" | "saved" | "changed";
   onAnswersChange: (answers: Record<string, SurveyAnswer>) => void;
   onSubmit: (event: FormEvent) => void;
 }) {
@@ -64,7 +64,7 @@ export function StudentSurveyExperience({ activity, answers, busy, error, saved,
         {locked ? <div className="survey-sheet-locked">问卷目前未开放，请等待教师发布。</div> : <form onSubmit={onSubmit}>
           <SurveyQuestionFields answers={answers} onChange={onAnswersChange} questions={questions} />
           <footer className="survey-sheet-footer">
-            <div className="min-h-10 flex-1">{error ? <p className="text-sm text-rose-700" role="alert">{error}</p> : saved ? <p className="inline-flex items-center gap-2 text-sm font-semibold text-emerald-800" role="status"><CheckCircle2 size={17} />回答已经保存，你仍然可以继续修改</p> : answeredCount === questions.length && questions.length ? <p className="inline-flex items-center gap-2 text-sm text-stone-600"><Check size={16} className="text-emerald-700" />所有题目均已填写</p> : <p className="text-sm text-stone-500">已完成 {answeredCount} / {questions.length} 题</p>}</div>
+            <div className="min-h-10 flex-1">{error ? <p className="text-sm text-rose-700" role="alert">{error}</p> : saveStatus === "changed" ? <p className="text-sm text-stone-600" role="status">有未提交的修改。</p> : saveStatus === "saved" ? <p className="inline-flex items-center gap-2 text-sm font-semibold text-emerald-800" role="status"><CheckCircle2 size={17} />回答已经保存，你仍然可以继续修改</p> : answeredCount === questions.length && questions.length ? <p className="inline-flex items-center gap-2 text-sm text-stone-600"><Check size={16} className="text-emerald-700" />所有题目均已填写</p> : <p className="text-sm text-stone-500">已完成 {answeredCount} / {questions.length} 题</p>}</div>
             <div className="survey-sheet-actions">
               {activity.progress.status === "completed" ? <Link className="survey-sheet-return" href={`/student/courses/${activity.offering.id}`}><ArrowLeft size={16} />返回课程</Link> : null}
               <button className="survey-sheet-submit" disabled={busy || locked} type="submit"><Send size={17} />{busy ? "正在交卷…" : activity.progress.status === "completed" ? "更新回答" : "提交问卷"}</button>

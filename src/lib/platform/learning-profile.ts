@@ -1,3 +1,4 @@
+import { assignmentConfig, assignmentWindow } from "@/lib/assignments/config";
 import { PROJECT_GRADE_TYPE, readPublishedProjectGrade } from "@/lib/evaluation/project-grade-contract";
 import type { Prisma } from "@prisma/client";
 import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
@@ -20,9 +21,13 @@ const enrollmentSelect = {
   id: true, status: true, user: { select: { id: true, displayName: true, username: true } },
   offering: { select: { id: true, name: true, term: true, status: true, chapters: { orderBy: { position: "asc" }, select: {
     id: true, isOpen: true, opensAt: true, archivedAt: true,
-    activities: { select: { id: true, title: true, type: true, isOpen: true, opensAt: true, archivedAt: true } },
+    activities: { select: { id: true, title: true, type: true, config:true, isOpen: true, opensAt: true, archivedAt: true } },
   } } } },
   activityProgress: { select: { activityId: true, status: true, completedAt: true } },
+  assignmentStates: {select:{activityId:true, extendedUntil:true}},
+  submissions: { where:{activity:{type:{in:["Assignment","ASSIGNMENT"]}}}, distinct:["activityId"],
+    orderBy:[{submittedAt:"desc"},{id:"desc"}],
+    select:{activityId:true,assignmentGrade:{select:{publishedScore:true,publishedAt:true,publishedComment:true}}} },
   participations: { orderBy: { lastEnteredAt: "desc" }, select: {
     id: true, firstEnteredAt: true, lastEnteredAt: true, completedAt: true, stageProgress: true,
     workspace: { select: { projectState: true } },
@@ -243,7 +248,20 @@ export async function getLearningProfile(claims: AuthClaims, offeringId: string,
   }
   const openActivities = enrollment.offering.status.toUpperCase() === "OPEN" ? enrollment.offering.chapters.flatMap(chapter => chapter.activities.filter(activity => activity.type.toUpperCase() !== "CLASSROOM" && isActivityOpen(chapter, activity, at))) : [];
   const completed = new Set(enrollment.activityProgress.filter(progress => progress.status.toUpperCase() === "COMPLETED").map(progress => progress.activityId));
-  const todos: LearningProfileTodo[] = openActivities.filter(activity => !completed.has(activity.id)).map(activity => ({ id: `activity:${activity.id}`, kind: "incomplete_activity", title: activity.title, detail: "开放活动尚未完成", instanceId: null, href: activityHref(offeringId, activity.id, teacher, enrollment.id) }));
+  const assignmentFeedback = enrollment.offering.chapters.flatMap(chapter => chapter.activities.flatMap(activity => {
+    if (activity.type.toUpperCase() !== "ASSIGNMENT" || !isActivityOpen(chapter,activity,at)) return [];
+    const grade = enrollment.submissions?.find(item => item.activityId === activity.id)?.assignmentGrade;
+    if (!grade?.publishedAt || grade.publishedScore === null) return [];
+    return [{id:activity.id,title:activity.title,score:grade.publishedScore,maxScore:assignmentConfig(activity.config).maxScore,
+      comment:grade.publishedComment ?? "",publishedAt:grade.publishedAt.toISOString(),
+      href:teacher ? `/teacher/assignments/${encodeURIComponent(activity.id)}` : activityHref(offeringId,activity.id,false,enrollment.id)}];
+  }));
+  const todos: LearningProfileTodo[] = openActivities.filter(activity => {
+    if (completed.has(activity.id)) return false;
+    if (activity.type.toUpperCase() !== "ASSIGNMENT") return true;
+    const state = enrollment.assignmentStates?.find(item => item.activityId === activity.id);
+    return !assignmentWindow(assignmentConfig(activity.config).dueAt, state?.extendedUntil, at).expired;
+  }).map(activity => ({ id: `activity:${activity.id}`, kind: "incomplete_activity", title: activity.title, detail: "开放活动尚未完成", instanceId: null, href: activityHref(offeringId, activity.id, teacher, enrollment.id) }));
   for (const classroom of classrooms) {
     const participation = allParticipations.find(value => value.id === classroom.participationId)!;
     const rows = evaluations.filter(row => row.participationId === participation.id);
@@ -262,5 +280,5 @@ export async function getLearningProfile(claims: AuthClaims, offeringId: string,
   return { view: "summary", role: teacher ? "teacher" : "student", offering: { id: enrollment.offering.id, name: enrollment.offering.name, term: enrollment.offering.term }, student: { id: enrollment.user.id, enrollmentId: enrollment.id, displayName: enrollment.user.displayName, username: enrollment.user.username, status: enrollment.status.toLowerCase() },
     metrics: { participatedClassrooms: classrooms.length, completedOpenActivities: openActivities.filter(activity => completed.has(activity.id)).length, openActivityCount: openActivities.length,
       submittedArtifacts: allParticipations.flatMap(participation => participation.artifacts).filter(artifact => artifact.versions.some(isFinalClassroomSubmission)).length, publishedEvaluations: classrooms.filter(classroom => classroom.evaluation.publishedAt).length },
-    classrooms, defaultInstanceId: options.instanceId ?? classrooms[0]?.instanceId ?? null, todos, updatedAt: at.toISOString() };
+    assignmentFeedback, classrooms, defaultInstanceId: options.instanceId ?? classrooms[0]?.instanceId ?? null, todos, updatedAt: at.toISOString() };
 }

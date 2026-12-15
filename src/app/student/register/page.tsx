@@ -121,7 +121,7 @@ function StudentRegisterPageContent() {
           <li data-active={!invitation} aria-current={!invitation ? "step" : undefined}><span>{invitation ? "✓" : "1"}</span>确认课程</li>
           <li data-active={!!invitation} aria-current={invitation ? "step" : undefined}><span>2</span>创建账号</li>
         </ol>
-        {!invitation ? <form key="invite" className="pbl-auth-fields pbl-student-step" aria-busy={busy} onSubmit={(event) => { event.preventDefault(); void verifyCode(); }}>
+        {!invitation ? <form method="post" key="invite" className="pbl-auth-fields pbl-student-step" aria-busy={busy} onSubmit={(event) => { event.preventDefault(); void verifyCode(); }}>
         <fieldset className="pbl-auth-field pbl-student-invite-field" disabled={busy}>
           <legend className="sr-only">课程邀请码，6 位字符</legend>
           <div className="pbl-student-invite-heading" aria-hidden="true">
@@ -182,7 +182,7 @@ function StudentRegisterPageContent() {
             <button type="button" className="pbl-student-change" disabled={busy} onClick={() => { setInvitation(null); setError(null); }}>修改</button>
           </div>
         ) : null}
-        {invitation ? <form key="account" className="pbl-auth-fields pbl-auth-register-fields pbl-student-step" onSubmit={register} aria-busy={busy}>
+        {invitation ? <form method="post" key="account" className="pbl-auth-fields pbl-auth-register-fields pbl-student-step" onSubmit={register} aria-busy={busy}>
           <label className="pbl-auth-field">
             <span>学号</span>
             <span className="pbl-auth-input-wrap" data-pbl-focus-surface>

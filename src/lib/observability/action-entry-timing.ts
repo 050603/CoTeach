@@ -17,7 +17,7 @@ export const STATIC_MONACO_ROUTE = "/_next/static/openpbl-runtime/monaco/:versio
 
 export function isStaticMonacoTimingRequest(method: string, pathname: string): boolean {
   return (method === "GET" || method === "HEAD") && pathname.length <= 2048
-    && /^\/_next\/static\/openpbl-runtime\/monaco\/\d{1,6}\.\d{1,6}\.\d{1,6}\/[a-f0-9]{64}\/vs\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(pathname);
+    && /^\/_next\/static\/openpbl-runtime\/monaco\/(?:http-v2\/)?\d{1,6}\.\d{1,6}\.\d{1,6}\/[a-f0-9]{64}\/vs\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(pathname);
 }
 
 export function isActionTimingRequest(method: string, pathname: string): boolean {

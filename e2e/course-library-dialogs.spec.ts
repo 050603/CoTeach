@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs";
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || "http://localhost:3000";
 const title = "归档课程弹窗验收";
 const templateId = "e2e-library-dialog";
+// Chromium can round a fully visible intersection down at fractional device pixel ratios.
+const fullIntersectionRatio = 0.999999;
 
 // Intercept every API request so confirmation clicks cannot change real courses.
 for (const viewport of [
@@ -90,9 +92,9 @@ for (const viewport of [
       const openConfirmation = async () => {
         await page.getByRole("button", { name: new RegExp(`更多操作 ${title}`) }).click();
         const menu = page.getByRole("menu");
-        await expect(menu).toBeInViewport({ ratio: 1 });
+        await expect(menu).toBeInViewport({ ratio: fullIntersectionRatio });
         const menuAction = menu.getByRole("menuitem", { name: new RegExp(`${action === "delete" ? "删除" : "归档"} ${title}`) });
-        await expect(menuAction).toBeInViewport({ ratio: 1 });
+        await expect(menuAction).toBeInViewport({ ratio: fullIntersectionRatio });
         await expect.poll(() => menuAction.evaluate((element) => {
           const bounds = element.getBoundingClientRect();
           return element.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));

@@ -6,6 +6,7 @@ export type GenerationExecution = {
   pagePriority?: number;
   jobId: string;
   queueTicketId?: number | null;
+  designHandoffId?: string;
   courseId: string;
   executionId: string;
   recovery?: import('./recovery-policy').GenerationRecoveryState['current'];

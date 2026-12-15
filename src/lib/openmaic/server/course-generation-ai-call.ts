@@ -21,7 +21,8 @@ import {
 } from '@/lib/course-generation/first-pass-policy';
 import { isModelHeadersTimeout } from '@/lib/course-generation/failure-policy';
 import { createLogger } from '@openmaic/lib/logger';
-import { prepareAuthorizedRecoveryPrompt } from '@/lib/course-generation/recovery-authoring';
+import { isRecoveryAuthoringTarget, prepareAuthorizedRecoveryPrompt } from '@/lib/course-generation/recovery-authoring';
+import { currentGenerationExecution } from '@/lib/course-generation/execution-context';
 import { reserveRecoveryContentCall } from '@/lib/course-generation/recovery-call-budget';
 import { modelProviderIdentity, modelProviderTokenReservation } from '../ai/model-provider-identity';
 import { withScheduledProviderCall } from '@/lib/course-generation/shared-provider-quota';
@@ -62,6 +63,7 @@ export function courseGenerationLlmRequestClass(system: string): 'core' | 'anima
 }
 
 export type CourseGenerationAuthoringResponse = {
+  callId?: string;
   source: string; system: string; prompt: string; text: string;
   outputBudgetPolicy?: CourseOutputBudgetVersion;
   maxOutputTokens?: number;
@@ -211,6 +213,8 @@ export function createCourseGenerationAiCall(options: {
   onResponse?: (input: CourseGenerationAuthoringResponse) => Promise<void> | void;
   /** Production checkpoints must save the raw draft before any parsing/acceptance. */
   requireResponsePersistence?: boolean;
+  /** Include the physical provider request ID for a durable wire receipt. */
+  captureProviderCallId?: true;
 }): AICallFn {
   const execute = async (
     system: string,
@@ -260,6 +264,7 @@ export function createCourseGenerationAiCall(options: {
     const persistResponse = async (text: string, complete: boolean, failure?: unknown) => {
       try {
         const response = { source: options.source, system, prompt, text, complete,
+          ...(options.captureProviderCallId && providerCallStarted && lastTiming ? { callId: lastTiming.callId } : {}),
           ...(!complete && !text && isModelHeadersTimeout(failure) ? { headersTimedOut: true as const } : {}),
           ...(options.outputBudget?.policyVersion ? { outputBudgetPolicy: options.outputBudget.policyVersion } : {}),
           ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}) };
@@ -285,6 +290,7 @@ export function createCourseGenerationAiCall(options: {
     let cancelledAfterProviderFinished = false;
     const totalAttempt = attemptsStarted + attempt;
     const callId = randomUUID();
+    const recovery = currentGenerationExecution()?.recovery;
     const headers = { 'X-Client-Request-Id': callId };
     const queuedAt = Date.now();
     const timing = trackGenerationCall({ callId, source: options.source, pageId: context.pageId, sectionId: context.sectionId, queuedAt });
@@ -307,7 +313,7 @@ export function createCourseGenerationAiCall(options: {
       timing.admittedAt = slotAcquiredAt;
       const queueMs = slotAcquiredAt - queuedAt;
       markCourseGenerationLlmStarted(slotAcquiredAt, queueMs);
-      await reserveRecoveryContentCall(options.source, context, system, prompt, attempt);
+      await reserveRecoveryContentCall(options.source, context, system, prompt, attempt, callId);
       // Persist the attempt after the global slot is acquired but before any
       // provider I/O. A process exit while merely queued must not consume the
       // stage's durable request budget.
@@ -425,6 +431,7 @@ export function createCourseGenerationAiCall(options: {
         }
       }
     }, { source: options.source, callId, attempt: totalAttempt, queuedAt,
+      ...(recovery && isRecoveryAuthoringTarget(recovery, options.source, context) ? { recoveryRequestId: recovery.requestId } : {}),
       ...(context.requestFingerprint ? { requestFingerprint: context.requestFingerprint } : {}),
       ...(context.pageId ? { pageId: context.pageId } : {}),
       ...(context.sectionId ? { sectionId: context.sectionId } : {}),

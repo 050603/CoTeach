@@ -28,10 +28,9 @@ it('binds the original timestamp/id seek and limit without interpolating scope v
   const after = { createdAt: new Date('2026-10-17T00:00:00Z'), id: '11111111-1111-4111-8111-111111111111' };
   await readCourseEvents({ classroomInstanceId: "instance' OR TRUE --" }, after, 1);
   const query = mocks.query.mock.calls[0][0] as Prisma.Sql;
-  expect(query.values).toEqual(["instance' OR TRUE --", after.createdAt, after.createdAt, after.id, 1]);
+  expect(query.values).toEqual(["instance' OR TRUE --", after.createdAt, after.id, 1]);
   expect(query.text).not.toContain("instance' OR");
-  expect(query.text).toContain('d."createdAt" >');
-  expect(query.text).toContain('d.id >');
+  expect(query.text).toContain('(d."createdAt", d.id) > ($2, $3)');
 });
 
 it.each([

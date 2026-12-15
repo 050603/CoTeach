@@ -38,48 +38,58 @@ function dateLabel(value: string): string {
 }
 
 export default function CourseVersionsPage() {
-  const params = useParams<{ id: string }>();
+  const { id } = useParams<{ id: string }>();
+  return <CourseVersionHistory key={id} courseId={id} />;
+}
+
+function CourseVersionHistory({ courseId }: { courseId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const session = useSession();
-  const course = useCourse(params?.id);
-  const [selectedVersion, setSelectedVersion] = useState<number>();
+  const course = useCourse(courseId);
+  const [request, setRequest] = useState<{ version?: number }>({});
   const [history, setHistory] = useState<HistoryPayload>();
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ operation: "read" | "restore"; message: string }>();
   const [restorePending, setRestorePending] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [showPlayback, setShowPlayback] = useState(false);
 
   useEffect(() => {
-    if (!params?.id) return;
     const controller = new AbortController();
-    const query = selectedVersion ? `?version=${selectedVersion}` : "";
-    void fetch(`/api/courses/${encodeURIComponent(params.id)}/versions${query}`, { cache: "no-store", signal: controller.signal })
+    const query = request.version ? `?version=${request.version}` : "";
+    void fetch(`/api/courses/${encodeURIComponent(courseId)}/versions${query}`, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.error || "无法读取版本记录");
         return payload as HistoryPayload;
       })
-      .then((payload) => { if (!controller.signal.aborted) { setHistory(payload); setError(""); } })
-      .catch((cause) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "无法读取版本记录"); })
+      .then((payload) => { if (!controller.signal.aborted) setHistory(payload); })
+      .catch((cause) => {
+        if (!controller.signal.aborted) setError({ operation: "read", message: cause instanceof Error ? cause.message : "无法读取版本记录" });
+      })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [params?.id, selectedVersion]);
+  }, [courseId, request]);
 
-  function selectVersion(version: number) {
-    if (version === history?.selected.version) return;
-    setSelectedVersion(version);
+  function requestVersion(version?: number) {
+    setError(undefined);
     setLoading(true);
     setRestorePending(false);
     setShowPlayback(false);
+    setRequest({ version });
+  }
+
+  const selectedVersion = request.version ?? history?.latestVersion;
+  function selectVersion(version: number) {
+    if (version !== selectedVersion || error?.operation === "read") requestVersion(version);
   }
 
   async function restoreVersion() {
-    if (!history || !params?.id) return;
+    if (!history) return;
     setRestoring(true);
     try {
-      const response = await fetch(`/api/courses/${encodeURIComponent(params.id)}/versions`, {
+      const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/versions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sourceVersion: history.selected.version, expectedCourseVersion: history.courseVersion }),
@@ -88,19 +98,19 @@ export default function CourseVersionsPage() {
       if (!response.ok) throw new Error(payload.error || "恢复失败");
       await session.refresh("teacher");
       toast.success(`已从 v${history.selected.version} 创建草稿 v${payload.version}`, { description: "请检查课程和音频，并按课程详情提示完成终审。" });
-      router.push(courseDetailedEditHref(params.id));
+      router.push(courseDetailedEditHref(courseId));
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "恢复失败";
-      setError(message);
+      setError({ operation: "restore", message });
       toast.error("无法恢复版本", { description: message });
       setRestorePending(false);
     } finally { setRestoring(false); }
   }
 
-  const selected = history && history.selected.version === (selectedVersion ?? history.latestVersion) ? history.selected : undefined;
+  const selected = history && history.selected.version === selectedVersion ? history.selected : undefined;
   const current = history?.versions[0];
   const isCurrent = Boolean(selected && selected.version === history?.latestVersion);
-  const backHref = resolvePreparationReturnHref(searchParams.get("returnTo"), params.id);
+  const backHref = resolvePreparationReturnHref(searchParams.get("returnTo"), courseId);
 
   return <PreparationShell backHref={backHref} backLabel="返回课程详情" role="teacher" userName={session.user.name} variant="bare" currentCourse={course ? { id: course.id, name: course.name, status: course.status } : undefined} wide>
     <main className="mx-auto w-full max-w-[1480px] pb-16">
@@ -113,7 +123,10 @@ export default function CourseVersionsPage() {
         <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href={backHref}><ArrowLeft size={16} />返回课程详情</Link>
       </header>
 
-      {error ? <div className="mt-5 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800" role="alert"><AlertTriangle size={17} className="mt-0.5 shrink-0" />{error}</div> : null}
+      {error ? <div className="mt-5 flex flex-wrap items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800" role="alert">
+        <AlertTriangle size={17} className="shrink-0" /><span className="min-w-0 flex-1">{error.message}</span>
+        {error.operation === "read" ? <Button variant="outline" onClick={() => requestVersion(request.version)} type="button">重新加载</Button> : null}
+      </div> : null}
       {!history && loading ? <div className="grid min-h-72 place-items-center text-sm text-stone-500">正在读取课程版本…</div> : null}
 
       {history ? <div className="mt-5 grid items-start gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
@@ -135,7 +148,7 @@ export default function CourseVersionsPage() {
             <section className="rounded-xl border border-stone-200 bg-white p-5 sm:p-6">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div><p className="text-xs font-bold text-[var(--pbl-teacher)]">{versionStatus(selected.status, isCurrent)} · v{selected.version}</p><h2 className="mt-1 text-xl font-bold text-stone-950">{selected.name}</h2><p className="mt-1 text-sm text-stone-500">{[selected.subject, selected.grade].filter(Boolean).join(" · ")} · 创建于 {dateLabel(selected.createdAt)}</p></div>
-                {!isCurrent ? <Button className="min-h-11" disabled={!selected.restorable || !selected.classroomAvailable || restoring} onClick={() => setRestorePending(true)} type="button"><RotateCcw size={16} />恢复为新草稿</Button> : <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href={courseDetailedEditHref(params.id)}>编辑当前版本</Link>}
+                {!isCurrent ? <Button className="min-h-11" disabled={!selected.restorable || !selected.classroomAvailable || restoring} onClick={() => setRestorePending(true)} type="button"><RotateCcw size={16} />恢复为新草稿</Button> : <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href={courseDetailedEditHref(courseId)}>编辑当前版本</Link>}
               </div>
               {!selected.restorable ? <p className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">此版本使用旧数据格式，暂时无法恢复。</p> : null}
               {!selected.classroomAvailable ? <p className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">此版本引用的课堂文件已缺失，无法完整恢复或预览。</p> : null}

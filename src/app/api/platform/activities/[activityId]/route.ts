@@ -11,7 +11,9 @@ export async function GET(request: Request, context: { params: Promise<{ activit
       refresh: new URL(request.url).searchParams.get("refresh") === "1",
       ...(request.headers.get("X-OpenPBL-View") === "activity-page" ? { page: true } : {}),
     });
-    return Response.json({ activity }, { headers: { "Cache-Control": "private, no-store" } });
+    const assignment = activity.type === "Assignment" && activity.isOpen
+      ? await (await import("@/lib/assignments/read")).getStudentAssignment(auth.claims, activity.id) : undefined;
+    return Response.json({ activity: assignment ? {...activity,assignment} : activity }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) { if (error instanceof PlatformError) return jsonError(request, error.code, error.message, error.status); return jsonError(request, "ACTIVITY_UNAVAILABLE", "无法加载活动", 503); }
 }
 

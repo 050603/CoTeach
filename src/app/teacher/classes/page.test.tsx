@@ -1,8 +1,10 @@
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
+const push = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 vi.mock("@/components/platform/teacher-shell", () => ({
   TeacherPlatformHeader: () => <header />,
   TeacherPlatformPage: ({ children }: { children: ReactNode }) => <main>{children}</main>,
@@ -17,6 +19,27 @@ const offering = {
 
 describe("teacher class library permissions UI", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the form on creation failure and continues to the new class after a confirmed save", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ message: "暂时无法创建" }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ offering: { id: "new-class", name: "新教学班" } }, { status: 201 }));
+    vi.stubGlobal("fetch", fetcher);
+    render(<TeacherClassesPage initialOfferings={[offering]} admin={false} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索教学班" }), { target: { value: "找不到这个班" } });
+    fireEvent.click(screen.getByRole("button", { name: "新建教学班" }));
+    const dialog = within(screen.getByRole("dialog", { name: "新建教学班" }));
+    const name = dialog.getByRole("textbox", { name: /课程名称/ });
+    fireEvent.change(name, { target: { value: "新教学班" } });
+    fireEvent.click(dialog.getByRole("button", { name: "创建并继续" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("暂时无法创建");
+    expect(name).toHaveValue("新教学班");
+    expect(push).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "创建并继续" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/teacher/classes/new-class"));
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      ["/api/platform/offerings", "POST"], ["/api/platform/offerings", "POST"],
+    ]);
+  });
 
   it("renders the authenticated first page and counts without another list request", () => {
     const fetcher = vi.fn();

@@ -37,37 +37,37 @@ function mergeContext(context: Context, fields: Context) {
 }
 
 /** Resolve every supplied reference, never trust client-provided ownership. */
-async function resolveContext(tx: Prisma.TransactionClient, userId: string, event: LearningEventInput) {
-  const context: Context = { offeringId: event.offeringId, enrollmentId: event.enrollmentId, chapterId: event.chapterId, activityId: event.activityId, classroomInstanceId: event.classroomInstanceId, participationId: event.participationId };
+async function resolveContext(tx: Prisma.TransactionClient, userId: string, context: Context) {
   if (context.participationId) {
-    const row = await tx.classroomParticipation.findUnique({ where: { id: context.participationId } });
+    const row = await tx.classroomParticipation.findUnique({ where: { id: context.participationId }, select: { enrollmentId: true, instanceId: true } });
     if (!row) invalidContext();
     mergeContext(context, { enrollmentId: row.enrollmentId, classroomInstanceId: row.instanceId });
   }
   if (context.classroomInstanceId) {
-    const row = await tx.classroomInstance.findUnique({ where: { id: context.classroomInstanceId } });
+    const row = await tx.classroomInstance.findUnique({ where: { id: context.classroomInstanceId }, select: { activityId: true } });
     if (!row) invalidContext();
     mergeContext(context, { activityId: row.activityId });
   }
   if (context.activityId) {
-    const row = await tx.activity.findUnique({ where: { id: context.activityId } });
+    const row = await tx.activity.findUnique({ where: { id: context.activityId }, select: { chapterId: true } });
     if (!row) invalidContext();
     mergeContext(context, { chapterId: row.chapterId });
   }
   if (context.chapterId) {
-    const row = await tx.chapter.findUnique({ where: { id: context.chapterId } });
+    const row = await tx.chapter.findUnique({ where: { id: context.chapterId }, select: { offeringId: true } });
     if (!row) invalidContext();
     mergeContext(context, { offeringId: row.offeringId });
   }
+  const select = { id: true, userId: true, offeringId: true, status: true, researchKey: true } as const;
   const enrollment = context.enrollmentId
-    ? await tx.enrollment.findUnique({ where: { id: context.enrollmentId } })
+    ? await tx.enrollment.findUnique({ where: { id: context.enrollmentId }, select })
     : context.offeringId
-      ? await tx.enrollment.findUnique({ where: { userId_offeringId: { userId, offeringId: context.offeringId } } })
+      ? await tx.enrollment.findUnique({ where: { userId_offeringId: { userId, offeringId: context.offeringId } }, select })
       : null;
   if (!enrollment || enrollment.userId !== userId || !["active", "completed"].includes(enrollment.status.toLowerCase())) invalidContext();
   mergeContext(context, { enrollmentId: enrollment.id, offeringId: enrollment.offeringId });
   if (context.classroomInstanceId && !context.participationId) {
-    const participation = await tx.classroomParticipation.findUnique({ where: { instanceId_enrollmentId: { instanceId: context.classroomInstanceId, enrollmentId: enrollment.id } } });
+    const participation = await tx.classroomParticipation.findUnique({ where: { instanceId_enrollmentId: { instanceId: context.classroomInstanceId, enrollmentId: enrollment.id } }, select: { id: true } });
     if (!participation) invalidContext();
     context.participationId = participation.id;
   }
@@ -85,9 +85,18 @@ export async function appendValidatedLearningEvents(claims: AuthClaims, input: u
   return runMutationTransaction(async (tx) => {
     const user = await requireStudentUser(claims, tx);
     const rows: Prisma.LearningEventCreateManyInput[] = [];
-    // Complete validation before inserting any part of the batch.
+    // A batch often flushes several actions from one assessment. Reuse an
+    // ownership check only for identical references within this transaction.
+    const contexts = new Map<string, Awaited<ReturnType<typeof resolveContext>>>();
     for (const event of events) {
-      const context = await resolveContext(tx, user.id, event);
+      const { offeringId, enrollmentId, chapterId, activityId, classroomInstanceId, participationId } = event;
+      const references = { offeringId, enrollmentId, chapterId, activityId, classroomInstanceId, participationId };
+      const key = JSON.stringify(references);
+      let context = contexts.get(key);
+      if (!context) {
+        context = await resolveContext(tx, user.id, references);
+        contexts.set(key, context);
+      }
       rows.push({ ...context, id: randomUUID(), userId: user.id, idempotencyKey: event.idempotencyKey, eventType: event.type, occurredAt: event.occurredAt ? new Date(event.occurredAt) : now, source: event.source, durationMs: event.durationMs, metadata: event.metadata == null ? undefined : event.metadata as Prisma.InputJsonValue, eventVersion: 1 });
     }
     await tx.learningEvent.createMany({ data: rows, skipDuplicates: true });

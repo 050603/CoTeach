@@ -40,6 +40,7 @@ systemd 用户服务模板使用 `%h/OpenPBL/openPBL`，其中 `%h` 由 systemd 
 | Python / C 代码运行 | bubblewrap（默认 `/usr/bin/bwrap`）、`/usr/bin/python3`、`/usr/bin/gcc`、`/usr/bin/prlimit`；沙箱绑定 `/usr`、`/bin`、`/lib`、`/lib64`，宿主须允许服务用户创建隔离 user namespace。运行器 `/health` 只证明进程存活，部署后分别运行带标准输入的 Python 与 C 项目。 |
 | 音频时长与紧凑播放 | FFmpeg 提供的 `ffprobe` 用于读取讲解音频时长；Python 3 和系统 `libmp3lame.so.0` 用于紧凑播放转码。缺少转码库时回退原 WAV，不能据此认为紧凑播放已生效。 |
 | 页面容量和渲染检查 | Playwright Chromium 及其系统库，按[课程计量与预览](#课程计量与预览)安装并验证。 |
+| 独立作业 Office 预览 | Linux 上安装 LibreOffice Impress、Writer、中文字体、bubblewrap 和 util-linux，确保 worker 用户能运行隔离命名空间。作业预览使用独立队列，不受课堂 PPTX 开关控制。 |
 | 可选 PPTX 自动转 PDF | LibreOffice Impress 及所需字体；默认关闭，启用条件见[课程计量与预览](#课程计量与预览)。 |
 
 ### 从源码克隆与迁移现有站点
@@ -196,7 +197,7 @@ test -s "${runtime_server%/*}/workers/course-generation-worker.mjs"
 
 隔离并发验收可设置 `PRELAUNCH_STAGE2_NETWORK=1 PRELAUNCH_WEBSOCKET=1 PRELAUNCH_REAL_PROVIDERS=0 STAGE2_NETWORK_INGRESS=nginx STAGE2_NETWORK_PROFILE=campus STAGE2_NETWORK_STUDENTS=40` 运行 `pnpm exec tsx scripts/verify-prelaunch-functional.mjs`。`campus` 默认模拟全班共享 100 Mbps、10 ms RTT，可用 `STAGE2_NETWORK_MEGABITS` 和 `STAGE2_NETWORK_RTT_MS` 填入现场测量值；这些参数是模拟输入，不是实际 Wi-Fi 验收。保留原 `shared` 的 10 Mbps/100 ms 弱网基线及所有延迟门槛；实际 AP 的干扰、漫游和设备分布仍须现场验证。
 
-Monaco 浏览器资源在构建成功后发布到该构建的 `/_next/static/openpbl-runtime/monaco/<版本>/<完整 SHA>/vs`，构建和 `prepare` 都会核验清单与文件内容。升级锁定依赖时需同时审查 [资源清单](../src/lib/browser/monaco-runtime-manifest.json)，生成文件不纳入源码。生产编辑器入口使用 [独立 bundle 清单](../src/lib/browser/monaco-browser-bundle-manifest.json) 固定的 104 个具名 AMD 模块，按静态依赖顺序连接；模块列表、原资源树与派生文件分别校验 SHA。入口使用 bundle 的 SHA 地址，CSS、语言、加载器及 worker 保留原资源树地址；原 151 个资源和旧 API 仍可用。依赖升级后若清单未同步，发布会明确失败。
+新页面通过 `/_next/static/openpbl-runtime/monaco/http-v2/<版本>/<完整 SHA>/vs` 加载 Monaco。版本化前缀使浏览器重新获取带正确压缩标头的资源。旧页面原有的静态地址和 API 地址继续读取同一份文件，构建和 `prepare` 都会核验清单与文件内容。升级锁定依赖时需同时审查 [资源清单](../src/lib/browser/monaco-runtime-manifest.json)，生成文件不纳入源码。生产编辑器入口使用 [独立 bundle 清单](../src/lib/browser/monaco-browser-bundle-manifest.json) 固定的 104 个具名 AMD 模块，按静态依赖顺序连接；模块列表、原资源树与派生文件分别校验 SHA。入口使用 bundle 的 SHA 地址，CSS、语言、加载器及 worker 保留原资源树地址；原 151 个资源和旧 API 仍可用。依赖升级后若清单未同步，发布会明确失败。
 
 身份、gzip 和 Brotli 表示中的小文件共用现有公共资源正文缓存（最多 8 MiB、256 项、单项 512 KiB），每次先核对文件元数据，同资源并发读取合并；大文件与入口 bundle 独立流式传输，取消一个响应不影响其他客户端，HEAD／304 不读取正文。Nginx 的 `/_next/static/` 规则优先于扩展名规则，并保留 Next 对成功文件和缺失文件分别给出的缓存头。公开缓存只用于这些固定公共资源，私有教材和成果仍按各自权限读取。
 

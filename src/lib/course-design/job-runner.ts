@@ -6,9 +6,10 @@ import { withOrganizationMediaPermissions } from '@/lib/organizations/media-poli
 import { teachingInteractionCapabilities, usesUpfrontInteractionPlanning } from '@/lib/openmaic/generation/interaction-mode-policy';
 import { courseWorkerScheduler } from '@/lib/course-generation/worker-scheduler';
 import { createCourseGenerationUsageRecorder } from '@/lib/course-generation/usage-ledger';
+import { designHandoffFingerprint } from './handoff-identity';
 import type { ConfirmedPreparation } from "@/lib/collaborative-preparation/types";
 import { activeCourseResourcePackage, activeConfirmedPreparation, assertCurrentPreparationSource, hasCurrentPreparationSource, preparationIdentity, preparationTeachingPoints, preparationTeachingContext } from "./preparation-source";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { projectGenerationReferenceMaterials } from './reference-source-context';
 import { coursePackageReferenceMaterials } from './resource-package-reference-sources';
 import { assertGenerationCourseActive, CourseGenerationInactiveError, runWithGenerationExecution } from '@/lib/course-generation/execution-context';
@@ -16,7 +17,7 @@ import { watchGenerationCancellation } from '@/lib/course-generation/cancellatio
 import { runWithGenerationPerformance } from '@/lib/course-generation/performance';
 import { Prisma } from "@prisma/client";
 import type { CourseDesignGenerationJob, GenerationCheckpointPolicy } from "@/lib/course-generation/job-storage";
-import { contentGenerationJobs, designGenerationJobs, resourcePackageJobs } from "@/lib/course-generation/job-storage";
+import { contentGenerationJobs, designGenerationJobs, readCourseContentHandoff, resourcePackageJobs } from "@/lib/course-generation/job-storage";
 import {
   callLLM,
   parseLLMJson,
@@ -183,7 +184,8 @@ import {
   type TeachingBlueprintSectionPlan,
   type TeachingBlueprintTextbookFigure,
 } from "./teaching-blueprint";
-import { generateSpokenTeachingBlueprint, savedSpokenSectionPolicy, type SpokenSectionPolicy } from './teaching-section-authoring';
+import { generateSpokenTeachingBlueprint, savedSpokenSectionPolicy, type SpokenSectionPolicy, type SpokenSectionRequest } from './teaching-section-authoring';
+import { createSpokenSectionOutputBudget } from './spoken-section-output-budget';
 import { compatibleSpokenSectionRequestFingerprints } from './spoken-section-request-identity';
 import { adaptTeachingBlueprintResourceCapabilities } from './teaching-blueprint';
 import { isUnrequestedSpokenSectionContinuation, spokenSectionPolicyForSavedRequest } from './saved-spoken-section-policy';
@@ -210,6 +212,7 @@ export type QuickDesignRequest = CourseGenerationPolicyPins & {
   /** Pin only at fresh submission, never infer it for saved v70 requests. */
   learningEntryPolicy?: KnowledgeStructureGenerationContext['learningEntryPolicy'];
   sectionLecturePolicy?: TeachingBlueprintInput['sectionLecturePolicy'];
+  priorTeachingEvidencePolicy?: TeachingBlueprintInput['priorTeachingEvidencePolicy'];
   imageGuidanceVersion?: import('../openmaic/generation/image-grounded-guidance').ImageGuidanceVersion;
   generationRecovery?: import('@/lib/course-generation/recovery-policy').GenerationRecoveryState;
   /** Fixed at fresh submission; old tasks retain their original board behavior. */
@@ -841,7 +844,7 @@ async function createDesignStreamingAiCall(input: {
   firstAuthoringContract?: 'blueprint-v5';
   outputResource?: 'planning' | 'narration';
   authoringPolicy?: SpokenSectionPolicy;
-  budgetReference?: { system: string; prompt: string };
+  spokenSection?: SpokenSectionRequest;
   modelStage?: 'scene-outlines-stream' | 'scene-content';
 }): Promise<{
   aiCall: AICallFn;
@@ -905,13 +908,13 @@ async function createDesignStreamingAiCall(input: {
       log.warn(`Unable to persist ${input.stage} activity`, error);
     });
   };
-  const outputBudget = createCourseOutputBudget({
+  const budgetOptions = {
     policyVersion: resolveCourseGenerationPolicyPins(input.request, 'saved-job').outputBudgetPolicy,
-    minimumInput: input.budgetReference,
-    resource: input.outputResource ?? 'planning',
     modelOutputWindow: resolved.modelInfo?.outputWindow,
     thinking: resolved.thinkingConfig,
-  });
+  };
+  const outputBudget = input.spokenSection ? createSpokenSectionOutputBudget(input.spokenSection, budgetOptions)
+    : createCourseOutputBudget({ ...budgetOptions, resource: input.outputResource ?? 'planning' });
   const base = createCourseGenerationAiCall({
     model: resolved.model, modelContextWindow: resolved.modelInfo?.contextWindow,
     ...(input.stage === 'knowledgePoints' ? { preparePrompt: prepareKnowledgePlanningPrompt }
@@ -931,12 +934,20 @@ async function createDesignStreamingAiCall(input: {
     streamResponse: true,
     responseFormat: 'json',
     requireResponsePersistence: true,
-    onResponse: async ({ text, source, system, prompt, complete, outputBudgetPolicy, maxOutputTokens }) => {
+    ...(input.spokenSection ? { captureProviderCallId: true } : {}),
+    onResponse: async ({ text, source, system, prompt, complete, outputBudgetPolicy, maxOutputTokens, callId }) => {
+      const wireReceipt = callId && input.spokenSection ? {
+        origin: 'course-generation-ai-call:onResponse', callId, requestFingerprint: input.inputFingerprint, modelFingerprint,
+        systemSha256: createHash('sha256').update(system).digest('hex'),
+        promptSha256: createHash('sha256').update(prompt).digest('hex'),
+        responseSha256: createHash('sha256').update(text).digest('hex'),
+      } : undefined;
       const rawCheckpoint = {
         schemaVersion: 1, status: 'response-complete', contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION,
         ...spokenRequestIdentity,
         inputFingerprint: input.inputFingerprint, modelFingerprint,
         rawResponse: text, complete, source, systemCharacters: system.length, promptCharacters: prompt.length,
+        ...(wireReceipt ? { wireReceipt } : {}),
         ...(outputBudgetPolicy ? { outputBudgetPolicy } : {}),
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(input.stage === 'knowledgePoints' ? { responseContract: 'knowledge-plan-v1' as const } : {}),
@@ -2602,6 +2613,7 @@ export function buildTeachingBlueprintInput(
   return {
     ...(request.demoInteractionPolicy ? { demoInteractionTarget: demoTargetForCourse(content, request) } : {}),
     ...(request.sectionLecturePolicy ? { sectionLecturePolicy: request.sectionLecturePolicy } : {}),
+    ...(request.priorTeachingEvidencePolicy ? { priorTeachingEvidencePolicy: request.priorTeachingEvidencePolicy } : {}),
     ...(request.demoInteractionPolicy ? { enableInteractiveWhiteboard: false } : request.options?.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: request.options.enableInteractiveWhiteboard } : {}),
     ...(!request.demoInteractionPolicy && request.options?.enableInteractiveWhiteboard !== false && request.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: request.whiteboardTeachingPolicy } : {}),
     ...(!request.demoInteractionPolicy && request.options?.enableInteractiveWhiteboard !== false && request.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: request.whiteboardDemonstrationPolicy } : {}),
@@ -2942,7 +2954,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
           attemptCheckpointStep: attemptStep, storedAttempt: sectionCheckpoints.get(attemptStep),
           outputResource: 'narration', modelStage: 'scene-content',
           authoringPolicy: sectionRequest.authoringPolicy,
-          budgetReference: sectionRequest.budgetReference,
+          spokenSection: sectionRequest,
         });
         try {
           return await streaming.aiCall(sectionRequest.system, sectionRequest.prompt);
@@ -3331,12 +3343,7 @@ export function classroomCheckpointPolicyAfterDesign(
 }
 
 export function courseDesignHandoffIdentity(job: CourseDesignGenerationJob, scope: ClassroomGenerationScope): string {
-  const request = job.request as unknown as QuickDesignRequest;
-  return fingerprintGenerationValue({ designJobId: job.id, authoringRequestId: request.authoringRequestId,
-    scope, testSectionId: scope === 'test-lesson' ? request.testSectionId : undefined,
-    preparation: preparationIdentity(request.confirmedPreparation),
-    resourcePackage: request.resourcePackage && { id: request.resourcePackage.id, revision: request.resourcePackage.revision },
-    sourceContractRepair: request.sourceContractRepair });
+  return designHandoffFingerprint(job.id, job.request as unknown as QuickDesignRequest, scope);
 }
 
 async function enqueueClassroomGeneration(
@@ -3804,9 +3811,11 @@ export async function runCourseDesignJob(job: CourseDesignGenerationJob): Promis
   const running = runningDesignExecutions.get(identity);
   if (running) return running;
   const usageRecorder = createCourseGenerationUsageRecorder({ jobId: claimed.id, executionId: claimed.executionId ?? '' });
+  const runRequest = claimed.request as unknown as QuickDesignRequest;
   const execution = runWithCourseGenerationLlmContext(
     () => runWithGenerationExecution({ jobId: claimed.id, queueTicketId: claimed.queueTicketId, courseId: claimed.courseId, executionId: claimed.executionId!,
-      recovery: (claimed.request as unknown as QuickDesignRequest).generationRecovery?.current },
+      designHandoffId: runRequest?.authoringRequestId ? courseDesignHandoffIdentity(claimed, runRequest.generationScope ?? 'full-course') : undefined,
+      recovery: runRequest?.generationRecovery?.current },
       () => runWithGenerationPerformance(() => runCourseDesignJobWithGenerationContext(claimed), {
         executionId: claimed.executionId!, queuedAt: claimed.createdAt.getTime(),
         onSnapshot: snapshot => saveGenerationCheckpoint(claimed.id, `performance:v1:${claimed.executionId}`, snapshot),
@@ -3885,6 +3894,16 @@ async function runNewSystemCourseDesign(
   const packageJob = await resourcePackageJobs.findUnique({ where: { courseId: request.courseId } });
   if (!canResumeCourseDesignWithPackageState(request, packageJob)) {
     throw new Error("课程已开始导入或修改资源包，请完成资源包确认后重新生成，旧输入不会继续运行。");
+  }
+  // A downstream worker can adopt the classroom before this design lease
+  // expires. Close the committed submission before reapplying any course
+  // fields. Legacy requests without a submission identity retain their path.
+  if (job.attempt > 1 && request.authoringRequestId && !request.testLessonExpansion
+    && await readCourseContentHandoff(job.courseId) === courseDesignHandoffIdentity(job, request.generationScope ?? 'full-course')) {
+    const adopted = await getCourse(job.courseId);
+    if (!adopted) throw new Error('课程不存在');
+    await finishCourseDesignHandoff(job, request.generationScope, adopted.content.teachingBlueprint?.qualityDiagnostics ?? []);
+    return;
   }
   if (request.savedFirstDraftReplay) {
     const current = await getCourse(request.courseId);
@@ -4735,7 +4754,11 @@ async function runNewSystemCourseDesign(
     request.imageGuidanceVersion,
     request.hostMicrocoursePolicy,
   );
-  const isTestLesson = request.generationScope === "test-lesson";
+  await finishCourseDesignHandoff(job, request.generationScope, content.teachingBlueprint?.qualityDiagnostics ?? []);
+}
+
+async function finishCourseDesignHandoff(job: CourseDesignGenerationJob, scope: QuickDesignRequest['generationScope'], warnings: string[]) {
+  const isTestLesson = scope === "test-lesson";
   await designGenerationJobs.update({
     where: { id: job.id, status: "running", executionId: job.executionId },
     data: {
@@ -4752,7 +4775,7 @@ async function runNewSystemCourseDesign(
           ? "知识图谱与完整大纲已按正式流程生成；本次只将其中一个完整知识小节交给正式课堂生成器验证。"
           : "知识图谱与大纲草稿已生成；课堂内容完成后由教师预览、修改并确认发布。",
         checks: ["知识图谱确认", "动态时长判断", "分节小测", "课程大纲确认"],
-        warnings: content.teachingBlueprint?.qualityDiagnostics ?? [],
+        warnings,
       } as unknown as Prisma.InputJsonValue,
       completedAt: new Date(),
       lastHeartbeatAt: new Date(),

@@ -50,8 +50,7 @@ export async function readCourseEvents(
     LEFT JOIN "ClassroomParticipation" p ON p.id = d."participationId"
     LEFT JOIN "Enrollment" e ON e.id = p."enrollmentId"
     WHERE d."classroomInstanceId" = ${where.classroomInstanceId}
-      ${after ? Prisma.sql`AND (d."createdAt" > ${after.createdAt}
-        OR (d."createdAt" = ${after.createdAt} AND d.id > ${after.id}))` : Prisma.empty}
+      ${after ? Prisma.sql`AND (d."createdAt", d.id) > (${after.createdAt}, ${after.id})` : Prisma.empty}
     ORDER BY d."createdAt" ASC, d.id ASC
     LIMIT ${limit}
   `);

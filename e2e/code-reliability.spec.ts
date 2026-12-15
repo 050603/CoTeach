@@ -1,4 +1,4 @@
-import { createBrowserActionReceipts } from '../scripts/lib/classroom-acceptance-action-receipts.mjs';
+import { browserLearningEventReceipt, createBrowserActionReceipts } from '../scripts/lib/classroom-acceptance-action-receipts.mjs';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
@@ -38,6 +38,25 @@ async function fixture(context: BrowserContext) {
   const writes: Array<{ content: string; expectedVersion: number }> = [];
   const actionReceipts = createBrowserActionReceipts(courseId, at);
   let conflicts = 0;
+  // Chromium can deliver pagehide keepalive requests after Playwright releases
+  // its page routes. Keep synthetic learning events inside this fixture.
+  await context.exposeFunction('acceptFixtureLearningEvents', (body: string) =>
+    browserLearningEventReceipt(body, Date.now()));
+  await context.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input, location.href);
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (url.origin !== location.origin || url.pathname !== '/api/learning-events' || method !== 'POST') {
+        return originalFetch(input, init);
+      }
+      const bridge = window as typeof window & {
+        acceptFixtureLearningEvents(body: string): Promise<ReturnType<typeof browserLearningEventReceipt>>;
+      };
+      const receipt = await bridge.acceptFixtureLearningEvents(await new Request(input, init).text());
+      return Response.json(receipt.body, { status: receipt.status });
+    };
+  });
   await context.routeWebSocket(/.*/, socket => {
     socket.onMessage(message => {
       if (JSON.parse(String(message)).type === 'subscribe') socket.send(JSON.stringify({ type: 'subscribed', courseId }));

@@ -51,6 +51,31 @@ class ResearchPackageDatabaseTest(unittest.TestCase):
     def rows(self, package, table):
         return [json.loads(line) for line in (package / (table + ".jsonl")).read_text().splitlines()]
 
+    def test_snapshot_fingerprint_preserves_old_digest_and_sorts_only_hashes(self):
+        def read(statement):
+            result = subprocess.run(self.pg, input=statement, text=True,
+                                    capture_output=True, check=True, timeout=15)
+            return json.loads(result.stdout)
+
+        query = backup.local.table_fingerprint_sql("AiMessage")
+        original = read('''SELECT json_build_object('count', count(*), 'digest',
+            md5(coalesce(string_agg(h, '' ORDER BY h), '')))
+            FROM (SELECT md5(to_jsonb(t)::text) h FROM public."AiMessage" t) rows;''')
+        self.assertGreater(original["count"], 0)
+        self.assertEqual(read(query), original)
+
+        nodes = [read("EXPLAIN (VERBOSE, FORMAT JSON) " + query)[0]["Plan"]]
+        sort_outputs = []
+        while nodes:
+            plan = nodes.pop()
+            if plan["Node Type"] == "Sort":
+                sort_outputs.append(plan["Output"])
+            nodes.extend(plan.get("Plans", []))
+        self.assertTrue(sort_outputs)
+        for output in sort_outputs:
+            self.assertEqual(len(output), 1)
+            self.assertIn("md5", output[0])
+
     def test_real_consistent_package_inventory_scope_pending_outbox_and_repeat_export(self):
         outbox = self.root / "outbox"
         (outbox / "quarantine").mkdir(parents=True)

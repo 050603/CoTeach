@@ -5,9 +5,11 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ArrowRight, Eye, EyeOff, Lock, User } from "lucide-react";
 import { TeacherAuthShell } from "@/components/platform/teacher-auth-shell";
+import { useFormReady } from "@/hooks/use-form-ready";
 import { normalizeTeacherRedirect } from "./login-navigation";
 
 function TeacherLoginPageContent() {
+  const formReady = useFormReady();
   const search = useSearchParams();
   const redirect = normalizeTeacherRedirect(search.get("redirect"));
   const sessionExpired = search.get("reason") === "session-expired";
@@ -68,7 +70,7 @@ function TeacherLoginPageContent() {
       <div className="pbl-auth-form-stack">
         {sessionExpired ? <p role="status" className="pbl-auth-notice pbl-auth-notice-warning">原登录状态已失效，请重新登录。</p> : null}
 
-        <form className="pbl-auth-fields" onSubmit={onSubmit}>
+        <form method="post" className="pbl-auth-fields" onSubmit={onSubmit}>
           <label className="pbl-auth-field">
             <span>账号</span>
             <div className="pbl-auth-input-wrap" data-pbl-focus-surface>
@@ -125,7 +127,7 @@ function TeacherLoginPageContent() {
 
           <button
             className="pbl-auth-primary"
-            disabled={submitting}
+            disabled={!formReady || submitting}
             type="submit"
           >
             <span>{submitting ? "登录中..." : "登录"}</span>

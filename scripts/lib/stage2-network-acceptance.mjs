@@ -389,7 +389,8 @@ export async function runStage2NetworkAcceptance({ root, origin, env, output, db
       report.coldFailurePages = await Promise.all(students.map(async student => ({ student: student.index,
         url: student.page.url(), text: await student.page.locator('body').innerText({ timeout: 3000 }).catch(error => error.message),
         readyAtEpochMs: student.readyAtEpochMs ?? null })));
-      await Promise.allSettled(students.slice(0, 3).flatMap(student => [
+      const failedStudents = students.filter(student => !student.readyAtEpochMs);
+      await Promise.allSettled(failedStudents.slice(0, 3).flatMap(student => [
         student.page.screenshot({ path: path.join(output, `cold-failure-${student.index}.png`), timeout: 5000 }),
         student.page.content().then(html => writeFile(path.join(output, `cold-failure-${student.index}.html`), html, { mode: 0o600 })),
       ]));

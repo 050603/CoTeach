@@ -10,7 +10,7 @@ export type RecoveryStrategy = 'recompile' | 'targeted-repair' | 'alternate-gene
 export type GenerationFailureCategory = 'configuration' | 'source-conflict' | 'diagram' | 'capacity'
   | 'invalid-output' | 'interactive' | 'infrastructure' | 'unknown-result' | 'finalization';
 export type GenerationRecoveryAttempt = {
-  requestId: string; strategy: RecoveryStrategy; originalJobVersion: number; at: string;
+  requestId: string; strategy: RecoveryStrategy; originalJobVersion: number; at: string; automatic?: boolean;
 };
 export type GenerationRecoveryCycle = {
   artifactId: string; stage: string; category: GenerationFailureCategory;
@@ -139,7 +139,7 @@ function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCh
       ['courseSeed', 'course-seed', saved.courseSeed, saved.courseSeedAttempt],
     ] as const;
     const candidate = candidates.find(([, , response, attempt]) => recoveryRecord(response).status !== 'validated'
-      && (Number(recoveryRecord(attempt).attemptsStarted) > 0 || typeof recoveryRecord(response).rawResponse === 'string'));
+      && (Number(recoveryRecord(attempt).attemptsStarted) > 0 || hasRawResponse(recoveryRecord(response))));
     if (candidate) return { artifactId: candidate[0], stage: candidate[1], response: recoveryRecord(candidate[2]),
       started: Number(recoveryRecord(candidate[3]).attemptsStarted) > 0 };
     return { artifactId: `design-stage:${job.stepIndex}`, stage: 'finalization', response: {}, started: false };
@@ -160,6 +160,7 @@ function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCh
     && Number(row.attemptsStarted) > 0 && !accepted.some((checkpoint) =>
       checkpoint.pageKey === row.pageKey && checkpoint.stage === row.stage && checkpoint.outlineFingerprint === row.outlineFingerprint
       && checkpoint.modelFingerprint === row.modelFingerprint && checkpoint.inputFingerprint === row.inputFingerprint
+      && checkpoint.recoveryFirstDraft !== true
       && recoveryRecord(recoveryRecord(checkpoint.payload).teachingAnimationGeneration).stage !== 'first-draft'));
   const responses = pending ? [pending.response] : (saved.authoringResponses ?? []).map(recoveryRecord);
   const requestedOutlines = recoveryRecord(job.request).sceneOutlines;
@@ -182,6 +183,25 @@ function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCh
     stage: stage ?? (typeof failed?.stage === 'string' ? failed.stage : 'finalization'),
     response, started: Boolean(failed),
   };
+}
+
+function hasRawResponse(response: Record<string, unknown>) {
+  return typeof response.rawResponse === 'string' || response.recoveryHasRawResponse === true;
+}
+
+function hasEmptyText(response: Record<string, unknown>) {
+  return response.text === '' || response.recoveryText === 'empty';
+}
+
+/** Only spoken-section shape diagnostics inspect the saved body. All other
+ * recovery decisions use immutable identities, completion and body presence. */
+export function spokenRecoveryResponseStep(job: CourseGenerationJob, saved: SavedGenerationCheckpoints) {
+  const metadata = recoveryRecord(saved.failureMetadata);
+  const legacyShapeError = job.error?.includes('小节口播无法编译: 小节创作需要 JSON 对象');
+  if (!legacyShapeError && metadata.code !== INVALID_SPOKEN_SECTION_STRUCTURE) return;
+  const target = unfinishedArtifact('design', saved, job, metadata);
+  if (target.stage === 'teaching-narration' && (legacyShapeError || metadata.artifactId === target.artifactId)
+    && hasRawResponse(target.response)) return `design-authoring:${target.artifactId}`;
 }
 
 function cannotRecompileSpokenSection(response: Record<string, unknown>, metadata: Record<string, unknown>,
@@ -217,7 +237,7 @@ function planRecovery(kind: 'design' | 'content', job: CourseGenerationJob, save
   if (category === 'source-conflict') return { ...unavailable, action: 'confirm-source', category,
     reason: '已确认来源或任务版本发生变化，请先核对并确认当前资料。' };
   const target = indexed?.target ?? unfinishedArtifact(kind, saved, job, metadata);
-  const emptyInterrupted = target.response.complete === false && target.response.text === '';
+  const emptyInterrupted = target.response.complete === false && hasEmptyText(target.response);
   // Historical replay wrapped an empty interrupted receipt as truncated content.
   // It still proves an attempt, and cannot authorize a free resend.
   if (emptyInterrupted && failureCode === 'LLM_STREAM_INCOMPLETE') {
@@ -233,7 +253,8 @@ function planRecovery(kind: 'design' | 'content', job: CourseGenerationJob, save
     target.started = false;
   }
   if (kind === 'content' && failureCode === 'COURSE_REQUIRED_RESOURCES_INCOMPLETE'
-    && Array.isArray(recoveryRecord(recoveryRecord(saved.courseFinalization).generated).scenes)) {
+    && (recoveryRecord(saved.courseFinalization).recoveryHasScenes === true
+      || Array.isArray(recoveryRecord(recoveryRecord(saved.courseFinalization).generated).scenes))) {
     // Resource validation happens after the complete classroom is durable.
     // Restore it and recheck files; old native authoring hashes do not license
     // a replacement of already saved pages, narration or paid requests.
@@ -250,7 +271,7 @@ function planRecovery(kind: 'design' | 'content', job: CourseGenerationJob, save
     indexed ? indexed.callsByCycle.get(cycleId) ?? 0 : (saved.recoveryCalls ?? []).map(recoveryRecord).filter((row) => row.cycleId === cycleId).length);
   const complete = (target.response.complete === true || target.response.complete === undefined
     && target.response.status === 'response-complete') && (typeof target.response.text === 'string'
-    || typeof target.response.rawResponse === 'string');
+    || target.response.recoveryText === 'present' || hasEmptyText(target.response) || hasRawResponse(target.response));
   const requestState = complete ? 'complete' : emptyInterrupted ? 'unknown' : target.response.complete === false ? 'incomplete'
     : target.started ? 'unknown' : 'not-started';
   const unexecutableSpokenSection = kind === 'design' && category === 'invalid-output'
@@ -281,7 +302,7 @@ export function interruptedPageRecoveries(job: CourseGenerationJob, saved: Saved
   if (!['failed', 'cancelled'].includes(job.status) || recoveryRecord(job.request).updateTarget
     || !['unknown-result', 'infrastructure'].includes(primary.category ?? '')) return [];
   const responses = (saved.authoringResponses ?? []).map(recoveryRecord);
-  if (!responses.some(row => row.complete === false && row.text === '')) return [];
+  if (!responses.some(row => row.complete === false && hasEmptyText(row))) return [];
   // Each candidate is an unfinished page/stage with a single paid response.
   // Keep the latest started attempt in checkpoint order, as findLast does.
   const pageStage = (page: unknown, stage: unknown) => JSON.stringify([page, stage]);
@@ -311,7 +332,7 @@ export function interruptedPageRecoveries(job: CourseGenerationJob, saved: Saved
   let source: string | undefined;
   for (const row of responses) {
     const { pageKey: artifactId, stage } = row;
-    if (row.complete !== false || row.text !== '' || typeof artifactId !== 'string' || typeof stage !== 'string'
+    if (row.complete !== false || !hasEmptyText(row) || typeof artifactId !== 'string' || typeof stage !== 'string'
       || typeof row.inputFingerprint !== 'string' || typeof row.modelFingerprint !== 'string'
       || typeof row.outlineFingerprint !== 'string') continue;
     const outline = outlines.get(artifactId);
@@ -339,7 +360,7 @@ export function advanceGenerationRecovery(job: CourseGenerationJob, capability: 
     stage: capability.stage, category: capability.category!, attempts: [] };
   return { schemaVersion: 1, sourceFingerprint: generationRecoverySourceFingerprint(job.request),
     cycles: { ...previous.cycles, [capability.cycleId]: { ...cycle,
-    attempts: [...cycle.attempts, { requestId, strategy: capability.strategy, originalJobVersion: job.version, at: new Date().toISOString() }] } },
+    attempts: [...cycle.attempts, { requestId, automatic, strategy: capability.strategy, originalJobVersion: job.version, at: new Date().toISOString() }] } },
     current: { cycleId: capability.cycleId, requestId, strategy: capability.strategy, artifactId: capability.artifactId,
       stage: capability.stage, originalJobVersion: job.version, failureDetail: failureDetail(job.error).slice(0, 2000), automatic } };
 }

@@ -10,6 +10,7 @@ import { buildTeachingSpeechBudget, type TeacherSpeechTarget } from './teaching-
 import { compileSectionAssessmentPlan } from '@/lib/openmaic/generation/terminal-mastery-assessment-policy';
 import { PBL_ASSESSMENT_WORKLOAD } from '@/lib/pbl-time-estimation';
 import { deriveTeachingLearningBoundaries } from './learning-boundary';
+import { PRIOR_TEACHING_EVIDENCE_POLICY, PRIOR_TEACHING_GUIDANCE, priorTeachingEvidence } from './prior-teaching-evidence';
 import { invalidGeneratedOutput } from '@/lib/openmaic/generation/generated-output-retry';
 import { createSpokenReferenceResolver, createSpokenSourceResolver, UnknownSpokenSourceBlockError, type SpokenSourceBlock } from './spoken-source-bindings';
 import { indexGenerationReferenceDocument, selectGenerationReferenceSources } from './reference-source-context';
@@ -861,6 +862,7 @@ export type SpokenSectionRequest = { sectionId: string; system: string; prompt: 
   sectionLecturePolicy?: TeachingBlueprintInput['sectionLecturePolicy'];
   interactiveGenerationPolicy?: TeachingBlueprintInput['interactiveGenerationPolicy'];
   manuscriptPptCues?: true;
+  priorTeachingBudgetBaseline?: { system: string; prompt: string };
   budgetReference?: { system: string; prompt: string } };
 
 // First-draft teaching duties belong in authoring, before speech, page ownership
@@ -1183,6 +1185,15 @@ function assembleSpokenSegments(segments: unknown[], target: NonNullable<Teacher
 export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: number,
   previousSections: readonly TeachingBlueprintSection[] = [],
   authoringPolicy: SpokenSectionPolicy = SPOKEN_SECTION_POLICY): SpokenSectionRequest {
+  if (input.priorTeachingEvidencePolicy === PRIOR_TEACHING_EVIDENCE_POLICY && authoringPolicy === SPOKEN_SECTION_POLICY && index > 0) {
+    const base = buildSpokenSectionRequest({ ...input, priorTeachingEvidencePolicy: undefined }, index, previousSections, authoringPolicy);
+    const evidence = priorTeachingEvidence(input, index, previousSections);
+    if (!evidence) return base;
+    const system = base.system + '\n' + PRIOR_TEACHING_GUIDANCE;
+    const prompt = JSON.stringify({ ...JSON.parse(base.prompt), priorTeachingEvidence: evidence });
+    return { ...base, system, prompt, priorTeachingBudgetBaseline: { system: base.system, prompt: base.prompt },
+      fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt }, input.generationModelFingerprint) };
+  }
   if (input.demoInteractionTarget !== undefined) {
     const target = input.demoInteractionTarget;
     const selected = target && input.sectionPlans?.findIndex(section => section.knowledgePointIds.includes(target.knowledgePointId)) === index;

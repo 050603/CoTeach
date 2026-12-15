@@ -41,6 +41,21 @@ describe("课程章节管理", () => {
     expect(fetcher.mock.calls.some(([url]) => url.startsWith("/api/platform/offerings") || url.startsWith("/api/platform/templates"))).toBe(false);
   });
 
+  it("routes both creation entries and existing assignments to the dedicated workspace", async () => {
+    const assignment = { id: "homework", type: "Assignment", title: "小组调研", isOpen: true, assignment: { submitted: 12, total: 18, dueAt: "2026-12-24T10:30:00.000Z" } };
+    render(<Page initialOffering={{ ...offering, chapters: [{ ...offering.chapters[0], activities: [assignment] }] }} />);
+    const target = "/teacher/assignments/new?offeringId=course-1&chapterId=chapter-1";
+    expect(screen.getByRole("link", { name: "添加作业" })).toHaveAttribute("href", target);
+    expect(screen.getByRole("link", { name: "打开“小组调研”：作业看板" })).toHaveAttribute("href", "/teacher/assignments/homework");
+    expect(screen.getByRole("link", { name: "作业设置" })).toHaveAttribute("href", "/teacher/assignments/homework/edit");
+    expect(screen.getByText(/已交 12 \/ 18 人/)).toHaveTextContent("18:30 截止");
+    fireEvent.click(screen.getByRole("button", { name: "添加学习内容" }));
+    fireEvent.change(screen.getByLabelText("内容类型"), { target: { value: "Assignment" } });
+    fireEvent.click(screen.getByRole("button", { name: "配置作业" }));
+    expect(push).toHaveBeenCalledWith(target);
+    expect(fetcher.mock.calls.some(([, options]) => options?.method)).toBe(false);
+  });
+
   it("keeps the campus calendar day when editing the stored class dates", async () => {
     render(<Page initialOffering={{ ...offering, startsAt: "2026-11-25T16:00:00.000Z", endsAt: "2026-11-26T15:59:59.000Z" }} />);
     fireEvent.click(await screen.findByRole("button", { name: /课程设置/ }));
@@ -327,7 +342,8 @@ describe("课程章节管理", () => {
   it("keeps the editor open and explains a failed activity save", async () => {
     render(<Page />);
     fireEvent.click(await screen.findByRole("button", { name: "添加学习内容" }));
-    fireEvent.change(screen.getByLabelText("内容类型"), { target: { value: "Assignment" } });
+    fireEvent.change(screen.getByLabelText("内容类型"), { target: { value: "Quiz" } });
+    fireEvent.change(screen.getByLabelText("测验题目 每行一题"), { target: { value: "写出一个问题。" } });
     fireEvent.change(screen.getByLabelText("标题"), { target: { value: "调研报告" } });
     fetcher.mockImplementationOnce(async () => new Response(JSON.stringify({ message: "课程已被其他教师更新" }), { status: 409 }));
     fireEvent.click(screen.getByRole("button", { name: "添加到章节" }));

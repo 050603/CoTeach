@@ -56,15 +56,15 @@ function StudentClassroomContent() {
     readSnapshot: false,
     readPendingSaves: readPendingSubmissionSaves,
   });
-  const [optionalProjectionOpen, setOptionalProjectionOpen] = useState(false);
+  const [openedProjectionKey, setOpenedProjectionKey] = useState<string>();
   const optionalProjectionEntry = useRef<HTMLDivElement>(null);
   const returnToProjectionEntry = useRef(false);
 
   useEffect(() => {
-    if (optionalProjectionOpen || !returnToProjectionEntry.current) return;
+    if (openedProjectionKey || !returnToProjectionEntry.current) return;
     returnToProjectionEntry.current = false;
     optionalProjectionEntry.current?.querySelector("button")?.focus({ preventScroll: true });
-  }, [optionalProjectionOpen]);
+  }, [openedProjectionKey]);
   const activeStageKey = course?.stages[course.currentStageIndex]?.key;
   const makeArtifactMode = normalizePblCourseConfig(course?.pblConfig).makeArtifactMode;
 
@@ -124,6 +124,10 @@ function StudentClassroomContent() {
       : null;
   const forcedProjection = projectedResource && projectedResource.mode !== "optional" ? projectedResource : null;
   const optionalProjection = projectedResource?.mode === "optional" ? projectedResource : null;
+  const optionalProjectionKey = optionalProjection
+    ? `${course.id}:${optionalProjection.stageKey}:${optionalProjection.classroomId}:${optionalProjection.startedAt}`
+    : undefined;
+  const optionalProjectionOpen = Boolean(optionalProjectionKey && optionalProjectionKey === openedProjectionKey);
   // Suspend personal playback while the student watches the teacher's scene.
   // Remounting personal learning restores its persisted progress after projection.
   const viewingProjection = forcedProjection ?? (optionalProjectionOpen ? optionalProjection : null);
@@ -198,7 +202,7 @@ function StudentClassroomContent() {
                 <div ref={optionalProjectionEntry} className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)]/80">
                   <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                     <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-full bg-[var(--pbl-surface)] text-[var(--pbl-teacher)]"><MonitorUp size={18} /></span><div><p className="font-bold text-[var(--pbl-text-strong)]">教师正在投屏：{optionalProjection.title}</p><p className="text-xs text-[var(--pbl-teacher)]">你可以继续当前任务，也可以打开只读实时演示。</p></div></div>
-                    <PrimaryButton onClick={() => setOptionalProjectionOpen(true)} type="button" variant="outline"><MonitorUp size={15} />查看投屏</PrimaryButton>
+                    <PrimaryButton onClick={() => setOpenedProjectionKey(optionalProjectionKey)} type="button" variant="outline"><MonitorUp size={15} />查看投屏</PrimaryButton>
                   </div>
                 </div>
               ) : null}
@@ -225,7 +229,7 @@ function StudentClassroomContent() {
             projectionVersion={course.uiState?.projectionVersion}
             onClose={forcedProjection ? undefined : () => {
               returnToProjectionEntry.current = true;
-              setOptionalProjectionOpen(false);
+              setOpenedProjectionKey(undefined);
             }}
           /> : null}
         </>

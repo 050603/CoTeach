@@ -1,0 +1,94 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AuthClaims } from "@/lib/auth/session";
+import type { StudentAssignmentAction } from "./contract";
+import { assignmentConfig } from "./config";
+import { validateAssignmentEdit } from "./management";
+import { getBoard, getStudentAssignment } from "./read";
+import { saveStudentAssignment } from "./student";
+import { changeBoard } from "./teacher";
+
+const mocks = vi.hoisted(() => {
+  const db = {
+    $queryRaw: vi.fn(), $executeRaw: vi.fn(),
+    enrollment: { findMany: vi.fn(), count: vi.fn() },
+    activitySubmission: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
+    assignmentState: { upsert: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() },
+    assignmentGrade: { upsert: vi.fn(), updateMany: vi.fn() },
+    assignmentFile: { findMany: vi.fn() },
+    activityProgress: { upsert: vi.fn() },
+  };
+  return { db, student: vi.fn(), teacher: vi.fn() };
+});
+vi.mock("@/lib/db/client", () => ({ prisma: mocks.db }));
+vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: (fn: (db: typeof mocks.db) => unknown) => fn(mocks.db) }));
+vi.mock("@/lib/platform/repository", () => ({ updateActivity: vi.fn() }));
+vi.mock("./access", () => ({ studentAccess: mocks.student, teacherAccess: mocks.teacher, memberStatuses: ["ACTIVE"] }));
+
+const config = assignmentConfig(null);
+const activity = {
+  id:"a", title:"实践作业", type:"ASSIGNMENT", version:2, config, isOpen:true, opensAt:null,
+  chapter:{title:"第一章",offeringId:"course",offering:{status:"OPEN",name:"课程"}},
+};
+const me = {role:"student",sub:"owner"} as AuthClaims;
+const teacher = {role:"teacher",sub:"t"} as AuthClaims;
+const access = {activity, config, enrollment:{id:"e",userId:"owner"}, state:null, canSubmit:true, open:true};
+const input: StudentAssignmentAction = {
+  action:"submit", requestId:"req", draftVersion:0, version:2, latestId:null, answers:{answer:"新作品"},
+};
+const record = {id:"old", submittedAt:new Date(), payload:{answer:"上次正式提交"}, assignmentAttachments:[],
+  assignmentGrade:{version:2,score:98,comment:"修改中的教师评语",publishedAt:new Date(),publishedScore:80,publishedComment:"已发布内容"}};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.student.mockResolvedValue(access);
+  mocks.teacher.mockResolvedValue(activity);
+  mocks.db.activitySubmission.findFirst.mockResolvedValue(record);
+  mocks.db.activitySubmission.findMany.mockResolvedValue([record]);
+});
+describe("versioned hand-in and review",()=>{
+  it("saves a replacement privately without changing the submitted version",async()=>{
+    await saveStudentAssignment(me,"a",{...input,latestId:"old",action:"draft"});
+    expect(mocks.db.assignmentState.upsert).toHaveBeenCalledWith(expect.objectContaining({update:expect.objectContaining({draft:input.answers,draftVersion:1})}));
+    expect(mocks.db.activityProgress.upsert).not.toHaveBeenCalled();
+    expect(mocks.db.activitySubmission.create).not.toHaveBeenCalled();
+  });
+  it("rejects stale forms, stale attempts and submissions after closing",async()=>{
+    await expect(saveStudentAssignment(me,"a",input)).rejects.toMatchObject({status:409});
+    await expect(saveStudentAssignment(me,"a",{...input,latestId:"old",version:1})).rejects.toMatchObject({status:409});
+    mocks.student.mockResolvedValueOnce({...access,canSubmit:false});
+    await expect(saveStudentAssignment(me,"a",{...input,latestId:"old"})).rejects.toMatchObject({status:403});
+    expect(mocks.db.assignmentState.upsert).not.toHaveBeenCalled();
+  });
+  it("requires an owned file in the correct upload field",async()=>{
+    mocks.student.mockResolvedValueOnce({...access,config:{...config,fields:[{id:"f",label:"演示",type:"file",required:true,extensions:["pptx"],maxFiles:1,maxMiB:10}]}});
+    mocks.db.assignmentFile.findMany.mockResolvedValueOnce([]);
+    await expect(saveStudentAssignment(me,"a",{...input,latestId:"old",answers:{f:["wrong"]}})).rejects.toMatchObject({code:"INVALID_ATTACHMENT"});
+    expect(mocks.db.assignmentFile.findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({enrollmentId:"e",activityId:"a",asset:expect.objectContaining({uploadedById:"owner"})})}));
+    expect(mocks.db.activitySubmission.create).not.toHaveBeenCalled();
+  });
+  it("locks rules after the first formal attempt, including changes via a general edit",async()=>{
+    await expect(validateAssignmentEdit(mocks.db as never,activity,{config:{...config,maxScore:20}})).rejects.toMatchObject({code:"ASSIGNMENT_LOCKED"});
+    await expect(validateAssignmentEdit(mocks.db as never,activity,{config:{...config,dueAt:"2027-01-01T00:00:00Z"}})).resolves.toBeUndefined();
+  });
+  it("only returns the last published snapshot to its author",async()=>{
+    const result = await getStudentAssignment(me,"a");
+    expect(result.attempts[0].grade).toMatchObject({score:80,comment:"已发布内容"});
+    expect(JSON.stringify(result)).not.toContain("修改中的教师评语");
+  });
+  it("never projects usernames, scores, comments or teaching materials on the big screen",async()=>{
+    mocks.db.enrollment.findMany.mockResolvedValue([{id:"e",user:{displayName:"学生",username:"private-id"},submissions:[record],assignmentStates:[]}]);
+    const result = await getBoard(teacher,"a",true);
+    expect(result.students[0].attempts[0].grade).toBeNull();
+    expect(result.students[0].username).toBe("");
+    expect(JSON.stringify(result)).not.toMatch(/private-id|教师评语|已发布内容/);
+    expect(result.activity.config.materials).toEqual([]);
+  });
+  it("prevents grading or publishing a superseded submission",async()=>{
+    mocks.db.activitySubmission.findMany.mockResolvedValue([{...record,enrollment:{submissions:[{id:"new"}]}}]);
+    await expect(changeBoard(teacher,"a",{action:"grade",submissionId:"old",version:2,score:76,comment:""})).rejects.toMatchObject({status:409});
+    await expect(changeBoard(teacher,"a",{action:"publish",grades:[{submissionId:"old",version:2}]})).rejects.toMatchObject({status:409});
+    expect(mocks.db.assignmentGrade.upsert).not.toHaveBeenCalled();
+    expect(mocks.db.assignmentGrade.updateMany).not.toHaveBeenCalled();
+  });
+});

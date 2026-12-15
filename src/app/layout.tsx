@@ -11,6 +11,7 @@ import "./globals.css";
 import { PlatformSessionBoundary } from "@/components/platform/platform-session-boundary";
 import { AppToaster } from "@/components/ui/feedback";
 import { ChunkLoadRecovery } from "@/lib/runtime/chunk-load-recovery";
+import { INITIAL_CHUNK_RECOVERY_SCRIPT } from "@/lib/runtime/initial-chunk-recovery";
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -38,6 +39,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-CN" className="h-full antialiased" data-scroll-behavior="smooth">
+      <head>
+        <script id="openpbl-initial-chunk-recovery" dangerouslySetInnerHTML={{ __html: INITIAL_CHUNK_RECOVERY_SCRIPT }} />
+      </head>
       <body className="min-h-full">
         <div className="pbl-desktop-ui min-h-full">
           <ChunkLoadRecovery />

@@ -16,7 +16,7 @@ import type { TeachingAnimationResource } from '@/lib/openmaic/teaching-animatio
 const mocks = vi.hoisted(() => ({ course: {} as Course, job: {} as CourseGenerationJob,
   classroom: {} as { id: string; revision: number; stage: object; scenes: Scene[] }, states: new Map<string, unknown>(),
   calls: vi.fn(), replace: vi.fn(), update: vi.fn(), persist: vi.fn(), audit: vi.fn(), resolve: vi.fn(), poster: vi.fn(), prompt: vi.fn(), response: '', fail: false,
-  recoveryCalls: [] as unknown[], readFailure: false }));
+  recoveryCalls: [] as Array<{ cycleId: string }>, readFailure: false }));
 vi.mock('@/lib/session/server-store', () => ({ getCourse: async () => {
   if (mocks.readFailure) throw Object.assign(new Error('database temporarily unavailable'), { code: 'P1001' });
   return mocks.course;
@@ -29,7 +29,7 @@ vi.mock('@/lib/openmaic/server/classroom-storage', () => ({ readClassroom: async
 vi.mock('@/lib/db/client', () => ({ prisma: { generationCheckpoint: { findUnique: async ({ where }: { where: { jobId_step: { step: string } } }) => {
   const state = mocks.states.get(where.jobId_step.step); return state ? { state } : null;
 } } } }));
-vi.mock('./checkpoint-storage', () => ({ loadGenerationCheckpoints: async () => ({ recoveryCalls: mocks.recoveryCalls }),
+vi.mock('./checkpoint-storage', () => ({ countGenerationRecoveryCalls: async (_job: string, cycleId: string) => mocks.recoveryCalls.filter(row => row.cycleId === cycleId).length,
   saveGenerationCheckpoint: async (_id: string, step: string, state: unknown, options: { executionId?: string }) => {
     expect(options.executionId).toBe('execution'); mocks.states.set(step, structuredClone(state));
   } }));

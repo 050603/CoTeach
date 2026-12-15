@@ -43,3 +43,18 @@ it('detects corruption and never tries to recreate a preview without its source'
   await rm(path.join(root, 'source.pptx'));
   expect(await inspectDerivedPreview(record(), root)).toBe('source-missing');
 });
+
+it('always restores assignment Office previews in the isolated converter', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'openpbl-assignment-recovery-'));
+  roots.push(root);
+  await writeFile(path.join(root, 'work.docx'), 'source');
+  const convert = vi.fn(async ({ targetPath }: { sourcePath: string; targetPath: string; assignment?: boolean }) => {
+    await writeFile(targetPath, '%PDF-restored');
+    return { size: 13, mimeType: 'application/pdf' as const };
+  });
+  const file = { ...record(), sourceAsset: { storageKey: 'work.docx' },
+    regenerationRecipe: { schemaVersion: 1, operation: 'assignment-office-to-pdf' } };
+  expect((await recoverDerivedPreview(file, root, convert)).state).toBe('missing');
+  expect(convert).toHaveBeenCalledWith(expect.objectContaining({ assignment: true, sourcePath: path.join(root, 'work.docx') }));
+  expect(await inspectDerivedPreview(file, root)).toBe('present');
+});

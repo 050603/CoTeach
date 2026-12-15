@@ -26,6 +26,16 @@ describe("validated learning event ingestion", () => {
     await expect(appendValidatedLearningEvents(claims, [{ ...event, enrollmentId: "other" }])).rejects.toMatchObject({ code: "EVENT_SCOPE_MISMATCH" });
     expect(mocks.insert).not.toHaveBeenCalled();
   });
+  it("checks each distinct set of references once per batch and rechecks ownership on the next request", async () => {
+    const batch = [event, { ...event, idempotencyKey: "next", metadata: { page: 2 } }];
+    await expect(appendValidatedLearningEvents(claims, batch)).resolves.toEqual(["open", "next"]);
+    expect(mocks.activity).toHaveBeenCalledTimes(1);
+    expect(mocks.enrollment).toHaveBeenCalledTimes(1);
+    expect(mocks.insert.mock.calls[0][0].data[1]).toMatchObject({ activityId: "activity", metadata: { page: 2 } });
+    mocks.enrollment.mockResolvedValue({ id: "enrollment", userId: "student", offeringId: "offering", status: "WITHDRAWN" });
+    await expect(appendValidatedLearningEvents(claims, batch)).rejects.toMatchObject({ code: "EVENT_SCOPE_MISMATCH" });
+    expect(mocks.insert).toHaveBeenCalledTimes(1);
+  });
   it("rejects a mismatching course even if a real activity was supplied", async () => {
     await expect(appendValidatedLearningEvents(claims, [{ ...event, offeringId: "other-course" }])).rejects.toMatchObject({ code: "EVENT_SCOPE_MISMATCH" });
     expect(mocks.insert).not.toHaveBeenCalled();

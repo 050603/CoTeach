@@ -45,19 +45,20 @@ async function main() {
   globalThis.__openPblPrisma = guarded as unknown as InstanceType<typeof PrismaClient>;
   const { prisma } = await import('../src/lib/db/client');
   const { contentGenerationJobs } = await import('../src/lib/course-generation/job-storage');
-  const { recoverCourseGeneration } = await import('../src/lib/course-generation/recovery');
+  const { courseGenerationRecoveryCapability, recoverCourseGeneration } = await import('../src/lib/course-generation/recovery');
   const { runWithGenerationExecution } = await import('../src/lib/course-generation/execution-context');
   const { reserveRecoveryContentCall } = await import('../src/lib/course-generation/recovery-call-budget');
-  const { generationRecoveryState, generationRecoverySourceFingerprint, planGenerationRecovery } = await import('../src/lib/course-generation/recovery-policy');
-  const { loadGenerationCheckpoints, saveGenerationCheckpoint } = await import('../src/lib/course-generation/checkpoint-storage');
+  const { generationRecoveryState, generationRecoverySourceFingerprint, interruptedPageRecoveries, planGenerationRecovery,
+    spokenRecoveryResponseStep } = await import('../src/lib/course-generation/recovery-policy');
+  const { loadGenerationCheckpoints, loadGenerationRecoveryCheckpoints, saveGenerationCheckpoint } = await import('../src/lib/course-generation/checkpoint-storage');
   const { repairInvalidSourceDiagrams } = await import('../src/lib/course-generation/source-diagram-recovery');
   const { createPblTemplateCourse, encodePblTemplate } = await import('../src/lib/platform/pbl-template');
   const { getCourse, updateCourse } = await import('../src/lib/session/server-store');
   const { fingerprintSceneOutline, fingerprintGenerationValue } = await import('../src/lib/course-generation/page-checkpoints');
-  const reservation = (job: CourseGenerationJob, current: NonNullable<GenerationRecoveryState['current']>, index: number, executionId = job.executionId!) =>
+  const reservation = (job: CourseGenerationJob, current: NonNullable<GenerationRecoveryState['current']>, index: number, executionId = job.executionId!, transportAttempt = 1) =>
     runWithGenerationExecution({ jobId: job.id, courseId: job.courseId, executionId, recovery: current }, () =>
       reserveRecoveryContentCall('scene-content', { pageId: target, purpose: `acceptance-${index}`, requestFingerprint: `request-${index}` },
-        'complete original system', 'complete adopted source', 1));
+        'complete original system', 'complete adopted source', transportAttempt, `physical-${index}-${transportAttempt}`));
   try {
     if (process.argv[2] === 'restart') {
       const receipt = JSON.parse(await readFile(stateFile, 'utf8')) as Receipt;
@@ -87,6 +88,69 @@ async function main() {
       return;
     }
     assert.equal(process.argv[2], 'exercise');
+    // Compare decisions, including the additional interrupted-page options, to
+    // the original full-row reader on the same committed PostgreSQL snapshot.
+    const projectionJob = await prisma.generationJob.create({ data: { targetType: 'ACCEPTANCE', targetId: randomUUID(), jobType: 'COURSE_CONTENT' } });
+    const jobForProjection = { id: projectionJob.id, status: 'failed', stepIndex: 2, request: { sceneOutlines: outlines },
+      error: 'LLM_STREAM_INCOMPLETE' } as unknown as CourseGenerationJob;
+    const originalBody = 'only-in-original-body'.repeat(5000);
+    const compare = async (kind: 'design' | 'content', error: string) => {
+      const fixture = { ...jobForProjection, error };
+      const full = await loadGenerationCheckpoints(fixture.id);
+      const expected = planGenerationRecovery(kind, fixture, full);
+      const additional = kind === 'content' ? interruptedPageRecoveries(fixture, full, expected) : [];
+      if (additional.length) expected.interruptedPages = additional.map(p => ({
+        artifactId: p.artifactId!, stage: p.stage!, cycleId: p.cycleId!, remainingContentCalls: p.remainingContentCalls,
+      }));
+      assert.deepEqual(await courseGenerationRecoveryCapability(kind, fixture), expected);
+      const narrow = await loadGenerationRecoveryCheckpoints(fixture.id, kind,
+        kind === 'design' ? saved => spokenRecoveryResponseStep(fixture, saved) : undefined);
+      assert.ok(!JSON.stringify(narrow).includes(originalBody), 'Unrelated original document was transferred');
+      if (kind === 'design') {
+        const targetStep = spokenRecoveryResponseStep(fixture, full);
+        const actual = narrow.spokenSections.filter(row => row.state && typeof row.state === 'object'
+          && !Array.isArray(row.state) && typeof row.state.rawResponse === 'string').map(row => row.step);
+        assert.deepEqual(actual, targetStep ? [targetStep] : [], 'Only the exceptional target spoken document can be fetched');
+      }
+      return expected;
+    };
+    const writeProjection = (step: string, state: unknown) => saveGenerationCheckpoint(projectionJob.id, step, state);
+    const identity = (id: string) => ({ schemaVersion: 1, pageKey: id, stage: 'content', inputFingerprint: id,
+      modelFingerprint: 'model', outlineFingerprint: fingerprintSceneOutline(outlines.find(page => page.id === id)!), attemptsStarted: 1 });
+    await writeProjection('prepared-outlines', outlines);
+    await writeProjection('authoring-history:v4:usage-summary', { request: originalBody });
+    await writeProjection('course-finalization', { generated: { scenes: [{ large: originalBody }] } });
+    await writeProjection('failure:current', { artifactId: target, stage: 'content', code: 'LLM_STREAM_INCOMPLETE' });
+    for (const id of [target, unrelated]) {
+      await writeProjection(`stage-attempt:${id}:content`, identity(id));
+      await writeProjection(`authoring-response:${id}:content`, { ...identity(id), complete: false, text: '', prompt: originalBody });
+    }
+    assert.equal((await compare('content', 'LLM_STREAM_INCOMPLETE')).interruptedPages?.length, 2);
+    await writeProjection(`stage:${unrelated}:content`, { ...identity(unrelated), payload: { content: originalBody } });
+    for (const response of [
+      { complete: true, text: originalBody }, { complete: false, text: '{partial' },
+      { complete: true, text: '' }, { complete: null, text: originalBody },
+      { complete: true, rawResponse: originalBody }, { complete: true, inputFingerprint: 'changed-input', text: originalBody },
+    ]) {
+      await writeProjection(`authoring-response:${target}:content`, { ...identity(target), ...response });
+      await compare('content', 'LLM_STREAM_INCOMPLETE');
+    }
+    await writeProjection('failure:current', { code: 'COURSE_REQUIRED_RESOURCES_INCOMPLETE' });
+    assert.equal((await compare('content', 'missing required audio')).stage, 'resources');
+    const shapeError = '小节口播无法编译: 小节创作需要 JSON 对象';
+    await writeProjection('design-authoring:spoken-section:0', { complete: true, rawResponse: originalBody });
+    await writeProjection('course-design:spoken-section:0', { status: 'validated' });
+    await writeProjection('course-design-attempt:spoken-section:1', { attemptsStarted: 1 });
+    await writeProjection('failure:current', {});
+    for (const rawResponse of ['[]', 'not json', '{"pages":[]}']) {
+      await writeProjection('design-authoring:spoken-section:1', { complete: true, rawResponse });
+      await compare('design', shapeError);
+      await writeProjection('failure:current', { code: 'INVALID_GENERATED_SPOKEN_SECTION_STRUCTURE', artifactId: 'spoken-section:1',
+        responseFingerprint: fingerprintGenerationValue(rawResponse) });
+      await compare('design', 'invalid content');
+      await writeProjection('failure:current', {});
+    }
+    console.log('PASS recovery metadata projection matches full evidence for page identities, empty and partial bodies, finalized media, and historical spoken sources');
     const teacherId = randomUUID(), courseId = randomUUID();
     await prisma.user.create({ data: { id: teacherId, username: 'recovery-acceptance', usernameKey: 'recovery-acceptance',
       displayName: 'Isolated acceptance teacher', passwordHash: 'test-only-unusable-password', role: 'TEACHER' } });
@@ -132,6 +196,16 @@ async function main() {
     const calls = await Promise.allSettled([0, 1, 2].map(index => reservation(running, current, index)));
     assert.equal(calls.filter(call => call.status === 'fulfilled').length, 2);
     assert.ok(calls.some(call => call.status === 'rejected' && call.reason.code === 'GENERATION_RECOVERY_BUDGET_EXHAUSTED'));
+    const permittedIndex = calls.findIndex(call => call.status === 'fulfilled');
+    await reservation(running, current, permittedIndex, executionId, 2);
+    await reservation(running, current, permittedIndex, executionId, 2);
+    const budgetReceipts = await prisma.generationCheckpoint.findMany({ where: { jobId: job.id, step: { startsWith: 'recovery-call:v1:' } } });
+    assert.equal(budgetReceipts.length, 2);
+    assert.ok(budgetReceipts.some(row => {
+      const state = row.state as { providerCallId?: string; transportCallIds?: string[] };
+      return state.providerCallId === `physical-${permittedIndex}-1` && state.transportCallIds?.length === 1
+        && state.transportCallIds[0] === `physical-${permittedIndex}-2`;
+    }));
     await assert.rejects(reservation(running, current, 3, 'old-execution'), /GENERATION_JOB_EXECUTION_LOST/);
     const sourceFingerprint = generationRecoverySourceFingerprint(running.request);
     // Simulate an already-paid complete source response. The production

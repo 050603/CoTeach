@@ -6,6 +6,10 @@ const row = { id: 'file', offeringId: 'offering', uploadedById: 'student', origi
   resourceId: null, resourceMetadata: null, allowed: true };
 describe('student download scope result', () => {
   beforeEach(() => { vi.resetAllMocks(); });
+  it.each(['ASSIGNMENT', 'ASSIGNMENT_PREVIEW'])('reserves %s for activity-scoped downloads even for the uploader', async assetRole => {
+    mocks.query.mockResolvedValue([{ ...row, assetRole }]);
+    expect(await readStudentOfferingDownload('student', 'file')).toEqual({ kind: 'denied' });
+  });
   it.each([{ rows: [] }, { rows: [{ ...row, allowed: false }] }])('treats missing files and denied offerings as terminal denials', async ({ rows }) => {
     mocks.query.mockResolvedValue(rows); expect(await readStudentOfferingDownload('student', 'file')).toEqual({ kind: 'denied' });
   });

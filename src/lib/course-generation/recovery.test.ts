@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({ job: {} as CourseGenerationJob, saved: {} as R
   animationCapability: vi.fn(), animationRecover: vi.fn(), animationContinue: vi.fn() }));
 vi.mock('./job-storage', () => ({ contentGenerationJobs: { findUnique: async () => mocks.job },
   designGenerationJobs: { findUnique: async () => mocks.job, replace: mocks.replace } }));
-vi.mock('./checkpoint-storage', () => ({ loadGenerationCheckpoints: async () => mocks.saved }));
+vi.mock('./checkpoint-storage', () => ({ loadGenerationRecoveryCheckpoints: async () => mocks.saved }));
 vi.mock('./job-runner', () => ({ requeueCourseGenerationFromCheckpoints: mocks.requeue, runQueuedCourseGenerationToCompletion: mocks.run }));
 vi.mock('./capability', () => ({ isBackgroundCourseGenerationEnabled: mocks.background }));
 vi.mock('./teaching-animation-resource-repair', () => ({

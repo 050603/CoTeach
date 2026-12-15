@@ -233,14 +233,17 @@ describe('course generation model input', () => {
     const onStarted = vi.fn();
     const onResponse = vi.fn();
     const call = withCourseGenerationAiCallContext(createCourseGenerationAiCall({
-      model: {} as LanguageModel, vision: false, source: 'budget-version', outputBudget,
+      model: {} as LanguageModel, vision: false, source: 'budget-version', outputBudget, captureProviderCallId: true,
     }), { onStarted, onResponse });
     await call('system', 'complete source');
     expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ requestPolicy: expect.objectContaining({
       outputBudgetPolicy: policyVersion, maxOutputTokens: 12_000,
     }) }));
     expect(mocks.call.mock.calls[0][0]).toMatchObject({ maxOutputTokens: 12_000 });
-    expect(onResponse).toHaveBeenCalledWith(expect.objectContaining({ outputBudgetPolicy: policyVersion, maxOutputTokens: 12_000 }));
+    const physicalId = mocks.call.mock.calls[0][0].headers['X-Client-Request-Id'];
+    expect(physicalId).toEqual(expect.any(String));
+    expect(onResponse).toHaveBeenCalledWith(expect.objectContaining({ callId: physicalId, system: 'system', prompt: 'complete source',
+      outputBudgetPolicy: policyVersion, maxOutputTokens: 12_000 }));
   });
   it.each([true, false])('rejects expanded prepared input before queue or durable claim, streaming=%s', async (streamResponse) => {
     mocks.call.mockReset(); mocks.stream.mockReset();

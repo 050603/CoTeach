@@ -4,6 +4,7 @@ import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { CLASSROOM_MEDIA_ORIGIN_PREFIX, saveFinalizationMediaOrigins } from './classroom-media-origin';
 import { SECTION_CAPACITY_CHECKPOINT_PREFIX } from './section-capacity-checkpoints';
 import { SOURCE_CONTENT_CHECKPOINT_PREFIX, SOURCE_NARRATION_BASELINE_STEP } from './source-content-acceptance';
+import { readRecoveryCheckpointRows, type CheckpointRow } from './recovery-checkpoint-read';
 
 export const PREPARED_OUTLINES_STEP = "prepared-outlines";
 export const TEACHING_BLUEPRINT_STEP = "teaching-blueprint";
@@ -56,7 +57,7 @@ export async function loadGenerationCheckpoints(jobId: string, options: Checkpoi
           (state - 'rawResponse') || jsonb_build_object('deferredResponseStep', step)
         ELSE state END AS state
       FROM "GenerationCheckpoint" WHERE "jobId" = ${jobId}
-        AND step NOT LIKE 'model-usage:%' AND step NOT LIKE 'provider-quota:%'
+        AND step NOT LIKE 'model-usage:%' AND step NOT LIKE 'performance:v1:%' AND step NOT LIKE 'provider-quota:%'
         AND step NOT LIKE 'classroom-media-origin:%'
         AND (step NOT LIKE 'authoring-history:%' OR step ~ '^authoring-history:v[0-9]+:(usage-summary$|stage:)')`
     : await prisma.generationCheckpoint.findMany({
@@ -69,6 +70,10 @@ export async function loadGenerationCheckpoints(jobId: string, options: Checkpoi
       ] } : {}) },
       select: { step: true, state: true },
     });
+  return collectGenerationCheckpoints(rows);
+}
+
+function collectGenerationCheckpoints(rows: CheckpointRow[]) {
   return {
     preparedOutlines: rows.find((row) => row.step === PREPARED_OUTLINES_STEP)?.state ?? [],
     teachingBlueprint: rows.find((row) => row.step === TEACHING_BLUEPRINT_STEP)?.state ?? null,
@@ -99,6 +104,30 @@ export async function loadGenerationCheckpoints(jobId: string, options: Checkpoi
     sectionCapacities: rows.filter((row) => row.step.startsWith(SECTION_CAPACITY_CHECKPOINT_PREFIX)).map((row) => row.state),
     sourceContents: rows.filter((row) => row.step.startsWith(SOURCE_CONTENT_CHECKPOINT_PREFIX)).map((row) => row.state),
   };
+}
+
+export async function loadGenerationRecoveryCheckpoints(jobId: string, kind: 'design' | 'content',
+  spokenResponseStep?: (saved: ReturnType<typeof collectGenerationCheckpoints>) => string | undefined) {
+  if (!spokenResponseStep) return collectGenerationCheckpoints(await readRecoveryCheckpointRows(prisma, jobId, kind));
+  // Any legacy shape check must inspect the exact raw response from the same
+  // snapshot as its attempt and identity. Concurrent teacher commands can retire it.
+  return prisma.$transaction(async tx => {
+    const saved = collectGenerationCheckpoints(await readRecoveryCheckpointRows(tx, jobId, kind));
+    const step = spokenResponseStep(saved);
+    const section = step && saved.spokenSections.find(row => row.step === step);
+    if (section && section.state && typeof section.state === 'object' && !Array.isArray(section.state)) {
+      const [draft] = await tx.$queryRaw<Array<{ raw: Prisma.JsonValue }>>`
+        SELECT state->'rawResponse' AS raw FROM "GenerationCheckpoint"
+        WHERE "jobId" = ${jobId} AND step = ${section.step}`;
+      if (typeof draft?.raw === 'string') section.state = { ...section.state, rawResponse: draft.raw };
+    }
+    return saved;
+  }, { isolationLevel: 'RepeatableRead' });
+}
+
+export async function countGenerationRecoveryCalls(jobId: string, cycleId: string) {
+  return prisma.generationCheckpoint.count({ where: { jobId, step: { startsWith: 'recovery-call:v1:' },
+    state: { path: ['cycleId'], equals: cycleId } } });
 }
 
 /** Exact-row reads never reinterpret a missing response as a fresh allowance.
@@ -209,7 +238,7 @@ export async function resetGenerationCheckpoints(jobId: string) {
   // A projection reset cannot erase a paid request or its draft. Explicit
   // authoring replacement uses job-storage's transactional history archive.
   await prisma.generationCheckpoint.deleteMany({ where: { jobId, NOT: [
-    CLASSROOM_MEDIA_ORIGIN_PREFIX, 'model-usage:', 'provider-quota:', 'authoring-history:', 'recovery-call:', 'source-diagram-repair:', 'source-widget-repair:', 'animation-resource-repair:', 'adaptive-resource:',
+    CLASSROOM_MEDIA_ORIGIN_PREFIX, 'model-usage:', 'performance:v1:', 'provider-quota:', 'authoring-history:', 'recovery-call:', 'source-diagram-repair:', 'source-widget-repair:', 'animation-resource-repair:', 'adaptive-resource:',
     'authoring-response:', 'aux-authoring:', 'stage-attempt:', 'native-render-repair:', 'course-design:', 'course-design-attempt:', 'design-authoring:',
   ].map((prefix) => ({ step: { startsWith: prefix } })).concat([{ step: { startsWith: TEACHING_BLUEPRINT_STEP } }]) } });
 }

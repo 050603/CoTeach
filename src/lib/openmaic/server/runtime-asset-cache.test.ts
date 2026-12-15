@@ -41,7 +41,7 @@ describe("immutable runtime inflight reads", () => {
       const pending = Array.from({ length: 30 }, () => locateLocalRuntimeAsset(directory, ["large.js"]));
       const assets = await Promise.all(pending);
       expect(assets).toEqual(Array(30).fill(assets[0]));
-      expect(assets[0]).toEqual({ filePath: path.join(directory, "large.js"), size: 600_000, identity: expect.any(String) });
+      expect(assets[0]).toEqual({ filePath: path.join(directory, "large.js"), size: 600_000, identity: expect.any(String), modifiedAtMs: expect.any(Number) });
       expect(inspect).toHaveBeenCalledOnce();
       expect(await locateLocalRuntimeAsset(directory, ["large.js"])).toEqual(assets[0]);
       expect(inspect).toHaveBeenCalledTimes(2);

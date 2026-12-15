@@ -1,4 +1,5 @@
 // Only run through the disposable database runner; never against a configured deployment.
+import { runRouteRequest, settleConcurrent } from "./lib/classroom-route-verification";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
@@ -24,22 +25,23 @@ async function main() {
     process.env.JWT_SECRET = randomUUID() + randomUUID();
     delete process.env.REDIS_URL;
     const { executeCourseAction } = await import("../src/lib/courses/action-service");
-    const { POST: finalize } = await import("../src/app/api/project-practice/submissions/finalize/route");
+    const { POST: finalizeRoute } = await import("../src/app/api/project-practice/submissions/finalize/route");
+    const finalize = (request: Request) => runRouteRequest(request, finalizeRoute);
     const engineStart = performance.now();
     const { initializeProjectDocumentArchive } = await import("../src/lib/project-practice/document-archive");
     await initializeProjectDocumentArchive();
     console.log(`ARCHIVE production startup initialization ${Math.round(performance.now() - engineStart)}ms`);
     const { signStudentToken } = await import("../src/lib/auth/session");
     const createUser = (name: string, role = "STUDENT") => prisma.user.create({ data: { username: name, usernameKey: name, displayName: name, role, passwordHash: "test-only-unusable" } });
-    const teachers = await Promise.all([createUser("concurrent-teacher-1", "TEACHER"), createUser("concurrent-teacher-2", "TEACHER")]);
-    const users = await Promise.all(Array.from({ length: 40 }, (_, index) => createUser(`concurrent-student-${index}`)));
+    const teachers = await settleConcurrent([createUser("concurrent-teacher-1", "TEACHER"), createUser("concurrent-teacher-2", "TEACHER")]);
+    const users = await settleConcurrent(Array.from({ length: 40 }, (_, index) => createUser(`concurrent-student-${index}`)));
     const offering = await prisma.courseOffering.create({ data: { name: "42 participant concurrency verification", status: "OPEN", teachers: { create: teachers.map(teacher => ({ userId: teacher.id })) } } });
     const chapter = await prisma.chapter.create({ data: { offeringId: offering.id, title: "Verification", position: 0, isOpen: true } });
     const activity = await prisma.activity.create({ data: { chapterId: chapter.id, title: "Concurrent practice", type: "CLASSROOM", position: 0, isOpen: true } });
     const template = await prisma.classroomTemplate.create({ data: { title: "Concurrent practice", ownerId: teachers[0].id } });
     const version = await prisma.classroomTemplateVersion.create({ data: { templateId: template.id, version: 1, status: "PUBLISHED", snapshot: { title: "Concurrent practice", design: { aiLearningClassroomId: "verification-classroom" } } } });
     const instance = await prisma.classroomInstance.create({ data: { activityId: activity.id, templateVersionId: version.id, status: "TEACHING", runtimeConfig: { version: 1, currentStageIndex: 2 } } });
-    const students = await Promise.all(users.map(async user => {
+    const students = await settleConcurrent(users.map(async user => {
       const enrollment = await prisma.enrollment.create({ data: { userId: user.id, offeringId: offering.id } });
       const participation = await prisma.classroomParticipation.create({ data: { instanceId: instance.id, enrollmentId: enrollment.id } });
       const groupViewId = `grp-${user.id}`;
@@ -55,11 +57,20 @@ async function main() {
     const save = (student: typeof students[number], envelope: ActionEnvelope) => executeCourseAction(instance.id, envelope, student.claims);
     const finalizeRequest = (student: typeof students[number], requestId: string, expectedVersion: number) => new Request("http://localhost/api/project-practice/submissions/finalize", { method: "POST", headers: { origin: "http://localhost", cookie: `${student.token.cookieName}=${student.token.token}`, "content-type": "application/json", "x-openpbl-role": "student" }, body: JSON.stringify({ courseId: instance.id, studentId: student.user.id, submissionId: student.draft.id, stageKey: "make", expectedVersion, requestId }) });
     const summarize = (values: number[]) => { const sorted = values.toSorted((a, b) => a - b); return { count: values.length, p50Ms: Math.round(sorted[Math.ceil(sorted.length * .5) - 1]), p95Ms: Math.round(sorted[Math.ceil(sorted.length * .95) - 1]), maxMs: Math.round(sorted.at(-1)!) }; };
-    await Promise.all(students.map(student => save(student, saveEnvelope(student, 0, "initial"))));
+    await settleConcurrent(students.map(student => save(student, saveEnvelope(student, 0, "initial"))));
     const archiveIds = students.map(() => randomUUID());
     const phases: Record<string, number[]> = {};
-    const collectTiming = (response: Response) => { for (const item of (response.headers.get("server-timing") ?? "").split(", ")) { const [name, duration] = item.split(";dur="); if (duration) (phases[name] ??= []).push(Number(duration)); } };
-    const receipts = await Promise.all(students.map(async (student, index) => {
+    const collectTiming = (response: Response) => {
+      for (const metric of (response.headers.get("server-timing") ?? "").split(",")) {
+        const [name, ...parameters] = metric.trim().split(";");
+        const duration = parameters.find(parameter => parameter.startsWith("dur="));
+        if (!duration) continue;
+        const milliseconds = Number(duration.slice(4));
+        assert.ok(Number.isFinite(milliseconds), `Invalid Server-Timing duration for ${name}`);
+        (phases[name] ??= []).push(milliseconds);
+      }
+    };
+    const receipts = await settleConcurrent(students.map(async (student, index) => {
       const start = performance.now();
       const result = await finalize(finalizeRequest(student, archiveIds[index], 1));
       assert.equal(result.status, 200, await result.clone().text());
@@ -74,7 +85,7 @@ async function main() {
     const countVersions = () => prisma.artifactVersion.count({ where: { artifact: { participation: { instanceId: instance.id } } } });
     const countFiles = () => prisma.fileAsset.count({ where: { offeringId: offering.id } });
     assert.equal(await countVersions(), 40); assert.equal(await countFiles(), 40);
-    await Promise.all(students.map(async (student, index) => {
+    await settleConcurrent(students.map(async (student, index) => {
       const retry = await finalize(finalizeRequest(student, archiveIds[index], 1));
       assert.equal(retry.status, 200); assert.deepEqual(await retry.json(), receipts[index].receipt);
       const wrong = await finalize(finalizeRequest(student, archiveIds[index], 2));
@@ -84,8 +95,8 @@ async function main() {
     console.log("PASS all 40 full receipts replay identically; request ID reuse with another version fails");
 
     // Continue editing a submitted document, preserving immutable archive 1.
-    await Promise.all(students.map(student => save(student, saveEnvelope(student, 2, "after-first-archive"))));
-    const warm = await Promise.all(students.map(async student => {
+    await settleConcurrent(students.map(student => save(student, saveEnvelope(student, 2, "after-first-archive"))));
+    const warm = await settleConcurrent(students.map(async student => {
       const start = performance.now(); const result = await finalize(finalizeRequest(student, randomUUID(), 3));
       assert.equal(result.status, 200, await result.clone().text());
       collectTiming(result);
@@ -94,17 +105,17 @@ async function main() {
     const warmSummary = summarize(warm);
     console.log(`PASS 40 simultaneous real DOCX archives with loaded converter ${JSON.stringify(warmSummary)}`);
     console.log("ARCHIVE warm phases", JSON.stringify(Object.fromEntries(Object.entries(phases).map(([name, values]) => [name, summarize(values)]))));
-    await Promise.all(students.map(student => save(student, saveEnvelope(student, 4, "after-second-archive"))));
-    const duplicateFirstPass = await Promise.all(students.map(async student => {
+    await settleConcurrent(students.map(student => save(student, saveEnvelope(student, 4, "after-second-archive"))));
+    const duplicateFirstPass = await settleConcurrent(students.map(async student => {
       const id = randomUUID(); const start = performance.now();
-      const results = await Promise.all([finalize(finalizeRequest(student, id, 5)), finalize(finalizeRequest(student, id, 5))]);
+      const results = await settleConcurrent([finalize(finalizeRequest(student, id, 5)), finalize(finalizeRequest(student, id, 5))]);
       return { student, id, start, results };
     }));
     let busyResponses = 0;
     // 80 requests exceed the deliberate 2-running + 64-waiting converter bound.
     // Await all first responses before asserting/retrying, never disconnect while
     // other archives still commit. Preserve overload evidence and the same ID.
-    const duplicates = await Promise.all(duplicateFirstPass.map(async ({ student, id, start, results }) => {
+    const duplicates = await settleConcurrent(duplicateFirstPass.map(async ({ student, id, start, results }) => {
       for (let index = 0; index < results.length; index++) {
         if (results[index].status === 503) {
           assert.equal((await results[index].clone().json()).code, "DOCUMENT_CONVERSION_BUSY");
@@ -121,9 +132,9 @@ async function main() {
     assert.equal((await readdir(uploads)).length, 120);
     console.log(`PASS 80 simultaneous duplicate finalizations commit exactly 40 more archives ${JSON.stringify(summarize(duplicates))}`);
 
-    const interleaved = await Promise.all(students.map(async student => {
+    const interleaved = await settleConcurrent(students.map(async student => {
       const id = randomUUID(); const start = performance.now();
-      const [archive, edit] = await Promise.all([finalize(finalizeRequest(student, id, 6)), save(student, saveEnvelope(student, 6, "racing-edit")).then(ack => ({ ack }), error => ({ error }))]);
+      const [archive, edit] = await settleConcurrent([finalize(finalizeRequest(student, id, 6)), save(student, saveEnvelope(student, 6, "racing-edit")).then(ack => ({ ack }), error => ({ error }))]);
       assert.ok(archive.status === 200 || archive.status === 409, await archive.clone().text());
       assert.equal(Number(archive.status === 200) + Number("ack" in edit), 1);
       if ("error" in edit) assert.equal(edit.error.code, "DRAFT_VERSION_CONFLICT");
@@ -198,7 +209,9 @@ async function main() {
           assert.equal(stored.submission.submittedAt!.toISOString(), payload.submittedAt);
           assert.deepEqual(stored.course.runtimeConfig, { version: 2147483649, retained: { value: true } });
           assert.deepEqual(stored.receipt.payload, result.payload);
-          assert.deepEqual((stored.audit.payload as { detail: unknown }).detail, result.payload);
+          const { mutationVersion, ...archiveDetails } = result.payload;
+          assert.equal(mutationVersion, 2147483649);
+          assert.deepEqual((stored.audit.payload as { detail: unknown }).detail, archiveDetails);
           const normalized = JSON.stringify(stored, (_key, value) => typeof value === "bigint" ? value.toString() : value)
             .replaceAll(payload.versionId, "<version-id>").replaceAll(stored.receipt.id, "<receipt-id>").replaceAll(stored.audit.id, "<audit-id>")
             .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g, "<timestamp>");
@@ -208,7 +221,7 @@ async function main() {
       }
       assert.deepEqual(snapshots[1], snapshots[0], "Single-call function and safe fallback must produce equivalent full receipts, draft, artifact, file, version, event, audit and course metadata");
     }
-    console.log("PASS fallback/function full durable equality for wrapped, flat, null/false/array view shapes; exact receipt/audit detail; high numeric runtime and extra keys retained");
+    console.log("PASS fallback/function durable equality for wrapped, flat, null/false/array view shapes; exact archive audit fields, versioned receipt and high numeric course version retained");
 
     // Negative control: a lock and authorization in one ordinary SQL snapshot
     // really can see pre-revocation identity. The function matrix below must not.
@@ -349,7 +362,7 @@ async function main() {
     console.log("PASS FINISHED classroom and COMPLETED enrollment return identical historical receipt in function and fallback without new writes");
     assert.equal(await countVersions(), 161); assert.equal((await readdir(uploads)).length, 161);
     console.log("PASS closed classroom rejects new archives but replays its confirmed historical receipt");
-    console.log(`ARCHIVE_PERFORMANCE ${JSON.stringify({ cold, warm: warmSummary, coldPassed: cold.p95Ms <= 2000, warmPassed: warmSummary.p95Ms <= 2000, runtime: "isolated tsx, no HTTP" })}`);
+    console.log(`ARCHIVE_PERFORMANCE ${JSON.stringify({ cold, warm: warmSummary, coldPassed: cold.p95Ms <= 2000, warmPassed: warmSummary.p95Ms <= 2000, runtime: "isolated tsx with Next request context and drained after callbacks, no HTTP" })}`);
     assert.ok(warmSummary.p95Ms <= 2000, `warm archive P95 exceeded 2 seconds: ${warmSummary.p95Ms}`);
     assert.ok(cold.p95Ms <= 2000, `first request archive P95 exceeded 2 seconds: ${cold.p95Ms}`);
   } finally { await prisma.$disconnect(); if (uploads) await rm(uploads, { recursive: true, force: true }); }

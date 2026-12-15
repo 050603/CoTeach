@@ -48,7 +48,8 @@ export function failedCourseDesignAuthoringSteps(saved: SavedDesignAuthoring, tr
     const response = record(draft), started = record(attempt);
     if (response?.status === 'validated' || acceptedByTrace) return [];
     const spent = typeof started?.attemptsStarted === 'number' && started.attemptsStarted > 0
-      || typeof response?.rawResponse === 'string' || response?.bestCandidate !== undefined;
+      || typeof response?.rawResponse === 'string' || response?.recoveryHasRawResponse === true
+      || response?.bestCandidate !== undefined || response?.recoveryHasBestCandidate === true;
     return spent ? steps : [];
   });
   if (record(saved.teachingBlueprint)?.status === 'validated' || completed.has('lessonOutline')) return failedStages;
@@ -64,7 +65,7 @@ export function failedCourseDesignAuthoringSteps(saved: SavedDesignAuthoring, tr
   // Sections are authored and compiled serially. For older jobs without a
   // compiled receipt, only the last spent section can be the failed section;
   // complete earlier responses must remain available for deterministic replay.
-  const last = [...sections].filter(([, section]) => typeof section.draft?.rawResponse === 'string'
+  const last = [...sections].filter(([, section]) => typeof section.draft?.rawResponse === 'string' || section.draft?.recoveryHasRawResponse === true
     || typeof section.attempt?.attemptsStarted === 'number' && section.attempt.attemptsStarted > 0)
     .sort(([left], [right]) => right - left)[0];
   if (!last || last[1].compiled?.status === 'validated') return failedStages;

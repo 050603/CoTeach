@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import * as organizationAi from "@/lib/organizations/ai-context";
 import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
+import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
+import { loadPblTemplateCourse } from '@/lib/platform/pbl-template-repository';
+import { PRIOR_TEACHING_EVIDENCE_POLICY } from '@/lib/course-design/prior-teaching-evidence';
 import { COURSE_GENERATION_POLICY_VERSION } from "@/lib/openmaic/generation/course-generation-policy";
 import { preparationGenerationSettingsFixture as generationSettings } from "@/lib/collaborative-preparation/fixtures.test-support";
 
@@ -371,6 +374,36 @@ describe("resource-package design generation admission", () => {
     mocks.packageJob.mockResolvedValue(null);
     mocks.references.mockResolvedValue([]);
     mocks.checkpoints.mockResolvedValue({});
+  });
+
+  it.each([
+    { selected: '', status: 'preparing', pinned: false },
+    { selected: 'other-course', status: 'preparing', pinned: false },
+    { selected: 'course-1', status: 'ready', pinned: false },
+    { selected: 'course-1', status: 'preparing', pinned: true },
+  ] as const)('pins prior teaching evidence only at the first isolated draft submission ($selected / $status)', async ({ selected, status, pinned }) => {
+    const draft = { ...createPblTemplateCourse('course-1'), status };
+    vi.mocked(loadPblTemplateCourse).mockResolvedValueOnce(draft).mockResolvedValueOnce(draft).mockResolvedValueOnce(draft);
+    mocks.resolve.mockResolvedValue({ resourcePackage: { schemaVersion: 1, id: 'package-1', revision: 3, source: { id: 'zip-1' },
+      documents: {}, draft: emptyResourcePackageDraft(), confirmedAt: '2026-11-05T00:00:00Z' }, referenceMaterials: [] });
+    mocks.create.mockImplementation(({ data }) => Promise.resolve(storedJob(data.request, 'queued')));
+    mocks.replace.mockImplementation(({ data }) => Promise.resolve(storedJob(data.request, 'queued')));
+    // An arbitrary client field cannot select the policy.
+    const body = { resourcePackageId: 'package-1', resourcePackageRevision: 3, priorTeachingEvidencePolicy: PRIOR_TEACHING_EVIDENCE_POLICY };
+    vi.stubEnv('OPENPBL_PRIOR_TEACHING_EVIDENCE_TRIAL_COURSE_ID', selected);
+    expect((await POST(request(body), context)).status).toBe(202);
+    const saved = mocks.create.mock.lastCall![0].data.request;
+    expect(saved.priorTeachingEvidencePolicy).toBe(pinned ? PRIOR_TEACHING_EVIDENCE_POLICY : undefined);
+    mocks.find.mockResolvedValue(storedJob(saved, 'failed'));
+    mocks.managedRecover.mockResolvedValue(storedJob(saved, 'queued'));
+    vi.stubEnv('OPENPBL_PRIOR_TEACHING_EVIDENCE_TRIAL_COURSE_ID', pinned ? '' : 'course-1');
+    const resumed = await POST(request(body), context);
+    expect(resumed.status).toBe(202);
+    expect((await resumed.json()).job.requestPreview.priorTeachingEvidencePolicy).toBe(saved.priorTeachingEvidencePolicy);
+    expect(mocks.managedRecover).toHaveBeenCalledTimes(1);
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect((await POST(request({ ...body, teacherBrief: '另起一份要求' }), context)).status).toBe(202);
+    expect(mocks.replace.mock.lastCall![0].data.request.priorTeachingEvidencePolicy).toBeUndefined();
   });
 
   it.each(['create', 'resume', 'resume-saved-first-draft'] as const)(

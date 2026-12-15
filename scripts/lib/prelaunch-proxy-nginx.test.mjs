@@ -14,7 +14,7 @@ const root = path.resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
 async function port() { const s = createServer(); s.listen(0, '127.0.0.1'); await once(s, 'listening'); const p = s.address().port; await new Promise(r => s.close(r)); return p; }
 async function get(front, resource) {
-  const session = connect(`https://127.0.0.1:${front}`, { rejectUnauthorized: false });
+  const session = connect(`https://localhost:${front}`, { family: 4, rejectUnauthorized: false });
   session.on('error', () => {});
   try {
     await new Promise((resolve, reject) => { session.once('connect', resolve); session.once('error', reject); session.setTimeout(10_000, () => reject(new Error('TLS fixture timed out'))); });

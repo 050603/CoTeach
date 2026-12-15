@@ -69,14 +69,22 @@ it('shutdown preserves the durable request and does not charge the retry budget'
   expect(execute).not.toHaveBeenCalled(); expect(mocks.reschedule).toHaveBeenCalledWith(job, expect.objectContaining({ stopped: true, code: 'REVIEW_WORKER_STOPPED' }));
 });
 it('does not advertise an unstarted worker as healthy', () => expect(documentReviewWorkerHealth()).toMatchObject({ ok: false }));
-it('keeps the shared worker available when only new document reviews are disabled', async () => {
+it('keeps the shared worker healthy without locking an empty queue and picks up work on the next poll', async () => {
+  vi.useFakeTimers();
   vi.stubEnv('DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED', 'false');
   mocks.claim.mockResolvedValue(null);
   mocks.query.mockResolvedValue([{ waiting: BigInt(0), outstanding: BigInt(0), oldest: null }]);
   try {
     startDocumentReviewWorker();
-    await vi.waitFor(() => expect(documentReviewWorkerHealth()).toEqual({ ok: true }));
-    expect(mocks.claim).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(documentReviewWorkerHealth()).toEqual({ ok: true });
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+    expect(mocks.claim).not.toHaveBeenCalled();
+    mocks.query.mockResolvedValueOnce([{ waiting: BigInt(1), outstanding: BigInt(1), oldest: new Date() }]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mocks.claim).toHaveBeenCalledTimes(1);
+    expect(mocks.query).toHaveBeenCalledTimes(3);
+    expect(documentReviewWorkerHealth()).toEqual({ ok: true });
   } finally { await stopDocumentReviewWorker(); }
 });
 it('keeps old running work in the settlement age even when no pending job remains', async () => {

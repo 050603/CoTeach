@@ -301,11 +301,11 @@ def take_base(force=False):
 
 def table_fingerprint_sql(table):
     quoted = '"' + table.replace('"', '""') + '"'
-    # Hash canonical jsonb per row, then a sorted sequence of those hashes.
-    # Report contains no raw student, credential or conversation content.
+    # OFFSET 0 keeps the hash projection below the ordered aggregate. Otherwise
+    # PostgreSQL 16 can carry complete rows through its sort and spill them to disk.
     return ("SELECT json_build_object('count', count(*), 'digest', "
             "md5(coalesce(string_agg(h, '' ORDER BY h), ''))) "
-            f"FROM (SELECT md5(to_jsonb(t)::text) h FROM public.{quoted} t) rows;")
+            f"FROM (SELECT md5(to_jsonb(t)::text) h FROM public.{quoted} t OFFSET 0) rows;")
 
 
 def recovery_settings():

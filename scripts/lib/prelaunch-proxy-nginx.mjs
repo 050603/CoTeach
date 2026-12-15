@@ -60,7 +60,7 @@ export async function startPrelaunchNginxProxy({ root, directory, output, port, 
     await run('docker', ['start', name]);
     let ready = false;
     for (let i = 0; i < 100; i++) {
-      const session = connectHttp2(`https://127.0.0.1:${nginxPort}`, { rejectUnauthorized: false });
+      const session = connectHttp2(`https://localhost:${nginxPort}`, { family: 4, rejectUnauthorized: false });
       try {
         await new Promise((resolve, reject) => { session.once('connect', resolve); session.once('error', reject); session.setTimeout(1000, () => reject(new Error('Nginx TLS handshake timeout'))); });
         assert.equal(session.alpnProtocol, 'h2'); ready = true; break;

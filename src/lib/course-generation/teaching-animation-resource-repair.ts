@@ -24,7 +24,7 @@ import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import type { ActionCompilationResult } from '@/lib/openmaic/generation/action-bindings';
 import { contentGenerationJobs, type CourseGenerationJob } from './job-storage';
 import type { PersistedCourseGenerationRequest } from './job-runner';
-import { saveGenerationCheckpoint, loadGenerationCheckpoints } from './checkpoint-storage';
+import { saveGenerationCheckpoint, countGenerationRecoveryCalls } from './checkpoint-storage';
 import { fingerprintGenerationValue } from './page-checkpoints';
 import { formatPersistedCourseGenerationErrorForTeacher } from './failure-policy';
 import { animationResourceSourceFingerprint, teachingAnimationRepairDiagnostics } from './teaching-animation-resource-state';
@@ -172,12 +172,11 @@ export async function queueTeachingAnimationResourceRepair(course: Course, comma
   const scene = classroom?.scenes.find((entry) => (entry.outlineId ?? entry.id) === command.outlineId);
   if (!outline || !classroom || !scene || scene.content.type !== 'slide') throw new TeachingAnimationRepairError('ANIMATION_PAGE_NOT_FOUND', '未找到可修复的原始课堂页面。', 404);
   if (!teachingAnimationRepairDiagnostics(scene).length) throw new TeachingAnimationRepairError('ANIMATION_REPAIR_UNNECESSARY', '此页面没有待修复的动画诊断。');
-  const saved = await loadGenerationCheckpoints(job.id);
   const source = generationRecoverySourceFingerprint(prior);
   const cycleId = fingerprintGenerationValue({ kind: 'content', source, artifactId: outline.id, stage: 'actions' });
   const attempts = state.cycles[cycleId]?.attempts ?? [];
   const spent = Math.max(attempts.filter((attempt) => ['targeted-repair', 'alternate-generation'].includes(attempt.strategy)).length,
-    saved.recoveryCalls.filter((row) => recoveryRecord(row).cycleId === cycleId).length);
+    await countGenerationRecoveryCalls(job.id, cycleId));
   const updateTarget: NonNullable<PersistedCourseGenerationRequest['updateTarget']> = {
     kind: 'teaching-animation', baseDesignRevision: course.content.designWorkspaceRevision?.revision ?? 0,
     baseClassroomId: classroom.id, baseClassroomRevision: classroom.revision ?? 0,
@@ -259,10 +258,9 @@ export async function teachingAnimationResourceRecoveryCapability(job: CourseGen
   }
   if (!request.generationModelString?.trim()) return { ...unavailable, action: 'configure', category: 'configuration',
     artifactId: current.artifactId, stage: 'actions', reason: missingModel().message };
-  const saved = await loadGenerationCheckpoints(job.id);
   const attempts = generationRecoveryState(request).cycles[current.cycleId]?.attempts ?? [];
   const spent = Math.max(attempts.filter((attempt) => ['targeted-repair', 'alternate-generation'].includes(attempt.strategy)).length,
-    saved.recoveryCalls.filter((row) => recoveryRecord(row).cycleId === current.cycleId).length);
+    await countGenerationRecoveryCalls(job.id, current.cycleId));
   const category = classifyGenerationRecoveryFailure(job.error);
   if (await savedPosterDraft(job.id, current.cycleId, repairFingerprint(base.scene, base.outline, request), base.scene)) {
     return { available: true, action: 'recover', category: 'infrastructure', artifactId: current.artifactId, stage: 'actions',
@@ -461,8 +459,7 @@ export async function continueTeachingAnimationResourceRecovery(courseId: string
   const current = request?.generationRecovery?.current;
   if (!job || job.status !== 'failed' || request?.updateTarget?.kind !== 'teaching-animation'
     || !current || ['configuration', 'source-conflict', 'infrastructure'].includes(classifyGenerationRecoveryFailure(job.error))) return null;
-  const saved = await loadGenerationCheckpoints(job.id);
-  const spent = saved.recoveryCalls.filter((row) => recoveryRecord(row).cycleId === current.cycleId).length;
+  const spent = await countGenerationRecoveryCalls(job.id, current.cycleId);
   // Capability-only failures cannot improve through authoring. Keep the
   // one explicit zero-provider replay for after the environment is repaired.
   try {

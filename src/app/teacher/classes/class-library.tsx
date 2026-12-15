@@ -4,6 +4,7 @@ import { useWorkspacePageTiming } from "@/hooks/use-workspace-page-timing";
 import { recordWorkspaceRequest } from "@/lib/observability/workspace-page-timing";
 import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ResilientImage } from "@/components/resilient-image";
 import { LearningArt } from "@/components/platform/learning-art";
 import { PlatformLoading, PlatformEmpty, PlatformError } from "@/components/platform/platform-feedback";
@@ -19,6 +20,7 @@ type Offering = { owner?: { id: string; displayName: string | null; username: st
 const input = "min-h-11 w-full rounded-[6px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 text-sm";
 
 export default function ClassLibrary({ initialOfferings, admin }: { initialOfferings?: Offering[]; admin?: boolean } = {}) {
+  const router = useRouter();
   const [offerings, setOfferings] = useState<Offering[]>(initialOfferings ?? []);
   const [isAdmin, setIsAdmin] = useState(admin ?? false);
   const [scope, setScope] = useState<"all" | "mine">("all");
@@ -65,7 +67,12 @@ export default function ClassLibrary({ initialOfferings, admin }: { initialOffer
     try {
       const response = await teacherPlatformFetch("/api/platform/offerings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name.trim(), term: term.trim() }) });
       const data = await response.json(); if (!response.ok) throw new Error(data.message ?? "创建失败");
-      await load(); setOpen(false); setName(""); setTerm("");
+      setOpen(false); setName(""); setTerm("");
+      if (typeof data.offering?.id === "string" && data.offering.id) {
+        router.push(`/teacher/classes/${encodeURIComponent(data.offering.id)}`);
+      } else {
+        await load();
+      }
     } catch (reason) { setError(reason instanceof Error ? reason.message : "创建失败"); }
     finally { setBusy(false); }
   }

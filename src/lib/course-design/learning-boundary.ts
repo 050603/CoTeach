@@ -12,6 +12,26 @@ export type KnowledgeBoundaryGroup = {
   knowledgePointIds: readonly string[];
 };
 
+/** Direct, necessary dependencies between lesson targets in the confirmed graph. */
+export function directLessonDependencies(points: readonly KnowledgePoint[], graph?: KnowledgeGraph): Map<string, Set<string>> {
+  const lessonIds = new Set(points.map(point => point.id));
+  const byTarget = new Map<string, Set<string>>();
+  const add = (source: string, target: string) => {
+    if (!lessonIds.has(source) || !lessonIds.has(target)) return;
+    const sources = byTarget.get(target) ?? new Set<string>();
+    sources.add(source);
+    byTarget.set(target, sources);
+  };
+  for (const point of points) {
+    for (const parentId of point.parentKnowledgePointIds ?? []) add(parentId, point.id);
+  }
+  for (const edge of graph?.edges ?? []) {
+    if (edge.strength === 'required' && (edge.type === 'required-prerequisite' || edge.type === 'supports'
+      || edge.type === 'application' || edge.type === 'transfer')) add(edge.source, edge.target);
+  }
+  return byTarget;
+}
+
 /** Honor confirmed section metadata and keep legacy ungrouped runs together. */
 export function groupKnowledgePointsBySection(
   knowledgePoints: readonly KnowledgePoint[],

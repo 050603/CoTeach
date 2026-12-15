@@ -4,7 +4,6 @@
     "incremental": false
   },
   "include": [
-    "next-env.d.ts",
     "src/**/*.ts",
     "src/**/*.tsx",
     "tests/course-generation-acceptance/**/*.ts",

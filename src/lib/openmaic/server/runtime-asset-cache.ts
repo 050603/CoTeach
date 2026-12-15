@@ -7,6 +7,7 @@ import path from "node:path";
 
 export const SMALL_RUNTIME_ASSET_MAX_BYTES = 512 * 1024;
 export type LocalRuntimeAsset = { filePath: string; size: number; identity: string };
+type LocatedRuntimeAsset = LocalRuntimeAsset & { modifiedAtMs: number };
 export type RuntimeAsset = Uint8Array | LocalRuntimeAsset;
 type CacheEvent = "hit" | "miss" | "join" | "eviction";
 
@@ -53,7 +54,7 @@ export function createRuntimeAssetBodyCache(options: {
 
 const scope = globalThis as typeof globalThis & {
   __openpblRuntimeAssetReads?: Map<string, Promise<RuntimeAsset | null>>;
-  __openpblRuntimeAssetLocations?: Map<string, Promise<LocalRuntimeAsset | null>>;
+  __openpblRuntimeAssetLocations?: Map<string, Promise<LocatedRuntimeAsset | null>>;
   __openpblRuntimeAssetBodiesV1?: ReturnType<typeof createRuntimeAssetBodyCache>;
 };
 const pending = scope.__openpblRuntimeAssetReads ??= new Map();
@@ -101,7 +102,7 @@ export function coalesceRuntimeAssetRead(key: string, read: () => Promise<Runtim
  * byte-bounded stream. Completed locations are not cached: a later request
  * always validates the current file before using a retained body or validator.
  */
-export function locateLocalRuntimeAsset(root: string, parts: string[]): Promise<LocalRuntimeAsset | null> {
+export function locateLocalRuntimeAsset(root: string, parts: string[]): Promise<LocatedRuntimeAsset | null> {
   const base = path.resolve(root); const filePath = path.resolve(base, ...parts);
   if (!filePath.startsWith(`${base}${path.sep}`)) return Promise.resolve(null);
   const existing = locations.get(filePath);
@@ -110,7 +111,8 @@ export function locateLocalRuntimeAsset(root: string, parts: string[]): Promise<
     try {
       const info = await stat(/* turbopackIgnore: true */ filePath, { bigint: true });
       const size = Number(info.size);
-      return info.isFile() && Number.isSafeInteger(size) ? { filePath, size, identity: fileIdentity(info) } : null;
+      return info.isFile() && Number.isSafeInteger(size)
+        ? { filePath, size, identity: fileIdentity(info), modifiedAtMs: Number(info.mtimeMs) } : null;
     }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
   });

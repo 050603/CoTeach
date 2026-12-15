@@ -108,12 +108,13 @@ export function planFailedStageRegeneration(input: {
     resetAuthoring(attempt.pageKey, attempt.stage);
   }
   const completed = new Map(saved.pages.filter((value): value is PageCheckpointSnapshot => record(value)
-    && typeof value.pageKey === 'string' && record(value.scene)).map((page) => [page.pageKey, page]));
+    && typeof value.pageKey === 'string' && (record(value.scene) || value.recoveryHasScene === true)).map((page) => [page.pageKey, page]));
   for (const stage of accepted.values()) {
     if (stage.stage !== 'content' || completed.has(stage.pageKey)) continue;
     const content = record(stage.payload) && record(stage.payload.content) ? stage.payload.content : undefined;
-    if (Array.isArray(content?.questions) && !Array.isArray(content.phaseNarration)
-      && !accepted.has(`${stage.pageKey}:actions`)) resetStage(stage.pageKey, 'content');
+    const quizWithoutNarration = 'recoveryQuizWithoutPhaseNarration' in stage && stage.recoveryQuizWithoutPhaseNarration === true
+      || Array.isArray(content?.questions) && !Array.isArray(content.phaseNarration);
+    if (quizWithoutNarration && !accepted.has(`${stage.pageKey}:actions`)) resetStage(stage.pageKey, 'content');
   }
 
   if (input.reviewContent === false) return { resetSteps: [...reset].sort(), needsExplicitSourceEdit: false, issues: [] };

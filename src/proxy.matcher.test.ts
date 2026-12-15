@@ -36,7 +36,7 @@ describe("proxy matcher", () => {
     })).toBe(false);
   });
 
-  it.each(["/api/openmaic/export/slide-image", "/api/textbooks"])("leaves large bodies on %s to the authenticated route", pathname => {
+  it.each(["/api/openmaic/export/slide-image", "/api/textbooks", "/api/platform/assignment-files"])("leaves large bodies on %s to the authenticated route", pathname => {
     for (const suffix of ["", "/", "?page=1"]) {
       expect(unstable_doesMiddlewareMatch({ config, url: `http://localhost:3000${pathname}${suffix}` })).toBe(false);
     }

@@ -35,7 +35,56 @@ describe("student classroom history", () => {
   });
 });
 
+describe("student assignment entry", () => {
+  it.each([true, false])("never opens the generic submission form when assignment details are unavailable (open=%s)", async (isOpen) => {
+    fetcher.mockResolvedValueOnce(Response.json({ activity: {
+      id: "activity", type: "Assignment", title: "校园调研", isOpen,
+      offering: { id: "offering", name: "课程", status: "open" }, chapter: { title: "章节" },
+      progress: { status: "not_started" },
+    } }));
+    render(<Page />);
+    expect(await screen.findByRole("heading", { name: "校园调研" })).toBeVisible();
+    expect(screen.getByRole(isOpen ? "alert" : "status")).toHaveTextContent(isOpen ? "暂时无法读取作业" : "作业尚未开放或已暂停");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /提交/ })).toBeNull();
+  });
+});
+
 describe("student questionnaire", () => {
+  it("keeps edits made during a questionnaire submission visibly pending until their own acknowledgement", async () => {
+    const writes: unknown[] = [];
+    let release: () => void = () => {};
+    const firstAck = new Promise<void>((resolve) => { release = resolve; });
+    fetcher.mockImplementation(async (_url: string, options?: RequestInit) => {
+      if (options?.method === "POST") {
+        const body = JSON.parse(String(options.body));
+        writes.push(body);
+        if (writes.length === 1) await firstAck;
+        return Response.json({ progress: { progressData: body } });
+      }
+      return Response.json({ activity: { id: "activity", type: "Form", title: "反馈", isOpen: true,
+        offering: { id: "offering", name: "课程", status: "open" }, chapter: { title: "章节" },
+        config: { questions: [{ id: "note", title: "反馈内容", type: "short-text", options: [] }] },
+        progress: { status: "not_started", progressData: {} }, instance: null } });
+    });
+    render(<Page />);
+    const input = await screen.findByRole("textbox");
+    fireEvent.change(input, { target: { value: "第一稿" } });
+    fireEvent.click(screen.getByRole("button", { name: "提交问卷" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    fireEvent.change(input, { target: { value: "提交期间补充的第二稿" } });
+    release();
+    const update = await screen.findByRole("button", { name: "更新回答" });
+    expect(input).toHaveValue("提交期间补充的第二稿");
+    expect(screen.getByRole("status")).toHaveTextContent("有未提交的修改");
+    fireEvent.click(update);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/已经保存|已保存/));
+    expect(writes).toEqual([
+      { answer: "", answers: { note: "第一稿" } },
+      { answer: "", answers: { note: "提交期间补充的第二稿" } },
+    ]);
+  });
+
   it("opens standalone posttests in the existing assessment interface", async () => {
     fetcher.mockImplementation(async (url: string) => new Response(JSON.stringify(url.endsWith("/posttest") ? {
       enabled: true, available: true, studentKey: "enrollment", questionVersion: "a".repeat(64),

@@ -1,14 +1,38 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import nextConfig from '../next.config';
+import monacoManifest from './lib/browser/monaco-runtime-manifest.json';
+import monacoBundle from './lib/browser/monaco-browser-bundle-manifest.json';
 import { createRequire } from 'node:module';
-import { copyFile, lstat, mkdtemp, mkdir, readFile, readlink, symlink, writeFile, rm } from 'node:fs/promises';
+import { copyFile, lstat, mkdtemp, mkdir, readFile, readdir, readlink, symlink, writeFile, rm } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
+
+it('uses App Router client types only while all Pages Router entries are native APIs', async () => {
+  const entries = await readdir(new URL('./pages/', import.meta.url), { recursive: true });
+  const pages = entries.filter(entry => /\.(?:tsx?|jsx?)$/.test(entry));
+  expect(pages.length).toBeGreaterThan(0);
+  expect(pages.filter(entry => !entry.startsWith(`api${path.sep}`))).toEqual([]);
+});
+
+it('routes both generations of immutable Monaco URLs to the original pinned API resources', async () => {
+  const rewrites = await nextConfig.rewrites?.();
+  if (!rewrites || Array.isArray(rewrites)) throw new Error('Expected beforeFiles rewrites');
+  const headers = await nextConfig.headers?.();
+  for (const [hash, leaf] of [[monacoManifest.treeSha256, ':path*'], [monacoBundle.bundleSha256, 'editor.main.js']]) {
+    const resource = `${monacoManifest.version}/${hash}/vs/${leaf}`;
+    const destination = `/api/openmaic/interactive-runtime/monaco/${resource}`;
+    for (const alias of ['', 'http-v2/']) {
+      const source = `/_next/static/openpbl-runtime/monaco/${alias}${resource}`;
+      expect(rewrites.beforeFiles).toContainEqual({ source, destination });
+      expect(headers?.find(rule => rule.source === source)?.headers).toContainEqual({ key: 'Access-Control-Allow-Origin', value: '*' });
+    }
+  }
+});
 
 describe('Content Security Policy', () => {
   it('keeps staged-file detection native and ships its dynamic Node tokenizer in standalone output', async () => {

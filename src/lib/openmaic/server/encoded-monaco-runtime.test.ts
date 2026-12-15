@@ -70,6 +70,18 @@ describe('build-pinned encoded Monaco transfer', () => {
     expect(refused.status).toBe(406); expect(refused.headers.get('cache-control')).toContain('no-store');
   });
 
+  it('revalidates using the representation date and gives If-None-Match precedence', async () => {
+    const head = await request({}, 'HEAD');
+    const modified = head.headers.get('last-modified')!;
+    expect(new Date(modified).toUTCString()).toBe(modified);
+    expect((await request({ 'if-modified-since': modified })).status).toBe(304);
+    expect((await request({ 'if-modified-since': 'not a date' }, 'HEAD')).status).toBe(200);
+    expect((await request({ 'if-modified-since': modified, 'if-none-match': '"unknown"' }, 'HEAD')).status).toBe(200);
+    const ranged = await request({ range: 'bytes=0-7', 'if-range': modified });
+    expect(ranged.status).toBe(206);
+    expect(Buffer.from(await ranged.arrayBuffer())).toEqual(original.subarray(0, 8));
+  });
+
   it('preserves identity ranges and strong If-Range without dynamic transformation', async () => {
     const head = await request({}, 'HEAD'); const etag = head.headers.get('etag')!;
     const range = await request({ range: 'bytes=10-99', 'if-range': etag, 'accept-encoding': 'br,gzip' });

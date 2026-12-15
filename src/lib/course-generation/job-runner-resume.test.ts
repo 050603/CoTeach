@@ -17,7 +17,7 @@ vi.mock('./job-storage', async (importOriginal) => ({
 }));
 vi.mock('./checkpoint-storage', async (importOriginal) => ({
   ...await importOriginal<typeof import('./checkpoint-storage')>(), countGenerationPageCheckpoints: mocks.count,
-  loadGenerationCheckpoints: mocks.checkpoints,
+  loadGenerationRecoveryCheckpoints: mocks.checkpoints,
 }));
 vi.mock('@/lib/session/server-store', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/session/server-store')>(), updateCourse: mocks.updateCourse, getCourse: mocks.getCourse,

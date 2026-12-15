@@ -54,7 +54,8 @@ assert.ok(!path.isAbsolute(distDir) && !distDir.includes('..'), 'Build directory
 assert.ok(reuseBuild || distDir.startsWith('.next-prelaunch-'), 'Disposable builds must use .next-prelaunch-*');
 const port = 3198;
 const stage2Nginx = process.env.PRELAUNCH_STAGE2_NETWORK === '1' && process.env.STAGE2_NETWORK_INGRESS === 'nginx';
-const origin = `${stage2Nginx ? 'https' : 'http'}://127.0.0.1:${port}`;
+// The TLS fixture uses localhost for both the request host and certificate SNI.
+const origin = stage2Nginx ? `https://localhost:${port}` : `http://127.0.0.1:${port}`;
 const websocketEnabled = process.env.PRELAUNCH_WEBSOCKET === '1';
 const linkageOnly = process.env.PRELAUNCH_LINKAGE_ONLY === '1';
 const practiceOnly = process.env.PRELAUNCH_PRACTICE_ONLY === '1';

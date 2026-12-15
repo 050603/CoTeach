@@ -211,9 +211,9 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
       const event = JSON.stringify({ type: "course-event", courseId, event: { type: "projection-changed", payload: snapshot() } });
       sockets.forEach(send => send(event));
     },
-    project(mode: ProjectionMode | null, pageNumber = 1) {
+    project(mode: ProjectionMode | null, pageNumber = 1, startedAt = at) {
       const timestamp = new Date().toISOString();
-      course.uiState = { ...course.uiState, teacherResourceProjection: mode ? teacherProjection(mode, pageNumber) : null,
+      course.uiState = { ...course.uiState, teacherResourceProjection: mode ? { ...teacherProjection(mode, pageNumber), startedAt } : null,
         resourceProjection: null, projectionVersion: (course.uiState?.projectionVersion ?? 0) + 1, projectionUpdatedAt: timestamp };
       course.version = (course.version ?? 0) + 1;
       const event = JSON.stringify({ type: "course-event", courseId, event: { type: "projection-changed", payload: snapshot() } });
@@ -372,6 +372,31 @@ test("optional projection opens on request, follows updates, and can be collapse
   expect(audit.course().uiState?.teacherResourceProjection?.sceneId).toBe("projection-scene-2");
   expect(audit.errors).toEqual([]); expect(audit.unexpected).toEqual([]);
 });
+
+for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+  test(`a new optional broadcast waits for the student's choice at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize(viewport);
+    const audit = await fixture(page, "optional");
+    const personal = page.locator('[data-stage-host-mode="student"]');
+    const join = page.getByRole("button", { name: "查看投屏", exact: true });
+    await expect(personal).toHaveAttribute("data-active-scene-id", "projection-scene-3", { timeout: 20_000 });
+    await join.click();
+    const { dialog } = await fullscreenSurface(page, nativeTitle);
+    audit.project("optional", 2);
+    await expect(dialog).toHaveAttribute("data-projection-version", String(audit.course().uiState?.projectionVersion));
+    audit.project(null);
+    await expect(personal).toHaveAttribute("data-active-scene-id", "projection-scene-3", { timeout: 20_000 });
+    audit.project("optional", 1, "2026-10-20T00:05:00.000Z");
+    await expect(join).toBeVisible();
+    await expect(personal).toHaveAttribute("data-active-scene-id", "projection-scene-3");
+    await expect(dialog).toHaveCount(0);
+    await screenshot(page, info, "new-optional-broadcast");
+    await join.click();
+    await expect(dialog).toBeVisible();
+    expect(audit.errors).toEqual([]); expect(audit.unexpected).toEqual([]);
+  });
+}
 
 test.describe("sandboxed interactive projection", () => {
 // Playwright's service-worker blocking init script reads navigator.serviceWorker

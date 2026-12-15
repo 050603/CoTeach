@@ -37,7 +37,8 @@ export async function inspectDerivedPreview(
   record: DerivedPreviewRecord,
   rootDir: string,
 ): Promise<DerivedPreviewState> {
-  if (record.backupPolicy !== 'REGENERATE' || operation(record.regenerationRecipe) !== 'presentation-to-pdf') {
+  const recipe = operation(record.regenerationRecipe);
+  if (record.backupPolicy !== 'REGENERATE' || (recipe !== 'presentation-to-pdf' && recipe !== 'assignment-office-to-pdf')) {
     return 'unsupported';
   }
   const sourcePath = record.sourceAsset && safeUploadPath(rootDir, record.sourceAsset.storageKey);
@@ -61,7 +62,10 @@ export async function recoverDerivedPreview(
   const targetPath = safeUploadPath(rootDir, record.storageKey)!;
   const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.rehydrate`;
   try {
-    const converted = await convert({ sourcePath, targetPath: temporaryPath });
+    const converted = await convert({
+      sourcePath, targetPath: temporaryPath,
+      ...(operation(record.regenerationRecipe) === 'assignment-office-to-pdf' ? { assignment: true } : {}),
+    });
     const sha256 = await sha256File(temporaryPath);
     await rename(temporaryPath, targetPath);
     return { state, size: converted.size, sha256 };

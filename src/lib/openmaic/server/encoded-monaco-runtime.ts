@@ -108,9 +108,16 @@ export function createEncodedMonacoRuntime(directory: string, source: RuntimeSou
     responseHeaders.set('Content-Type', contentType);
     responseHeaders.set('Content-Length', String(info.bytes));
     responseHeaders.set('ETag', etag);
+    const modifiedAt = Math.floor(asset.modifiedAtMs / 1000) * 1000;
+    const lastModified = new Date(modifiedAt).toUTCString();
+    responseHeaders.set('Last-Modified', lastModified);
     responseHeaders.set('Accept-Ranges', 'bytes');
     if (encoding !== 'identity') responseHeaders.set('Content-Encoding', encoding);
-    if (runtimeAssetMatchesIfNoneMatch(request.headers.get('if-none-match'), etag)) return new Response(null, { status: 304, headers: responseHeaders });
+    const ifNoneMatch = request.headers.get('if-none-match');
+    const unmodified = ifNoneMatch !== null
+      ? runtimeAssetMatchesIfNoneMatch(ifNoneMatch, etag)
+      : modifiedAt <= Date.parse(request.headers.get('if-modified-since') ?? '');
+    if (unmodified) return new Response(null, { status: 304, headers: responseHeaders });
     if (request.method === 'HEAD') return new Response(null, { headers: responseHeaders });
     const rangeHeader = request.headers.get('range');
     const ifRange = request.headers.get('if-range');
@@ -118,7 +125,7 @@ export function createEncodedMonacoRuntime(directory: string, source: RuntimeSou
     // Like Next/send, ignore unknown units, malformed syntax and unsupported
     // multiple ranges. Only a syntactically valid unsatisfiable range is 416.
     const singleRange = rangeHeader && /^bytes=(\d+)-(\d*)$|^bytes=-(\d+)$/i.test(rangeHeader.trim());
-    if (encoding === 'identity' && singleRange && (!ifRange || ifRange === etag)) {
+    if (encoding === 'identity' && singleRange && (!ifRange || ifRange === etag || ifRange === lastModified)) {
       const parsed = parseByteRange(rangeHeader, info.bytes);
       if (!parsed) {
         responseHeaders.set('Content-Range', `bytes */${info.bytes}`);

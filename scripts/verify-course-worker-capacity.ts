@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient, type GenerationJob } from '@prisma/client';
-import { createCourseWorkerScheduler, COURSE_WORKER_LEADER_LOCK, type WorkerCandidate } from '../src/lib/course-generation/worker-scheduler';
+import { createCourseWorkerScheduler, COURSE_WORKER_LEADER_LOCK, heartbeatCourseWorkerLeader, type WorkerCandidate } from '../src/lib/course-generation/worker-scheduler';
 import { createFifoConcurrencyLimiter } from '../src/lib/course-generation/llm-concurrency';
 import type { JobWhere } from '../src/lib/course-generation/job-storage';
 
@@ -75,13 +75,18 @@ try {
   const contender = new PrismaClient({ datasourceUrl: url });
   try {
     await db.$transaction(async leader => {
-      const [first] = await leader.$queryRaw<Array<{ acquired: boolean }>>`SELECT pg_try_advisory_xact_lock(${COURSE_WORKER_LEADER_LOCK.namespace}::integer, ${COURSE_WORKER_LEADER_LOCK.key}::integer) AS acquired`;
+      const [first] = await leader.$queryRaw<Array<{ acquired: boolean; pid: number }>>`SELECT
+        pg_try_advisory_xact_lock(${COURSE_WORKER_LEADER_LOCK.namespace}::integer, ${COURSE_WORKER_LEADER_LOCK.key}::integer) AS acquired, pg_backend_pid() AS pid`;
       assert.equal(first?.acquired, true);
+      await heartbeatCourseWorkerLeader(leader);
+      const [idle] = await contender.$queryRaw<Array<{ xmin: string | null; application_name: string }>>`
+        SELECT backend_xmin::text AS xmin, application_name FROM pg_stat_activity WHERE pid = ${first.pid}`;
+      assert.deepEqual(idle, { xmin: null, application_name: 'openpbl-course-worker-leader' });
       await contender.$transaction(async other => {
         const [second] = await other.$queryRaw<Array<{ acquired: boolean }>>`SELECT pg_try_advisory_xact_lock(${COURSE_WORKER_LEADER_LOCK.namespace}::integer, ${COURSE_WORKER_LEADER_LOCK.key}::integer) AS acquired`;
         assert.equal(second?.acquired, false, 'A second worker must not multiply course/model slots');
       });
-    });
+    }, { isolationLevel: 'ReadCommitted' });
     await contender.$transaction(async other => {
       const [next] = await other.$queryRaw<Array<{ acquired: boolean }>>`SELECT pg_try_advisory_xact_lock(${COURSE_WORKER_LEADER_LOCK.namespace}::integer, ${COURSE_WORKER_LEADER_LOCK.key}::integer) AS acquired`;
       assert.equal(next?.acquired, true, 'Leader lock must release after worker termination');
