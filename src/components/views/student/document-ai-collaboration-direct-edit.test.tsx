@@ -91,6 +91,14 @@ async function submit(message = request) {
   act(() => state.member.onChangeDraft(message));
   act(() => state.member.onSubmit()); await tick();
 }
+async function undoAndWaitForSave(content: string) {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '撤销 AI 修改' }));
+    await vi.waitFor(() => expect(state.persist).toHaveBeenLastCalledWith(expect.objectContaining({
+      content, aiRevisionSource: expect.objectContaining({ action: 'undo' }),
+    })));
+  });
+}
 function postedBodies() {
   return vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === '/api/ai-collaboration/document' && init?.method === 'POST')
     .map(([, init]) => JSON.parse(String(init?.body)));
@@ -176,7 +184,7 @@ it('previews an explicit instruction and only persists after the student applies
   expect(state.decision).toHaveBeenCalledWith(expect.objectContaining({ decision: 'adopted', reason: expect.stringContaining('审阅独立交付') }));
   expect(state.audit).toHaveBeenCalledWith(scope, expect.objectContaining({ eventType: 'decision',
     payload: expect.objectContaining({ authorization: 'reviewed', appliedToDocument: true }) }));
-  fireEvent.click(screen.getByRole('button', { name: '撤销 AI 修改' })); await tick();
+  await undoAndWaitForSave(beforeHtml);
   expect(screen.getByTestId('document')).toHaveTextContent(beforeHtml);
   expect(state.persist).toHaveBeenLastCalledWith(expect.objectContaining({ content: beforeHtml, expectedVersion: 2 }));
   expect(state.decision).toHaveBeenLastCalledWith(expect.objectContaining({ decision: 'rejected', reason: expect.stringContaining('撤销') }));
@@ -333,7 +341,7 @@ it('reviews a uniquely relocated live delivery against the new text and keeps un
   act(() => state.member.onAdoptDelivery()); await tick();
   expect(screen.getByTestId('document')).toHaveTextContent('学生新增旁注');
   expect(state.resolve).toHaveBeenCalledWith('accepted');
-  fireEvent.click(screen.getByRole('button', { name: '撤销 AI 修改' })); await tick();
+  await undoAndWaitForSave(updated);
   expect(state.persist).toHaveBeenLastCalledWith(expect.objectContaining({ content: updated }));
 });
 
@@ -419,7 +427,7 @@ it('can populate an empty document and undo back to the empty state', async () =
   act(() => state.member.onAdoptDelivery()); await tick();
   expect(state.confirm).toHaveBeenCalledOnce();
   expect(screen.getByTestId('document')).toHaveTextContent(afterHtml);
-  fireEvent.click(screen.getByRole('button', { name: '撤销 AI 修改' })); await tick();
+  await undoAndWaitForSave('');
   expect(state.persist).toHaveBeenLastCalledWith(expect.objectContaining({ content: '' }));
 });
 

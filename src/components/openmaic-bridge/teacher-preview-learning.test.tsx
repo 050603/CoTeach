@@ -93,7 +93,7 @@ describe('teacher preview learning', () => {
     expect(screen.getByRole('dialog')).toBeVisible();
     view.rerender(preview('teacher-b'));
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(await screen.findByRole('button', { name: /开始答题|Start Quiz/ })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole('button', { name: /开始答题|Start Quiz/ })).toBeVisible());
     expect(localStorage.getItem(`quizAnswers:${teacherPreviewQuizStorageSceneId('course', 'classroom', scene.id, 'teacher-b')}`)).toBeNull();
     expect(JSON.parse(localStorage.getItem(`quizAnswers:${firstKey}`)!)).toEqual({ choice: 'A' });
   });
