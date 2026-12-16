@@ -2,6 +2,7 @@ import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixt
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from '../src/lib/auth/deployment';
 
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://127.0.0.1:3000';
 if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseURL).hostname)) {
@@ -35,9 +36,12 @@ async function installApp(page: Page, role: 'student' | 'teacher', authenticated
   const secret = readFileSync(process.env.OPENPBL_E2E_JWT_SECRET_FILE || process.env.LAYOUT_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8').trim();
   const subject = `desktop-flow-${role}`;
   const token = await new SignJWT({ role, sv: 1, username: subject, displayName: '流程验收', userId: subject, studentName: '流程验收' })
-    .setProtectedHeader({ alg: 'HS256' }).setSubject(subject).setIssuer('openpbl').setAudience('openpbl-app')
+    .setProtectedHeader({ alg: 'HS256' }).setSubject(subject).setIssuer('openpbl').setAudience(authTokenAudience())
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
-  const signIn = () => page.context().addCookies([{ name: `openpbl_${role}`, value: token, url: baseURL }]);
+  const signIn = () => page.context().addCookies([{
+    name: authCookieName(role), value: token, domain: new URL(baseURL).hostname, path: '/',
+    secure: isSecureCookieDeployment(), httpOnly: true, sameSite: 'Lax',
+  }]);
   if (authenticated) await signIn();
   const course = structuredClone(initialCourse);
   let submittedAnswers: Record<string, unknown> = {};
@@ -153,13 +157,14 @@ for (const width of [1366, 390]) {
     await page.goto(`/teacher/classes/${courseId}`);
     await expect(page.getByRole('heading', { name: courseName })).toBeVisible({ timeout: 15_000 });
     const assignment = page.getByRole('link', { name: '添加作业' });
+    const resource = page.getByRole('button', { name: '添加资料', exact: true });
     const content = page.getByRole('button', { name: '添加学习内容' });
     for (const control of [
       page.getByRole('link', { name: /学生管理/ }),
       page.getByRole('button', { name: /学生邀请码/ }),
       page.getByRole('button', { name: /课程设置/ }),
       page.getByRole('button', { name: '观察与反思更多操作' }),
-      assignment, content,
+      assignment, resource, content,
     ]) {
       const title = control.locator('strong');
       await expect(control).toBeVisible();
@@ -189,6 +194,8 @@ for (const width of [1366, 390]) {
     await page.mouse.up();
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await assignment.focus();
+    await page.keyboard.press('Tab');
+    await expect(resource).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(content).toBeFocused();
     await expect(content).toHaveCSS('outline-style', 'solid');
