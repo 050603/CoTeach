@@ -287,11 +287,10 @@
 
 .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-primary):hover:not(:disabled) {
   box-shadow: 0 12px 26px rgba(var(--pbl-auth-accent-rgb), .24);
-  transform: translateY(-2px);
 }
 
 .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-primary):active:not(:disabled) {
-  transform: translateY(0);
+  translate: none;
 }
 
 .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-secondary) {

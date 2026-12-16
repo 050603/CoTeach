@@ -66,7 +66,25 @@ it("groups foreground page outcomes and sources across direct visits, navigation
     page: "teacher.textbook", navigation: "history", outcome: "content", source: "client-state", requestStartMs: null, visibleMs: 25,
   } }));
   window.dispatchEvent(new Event("pagehide"));
-  expect(sessionStorage.getItem("coteach.page-timings.v1")).not.toMatch(/private-id|scope=mine|private-book|section=all/);
+  for (const [path, page] of [
+    ["new?chapterId=private-chapter", "teacher.assignmentNew"], ["private-id", "teacher.assignment"],
+    ["private-id/grading", "teacher.assignmentGrading"], ["private-id/present", "teacher.assignmentPresent"],
+    ["private-id/edit", "teacher.assignmentEdit"],
+  ] as const) {
+    const destination = "/teacher/assignments/" + path;
+    beginWorkspaceNavigation(destination, "push");
+    history.pushState(null, "", destination);
+    const fromServer = page !== "teacher.assignment";
+    now += 15;
+    if (!fromServer) recordWorkspaceRequest(page);
+    scheduleWorkspaceVisibility(page, "content", fromServer);
+    paint(now + 10);
+    expect(measure).toHaveBeenLastCalledWith(PAGE_TIMING_MEASURE, expect.objectContaining({ detail: {
+      page, navigation: "client", outcome: "content", source: fromServer ? "server" : "api",
+      requestStartMs: fromServer ? null : 15, visibleMs: 25,
+    } }));
+  }
+  expect(sessionStorage.getItem("coteach.page-timings.v1")).not.toMatch(/private-id|scope=mine|private-book|section=all|private-chapter/);
 });
 
 it("uses nearest-rank P95 within each route, source, outcome and navigation group", () => {

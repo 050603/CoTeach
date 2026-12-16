@@ -13,10 +13,24 @@ export const INITIAL_CHUNK_RECOVERY_SCRIPT = String.raw`
     // The parser may already have attempted critical styles before this
     // script. React adds more stylesheets during hydration and navigation.
     const head = doc.head;
+    // React looks up a stylesheet by its original href before inserting it.
+    // WebVPN already rewrote the server link. Reuse that exact resource so
+    // hydration doesn't wait for a second load event that may never arrive.
+    const query = doc.querySelector;
+    doc.querySelector = function(selector) {
+      const found = query.call(this, selector);
+      if (found || this !== doc || typeof selector !== "string" ||
+          !/^link\[rel="stylesheet"\]\[href="\/_next\/static\/css\/[a-f0-9]+\.css(?:\?dpl=[A-Za-z0-9_-]+)?"\]$/.test(selector)) return found;
+      // Split at the path so gateway HTML rewriting cannot alter this script's lookup string.
+      const pathStart = selector.indexOf("/");
+      const before = selector.slice(0, pathStart);
+      const path = gateway + selector.slice(pathStart);
+      return query.call(doc, before + path) || query.call(doc, before + location.origin + path);
+    };
     function routeAsset(link) {
       if (!(link instanceof HTMLLinkElement) || !["stylesheet", "preload"].includes(link.rel)) return;
       const href = link.getAttribute("href");
-      if (href && /^\/(?:_next\/static\/|brand\/|media\/|fonts\/)/.test(href)) link.href = gateway + href;
+      if (href && /^\/(?:_next\/static\/|_next\/image\?url=%2Fbrand%2F|brand\/|media\/|fonts\/)/.test(href)) link.href = gateway + href;
     }
     head.querySelectorAll('link[rel="stylesheet"],link[rel="preload"]').forEach(routeAsset);
     for (const method of ["appendChild", "insertBefore"]) {

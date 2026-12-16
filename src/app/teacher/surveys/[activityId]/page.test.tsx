@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn() }));
@@ -56,6 +56,21 @@ const result = {
 afterEach(() => vi.clearAllMocks());
 
 describe("teacher survey dashboard", () => {
+  it("accepts a slow first read across a refresh interval and a window focus", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.fetch.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(Response.json(result)), 5_000)));
+      render(<SurveyDashboardPage />);
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      fireEvent.focus(window);
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(mocks.fetch).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("heading", { name: "课堂反馈" })).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("offers an explicit edit link while keeping the survey results visible", async () => {
     mocks.fetch.mockResolvedValue(new Response(JSON.stringify(result)));
     render(<SurveyDashboardPage />);

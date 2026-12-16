@@ -89,7 +89,7 @@ export default function StudentLoginPage() {
               value={password}
               onChange={(event) => setPassword(event.target.value)}
             />
-              <button className="pbl-student-password-toggle" type="button" aria-label={showPassword ? "隐藏密码" : "显示密码"} aria-pressed={showPassword} onClick={() => setShowPassword(!showPassword)}>
+              <button className="pbl-flat-button pbl-student-password-toggle" type="button" aria-label={showPassword ? "隐藏密码" : "显示密码"} aria-pressed={showPassword} onClick={() => setShowPassword(!showPassword)}>
                 {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
           </span>

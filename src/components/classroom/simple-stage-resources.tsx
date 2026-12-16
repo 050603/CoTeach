@@ -1149,14 +1149,16 @@ export function StudentPdfResourceViewer({
   title,
   progressKey,
   onReady,
+  localFile,
 }: {
   url: string;
   title: string;
-  progressKey: string;
-  onReady: () => void;
+  progressKey?: string;
+  onReady?: () => void;
+  localFile?: File;
 }) {
-  const resource: CourseResource = { id: progressKey, title, type: "PDF", size: "", url, downloadedBy: [] };
-  return <PdfViewer compact fullscreen={false} mode="self" onReady={onReady} progressKey={progressKey} resource={resource} />;
+  const resource: CourseResource = { id: progressKey || "preview", title, type: "PDF", size: "", url, downloadedBy: [] };
+  return <PdfViewer compact fullscreen={false} mode="self" onReady={onReady} progressKey={progressKey} resource={resource} localFile={localFile} />;
 }
 
 function PdfControls({ floating = false, controlsRef, children, className, ...props }: HTMLAttributes<HTMLDivElement> & { floating?: boolean; controlsRef?: RefObject<HTMLDivElement | null> }) {
@@ -1230,6 +1232,7 @@ function PdfPageNavigation({ page, pageCount, onPageChange }: { page: number; pa
 
 function PdfViewer({
   resource,
+  localFile,
   mode,
   projection,
   onViewStateChange,
@@ -1246,6 +1249,7 @@ function PdfViewer({
   toolbarAction,
 }: {
   resource: CourseResource;
+  localFile?: File;
   mode: ViewerMode;
   projection?: ClassroomResourceProjection;
   onViewStateChange?: (patch: ViewStatePatch) => void;
@@ -1312,7 +1316,7 @@ function PdfViewer({
   useEffect(() => {
     const controller = new AbortController();
     let loadedPdf: PdfDocument | undefined;
-    void openPreviewPdf<PdfDocument>(previewUrl!, controller.signal)
+    void openPreviewPdf<PdfDocument>(previewUrl ?? "", controller.signal, localFile ? () => localFile.arrayBuffer() : undefined)
       .then((document) => {
         if (controller.signal.aborted) { void document.destroy?.(); return; }
         loadedPdf = document;
@@ -1327,7 +1331,7 @@ function PdfViewer({
       if (syncTimerRef.current !== undefined) window.clearTimeout(syncTimerRef.current);
       void loadedPdf?.destroy?.();
     };
-  }, [previewUrl]);
+  }, [previewUrl, localFile]);
 
   useEffect(() => {
     if (mode !== "follower" || !pdf) return;

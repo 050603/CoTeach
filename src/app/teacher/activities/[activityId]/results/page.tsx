@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
 import { ClipboardCheck, PencilLine, RefreshCw } from "lucide-react";
 import { TeacherPlatformHeader, TeacherPlatformPage } from "@/components/platform/teacher-shell";
 import { teacherPlatformFetch } from "@/lib/platform/client";
@@ -41,32 +42,18 @@ export default function TeacherActivityResultsPage() {
 
 function ActivityResultsContent({ activityId }: { activityId: string }) {
   const [result, setResult] = useState<ActivityResults | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | ActivityResults["students"][number]["status"]>("all");
-  const controller = useRef<AbortController | null>(null);
-  const load = useCallback(async () => {
-    controller.current?.abort();
-    const request = new AbortController();
-    controller.current = request;
-    setBusy(true);
-    try {
-      const response = await teacherPlatformFetch(`/api/platform/activities/${encodeURIComponent(activityId)}/results`, { cache: "no-store", signal: request.signal });
+  const { refresh: load, syncing: busy, error } = useVisibilityPolling<ActivityResults>({
+    scopeKey: activityId, intervalMs: 15_000, timeoutMs: 30_000,
+    async request(signal) {
+      const response = await teacherPlatformFetch(`/api/platform/activities/${encodeURIComponent(activityId)}/results`, { cache: "no-store", signal });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message ?? "无法读取作答结果");
       if (!data.activity || !data.summary || !Array.isArray(data.students)) throw new Error("作答结果格式无效");
-      if (!request.signal.aborted) { setResult(data); setError(""); }
-    } catch (reason) {
-      if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : "无法读取作答结果");
-    } finally { if (!request.signal.aborted) setBusy(false); }
-  }, [activityId]);
-  useEffect(() => {
-    queueMicrotask(() => void load());
-    const onVisible = () => { if (document.visibilityState === "visible") void load(); };
-    const timer = window.setInterval(onVisible, 15_000);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); controller.current?.abort(); };
-  }, [load]);
+      return data;
+    },
+    onData: setResult,
+  });
   const label = result?.activity.type === "Quiz" ? "测验" : "后测";
   const filteredStudents = result?.students.filter((row) => statusFilter === "all" || row.status === statusFilter) ?? [];
   return <TeacherPlatformPage>

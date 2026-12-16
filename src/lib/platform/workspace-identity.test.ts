@@ -27,3 +27,21 @@ it("keeps roles separate and checks the next session after a completed request",
   await readWorkspaceIdentity("teacher", signal);
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
+
+it("releases a stalled shared identity read so the next navigation can recover", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetcher = vi.fn().mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce(Response.json({ user: { role: "teacher" } }));
+    vi.stubGlobal("fetch", fetcher);
+    const { signal } = new AbortController();
+    const pending = Promise.allSettled([readWorkspaceIdentity("teacher", signal), readWorkspaceIdentity("teacher", signal)]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await pending).toMatchObject([{ status: "rejected" }, { status: "rejected" }]);
+    expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+    await expect(readWorkspaceIdentity("teacher", signal)).resolves.toMatchObject({ ok: true });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

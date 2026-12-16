@@ -5,7 +5,7 @@ import { INITIAL_CHUNK_RECOVERY_SCRIPT } from "./initial-chunk-recovery";
 const origin = "http://localhost";
 const entry = origin + "/_next/static/chunks/app/layout-abc.js";
 
-function boot(storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = sessionStorage) {
+function boot(storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = sessionStorage, gatewayPath = "") {
   const doc = document.implementation.createHTMLDocument();
   Object.defineProperty(doc, "readyState", { value: "loading" });
   const reload = vi.fn();
@@ -16,8 +16,14 @@ function boot(storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = ses
     addEventListener: doc.addEventListener.bind(doc), removeEventListener: doc.removeEventListener.bind(doc),
     __openPblInitialChunks: undefined as Window["__openPblInitialChunks"],
   };
-  const location = { origin, href: origin + "/student/classroom/example", pathname: "/student/classroom/example", search: "", reload };
-  new Function("window", "document", "location", INITIAL_CHUNK_RECOVERY_SCRIPT)(win, doc, location);
+  const site = gatewayPath ? "https://webvpn.bnu.edu.cn" : origin;
+  const pathname = gatewayPath + "/student/classroom/example";
+  const location = { origin: site, href: site + pathname, pathname, search: "", reload };
+  // The gateway can also rewrite URL literals in inline scripts.
+  const scriptText = gatewayPath
+    ? INITIAL_CHUNK_RECOVERY_SCRIPT.replace(/(src|href)="\/(?!\/)/g, '$1="' + gatewayPath + '/')
+    : INITIAL_CHUNK_RECOVERY_SCRIPT;
+  new Function("window", "document", "location", scriptText)(win, doc, location);
   function script(src = entry) {
     const el = doc.createElement("script");
     el.src = src;
@@ -131,5 +137,36 @@ describe("initial chunk recovery", () => {
     page.script().dispatchEvent(new Event("error"));
     expect(page.reload).not.toHaveBeenCalled();
     expect(page.doc.querySelector("a")).not.toBeNull();
+  });
+});
+
+describe("gateway stylesheet reuse", () => {
+  const prefix = "/https/0123456789abcdef0123456789abcdef";
+  const href = "/_next/static/css/12abcdef.css?dpl=build_1";
+  const selector = `link[rel="stylesheet"][href="${href}"]`;
+  it.each(["", "https://webvpn.bnu.edu.cn"])("finds the exact stylesheet already routed by the gateway (%s)", base => {
+    const { doc } = boot(sessionStorage, prefix);
+    doc.head.innerHTML = `<link rel="stylesheet" href="${base}${prefix}${href}">`;
+    const mapped = doc.head.firstChild;
+    expect(doc.querySelector(selector)).toBe(mapped);
+    expect(doc.querySelector(selector.replace("build_1", "build_2"))).toBeNull();
+    expect(doc.querySelector(selector + "[media]")).toBeNull();
+    doc.head.insertAdjacentHTML("beforeend", `<link rel="stylesheet" href="${href}">`);
+    expect(doc.querySelector(selector)).toBe(doc.head.lastChild);
+  });
+  it("routes the small header logo preload through the same gateway as the image", () => {
+    const { doc } = boot(sessionStorage, prefix);
+    const logo = "/_next/image?url=%2Fbrand%2Fcoteach%2Fhorizontal-solid.png&w=256&q=75";
+    const link = doc.createElement("link");
+    link.rel = "preload";
+    link.href = logo;
+    doc.head.appendChild(link);
+    expect(link.getAttribute("href")).toBe(prefix + logo);
+  });
+  it("never matches a different mapping or changes direct visits", () => {
+    const { doc } = boot(sessionStorage, prefix);
+    doc.head.innerHTML = `<link rel="stylesheet" href="${prefix}other${href}">`;
+    expect(doc.querySelector(selector)).toBeNull();
+    expect(boot().doc.querySelector).toBe(Document.prototype.querySelector);
   });
 });

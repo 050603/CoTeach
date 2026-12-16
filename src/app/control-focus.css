@@ -40,11 +40,13 @@
 )):where(
   [data-slot="button"], .pbl-action-button,
   [data-pbl-control-feedback="action"], button:is([type="submit"], [type="reset"]),
-  .pbl-auth-primary, .pbl-auth-password-toggle, .pbl-student-password-toggle,
-  .pbl-teacher-create-button, .pbl-teacher-button, .pbl-row-more-button, .pbl-teacher-add-activity,
-  .pbl-dialog-primary, .pbl-dialog-secondary, .pbl-course-quick-action, .pbl-course-open-action,
+  .pbl-auth-primary, .pbl-auth-secondary, .pbl-teacher-create-button, .pbl-teacher-button,
+  .pbl-dialog-primary, .pbl-dialog-secondary, .pbl-course-open-action,
   input, textarea, select, [role="combobox"], [data-pbl-focus-surface], .pbl-student-code-cell
-):not(:where([role="tab"], [data-slot="tabs-trigger"], [data-variant="link"], [data-variant="text"])) {
+):not(:where(
+  [role="tab"], [data-slot="tabs-trigger"], .pbl-teacher-button[aria-pressed], .pbl-flat-button,
+  [data-variant="link"], [data-variant="text"], [data-variant="ghost"]
+)) {
   @layer base {
     @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
       translate: var(--pbl-control-translate, revert-layer);
@@ -98,6 +100,37 @@
     [data-pbl-focus-surface] :is(input, textarea, select)
   )) {
     border-color: var(--pbl-control-focus-border, var(--pbl-border-strong)) !important;
+  }
+}
+
+/* Flat actions keep their hit area stationary. Components with their own
+   hover palette (ghost/text) keep it, including in dark themes. */
+:is(.pbl-flat-button, [data-slot="button"]:is([data-variant="ghost"], [data-variant="text"])):not(:where(
+  html:has([data-pbl-control-feedback="classroom"]) *,
+  [data-pbl-control-feedback="local"], [data-pbl-control-feedback="local"] *,
+  [role="tab"], [data-slot="tabs-trigger"], :disabled, [aria-disabled="true"], [data-disabled]
+)) {
+  transition: color 150ms ease-out, background-color 150ms ease-out;
+
+  @media (hover: hover) {
+    &:where(.pbl-flat-button):hover {
+      background-color: var(--pbl-flat-hover, color-mix(in srgb, currentColor 8%, transparent));
+    }
+  }
+
+  &:active {
+    background-color: var(--pbl-flat-pressed, color-mix(in srgb, currentColor 15%, transparent));
+    transition-duration: 60ms;
+  }
+
+  &:focus-visible {
+    outline: var(--pbl-control-focus-outline, 2px solid var(--pbl-focus-color, currentColor));
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
   }
 }
 

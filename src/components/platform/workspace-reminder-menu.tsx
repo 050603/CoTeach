@@ -3,7 +3,8 @@
 import { browserAppPathname } from "@/lib/browser/campus-path";
 import Link from "next/link";
 import { Bell, ChevronRight } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { WorkspaceReminders } from "@/lib/platform/workspace-reminders";
 
@@ -13,46 +14,24 @@ export function WorkspaceReminderMenu({ themeClassName, onNavigate }: {
 }) {
   const [open, setOpen] = useState(false);
   const [reminders, setReminders] = useState<WorkspaceReminders | null>(null);
-  const [failed, setFailed] = useState(false);
-  const pending = useRef<AbortController | null>(null);
-
-  const refresh = useCallback(async () => {
-    if (document.visibilityState === "hidden") return;
-    pending.current?.abort();
-    const controller = new AbortController();
-    pending.current = controller;
-    try {
+  const { refresh, invalidate, error: failed } = useVisibilityPolling<WorkspaceReminders>({
+    scopeKey: "teacher.reminders", intervalMs: 60_000,
+    async request(signal) {
       const response = await fetch("/api/platform/workspace/reminders", {
-        headers: { "X-OpenPBL-Role": "teacher" }, cache: "no-store", signal: controller.signal,
+        headers: { "X-OpenPBL-Role": "teacher" }, cache: "no-store", signal,
       });
-      if (!response.ok) throw new Error();
-      const data: WorkspaceReminders = await response.json();
-      if (!Array.isArray(data?.passwordResets) || !Number.isInteger(data.teacherApplicationCount)) throw new Error();
-      if (!controller.signal.aborted) {
-        setReminders(data);
-        setFailed(false);
-      }
-    } catch {
-      if (!controller.signal.aborted) {
-        setReminders(null);
-        setFailed(true);
-      }
-    }
-  }, []);
-
+      if (!response.ok) throw new Error("待办提醒加载失败");
+      const data = await response.json();
+      if (!Array.isArray(data?.passwordResets) || !Number.isInteger(data.teacherApplicationCount)) throw new Error("待办提醒格式无效");
+      return data;
+    },
+    onData: setReminders,
+  });
   useEffect(() => {
-    const initial = window.setTimeout(refresh, 0);
-    const timer = window.setInterval(refresh, 60_000);
-    document.addEventListener("visibilitychange", refresh);
-    window.addEventListener("workspace-todos-updated", refresh);
-    return () => {
-      pending.current?.abort();
-      window.clearTimeout(initial);
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-      window.removeEventListener("workspace-todos-updated", refresh);
-    };
-  }, [refresh]);
+    const changed = () => { invalidate(); void refresh(); };
+    window.addEventListener("workspace-todos-updated", changed);
+    return () => window.removeEventListener("workspace-todos-updated", changed);
+  }, [invalidate, refresh]);
 
   const count = reminders ? reminders.teacherApplicationCount + reminders.passwordResets.length : 0;
 

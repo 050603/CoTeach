@@ -58,7 +58,7 @@ pnpm exec playwright test e2e/textbook-markdown.spec.ts --workers=1
 
 ### 检查教师与学生页面加载耗时
 
-教师课程库、教学班列表与详情、教材列表与详情，以及学生课程列表、课程详情、活动详情会记录浏览器 User Timing 条目 `coteach.page-visible`。在同一标签页完成常用操作后，开发者工具运行 `console.table(window.coTeachPageTimings())`，可按页面、首次文档进入、刷新、客户端切换和历史返回分别查看样本量及 P95。列表为空和读取失败各自成组。当前文档的单次样本可用 `performance.getEntriesByName("coteach.page-visible").map(entry => entry.detail)` 读取，Playwright 可通过 `page.evaluate` 读取同一数据。
+教师课程库、教学班列表与详情、教材列表与详情、作业看板、新建、编辑、批阅与讲评页，以及学生课程列表、课程详情、活动详情会记录浏览器 User Timing 条目 `coteach.page-visible`。在同一标签页完成常用操作后，开发者工具运行 `console.table(window.coTeachPageTimings())`，可按页面、首次文档进入、刷新、客户端切换和历史返回分别查看样本量及 P95。列表为空和读取失败各自成组。当前文档的单次样本可用 `performance.getEntriesByName("coteach.page-visible").map(entry => entry.detail)` 读取，Playwright 可通过 `page.evaluate` 读取同一数据。
 
 `visibleMs` 量到核心数据提交到页面后的绘制机会，包括客户端挂载开销。普通站内链接从点击起算，程序跳转从路由开始起算。`requestStartMs` 记录本次进入到首次业务请求发出的时间；服务端已提供数据或浏览器恢复已有状态时为 `null`。每个标签页仅保留最近 200 条固定页面类别与耗时，切到后台的未完成测量会舍弃。比较改动前后请使用同一账号范围、数据规模和网络条件，并记录样本数。
 

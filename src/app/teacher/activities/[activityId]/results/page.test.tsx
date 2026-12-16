@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Page from "./page";
 
@@ -23,6 +23,21 @@ beforeEach(() => { vi.resetAllMocks(); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("teacher standalone assessment results", () => {
+  it("accepts a slow first read across a refresh interval and a window focus", async () => {
+    vi.useFakeTimers();
+    try {
+      fetcher.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(Response.json(result)), 16_000)));
+      render(<Page />);
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      fireEvent.focus(window);
+      await act(() => vi.advanceTimersByTimeAsync(16_000));
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("heading", { name: "课后学习检查" })).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["PostTest", "Quiz"])("shows %s results and saved answers without opening an editor", async (type) => {
     fetcher.mockResolvedValue(Response.json({ ...result, activity: { ...result.activity, type } }));
     render(<Page />);

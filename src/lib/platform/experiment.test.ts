@@ -80,6 +80,7 @@ describe("classroom experiment questions", () => {
     const publicQuestions = publicExperimentConfig(configured);
     expect(publicQuestions?.pretest[0]).toEqual({ id: "single", type: "single-choice", prompt: "选择", options: ["甲", "乙"] });
     expect(JSON.stringify(publicQuestions)).not.toContain("correctAnswer");
+    expect(publicActivityConfig({ schemaVersion: 2, exportNameTemplate: "{学号}" })).toEqual({ schemaVersion: 2 });
     expect(publicActivityConfig({ schemaVersion: 1, experiment: configured, content: "lesson" })).toEqual({ schemaVersion: 1, content: "lesson" });
   });
 

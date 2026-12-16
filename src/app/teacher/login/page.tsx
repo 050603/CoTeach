@@ -113,7 +113,7 @@ function TeacherLoginPageContent() {
                 type={showPassword ? "text" : "password"}
               />
               <button
-                className="pbl-auth-password-toggle"
+                className="pbl-flat-button pbl-auth-password-toggle"
                 type="button"
                 aria-label={showPassword ? "隐藏密码" : "显示密码"}
                 aria-pressed={showPassword}

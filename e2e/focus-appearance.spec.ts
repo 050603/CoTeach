@@ -25,7 +25,11 @@ for (const role of ['student', 'teacher']) {
     await expectFocusFeedback(password.locator('..'));
     await password.press('Tab');
     await expect(button).toBeFocused();
-    await expectFocusFeedback(button);
+    await expect(button).toHaveCSS('outline-style', 'solid');
+    await expect(button).toHaveCSS('box-shadow', 'none');
+    await expect(button).toHaveCSS('translate', 'none');
+    await button.hover();
+    await expect(button).toHaveCSS('box-shadow', 'none');
 
     if (role === 'student') {
       await password.click();
@@ -71,7 +75,11 @@ async function focusMatrix(page: Page) {
       <div class="monaco-editor"><textarea class="inputarea" aria-label="代码输入"></textarea></div>
       <button class="pbl-choice" aria-pressed="true">已选项目</button>
       <button class="pbl-choice" aria-pressed="false">其他项目</button>
-      <button data-slot="button">悬停按钮</button>`;
+      <button data-slot="button">悬停按钮</button>
+      <button data-slot="button" data-variant="ghost">图标操作</button>
+      <button data-slot="button" data-variant="text">文字操作</button>
+      <button class="pbl-flat-button" type="submit">轻量提交</button>
+      <button class="pbl-flat-button" disabled>不可用操作</button>`;
     document.body.append(fixture);
   });
   return page.locator('#focus-matrix');
@@ -103,6 +111,19 @@ test('focused and hovered controls lift without changing dimensions or disturbin
   const idle = (await hover.boundingBox())!;
   await hover.hover();
   await expect.poll(() => hover.boundingBox()).toEqual({ ...idle, y: idle.y - 1 });
+});
+
+test('flat variants stay in place even when used for submission', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const matrix = await focusMatrix(page);
+  for (const name of ['图标操作', '文字操作', '轻量提交', '不可用操作']) {
+    const control = matrix.getByRole('button', { name, exact: true });
+    const background = await control.evaluate(element => getComputedStyle(element).backgroundColor);
+    await control.hover();
+    await expect(control).toHaveCSS('translate', 'none');
+    await expect(control).toHaveCSS('box-shadow', 'none');
+    if (await control.isDisabled()) await expect(control).toHaveCSS('background-color', background);
+  }
 });
 
 test('hover, focus and selection use shadows without stacking outlines', async ({ page }) => {

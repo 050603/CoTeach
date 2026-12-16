@@ -2,10 +2,13 @@ import type { AssignmentGrade as Grade, Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
 import { PlatformError } from "@/lib/platform/platform-error";
-import type { AssignmentAnswers, AssignmentAttempt, AssignmentBoard, AssignmentGrade, AssignmentInfo, StudentAssignment } from "./contract";
+import type { AssignmentAnswers, AssignmentAttempt, AssignmentBoard, AssignmentBoardMode, AssignmentGrade, AssignmentInfo, StudentAssignment } from "./contract";
 import { assignmentConfig, assignmentWindow, fileAnswers } from "./config";
 import { memberStatuses, studentAccess, teacherAccess, type AssignmentActivity } from "./access";
 import { fileInfo } from "./files";
+import { assignmentExtensions } from "./contract";
+import { newAssignmentTarget } from "./editor-target";
+import { teacherForOffering } from "@/lib/platform/repository";
 
 const fileInclude = {asset: true} as const;
 const submissionInclude = {
@@ -29,7 +32,13 @@ function attempt(row: Submission, sequence: number, role: Role): AssignmentAttem
   const answers = value.answer ? {answer: value.answer} : value.answers ?? {};
   return {
     id: row.id, submittedAt:row.submittedAt.toISOString(), sequence, answers,
-    files: row.assignmentAttachments.map(ref => fileInfo(ref.file)),
+    files: row.assignmentAttachments.map((ref, index) => {
+      const file = fileInfo(ref.file);
+      if (role !== "present") return file;
+      // A display label alone would still leak original filenames in the HTML / RSC payload.
+      const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+      return { ...file, name: `附件 ${index + 1}${assignmentExtensions.includes(ext) ? "." + ext : ""}`, error: undefined };
+    }),
     grade: gradeForRole(row.assignmentGrade, role),
   };
 }
@@ -40,6 +49,7 @@ async function activityInfo(activity: AssignmentActivity, role: Role, locked: bo
   const collectionBlockedBy = courseStatus === "FINISHED" ? "finished" : courseStatus !== "OPEN" ? "course"
     : !chapter.isOpen || (chapter.opensAt && chapter.opensAt > new Date()) ? "chapter" : undefined;
   if (role === "present") config.materials = [];
+  if (role !== "teacher") delete config.exportNameTemplate;
   const ids = config.materials.flatMap(item => item.fileId ? [item.fileId] : []);
   const files = ids.length ? await prisma.assignmentFile.findMany({
     where: {activityId:activity.id, enrollmentId:null, id:{in:ids}, asset:{deletedAt:null}}, include: fileInclude,
@@ -53,16 +63,35 @@ async function activityInfo(activity: AssignmentActivity, role: Role, locked: bo
     readOnly: activity.chapter.offering.status.toUpperCase() === "ARCHIVED", config, files:files.map(fileInfo),
   };
 }
-export async function getBoard(claims: AuthClaims, id: string, present = false): Promise<AssignmentBoard> {
+export async function getAssignmentSettings(claims: AuthClaims, id: string) {
+  const activity = await teacherAccess(claims, id);
+  const submitted = await prisma.activitySubmission.findFirst({ where: { activityId: id }, select: { id: true } });
+  return activityInfo(activity, "teacher", Boolean(submitted));
+}
+
+export async function getNewAssignmentTarget(claims: AuthClaims, offeringId: string, chapterId: string) {
+  await teacherForOffering(claims, offeringId);
+  const chapter = await prisma.chapter.findFirst({
+    where: { id: chapterId, offeringId, archivedAt: null },
+    select: { title: true, offering: { select: { name: true, status: true } } },
+  });
+  if (!chapter) return;
+  return newAssignmentTarget(offeringId, chapterId, chapter.offering.name, chapter.title, chapter.offering.status);
+}
+
+export async function getBoard(claims: AuthClaims, id: string, mode: AssignmentBoardMode = "board"): Promise<AssignmentBoard> {
+  const present = mode === "present";
+  const latestOnly = mode !== "board";
   const activity = await teacherAccess(claims, id);
   const role = present ? "present" : "teacher";
   const members = await prisma.enrollment.findMany({
     where: {offeringId:activity.chapter.offeringId, status:{in:memberStatuses},
-      ...(present ? {submissions:{some:{activityId:id}}} : {})},
+      ...(latestOnly ? {submissions:{some:{activityId:id}}} : {})},
     orderBy:[{joinedAt:"asc"},{id:"asc"}],
     select:{id:true, user:{select:{displayName:true,username:!present}},
       assignmentStates:{where:{activityId:id},select:{extendedUntil:true}},
-      submissions:{where:{activityId:id}, orderBy, ...(present ? {take:1} : {}),
+      _count: mode === "grading" ? {select:{submissions:{where:{activityId:id}}}} : false,
+      submissions:{where:{activityId:id}, orderBy, ...(latestOnly ? {take:1} : {}),
         include:{...submissionInclude, assignmentGrade:!present}},
     },
   });
@@ -73,7 +102,7 @@ export async function getBoard(claims: AuthClaims, id: string, present = false):
     return {
       enrollmentId:row.id, name:row.user.displayName, username:present ? "" : row.user.username,
       dueAt:present ? null : dueAt, extended: !present && extended,
-      attempts:row.submissions.map((entry,index) => attempt(entry, row.submissions.length-index, role)),
+      attempts:row.submissions.map((entry,index) => attempt(entry, (row._count?.submissions ?? row.submissions.length) - index, role)),
     };
   })};
 }

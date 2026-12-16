@@ -145,6 +145,63 @@ test.afterEach(async ({ page, browser }, info) => {
   if (!page.isClosed()) await info.attach('final-flow-state', { body: await page.screenshot({ fullPage: false }), contentType: 'image/png' });
 });
 
+for (const width of [1366, 390]) {
+  test(`teacher course actions distinguish flat and raised controls at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await installApp(page, 'teacher');
+    await page.goto(`/teacher/classes/${courseId}`);
+    await expect(page.getByRole('heading', { name: courseName })).toBeVisible({ timeout: 15_000 });
+    const assignment = page.getByRole('link', { name: '添加作业' });
+    const content = page.getByRole('button', { name: '添加学习内容' });
+    for (const control of [
+      page.getByRole('link', { name: /学生管理/ }),
+      page.getByRole('button', { name: /学生邀请码/ }),
+      page.getByRole('button', { name: /课程设置/ }),
+      page.getByRole('button', { name: '观察与反思更多操作' }),
+      assignment, content,
+    ]) {
+      const title = control.locator('strong');
+      await expect(control).toBeVisible();
+      const quickAction = await title.count() > 0;
+      const feedback = quickAction ? title : control;
+      const property = quickAction ? 'color' : 'background-color';
+      const initial = await feedback.evaluate((el, prop) => getComputedStyle(el).getPropertyValue(prop), property);
+      const divider = await control.evaluate(el => getComputedStyle(el).borderLeft);
+      await control.hover();
+      await expect(feedback).not.toHaveCSS(property, initial);
+      await expect(control).toHaveCSS('box-shadow', 'none');
+      await expect(control).toHaveCSS('translate', 'none');
+      await expect(control).toHaveCSS('border-left', divider);
+      if (quickAction) {
+        await expect(control).toHaveCSS('background-image', 'none');
+        await expect(control).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+      }
+    }
+    // Pause at the pressed state without invoking the action.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(content).toHaveCSS('transition-duration', '0s');
+    const hoverColor = await content.evaluate(el => getComputedStyle(el).backgroundColor);
+    await page.mouse.down();
+    await expect(content).not.toHaveCSS('background-color', hoverColor);
+    await expect(content).toHaveCSS('translate', 'none');
+    await page.mouse.move(1, 1);
+    await page.mouse.up();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await assignment.focus();
+    await page.keyboard.press('Tab');
+    await expect(content).toBeFocused();
+    await expect(content).toHaveCSS('outline-style', 'solid');
+    await expect(content).toHaveCSS('box-shadow', 'none');
+    await expect(content).toHaveCSS('translate', 'none');
+    const addChapter = page.getByRole('button', { name: '添加章节', exact: true });
+    await addChapter.hover();
+    await expect(addChapter).toHaveCSS('translate', '0px -1px');
+    await expect(addChapter).not.toHaveCSS('box-shadow', 'none');
+    await assertUsablePage(page);
+  });
+}
+
 for (const profile of [
   { name: 'desktop-100pct', width: 1366, height: 768 },
   { name: 'desktop-150pct-equivalent', width: 911, height: 512 },

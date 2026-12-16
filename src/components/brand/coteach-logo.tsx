@@ -1,6 +1,6 @@
 "use client";
 
-import Image from "next/image";
+import Image, { getImageProps } from "next/image";
 import type { CSSProperties } from "react";
 import { browserAppUrl, campusGatewayPrefix } from "@/lib/browser/campus-path";
 
@@ -54,6 +54,11 @@ export function CoTeachLogo({
   priority = false,
 }: CoTeachLogoProps) {
   const width = Math.round(height * RATIOS[variant]);
+  // Use one small, high-density source for the workspace header. Its preload
+  // and its image must resolve to the same URL through the campus gateway.
+  const source = variant === "horizontalSolid" && height <= 48
+    ? getImageProps({ src: SOURCES[variant], alt: "CoTeach", width, height }).props.src
+    : SOURCES[variant];
 
   return (
     <span
@@ -67,7 +72,7 @@ export function CoTeachLogo({
       }}
     >
       <Image
-        src={browserAppUrl(SOURCES[variant])}
+        src={browserAppUrl(source)}
         alt="CoTeach"
         width={width}
         height={height}

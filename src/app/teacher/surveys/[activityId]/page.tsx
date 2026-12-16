@@ -4,7 +4,8 @@
 import Link from "next/link";
 import { teacherActivityEditHref } from "@/lib/platform/activity";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { BarChart3, ChevronLeft, ChevronRight, Clock3, ClipboardList, Maximize2, Minimize2, Pause, Play, Quote, RefreshCw, UserRound, UsersRound } from "lucide-react";
 import { SurveyWordCloud } from "@/components/platform/survey-word-cloud";
 import { teacherPlatformFetch } from "@/lib/platform/client";
@@ -75,11 +76,12 @@ function ChoiceChart({ question, selectedOptionId, onSelect }: { question: Choic
 
 export default function SurveyDashboardPage() {
   const { activityId } = useParams<{ activityId: string }>();
+  return <SurveyDashboard key={activityId} activityId={activityId} />;
+}
+
+function SurveyDashboard({ activityId }: { activityId: string }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [result, setResult] = useState<SurveyResult | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [questionIndex, setQuestionIndex] = useState(0);
   const [presentation, setPresentation] = useState(false);
   const [autoPlay, setAutoPlay] = useState(false);
@@ -87,22 +89,18 @@ export default function SurveyDashboardPage() {
   const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
   const selectedChoiceRef = useRef<HTMLButtonElement>(null);
 
-  const load = useCallback(async (quiet = false) => {
-    if (!quiet) setRefreshing(true);
-    try {
-      const response = await teacherPlatformFetch(`/api/platform/activities/${activityId}/survey-results`, { cache: "no-store" });
+  const { refresh: load, syncing: refreshing, error: readError } = useVisibilityPolling<SurveyResult>({
+    scopeKey: activityId, intervalMs: 4_000, timeoutMs: 30_000,
+    async request(signal) {
+      const response = await teacherPlatformFetch(`/api/platform/activities/${encodeURIComponent(activityId)}/survey-results`, { cache: "no-store", signal });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message ?? "无法加载问卷数据");
-      setResult(data); setError("");
-    } catch (reason) {
-      if (!quiet) setError(reason instanceof Error ? reason.message : "加载失败");
-    } finally {
-      setLoading(false); if (!quiet) setRefreshing(false);
-    }
-  }, [activityId]);
-
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { const timer = window.setInterval(() => void load(true), 4_000); return () => window.clearInterval(timer); }, [load]);
+      return data;
+    },
+    onData: setResult,
+  });
+  const loading = !result && !readError;
+  const error = result ? undefined : readError;
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("display") === "1") setPresentation(true);
     const sync = () => { if (!document.fullscreenElement) setPresentation(false); };

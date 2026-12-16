@@ -71,7 +71,7 @@ export function installCampusGateway() {
   // Some gateways rewrite scripts but leave the server-rendered poster,
   // logo and <source> untouched. Keep preload="none" on the intro film.
   const mapPublicMedia = () => {
-    for (const el of document.querySelectorAll('img[src^="/brand/"], image[href^="/brand/"], video[poster^="/media/"], video > source[src^="/media/"]')) {
+    for (const el of document.querySelectorAll('img[src^="/brand/"], img[src^="/_next/image?url=%2Fbrand%2F"], image[href^="/brand/"], video[poster^="/media/"], video > source[src^="/media/"]')) {
       const key = el instanceof HTMLVideoElement ? "poster" : el.localName === "image" ? "href" : "src";
       const value = el.getAttribute(key)!;
       const mapped = browserAppUrl(value);

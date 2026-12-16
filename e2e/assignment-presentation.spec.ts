@@ -2,12 +2,12 @@ import { expect, test, type BrowserContext } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
-import type { AssignmentAttempt, AssignmentBoard, AssignmentFileInfo } from "../src/lib/assignments/contract";
+import type { AssignmentAttempt, AssignmentBoard, AssignmentEdit, AssignmentFileInfo } from "../src/lib/assignments/contract";
 import { authCookieName, authTokenAudience, isSecureCookieDeployment } from "../src/lib/auth/deployment";
 
 test.use({ serviceWorkers: "block", viewport: { width: 1366, height: 768 } });
 
-async function assignmentFixture(context: BrowserContext, baseURL: string | undefined, view: "student" | "board" | "present") {
+async function assignmentFixture(context: BrowserContext, baseURL: string | undefined, view: "student" | "board" | "present", edits?: AssignmentEdit[]) {
   if (!baseURL || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname)) {
     throw new Error("Assignment presentation fixtures require a local acceptance server.");
   }
@@ -36,7 +36,8 @@ async function assignmentFixture(context: BrowserContext, baseURL: string | unde
       id: "presentation-fixture", title: "学生作品讲评", description: "", offeringId: "fixture", offeringName: "课堂",
       chapterId: "chapter", chapterTitle: "观察", isOpen: true, opensAt: null, locked: true, readOnly: false,
       version: 1, files: [], config: { schemaVersion: 2, dueAt: null, materials: [], maxScore: 100,
-        fields: [{ id: "work", type: "file", label: "演示材料", required: false }, { id: "text", type: "long", label: "观察", required: false }] },
+        fields: [{ id: "work", type: "file", label: "演示材料", required: false, extensions: ["pptx", "docx"], maxFiles: 2, maxMiB: 50 },
+          { id: "text", type: "long", label: "观察", required: false }] },
     },
     students: ["陈同学", "李同学"].map((name, i) => ({
       name, username: "", enrollmentId: "student-" + i, dueAt: null, extended: false,
@@ -57,6 +58,12 @@ async function assignmentFixture(context: BrowserContext, baseURL: string | unde
   await context.route("**/api/**", route => {
     const request = route.request();
     const url = new URL(request.url());
+    if (view === "board" && edits && request.method() === "PATCH" && url.pathname === "/api/platform/activities/presentation-fixture/manage") {
+      const edit = request.postDataJSON() as AssignmentEdit;
+      edits.push(edit);
+      board.activity.config = edit.config;
+      return route.fulfill({ json: { activity: board.activity } });
+    }
     if (request.method() === "GET") {
       if (view !== "present" && ["/api/auth/me", "/api/platform/auth/student-profile"].includes(url.pathname)) return route.fulfill({ json: { user } });
       if (view === "board" && url.pathname === "/api/platform/workspace/reminders") {
@@ -98,6 +105,32 @@ test("手机上长作业要求可以展开，上传和提交入口在首屏", as
   await expect(page.getByRole("heading", { name: "作业要求" })).toBeHidden();
   expect(unexpected).toEqual([]);
 });
+
+for (const [width, height] of [[1366, 768], [768, 1024], [390, 844]]) {
+  test(`已有提交后可预览和修改全班文件的导出命名（${width}×${height}）`, async ({ page, context, baseURL }) => {
+    const edits: AssignmentEdit[] = [];
+    const unexpected = await assignmentFixture(context, baseURL, "board", edits);
+    await page.setViewportSize({ width, height });
+    await page.goto("/teacher/assignments/presentation-fixture/edit");
+    const template = page.getByRole("textbox", { name: "导出文件名" });
+    await expect(template).toHaveValue("{学号}_{姓名}_{作业名称}");
+    await expect(page.getByText(/20260001_张同学_学生作品讲评\.pptx/)).toBeVisible();
+    await expect(page.getByLabel("作业满分")).toBeDisabled();
+    await template.fill("{姓名}-{学号}");
+    await expect(page.getByText(/张同学-20260001\.pptx/)).toBeVisible();
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(await overflow()).toBeLessThanOrEqual(1);
+    await page.getByRole("button", { name: "保存设置" }).click();
+    const download = page.getByRole("link", { name: "导出全班文件" });
+    await expect(download).toBeVisible();
+    await expect(download).toHaveAttribute("href", "/api/platform/activities/presentation-fixture/assignment/export");
+    expect(await overflow()).toBeLessThanOrEqual(1);
+    expect(edits).toMatchObject([{ version: 1, config: { exportNameTemplate: "{姓名}-{学号}" } }]);
+    await page.getByRole("link", { name: "编辑作业" }).click();
+    await expect(template).toHaveValue("{姓名}-{学号}");
+    expect(unexpected).toEqual([]);
+  });
+}
 
 test("平板看板的长名单不会把作品推到首屏下方", async ({ page, context, baseURL }) => {
   const unexpected = await assignmentFixture(context, baseURL, "board");

@@ -13,6 +13,7 @@ import { lockTemplateGenerationForRemoval, stopTemplateGenerationJobs } from "@/
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { generateInviteCode, normalizeInviteCode } from "@/lib/session/invite-code";
 import { ActivityConfigSchema, type ActivityType } from "./activity";
+import { applyDirectoryMove, insertChapterBefore, type DirectoryMove } from "./directory-order";
 import { SurveyConfigSchema } from "./survey";
 import { PostTestConfigSchema } from "./posttest";
 import { ExperimentConfigSchema, ExperimentQuestionSchema, evaluationContractVersion, experimentConfigFromActivity, initialClassroomRuntimeConfig, hasCompletedClassroomLearning, isPosttestOpen, publicActivityConfig, publicExperimentQuestions } from "./experiment";
@@ -632,11 +633,27 @@ export async function updateOffering(claims: AuthClaims, offeringId: string, dat
   });
 }
 
-export async function createChapter(claims: AuthClaims, offeringId: string, input: { title: string; description?: string; position?: number }) {
+async function lockDirectory(tx: Prisma.TransactionClient, claims: AuthClaims, offeringId: string) {
+  const [offering] = await tx.$queryRaw<{ status: string; archivedAt: Date | null }[]>`
+    SELECT "status", "archivedAt" FROM "CourseOffering" WHERE "id" = ${offeringId} FOR UPDATE`;
+  await teacherForOffering(claims, offeringId, tx);
+  if (!offering) throw new PlatformError("NOT_FOUND", "教学班不存在", 404);
+  if (offering.archivedAt || offering.status.toUpperCase() === "ARCHIVED") throw new PlatformError("READ_ONLY", "教学班已归档", 409);
+}
+
+export async function moveDirectoryItem(claims: AuthClaims, offeringId: string, input: DirectoryMove) {
+  return runMutationTransaction(async tx => {
+    await lockDirectory(tx, claims, offeringId);
+    await applyDirectoryMove(tx, offeringId, input);
+  });
+}
+
+export async function createChapter(claims: AuthClaims, offeringId: string, input: { title: string; description?: string; position?: number; beforeId?: string }) {
   return runMutationTransaction(async (tx) => {
-    await tx.$queryRaw`SELECT "id" FROM "CourseOffering" WHERE "id" = ${offeringId} FOR UPDATE`;
-    await teacherForOffering(claims, offeringId, tx);
-    const position = input.position ?? ((await tx.chapter.aggregate({ where: { offeringId }, _max: { position: true } }))._max.position ?? -1) + 1;
+    await lockDirectory(tx, claims, offeringId);
+    const position = input.beforeId
+      ? await insertChapterBefore(tx, offeringId, input.beforeId)
+      : input.position ?? ((await tx.chapter.aggregate({ where: { offeringId }, _max: { position: true } }))._max.position ?? -1) + 1;
     return tx.chapter.create({ data: { offeringId, title: input.title, description: input.description, position, isOpen: false } });
   });
 }

@@ -244,6 +244,7 @@ export function publicActivityConfig(config: unknown) {
   if (!config || typeof config !== "object" || Array.isArray(config)) return config;
   const { experiment: _experiment, ...safe } = config as Record<string, unknown>;
   void _experiment;
+  delete safe.exportNameTemplate;
   if (Array.isArray(safe.questions)) {
     safe.questions = safe.questions.map((question: unknown) => {
       if (!question || typeof question !== "object" || Array.isArray(question)) return question;

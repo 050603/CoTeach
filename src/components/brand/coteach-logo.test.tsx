@@ -17,6 +17,14 @@ describe("CoTeachLogo", () => {
     );
   });
 
+  it("sizes the small workspace logo without requesting the full artwork", () => {
+    render(<CoTeachLogo height={38} variant="horizontalSolid" priority />);
+    const source = new URL(screen.getByRole("img", { name: "CoTeach" }).getAttribute("src")!, "http://localhost");
+    expect(source.pathname).toBe("/_next/image");
+    expect(source.searchParams.get("url")).toBe("/brand/coteach/horizontal-solid.png");
+    expect(source.searchParams.get("w")).toBe("256");
+  });
+
   it("uses the symbol-only artwork for compact brand marks", () => {
     render(<CoTeachLogoMark size={36} />);
     const image = screen.getByRole("img", { name: "CoTeach" });

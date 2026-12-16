@@ -1,6 +1,13 @@
+import { browserAppPathname } from "@/lib/browser/campus-path";
+
 // This module runs before hydration and is also used by the page components.
 // Only the active transition keeps its destination URL. Stored samples contain fixed route labels.
 const routes = {
+  "teacher.assignmentNew": /^\/teacher\/assignments\/new\/?$/,
+  "teacher.assignment": /^\/teacher\/assignments\/[^/]+\/?$/,
+  "teacher.assignmentGrading": /^\/teacher\/assignments\/[^/]+\/grading\/?$/,
+  "teacher.assignmentPresent": /^\/teacher\/assignments\/[^/]+\/present\/?$/,
+  "teacher.assignmentEdit": /^\/teacher\/assignments\/[^/]+\/edit\/?$/,
   "teacher.templates": /^\/teacher\/templates\/?$/,
   "teacher.classes": /^\/teacher\/classes\/?$/,
   "teacher.class": /^\/teacher\/classes\/[^/]+\/?$/,
@@ -67,18 +74,19 @@ function historySamples() {
 
 function pageDestination(page: WorkspacePage, url: Pick<URL, "pathname" | "search">) {
   // The textbook reader restores its view and section in the URL after hydration.
-  return page === "teacher.textbook" ? url.pathname : url.pathname + url.search;
+  const path = browserAppPathname(url.pathname);
+  return page === "teacher.textbook" ? path : path + url.search;
 }
 
 function begin(url: URL, navigation: Navigation, start: number) {
-  const page = (Object.keys(routes) as WorkspacePage[]).find(key => routes[key].test(url.pathname));
+  const page = (Object.keys(routes) as WorkspacePage[]).find(key => routes[key].test(browserAppPathname(url.pathname)));
   active = page && !document.hidden ? { page, destination: pageDestination(page, url), navigation, start } : null;
 }
 
 export function beginWorkspaceNavigation(href: string, type: "push" | "replace" | "traverse") {
   const url = new URL(href, location.href);
   const now = performance.now();
-  const fromClick = type !== "traverse" && click && click.destination === url.pathname + url.search && now - click.start < 1500;
+  const fromClick = type !== "traverse" && click && click.destination === browserAppPathname(url.pathname) + url.search && now - click.start < 1500;
   begin(url, type === "traverse" ? "history" : "client", fromClick && click ? click.start : now);
   click = null;
 }
@@ -122,7 +130,7 @@ export function installWorkspacePageTiming() {
     if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
     const link = event.target.closest<HTMLAnchorElement>("a[href]");
     if (!link || link.origin !== location.origin || link.target && link.target !== "_self") return;
-    click = { destination: link.pathname + link.search, start: performance.now() };
+    click = { destination: browserAppPathname(link.pathname) + link.search, start: performance.now() };
   }, { capture: true, passive: true });
   document.addEventListener("visibilitychange", () => { if (document.hidden) active = null; });
   window.addEventListener("pagehide", () => {

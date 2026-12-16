@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AssignmentEdit, AssignmentInfo } from "@/lib/assignments/contract";
+import { newAssignmentTarget } from "@/lib/assignments/editor-target";
 import { AssignmentEditor } from "./editor";
 
 const replace = vi.hoisted(() => vi.fn());
@@ -17,7 +18,7 @@ function backend(activity?: AssignmentInfo) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
     if (options?.method === "PATCH" || options?.method === "POST") {
       requests.push({ url, body: JSON.parse(String(options.body)) });
-      return Response.json({ activity: { id: "task" } });
+      return Response.json({ activity: { id: "task", version: requests.length } });
     }
     return Response.json(activity ? { activity, students: [] } : {
       offering: { name: "设计思维", status: "open", chapters: [{ id: "chapter", title: "发现问题" }] },
@@ -26,9 +27,17 @@ function backend(activity?: AssignmentInfo) {
   return requests;
 }
 
-afterEach(() => { cleanup(); replace.mockClear(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); replace.mockClear(); vi.unstubAllGlobals(); window.history.replaceState(null, "", "/"); });
 
 describe("作业配置", () => {
+  it("renders server-provided settings immediately without requesting the board again", () => {
+    backend();
+    const initial = { ...newAssignmentTarget("course", "chapter", "教学班", "第 1 章", "open"), id: "task", version: 3, title: "课前阅读" };
+    render(<AssignmentEditor initial={initial} activityId="task" />);
+    expect(screen.getByLabelText("作业标题")).toHaveValue("课前阅读");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("shows a live preview outside the editor form on a wide desktop", async () => {
     backend();
     const match = window.matchMedia;
@@ -41,6 +50,26 @@ describe("作业配置", () => {
     expect(within(preview).getByRole("heading", { name: "园区观察" })).toBeVisible();
     fireEvent.change(screen.getByLabelText("最多上传（个）"), { target: { value: "4" } });
     expect(within(preview).getByText(/最多 4 个/)).toBeVisible();
+  });
+
+  it("inserts naming fields at the selection, rejects unsafe templates and restores the default", async () => {
+    const requests = backend();
+    render(<AssignmentEditor offeringId="course" chapterId="chapter" />);
+    fireEvent.change(await screen.findByLabelText("作业标题"), { target: { value: "调研" } });
+    const input = screen.getByLabelText("导出文件名") as HTMLInputElement;
+    input.select();
+    fireEvent.click(screen.getByRole("button", { name: "插入姓名" }));
+    expect(input).toHaveValue("{姓名}");
+    expect(screen.getByText(/张同学\.ppt/)).toBeVisible();
+    fireEvent.change(input, { target: { value: "{姓名}/{作业名称}" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("分隔符");
+    expect(requests).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
+    expect(screen.getByText(/20260001_张同学_调研\.ppt/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].body.config.exportNameTemplate).toBe("{学号}_{姓名}_{作业名称}");
   });
 
   it("publishes file limits and the Beijing schedule to the chosen chapter, and previews without submitting", async () => {
@@ -97,6 +126,53 @@ describe("作业配置", () => {
     } });
   });
 
+  it("keeps a private draft in the editor, updates it in place and only opens the board on publication", async () => {
+    const requests = backend();
+    render(<AssignmentEditor offeringId="course" chapterId="chapter" />);
+    const title = await screen.findByLabelText("作业标题");
+    const save = screen.getByRole("button", { name: "保存草稿" });
+    fireEvent.change(title, { target: { value: "调研" } });
+    fireEvent.click(save);
+    expect(save).toBeDisabled();
+    expect(save).toHaveTextContent("保存中");
+    expect(await screen.findByText("草稿已保存，未向学生开放")).toBeVisible();
+    expect(window.location.pathname).toBe("/teacher/assignments/task/edit");
+    expect(replace).not.toHaveBeenCalled();
+
+    fireEvent.change(title, { target: { value: "调研提纲" } });
+    expect(screen.queryByText(/草稿已保存/)).toBeNull();
+    fireEvent.click(save);
+    expect(await screen.findByText(/草稿已保存/)).toBeVisible();
+    expect(replace).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "发布作业" }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/teacher/assignments/task"));
+    expect(requests).toMatchObject([
+      { url: "/api/platform/offerings/course/chapters/chapter/activities", body: { isOpen: false, title: "调研" } },
+      { url: "/api/platform/activities/task/manage", body: { version: 1, isOpen: false, title: "调研提纲" } },
+      { url: "/api/platform/activities/task/manage", body: { version: 2, isOpen: true, title: "调研提纲" } },
+    ]);
+  });
+
+  it("keeps unsaved changes and the last confirmed version when a draft update fails", async () => {
+    const requests = backend();
+    render(<AssignmentEditor offeringId="course" chapterId="chapter" />);
+    const title = await screen.findByLabelText("作业标题");
+    const save = screen.getByRole("button", { name: "保存草稿" });
+    fireEvent.change(title, { target: { value: "调研" } });
+    fireEvent.click(save);
+    await screen.findByText(/草稿已保存/);
+    fireEvent.change(title, { target: { value: "补充调研" } });
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ message: "作业已被其他操作更新" }, { status: 409 }));
+    fireEvent.click(save);
+    expect(await screen.findByRole("alert")).toHaveTextContent("作业已被其他操作更新");
+    expect(screen.queryByText(/草稿已保存/)).toBeNull();
+    expect(title).toHaveValue("补充调研");
+    fireEvent.click(save);
+    await screen.findByText(/草稿已保存/);
+    expect(requests[1]).toMatchObject({ url: "/api/platform/activities/task/manage", body: { version: 1, isOpen: false } });
+    expect(replace).not.toHaveBeenCalled();
+  });
+
   it("locks submitted rules but still lets teachers change the deadline with optimistic concurrency", async () => {
     const activity: AssignmentInfo = {
       id: "task", title: "观察报告", description: "观察社区", offeringId: "course", offeringName: "设计思维", chapterId: "chapter", chapterTitle: "发现问题",
@@ -106,6 +182,7 @@ describe("作业配置", () => {
     const requests = backend(activity);
     render(<AssignmentEditor activityId="task" />);
     expect(await screen.findByLabelText("作业满分")).toBeDisabled();
+    expect(fetch).toHaveBeenCalledWith("/api/platform/activities/task/assignment?view=settings", expect.objectContaining({ method: "GET" }));
     expect(screen.getByLabelText("名称")).toBeDisabled();
     expect(screen.getByLabelText("开放时间")).toHaveValue("2026-12-01T16:30");
     fireEvent.change(screen.getByLabelText("截止时间"), { target: { value: "2026-12-18T20:00" } });

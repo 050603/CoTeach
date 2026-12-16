@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { exportNameError } from "./export-name";
 import { assignmentExtensions, type AssignmentConfig, type AssignmentField, type AssignmentAnswers } from "./contract";
 
 const identifier = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/).refine(id => !Object.hasOwn(Object.prototype, id) && id !== "prototype");
@@ -18,6 +19,7 @@ const field = z.object({
   return true;
 }, "请完善字段的选项或上传限制");
 export const assignmentConfigSchema = z.object({
+  exportNameTemplate: z.string().trim().max(160).refine(value => !exportNameError(value)).optional(),
   schemaVersion: z.literal(2), dueAt: z.string().datetime().nullable(), maxScore: z.number().int().min(1).max(1000),
   fields: z.array(field).min(1).max(30).refine(fields => new Set(fields.map(item => item.id)).size === fields.length),
   materials: z.array(z.object({

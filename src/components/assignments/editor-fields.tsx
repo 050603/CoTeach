@@ -4,15 +4,15 @@ import { useState } from "react";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from "@/components/ui/overlays";
 import { assignmentExtensions, type AssignmentField } from "@/lib/assignments/contract";
+import { defaultFileField, documentExtensions } from "@/lib/assignments/editor-target";
 import { clientUUID } from "@/lib/uuid";
 
 export const editControl = "mt-1.5 min-h-11 w-full min-w-0 rounded-lg border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 py-2 text-sm font-normal disabled:bg-[var(--pbl-bg)]";
 export const editButton = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 text-sm font-medium enabled:hover:bg-[var(--pbl-teacher-soft)] disabled:opacity-50";
 const iconButton = "inline-flex size-11 shrink-0 items-center justify-center rounded-lg enabled:hover:bg-[var(--pbl-teacher-soft)] disabled:opacity-35";
 const kinds = { short: "单行文字", long: "多行文字", link: "链接", single: "单选", multiple: "多选", file: "文件上传" };
-const documents = ["ppt", "pptx", "pdf", "doc", "docx"];
 const groups = {
-  "文档": [...documents, "xlsx"],
+  "文档": [...documentExtensions, "xlsx"],
   "图片": ["png", "jpg", "jpeg", "gif", "webp"],
   "音视频": ["mp4", "mov", "webm", "mp3", "wav", "m4a", "ogg"],
   "压缩包": ["zip", "7z", "rar"],
@@ -21,8 +21,8 @@ const grouped = Object.values(groups).flat();
 const extensionGroups = { ...groups, "文本与代码": assignmentExtensions.filter(value => !grouped.includes(value)) };
 
 function makeField(type: AssignmentField["type"], label = ""): AssignmentField {
+  if (type === "file") return defaultFileField(label);
   const common = { id: clientUUID(), type, label, required: true };
-  if (type === "file") return { ...common, extensions: documents, maxFiles: 1, maxMiB: 50 };
   if (type === "short" || type === "long") return { ...common, maxLength: type === "short" ? 200 : 30000 };
   if (type === "single" || type === "multiple") return { ...common, options: ["选项一", "选项二"] };
   return common;
@@ -33,10 +33,6 @@ const presets = {
   "文件作业": () => [makeField("file", "作品文件")],
   "综合作业": () => [makeField("short", "作品名称"), makeField("file", "作品文件"), { ...makeField("long", "作品说明"), required: false }],
 };
-
-export function initialFields() {
-  return presets["文件作业"]();
-}
 
 export function validateFields(fields: AssignmentField[]) {
   for (const [index, field] of fields.entries()) {

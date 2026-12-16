@@ -1,12 +1,12 @@
 import type {
-  AssignmentBoard, AssignmentEdit, StudentAssignment, StudentAssignmentAction, TeacherAssignmentAction,
+  AssignmentBoard, AssignmentBoardMode, AssignmentEdit, AssignmentInfo, StudentAssignment, StudentAssignmentAction, TeacherAssignmentAction,
 } from "./contract";
 import { teacherPlatformFetch } from "@/lib/platform/client";
 
-async function call<T>(role: "teacher" | "student", url: string, method = "GET", input?: unknown): Promise<T> {
+async function call<T>(role: "teacher" | "student", url: string, method = "GET", input?: unknown, signal?: AbortSignal): Promise<T> {
   const send = role === "teacher" ? teacherPlatformFetch : fetch;
   const response = await send(url, {
-    method, cache: "no-store", headers: {"Content-Type": "application/json", "X-OpenPBL-Role": role},
+    method, signal, cache: "no-store", headers: {"Content-Type": "application/json", "X-OpenPBL-Role": role},
     body: input === undefined ? undefined : JSON.stringify(input),
   });
   const data = await response.json().catch(() => null);
@@ -14,8 +14,13 @@ async function call<T>(role: "teacher" | "student", url: string, method = "GET",
   return data;
 }
 const base = (id: string) => `/api/platform/activities/${encodeURIComponent(id)}`;
-export function readBoard(id: string, present = false) {
-  return call<AssignmentBoard>("teacher", base(id) + "/assignment" + (present ? "?present=1" : ""));
+export function readBoard(id: string, mode: AssignmentBoardMode, signal: AbortSignal) {
+  const query = mode === "present" ? "?present=1" : mode === "grading" ? "?view=grading" : "";
+  return call<AssignmentBoard>("teacher", base(id) + "/assignment" + query, "GET", undefined, signal);
+}
+export async function readAssignmentSettings(id: string, signal: AbortSignal) {
+  const result = await call<{activity: AssignmentInfo}>("teacher", base(id) + "/assignment?view=settings", "GET", undefined, signal);
+  return result.activity;
 }
 export function updateBoard(id: string, input: TeacherAssignmentAction) {
   return call<AssignmentBoard>("teacher", base(id) + "/assignment", "POST", input);
@@ -29,7 +34,7 @@ export function writeStudentAssignment(id: string, input: StudentAssignmentActio
 export async function saveAssignment(scope: {offeringId: string; chapterId: string; id?: string; version?: number}, input: AssignmentEdit) {
   const url = scope.id ? base(scope.id) + "/manage"
     : `/api/platform/offerings/${encodeURIComponent(scope.offeringId)}/chapters/${encodeURIComponent(scope.chapterId)}/activities`;
-  const result = await call<{activity:{id:string}}>("teacher", url, scope.id ? "PATCH" : "POST",
+  const result = await call<{activity:{id:string; version:number}}>("teacher", url, scope.id ? "PATCH" : "POST",
     {...input, ...(scope.id ? {version: scope.version} : {type: "Assignment"})});
-  return result.activity.id;
+  return { id: result.activity.id, version: result.activity.version };
 }

@@ -59,6 +59,14 @@ describe("learning task submission", () => {
     expect(mocks.save).toHaveBeenCalledTimes(2);
     expect(mocks.save.mock.calls[1][0].update.progressData.answer).toBe("Revised draft");
   });
+  it("rechecks access if a move into a locked chapter commits while an answer is being validated", async () => {
+    mocks.activity.mockResolvedValueOnce(activity).mockResolvedValueOnce({
+      ...activity, chapter: { ...activity.chapter, isOpen: false },
+    });
+    await expect(submitActivity(claims, "task", { answer: "answer" })).rejects.toMatchObject({ code: "ACTIVITY_LOCKED" });
+    expect(mocks.history).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
   it("rejects locked chapters even when the task itself is open", async () => {
     mocks.activity.mockResolvedValue({ ...activity, chapter: { ...activity.chapter, isOpen: false } });
     await expect(submitActivity(claims, "task", { answer: "answer" })).rejects.toMatchObject({ code: "ACTIVITY_LOCKED" });

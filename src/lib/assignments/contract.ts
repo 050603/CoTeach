@@ -10,7 +10,7 @@ export type AssignmentField = {
 export type AssignmentMaterial = { title: string; url?: string; fileId?: string };
 export type AssignmentConfig = {
   schemaVersion: 2; fields: AssignmentField[]; materials: AssignmentMaterial[];
-  dueAt: string | null; maxScore: number;
+  dueAt: string | null; maxScore: number; exportNameTemplate?: string;
 };
 export type AssignmentAnswers = Record<string, string | string[]>;
 export type AssignmentStatus = {
@@ -34,6 +34,7 @@ export type AssignmentRow = {
   enrollmentId: string; name: string; username: string; dueAt: string | null; extended: boolean;
   attempts: AssignmentAttempt[];
 };
+export type AssignmentBoardMode = "board" | "grading" | "present";
 export type AssignmentBoard = { activity: AssignmentInfo; students: AssignmentRow[] };
 export type StudentAssignment = {
   activity: AssignmentInfo; status: AssignmentStatus; attempts: AssignmentAttempt[];

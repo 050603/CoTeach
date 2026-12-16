@@ -262,3 +262,9 @@
   .presentation[data-full=true] .workHeader { top:52px; }
   .presentBody .workHeader { padding-block:0; }
 }
+@media (max-width:480px) {
+  .heading .actions:has(> :nth-child(4)) {
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+}

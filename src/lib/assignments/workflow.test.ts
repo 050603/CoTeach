@@ -4,13 +4,14 @@ import type { AuthClaims } from "@/lib/auth/session";
 import type { StudentAssignmentAction } from "./contract";
 import { assignmentConfig } from "./config";
 import { validateAssignmentEdit } from "./management";
-import { getBoard, getStudentAssignment } from "./read";
+import { getAssignmentSettings, getBoard, getNewAssignmentTarget, getStudentAssignment } from "./read";
 import { saveStudentAssignment } from "./student";
 import { changeBoard } from "./teacher";
 
 const mocks = vi.hoisted(() => {
   const db = {
     $queryRaw: vi.fn(), $executeRaw: vi.fn(),
+    chapter: { findFirst: vi.fn() },
     enrollment: { findMany: vi.fn(), count: vi.fn() },
     activitySubmission: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
     assignmentState: { upsert: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() },
@@ -18,11 +19,11 @@ const mocks = vi.hoisted(() => {
     assignmentFile: { findMany: vi.fn() },
     activityProgress: { upsert: vi.fn() },
   };
-  return { db, student: vi.fn(), teacher: vi.fn() };
+  return { db, student: vi.fn(), teacher: vi.fn(), offering: vi.fn() };
 });
 vi.mock("@/lib/db/client", () => ({ prisma: mocks.db }));
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: (fn: (db: typeof mocks.db) => unknown) => fn(mocks.db) }));
-vi.mock("@/lib/platform/repository", () => ({ updateActivity: vi.fn() }));
+vi.mock("@/lib/platform/repository", () => ({ updateActivity: vi.fn(), teacherForOffering: mocks.offering }));
 vi.mock("./access", () => ({ studentAccess: mocks.student, teacherAccess: mocks.teacher, memberStatuses: ["ACTIVE"] }));
 
 const config = assignmentConfig(null);
@@ -76,11 +77,45 @@ describe("versioned hand-in and review",()=>{
     expect(result.attempts[0].grade).toMatchObject({score:80,comment:"已发布内容"});
     expect(JSON.stringify(result)).not.toContain("修改中的教师评语");
   });
+  it("reads the assignment settings and submission lock without querying the class roster", async () => {
+    const settings = await getAssignmentSettings(teacher, "a");
+    expect(mocks.teacher).toHaveBeenCalledWith(teacher, "a");
+    expect(settings).toMatchObject({ id: "a", locked: true, version: 2 });
+    expect(mocks.db.enrollment.findMany).not.toHaveBeenCalled();
+    expect(mocks.db.activitySubmission.findFirst).toHaveBeenCalledWith({ where: { activityId: "a" }, select: { id: true } });
+    expect(mocks.db.activitySubmission.findMany).not.toHaveBeenCalled();
+  });
+  it("checks teacher access before loading only the requested chapter for a new task", async () => {
+    mocks.offering.mockRejectedValueOnce(new Error("denied"));
+    await expect(getNewAssignmentTarget(teacher, "course", "chapter")).rejects.toThrow("denied");
+    expect(mocks.db.chapter.findFirst).not.toHaveBeenCalled();
+    mocks.db.chapter.findFirst.mockResolvedValue({ title: "第一章", offering: { name: "教学班", status: "ARCHIVED" } });
+    const initial = await getNewAssignmentTarget(teacher, "course", "chapter");
+    expect(initial).toMatchObject({ offeringName: "教学班", chapterTitle: "第一章", readOnly: true, isOpen: false });
+    expect(mocks.db.chapter.findFirst).toHaveBeenCalledWith({
+      where: { id: "chapter", offeringId: "course", archivedAt: null },
+      select: { title: true, offering: { select: { name: true, status: true } } },
+    });
+  });
+  it("limits grading to the latest work but preserves the real attempt number and the full board history", async () => {
+    const member = { id: "e", user: { displayName: "学生", username: "private-id" }, assignmentStates: [] };
+    mocks.db.enrollment.findMany.mockResolvedValueOnce([{ ...member, submissions: [record], _count: { submissions: 4 } }])
+      .mockResolvedValueOnce([{ ...member, submissions: [record, { ...record, id: "oldest" }] }]);
+    const grading = await getBoard(teacher, "a", "grading");
+    expect(grading.students[0].attempts[0]).toMatchObject({ sequence: 4, grade: { score: 98 } });
+    expect(mocks.db.enrollment.findMany.mock.calls[0][0].select.submissions.take).toBe(1);
+    const board = await getBoard(teacher, "a");
+    expect(board.students[0].attempts.map(a => a.sequence)).toEqual([2, 1]);
+    expect(mocks.db.enrollment.findMany.mock.calls[1][0].select.submissions.take).toBeUndefined();
+  });
   it("never projects usernames, scores, comments or teaching materials on the big screen",async()=>{
-    mocks.db.enrollment.findMany.mockResolvedValue([{id:"e",user:{displayName:"学生",username:"private-id"},submissions:[record],assignmentStates:[]}]);
-    const result = await getBoard(teacher,"a",true);
+    const file = { id: "f", status: "ready", asset: { originalName: "private-id.pptx", size: 45, mimeType: "application/pdf" } };
+    mocks.db.enrollment.findMany.mockResolvedValue([{id:"e",user:{displayName:"学生",username:"private-id"},
+      submissions:[{ ...record, assignmentAttachments: [{ file }] }],assignmentStates:[]}]);
+    const result = await getBoard(teacher,"a","present");
     expect(result.students[0].attempts[0].grade).toBeNull();
     expect(result.students[0].username).toBe("");
+    expect(result.students[0].attempts[0].files[0].name).toBe("附件 1.pptx");
     expect(JSON.stringify(result)).not.toMatch(/private-id|教师评语|已发布内容/);
     expect(result.activity.config.materials).toEqual([]);
   });

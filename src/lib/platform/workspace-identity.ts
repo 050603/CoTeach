@@ -1,3 +1,5 @@
+import { boundedFetch } from "@/lib/browser/bounded-fetch";
+
 type WorkspaceRole = "teacher" | "student";
 type WorkspaceIdentity = {
   user?: { sub?: string; id?: string; role: string; displayName?: string; username?: string } | null;
@@ -13,7 +15,7 @@ export async function readWorkspaceIdentity(role: WorkspaceRole, signal: AbortSi
   signal.throwIfAborted();
   let request = pending.get(role);
   if (!request) {
-    request = fetch(role === "teacher" ? "/api/auth/me" : "/api/platform/auth/student-profile", {
+    request = boundedFetch(role === "teacher" ? "/api/auth/me" : "/api/platform/auth/student-profile", {
       cache: "no-store",
       headers: { "X-OpenPBL-Role": role },
     }).then(async response => ({

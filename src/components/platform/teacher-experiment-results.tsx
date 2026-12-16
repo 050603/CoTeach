@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
+import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Clock3, Download, RefreshCw } from "lucide-react";
 import type { TeacherPresentationMode } from "@/lib/classroom/presentation";
 import { readableDesignAnswer } from "@/lib/platform/experiment-design-answer";
@@ -71,32 +72,29 @@ function SubmissionDetail({ submission }: { submission: Submission }) {
 }
 
 export function TeacherExperimentResults({ instanceId, offeringId, mode = "overview", appearance = "platform", presentation = "workspace", configHref, focusedStudentId, studentFilter = "all", revision }: Props) {
-  const [results, setResults] = useState<Results | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [snapshot, setSnapshot] = useState<{ instanceId: string; data: Results }>();
+  const results = snapshot?.instanceId === instanceId ? snapshot.data : null;
+  const [exportError, setError] = useState("");
   const [exporting, setExporting] = useState(false);
-  const load = useCallback(async () => {
-    setLoading(true); setError("");
-    try {
-      const response = await fetch(`/api/platform/classroom-instances/${instanceId}/experiment/results`, { cache: "no-store" });
+  const sync = useVisibilityPolling<Results>({
+    scopeKey: JSON.stringify([instanceId, revision]), intervalMs: mode === "posttest" ? 15_000 : false, timeoutMs: 30_000,
+    async request(signal) {
+      const response = await fetch(`/api/platform/classroom-instances/${instanceId}/experiment/results`, { cache: "no-store", signal });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message ?? "无法读取实验测验记录");
       if (!Array.isArray(data.submissions)) throw new Error("实验测验记录格式无效");
-      setResults(data);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "无法读取实验测验记录"); }
-    finally { setLoading(false); }
-  }, [instanceId]);
-
-  useEffect(() => { queueMicrotask(() => { void load(); }); }, [load, revision]);
-  useEffect(() => {
-    if (mode !== "posttest") return;
-    const onVisible = () => { if (document.visibilityState === "visible") void load(); };
-    const onFocus = () => { void load(); };
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void load(); }, 15_000);
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("focus", onFocus);
-    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("focus", onFocus); };
-  }, [load, mode]);
+      return data;
+    },
+    onData: data => setSnapshot({ instanceId, data }),
+  });
+  const error = exportError || sync.error;
+  const loading = sync.syncing || (!results && !error);
+  async function load() {
+    setError("");
+    // A change to post-test access must supersede a read started before the write.
+    sync.invalidate();
+    await sync.refresh();
+  }
 
   const studentRows = useMemo(() => results?.studentRows ?? [], [results?.studentRows]);
   const filteredRows = useMemo(() => studentRows.filter((row) => studentFilter !== "pending" || row.status !== "submitted"), [studentRows, studentFilter]);

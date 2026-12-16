@@ -31,7 +31,7 @@ export function RegistrationField({
       />
       {secret && <button
         type="button"
-        className="pbl-auth-password-toggle"
+        className="pbl-flat-button pbl-auth-password-toggle"
         aria-label={`${revealed ? "隐藏" : "显示"}${label}`}
         aria-controls={id}
         disabled={input.readOnly || input.disabled}

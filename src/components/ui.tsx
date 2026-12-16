@@ -174,7 +174,8 @@ export function PrimaryButton({
   return (
     <button
       className={cn(
-        "inline-flex items-center justify-center gap-2 rounded-[var(--radius-sm)] font-semibold transition active:translate-y-px disabled:cursor-not-allowed disabled:opacity-55",
+        "inline-flex items-center justify-center gap-2 rounded-[var(--radius-sm)] font-semibold transition disabled:cursor-not-allowed disabled:opacity-55",
+        variant !== "ghost" && "active:translate-y-px",
         variant === "solid" && solid[tone],
         variant === "outline" && "border bg-[var(--pbl-surface)] " + outline[tone],
         variant === "ghost" && "text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)]",
@@ -182,6 +183,7 @@ export function PrimaryButton({
         className,
       )}
       data-slot="button"
+      data-variant={variant}
       data-pbl-control-feedback={controlFeedback}
       disabled={disabled}
       onClick={onClick}

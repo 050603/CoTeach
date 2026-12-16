@@ -193,20 +193,58 @@ describe("课程章节管理", () => {
     expect(label).toHaveAttribute("aria-hidden", "true");
     timeoutSpy.mockRestore();
   });
-  it("opens a resource editor from its title and main row area", async () => {
-    fetcher.mockImplementation(async (url: string) => new Response(JSON.stringify(
-      url === "/api/platform/templates?view=picker"
-        ? { templates: [] }
-        : { offering: { ...offering, chapters: [{ ...offering.chapters[0], activities: [{ id: "resource-1", title: "社区观察方法", type: "Resource", isOpen: true, version: 4 }] }] } },
-    )));
-    render(<Page />);
-    const title = await screen.findByText("社区观察方法");
-    const mainArea = screen.getByRole("button", { name: "打开“社区观察方法”：编辑内容" });
-    expect(mainArea).toContainElement(title);
-
+  it("previews a saved link without editing or recording a visit, then explicitly edits it", async () => {
+    const item = { id: "resource-1", title: "社区观察方法", type: "Resource", isOpen: false, version: 4,
+      description: "先阅读第二节", config: { url: "https://example.org/guide", content: "先阅读第二节" } };
+    render(<Page initialOffering={{ ...offering, chapters: [{ ...offering.chapters[0], activities: [item] }] }} />);
+    const title = screen.getByText(item.title);
+    expect(screen.getByRole("button", { name: "打开“社区观察方法”：预览资料" })).toContainElement(title);
     fireEvent.click(title);
-
-    expect(await screen.findByRole("heading", { name: "编辑学习内容" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: item.title })).toBeVisible();
+    expect(screen.getByText(item.description)).toBeVisible();
+    expect(screen.getByRole("link", { name: "打开链接" })).toHaveAttribute("href", item.config.url);
+    expect(screen.queryByLabelText("标题")).toBeNull();
+    expect(fetcher.mock.calls.some(([, options]) => options?.method)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "编辑资料" }));
+    expect(await screen.findByRole("heading", { name: "编辑资料" })).toBeVisible();
+    expect(screen.getByLabelText("资料链接")).toHaveValue(item.config.url);
+  });
+  it("retains the selected file and link between sources, but only saves the chosen text", async () => {
+    render(<Page initialOffering={offering} />);
+    fireEvent.click(screen.getByRole("button", { name: "添加资料" }));
+    const select = screen.getByLabelText("上传 PDF 文档");
+    fireEvent.change(select, { target: { files: [new File(["x"], "观察.txt", { type: "text/plain" })] } });
+    expect(screen.getByRole("alert")).toHaveTextContent("请选择 PDF");
+    fireEvent.change(select, { target: { files: [new File(["%PDF"], "观察方法.pdf", { type: "application/pdf" })] } });
+    expect(screen.getByLabelText("标题")).toHaveValue("观察方法");
+    fireEvent.click(screen.getByRole("button", { name: "链接" }));
+    fireEvent.change(screen.getByLabelText("资料链接"), { target: { value: "javascript:alert(1)" } });
+    expect(screen.getByRole("button", { name: "预览" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("资料链接"), { target: { value: "https://example.org" } });
+    fireEvent.click(screen.getByRole("button", { name: "PDF 文件" }));
+    expect(screen.getByText("观察方法.pdf")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "链接" }));
+    expect(screen.getByLabelText("资料链接")).toHaveValue("https://example.org");
+    fireEvent.click(screen.getByRole("button", { name: "文字" }));
+    fireEvent.change(screen.getByLabelText("资料正文"), { target: { value: "记录时间和地点" } });
+    fireEvent.click(screen.getByRole("button", { name: "预览" }));
+    expect(screen.getByRole("dialog", { name: "观察方法" })).toHaveTextContent("记录时间和地点");
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.getByLabelText("资料正文")).toHaveValue("记录时间和地点");
+    fireEvent.click(screen.getByRole("button", { name: "添加到章节" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const requests = fetcher.mock.calls.filter(([, options]) => options?.method);
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(requests[0][1].body).config).toEqual({ schemaVersion: 1, content: "记录时间和地点" });
+  });
+  it("previews course references and does not navigate to unsafe legacy URLs", () => {
+    render(<Page initialOffering={{ ...offering, courseReferences: [
+      { id: "old", title: "历史资料", kind: "link", url: "javascript:alert(1)" },
+    ] }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "课程主页" }));
+    fireEvent.click(screen.getByRole("button", { name: /历史资料/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("资料地址无效");
+    expect(screen.queryByRole("link", { name: "打开链接" })).toBeNull();
   });
   it("creates a questionnaire within the chosen chapter with actual questions", async () => {
     render(<Page />);
@@ -658,5 +696,60 @@ describe("课堂主入口", () => {
     classrooms(undefined, false); render(<Page />);
     expect(await screen.findByRole("link", { name: "前往课程库" })).toHaveAttribute("href", "/teacher/templates");
     expect(screen.queryByRole("button", { name: "进入课堂" })).toBeNull();
+  });
+});
+
+describe("目录位置编辑", () => {
+  const content = { id: "resource", title: "观察指南", type: "Resource", isOpen: true, version: 4 };
+  const first = { ...offering.chapters[0], activities: [content, { ...content, id: "second", title: "调研任务" }] };
+  const last = { ...offering.chapters[0], id: "chapter-2", title: "作品交流", isOpen: false };
+  const course = { ...offering, chapters: [first, last] };
+  const endpoint = "/api/platform/offerings/course-1/chapters";
+
+  it("inserts at the hovered boundary and keeps the top button as append", async () => {
+    render(<Page initialOffering={course} />);
+    fireEvent.click(screen.getByRole("button", { name: "在“作品交流”前添加章节" }));
+    expect(screen.getByText("插入到“作品交流”之前")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加章节" }));
+    expect(screen.queryByText("插入到“作品交流”之前")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "在“作品交流”前添加章节" }));
+    fireEvent.change(screen.getByLabelText("章节名称"), { target: { value: "整理证据" } });
+    fireEvent.click(screen.getByRole("dialog").querySelector(".pbl-dialog-primary")!);
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith(endpoint, expect.objectContaining({
+      method: "POST", body: JSON.stringify({ title: "整理证据", beforeId: last.id }),
+    })));
+  });
+
+  it("moves one item into an empty collapsed chapter, preserving the original sibling for concurrency checks", async () => {
+    const moved = [{ ...first, activities: first.activities.slice(1) }, { ...last, activities: [content] }];
+    fetcher.mockImplementation(async (_url: string, options?: RequestInit) => Response.json(options?.method ? { ok: true } : { offering: { ...course, chapters: moved } }));
+    const { container } = render(<Page initialOffering={course} />);
+    fireEvent.click(screen.getByRole("button", { name: /作品交流\s*0 项学习内容/ }));
+    fireEvent.click(screen.getByRole("button", { name: "移动内容“观察指南”" }));
+    expect(screen.getByRole("button", { name: "确认移动" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("目标章节"), { target: { value: last.id } });
+    expect(screen.getByText(/移入后学生不可见/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "确认移动" }));
+    await screen.findByText("内容位置已保存");
+    expect(JSON.parse(fetcher.mock.calls.find(([url]) => url === endpoint)![1].body)).toEqual({
+      kind: "activity", id: content.id, version: 4, fromChapterId: first.id, toChapterId: last.id, beforeId: null, sourceBeforeId: "second",
+    });
+    expect(container.querySelector('[data-chapter="chapter-2"] [data-activity="resource"]')).toHaveTextContent("2.1");
+    expect(container.querySelectorAll('[data-activity="resource"]')).toHaveLength(1);
+  });
+
+  it("restores the whole chapter and its children if both saving and reloading fail", async () => {
+    fetcher.mockRejectedValue(new Error("网络中断"));
+    const { container } = render(<Page initialOffering={course} />);
+    fireEvent.click(screen.getByRole("button", { name: "移动章节“发现问题”" }));
+    fireEvent.change(screen.getByLabelText("放置位置"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认移动" }));
+    expect(container.querySelector("[data-chapter]")).toHaveAttribute("data-chapter", last.id);
+    await screen.findByText("网络中断");
+    expect(JSON.parse(fetcher.mock.calls.find(([url]) => url === endpoint)![1].body)).toEqual({ kind: "chapter", id: first.id, version: 2, beforeId: null });
+    expect(container.querySelector("[data-chapter]")).toHaveTextContent("观察指南");
+    expect(container.querySelector("[data-chapter]")).toHaveTextContent("调研任务");
   });
 });

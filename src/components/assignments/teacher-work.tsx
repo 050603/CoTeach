@@ -2,38 +2,59 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, FileText, Presentation, Search } from "lucide-react";
+import { useWorkspacePageTiming } from "@/hooks/use-workspace-page-timing";
+import { recordWorkspaceRequest } from "@/lib/observability/workspace-page-timing";
+import { readAssignmentPage } from "@/lib/assignments/page-read";
 import { readBoard, updateBoard } from "@/lib/assignments/client";
 import {
-  assignmentExtensions, assignmentFileUrl, type AssignmentAttempt, type AssignmentBoard, type AssignmentInfo, type AssignmentRow, type TeacherAssignmentAction,
+  assignmentExtensions, assignmentFileUrl, type AssignmentAttempt, type AssignmentBoard, type AssignmentBoardMode, type AssignmentInfo, type AssignmentRow, type TeacherAssignmentAction,
 } from "@/lib/assignments/contract";
 import { AssignmentFileViewer, type AdjacentPreviews, type ViewerPositions } from "./viewer";
 import styles from "./teacher.module.css";
 
-export function useAssignmentBoard(id:string, mode:"board" | "grading" | "present") {
-  const [data, setData] = useState<AssignmentBoard>();
+const pages = {
+  board: "teacher.assignment", grading: "teacher.assignmentGrading", present: "teacher.assignmentPresent",
+} as const;
+
+export function useAssignmentBoard(id: string, mode: AssignmentBoardMode, initial?: AssignmentBoard) {
+  const [data, setData] = useState(initial);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const version = useRef(0);
+  const pending = useRef<AbortController | null>(null);
   const writing = useRef(false);
+  useWorkspacePageTiming(pages[mode], data ? (data.students.length ? "content" : "empty") : error ? "error" : null, Boolean(initial));
+
   const refresh = useCallback(async () => {
-    if (writing.current) return;
-    const current = ++version.current;
+    // Never let a polling tick invalidate a slower read that is still making progress.
+    if (writing.current || pending.current) return;
+    const current = new AbortController();
+    pending.current = current;
     try {
-      const next = await readBoard(id, mode === "present");
-      if (version.current === current) {setData(next); setError("");}
+      recordWorkspaceRequest(pages[mode]);
+      const next = await readAssignmentPage(current, signal => readBoard(id, mode, signal));
+      if (pending.current === current) { setData(next); setError(""); }
     } catch (reason) {
-      if (version.current === current) setError(reason instanceof Error ? reason.message : "加载失败，请重试。");
+      if (pending.current === current) setError(reason instanceof Error ? reason.message : "加载失败，请重试。");
+    } finally {
+      if (pending.current === current) pending.current = null;
     }
-  }, [id,mode]);
+  }, [id, mode]);
   useEffect(() => {
-    const startup = window.setTimeout(refresh, 0);
-    const timer = mode === "board" ? window.setInterval(() => {if (!document.hidden) void refresh();}, 12000) : undefined;
-    return () => { window.clearTimeout(startup); window.clearInterval(timer); };
-  }, [mode,refresh]);
+    let active = true;
+    if (!initial) queueMicrotask(() => { if (active) void refresh(); });
+    const timer = mode === "board" ? window.setInterval(() => { if (!document.hidden) void refresh(); }, 12_000) : undefined;
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [initial, mode, refresh]);
   async function write(input:TeacherAssignmentAction) {
     if (writing.current) throw new Error("请等待上一次保存完成。");
     writing.current = true;
-    ++version.current;
+    pending.current?.abort();
+    pending.current = null;
     setBusy(true);
     try {
       const next = await updateBoard(id,input);

@@ -1,6 +1,6 @@
 {
   "name": "coteach-app",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "license": "Apache-2.0",
   "author": {
@@ -125,6 +125,7 @@
     "ai": "^7.0.79",
     "animate.css": "4.1.1",
     "class-variance-authority": "^0.7.1",
+    "client-zip": "2.6.0",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
     "codemirror": "5.65.16",

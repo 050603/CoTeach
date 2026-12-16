@@ -18,7 +18,7 @@ vi.mock("@/lib/course-quality-review/review-service", () => ({
 }));
 vi.mock("./access", () => ({ requireTeacherUser: mocks.teacher, requireStudentUser: mocks.student, normalizeUsername: (value: string) => value }));
 
-import { changePrivateTemplatesStatus, createActivity, createChapter, createClassroomInstance, createTemplateVersion, deleteArchivedPrivateTemplate, getStudentActivity, listPrivateTemplates, listTeacherOfferings, resetOfferingInvitation, restorePrivateTemplate, updateActivity, updateChapter, updateOffering } from "./repository";
+import { changePrivateTemplatesStatus, createActivity, createChapter, createClassroomInstance, createTemplateVersion, deleteArchivedPrivateTemplate, getStudentActivity, listPrivateTemplates, listTeacherOfferings, moveDirectoryItem, resetOfferingInvitation, restorePrivateTemplate, updateActivity, updateChapter, updateOffering } from "./repository";
 const teacherClaims = { sub: "teacher", role: "teacher" } as AuthClaims;
 const studentClaims = { sub: "student", role: "student" } as AuthClaims;
 const release = { isOpen: true, opensAt: null, archivedAt: null };
@@ -63,10 +63,74 @@ describe("serialized content changes", () => {
   });
 
   it("allocates chapter position after locking its offering", async () => {
+    mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "OPEN" }]);
     mocks.tx.chapter.aggregate.mockResolvedValue({ _max: { position: 7 } });
     await createChapter(teacherClaims, "offering", { title: "Chapter" });
     expectLockedBefore(mocks.tx.chapter.aggregate, "CourseOffering");
     expect(mocks.tx.chapter.create).toHaveBeenCalledWith({ data: expect.objectContaining({ position: 8 }) });
+  });
+
+  it("inserts a locked chapter before the selected chapter without occupying archived positions", async () => {
+    mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "OPEN" }]).mockResolvedValueOnce([
+      { id: "a", position: 0 }, { id: "b", position: 1 }, { id: "archived", position: 2, archivedAt: new Date() },
+    ]);
+    await createChapter(teacherClaims, "offering", { title: "New", beforeId: "b" });
+    expect(mocks.tx.chapter.create).toHaveBeenCalledWith({ data: expect.objectContaining({ position: 1, isOpen: false }) });
+    const shifts = mocks.tx.$executeRaw.mock.calls[1][3];
+    expect(shifts.values).toEqual(["b", 3]);
+  });
+
+  it("moves a chapter with its contents, retaining archived slots and only changing shifted versions", async () => {
+    mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "OPEN" }]).mockResolvedValueOnce([
+      { id: "a", position: 0, version: 2 }, { id: "archived", position: 1, archivedAt: new Date() },
+      { id: "b", position: 2 }, { id: "c", position: 3 },
+    ]);
+    await moveDirectoryItem(teacherClaims, "offering", { kind: "chapter", id: "a", beforeId: null, version: 2 });
+    expect(mocks.tx.chapter.update).toHaveBeenCalledWith({ where: { id: "a" }, data: { position: 3, version: { increment: 1 } } });
+    expect(mocks.tx.$executeRaw.mock.calls[1][3].values).toEqual(["b", 0, "c", 2]);
+    expect(mocks.tx.activity.update).not.toHaveBeenCalled();
+  });
+
+  it("checks the next visible sibling without invalidating student answers for a reorder", async () => {
+    mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "OPEN" }]).mockResolvedValueOnce([{ id: "a" }])
+      .mockResolvedValueOnce([
+        { id: "item", chapterId: "a", position: 0, version: 4 },
+        { id: "archived", chapterId: "a", position: 1, archivedAt: new Date() },
+        { id: "next", chapterId: "a", position: 2, version: 5 },
+      ]);
+    await moveDirectoryItem(teacherClaims, "offering", {
+      kind: "activity", id: "item", version: 4, beforeId: null, fromChapterId: "a", toChapterId: "a", sourceBeforeId: "next",
+    });
+    expect(mocks.tx.activity.update).toHaveBeenCalledWith({ where: { id: "item" }, data: { chapterId: "a", position: 2 } });
+    expect(mocks.tx.$executeRaw.mock.calls[1][2].sql).not.toContain("version");
+    expect(mocks.tx.$executeRaw.mock.calls[1][3].values).toEqual(["next", 0]);
+  });
+
+  it("moves an activity into an empty chapter without editing its access, settings or classroom", async () => {
+    mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "OPEN" }]).mockResolvedValueOnce([{ id: "a" }, { id: "b" }])
+      .mockResolvedValueOnce([{ id: "item", chapterId: "a", position: 0, version: 4 }]);
+    await moveDirectoryItem(teacherClaims, "offering", { kind: "activity", id: "item", version: 4, beforeId: null, fromChapterId: "a", toChapterId: "b", sourceBeforeId: null });
+    expect(mocks.tx.activity.update).toHaveBeenCalledWith({ where: { id: "item" }, data: { chapterId: "b", position: 0 } });
+    expect(mocks.tx.chapter.update).not.toHaveBeenCalled();
+    expect(mocks.tx.classroomInstance.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects inaccessible, archived or stale directory changes before moving any rows", async () => {
+    const move = { kind: "activity" as const, id: "item", version: 4, beforeId: null, fromChapterId: "a", toChapterId: "b", sourceBeforeId: null };
+    mocks.tx.courseTeacher.findFirst.mockResolvedValueOnce(null);
+    mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "OPEN" }]);
+    await expect(moveDirectoryItem(teacherClaims, "offering", move)).rejects.toMatchObject({ status: 403 });
+    mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "ARCHIVED" }]);
+    await expect(moveDirectoryItem(teacherClaims, "offering", move)).rejects.toMatchObject({ code: "READ_ONLY" });
+    mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "OPEN" }]).mockResolvedValueOnce([{ id: "a" }]);
+    await expect(moveDirectoryItem(teacherClaims, "offering", move)).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    for (const change of [{ version: 3 }, { beforeId: "missing" }, { sourceBeforeId: "previous-next" }, { fromChapterId: "b", toChapterId: "a" }]) {
+      mocks.tx.$queryRaw.mockResolvedValueOnce([{ status: "OPEN" }]).mockResolvedValueOnce([{ id: "a" }, { id: "b" }])
+        .mockResolvedValueOnce([{ id: "item", chapterId: "a", position: 0, version: 4 }]);
+      await expect(moveDirectoryItem(teacherClaims, "offering", { ...move, ...change })).rejects.toMatchObject({ status: 409 });
+    }
+    expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
+    expect(mocks.tx.activity.update).not.toHaveBeenCalled();
   });
 
   it("creates classroom activity and its first run in the same transaction", async () => {

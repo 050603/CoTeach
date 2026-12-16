@@ -1,6 +1,7 @@
 import { createRef } from 'react';
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { PrimaryButton } from "@/components/ui";
 import { Button } from "./button";
 import { FormField, Input } from "./form";
 import {
@@ -20,6 +21,15 @@ import {
 import { FlowActionBar, SaveStatus } from "./states";
 
 describe("CoTeach shared UI", () => {
+  it("exposes the same flat appearance for ghost actions across button components", () => {
+    render(<><PrimaryButton variant="ghost">展开</PrimaryButton><Button variant="ghost">收起</Button></>);
+    for (const button of screen.getAllByRole("button")) {
+      expect(button).toHaveAttribute("data-slot", "button");
+      expect(button).toHaveAttribute("data-variant", "ghost");
+      expect(button).not.toHaveClass("active:translate-y-px");
+    }
+  });
+
   it("disables a loading primary action", () => {
     render(<Button loading>正在保存</Button>);
     expect((screen.getByRole("button", { name: "正在保存" }) as HTMLButtonElement).disabled).toBe(true);

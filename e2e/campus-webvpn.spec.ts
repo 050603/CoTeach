@@ -65,7 +65,7 @@ async function openLogin(page: Page, role: Role, mode: Mode, mismatch = false) {
   // A working button can coexist with empty stylesheets after HTTP 404.
   await expect.poll(() => page.evaluate(expectedPrefix => {
     const styles = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'));
-    return styles.length > 0 && styles.every(link =>
+    return styles.length > 0 && new Set(styles.map(link => link.href)).size === styles.length && styles.every(link =>
       new URL(link.href).pathname.startsWith(expectedPrefix + "/_next/static/css/") && !!link.sheet?.cssRules.length);
   }, via)).toBe(true);
   await page.locator('input[autocomplete="username"]').fill("offline-fixture");

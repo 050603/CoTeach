@@ -89,10 +89,15 @@ export async function submitActivity(claims: AuthClaims, activityId: string, inp
     // must be reloaded by the student so the validated answers and snapshot
     // describe the same question version.
     await tx.$queryRaw`SELECT "id" FROM "Activity" WHERE "id" = ${activityId} FOR UPDATE`;
-    const current = await tx.activity.findUnique({ where: { id: activityId }, select: { version: true } });
+    const current = await tx.activity.findUnique({
+      where: { id: activityId },
+      select: { version: true, chapter: { select: { isOpen: true, opensAt: true, archivedAt: true } } },
+    });
     if (!current || current.version !== activity.version) {
       throw new PlatformError("VERSION_CONFLICT", "题目已更新，请刷新后重新提交", 409);
     }
+    // A directory move keeps the question version, but the new chapter may be closed.
+    if (!isActivityOpen(current.chapter, activity)) throw new PlatformError("ACTIVITY_LOCKED", "当前任务未开放提交", 403);
     await tx.activitySubmission.create({
       data: {
         enrollmentId: enrollment.id,

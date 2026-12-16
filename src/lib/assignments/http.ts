@@ -15,6 +15,7 @@ export function assignmentRoute(role:"teacher"|"student", run:(claims:AuthClaims
     if ("response" in auth) return auth.response;
     try {
       const data = await run(auth.claims, (await context.params).activityId,request);
+      if (data instanceof Response) return data;
       return Response.json(data,{headers:{"Cache-Control":"private, no-store"}});
     } catch (error) {
       if (error instanceof PlatformError) return jsonError(request,error.code,error.message,error.status);
