@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { UploadProgress } from "@/components/upload-progress";
 import { ArrowUp, Upload } from "lucide-react";
 import { browserAppUrl } from "@/lib/browser/campus-path";
 import { sendUpload } from "@/lib/browser/upload-transport";
@@ -27,7 +28,9 @@ export function validateFiles(files: File[], count: number, maxMiB: number, exte
 }
 
 async function postFile(request: XMLHttpRequest, scope: Scope, file: File, progress: (percent: number) => void): Promise<AssignmentFileInfo> {
-  request.open("POST", browserAppUrl(`/api/platform/assignment-files?${new URLSearchParams({ ...scope, name: file.name })}`));
+  request.open("POST", browserAppUrl(`/api/platform/assignment-files?${new URLSearchParams(scope)}`));
+  // Filenames can include student names and IDs. Keep them out of access logs.
+  request.setRequestHeader("X-Upload-File-Name", encodeURIComponent(file.name));
   request.responseType = "json";
   await sendUpload(request, file, progress);
   if (request.status >= 200 && request.status < 300 && request.response?.file?.id) return request.response.file;
@@ -40,7 +43,7 @@ export function AssignmentUpload({ label, scope, extensions, count, maxMiB, disa
   onFiles: (files: AssignmentFileInfo[]) => void; onPending: (pending: boolean) => void;
 }) {
   const request = useRef<XMLHttpRequest | null>(null);
-  const [progress, setProgress] = useState("");
+  const [progress, setProgress] = useState<{ name: string; index: number }>();
   const [percent, setPercent] = useState(0);
   const [dragging, setDragging] = useState(false);
   const hintId = useId();
@@ -66,13 +69,10 @@ export function AssignmentUpload({ label, scope, extensions, count, maxMiB, disa
     for (const file of files) {
       const xhr = new XMLHttpRequest();
       request.current = xhr;
-      const report = (value: number) => {
-        setPercent(value);
-        setProgress(`${file.name} · ${value === 100 ? "正在确认上传…" : `上传中 ${value}%`}`);
-      };
-      report(0);
+      setPercent(0);
+      setProgress({ name: file.name, index: complete.length });
       try {
-        complete.push(await postFile(xhr, scope, file, report));
+        complete.push(await postFile(xhr, scope, file, setPercent));
       } catch (error) {
         if (request.current !== xhr) return;
         if (error instanceof DOMException && error.name === "AbortError") {
@@ -86,7 +86,7 @@ export function AssignmentUpload({ label, scope, extensions, count, maxMiB, disa
     }
     if (complete.length) onFiles(complete);
     request.current = null;
-    setProgress("");
+    setProgress(undefined);
     onPending(false);
   }
 
@@ -111,11 +111,8 @@ export function AssignmentUpload({ label, scope, extensions, count, maxMiB, disa
         setDragging(false);
         void upload(Array.from(event.dataTransfer.files));
       }}>
-      {progress ? <div className={styles.progress}>
-        <span role="status">{progress}</span>
-        <button type="button" onClick={() => request.current?.abort()}>取消上传</button>
-        <progress aria-label="文件上传进度" value={percent} max={100} />
-      </div> : dropHint ? <button type="button" className={styles.drop} data-dragging={dragging}
+      {progress ? <UploadProgress key={progress.index} name={progress.name} percent={percent}
+        onCancel={() => request.current?.abort()} /> : dropHint ? <button type="button" className={styles.drop} data-dragging={dragging}
         aria-label={label} aria-describedby={hintId} disabled={disabled || count < 1} onClick={() => input.current?.click()}>
         <span className={styles.sheets} aria-hidden="true"><span><ArrowUp size={20} strokeWidth={2.4} /></span></span>
         <span className={styles.dropAction}>{dragging ? "松开以上传文件" : <><strong>点击选择文件</strong><span>，或拖放到这里</span></>}</span>

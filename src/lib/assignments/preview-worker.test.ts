@@ -61,9 +61,13 @@ describe("durable assignment previews", () => {
   });
 
   it("keeps the existing preview identity when retrying an unavailable preview", async () => {
-    mocks.find.mockResolvedValue({ ...row, previewId: "old" });
+    mocks.find.mockResolvedValue({ ...row, previewId: "old", asset: { ...row.asset, storageKey: "source.pptx" } });
+    mocks.convert.mockResolvedValue({ size: 4096, mimeType: "application/pdf", imagePages: 5 });
     await processAssignmentPreview(new AbortController().signal);
     expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.replace.mock.calls[0][0].data).toMatchObject({
+      size: BigInt(4096), regenerationRecipe: { operation: "assignment-office-to-pdf", imagePages: 5 },
+    });
     expect(mocks.replace.mock.calls[0][0].where).toEqual({ id: "old", assetRole: "ASSIGNMENT_PREVIEW", sourceAssetId: row.id });
   });
 

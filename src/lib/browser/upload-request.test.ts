@@ -36,16 +36,18 @@ describe('upload request identity', () => {
     expect(new Set([key(0), key(1), key(2)]).size).toBe(3);
     expect(fetchMock.mock.calls[0][1].headers['x-request-id']).toBeUndefined();
   });
-  it('reuses a failed local artifact operation in the custom endpoint and multipart requestId', async () => {
+  it('reuses the operation ID when resending a raw local artifact to the custom endpoint', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('lost response')).mockResolvedValueOnce(Response.json({ versionId: 'version', uploadId: 'file' }));
     const options = { endpoint: '/api/courses/course/showcase/artifacts/pdf', requestIdField: 'requestId', receiptShape: 'artifact' as const };
-    const first = form();
+    const first = form(); first.set('title', '成果 100%');
     await uploadMultipartWithReceipt('artifact:course', file, first, options).catch(() => undefined);
-    const retry = form();
+    const retry = form(); retry.set('title', '成果 100%');
     await uploadMultipartWithReceipt('artifact:course', file, retry, options);
     expect(fetchMock.mock.calls[0][0]).toBe(options.endpoint);
-    expect(first.get('requestId')).toBe(key(0));
-    expect(retry.get('requestId')).toBe(key(0));
+    expect(fetchMock.mock.calls[0][1].body).toBe(file);
+    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({
+      'X-OpenPBL-Upload-Mode': 'stream', 'X-Upload-File-Name': 'image.png', 'X-Upload-Title': encodeURIComponent('成果 100%'),
+    });
     expect(key(1)).toBe(key(0));
     expect(sessionStorage.length).toBe(0);
   });
@@ -82,14 +84,14 @@ class UploadRequest {
   ontimeout = () => {};
   timeout = 0;
   url = '';
-  body?: FormData;
+  body?: FormData | File;
   headers = new Headers();
   open(method: string, url: string) { expect(method).toBe('POST'); this.url = url; }
   setRequestHeader(name: string, value: string) { this.headers.set(name, value); }
   contentType = 'application/json';
   getResponseHeader() { return this.contentType; }
   getAllResponseHeaders() { return `Content-Type: ${this.contentType}\r\n`; }
-  send(body: FormData) { this.body = body; UploadRequest.sent.push(this); }
+  send(body: FormData | File) { this.body = body; UploadRequest.sent.push(this); }
   abort = vi.fn(() => this.onabort());
   progress(loaded: number) { this.upload.onprogress({ lengthComputable: true, total: 100, loaded }); }
 }
@@ -121,7 +123,10 @@ describe('weak-link uploads', () => {
     const xhr = UploadRequest.sent[0];
     expect(xhr.url).toBe(prefix + '/api/courses/course/showcase/artifacts/pdf');
     expect(xhr.timeout).toBe(7_200_000);
-    expect(xhr.body?.get('requestId')).toBe(xhr.headers.get('Idempotency-Key'));
+    expect(xhr.body).toBe(large);
+    expect(xhr.headers.get('X-OpenPBL-Upload-Mode')).toBe('stream');
+    expect(xhr.headers.get('X-Upload-File-Name')).toBe(encodeURIComponent(large.name));
+    expect(xhr.headers.get('Idempotency-Key')).toBeTruthy();
     for (const loaded of [20, 40, 60, 80, 100]) {
       await vi.advanceTimersByTimeAsync(90_000);
       xhr.progress(loaded);
@@ -132,7 +137,7 @@ describe('weak-link uploads', () => {
     await vi.advanceTimersByTimeAsync(200_000);
     expect(xhr.abort).not.toHaveBeenCalled();
     expect(sessionStorage.length).toBe(1);
-    xhr.responseText = JSON.stringify({ versionId: 'version', uploadId: 'upload', requestId: xhr.body!.get('requestId') });
+    xhr.responseText = JSON.stringify({ versionId: 'version', uploadId: 'upload', requestId: xhr.headers.get('Idempotency-Key') });
     xhr.onload();
     const response = await pending;
     expect(response.status).toBe(201);
@@ -169,7 +174,7 @@ describe('weak-link uploads', () => {
     expect(UploadRequest.sent).toHaveLength(1);
     const retry = start();
     const next = UploadRequest.sent[1];
-    expect(next.body?.get('requestId')).toBe(xhr.body?.get('requestId'));
+    expect(next.headers.get('Idempotency-Key')).toBe(xhr.headers.get('Idempotency-Key'));
     next.responseText = JSON.stringify({ versionId: 'version', uploadId: 'upload' });
     next.onload();
     expect((await retry).ok).toBe(true);

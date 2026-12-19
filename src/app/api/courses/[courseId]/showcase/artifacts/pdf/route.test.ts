@@ -28,6 +28,14 @@ function request(name = 'work.txt', bytes: BlobPart = 'retained work') {
   const body = new FormData(); body.set('file', new File([bytes], name)); body.set('requestId', key);
   return new Request('http://localhost/api/courses/course/showcase/artifacts/pdf', { method: 'POST', body });
 }
+function streamed(name = '成果 100%.txt', bytes = new TextEncoder().encode('retained work')) {
+  return new Request('http://localhost/api/courses/course/showcase/artifacts/pdf', {
+    method: 'POST', body: bytes, headers: {
+      'X-OpenPBL-Upload-Mode': 'stream', 'X-Upload-File-Name': encodeURIComponent(name),
+      'X-Upload-Title': encodeURIComponent('课堂成果'), 'Idempotency-Key': key, 'Content-Length': String(bytes.byteLength),
+    },
+  });
+}
 function timedPhases(result: Response) {
   return result.headers.get('server-timing')!.split(', ').map(part => {
     const match = /^([a-z_]+);dur=(\d+\.\d+)$/.exec(part);
@@ -124,12 +132,60 @@ describe('local artifact upload route', () => {
     const location = path.join(directory, mocks.save.mock.calls[0][0].storageKey);
     await expect(readFile(location)).rejects.toMatchObject({ code: 'ENOENT' });
   });
+  it('streams ZIP bytes without materializing the request and replays a single committed receipt', async () => {
+    const zip = new JSZip();
+    zip.file('work.txt', 'original work');
+    const bytes = Uint8Array.from(await zip.generateAsync({ type: 'uint8array' }));
+    const input = streamed('成果 100%.zip', bytes);
+    const parse = vi.spyOn(input, 'formData');
+    const materialize = vi.spyOn(input, 'arrayBuffer');
+    expect((await POST(input, context)).status).toBe(201);
+    expect(parse).not.toHaveBeenCalled();
+    expect(materialize).not.toHaveBeenCalled();
+    const saved = mocks.save.mock.calls[0][0];
+    expect(saved).toMatchObject({
+      title: '课堂成果', originalName: '成果 100%.zip', requestId: key, mimeType: 'application/zip',
+      size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+    });
+    expect(await readFile(path.join(directory, saved.storageKey))).toEqual(Buffer.from(bytes));
+    mocks.read.mockResolvedValue(response);
+    expect((await POST(streamed('成果 100%.zip', bytes), context)).status).toBe(200);
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+    expect(await readdir(directory)).toEqual([saved.storageKey]);
+  });
+
+  it('rejects oversize streamed files and legacy envelopes before reading either body', async () => {
+    for (const [input, limit] of [[streamed(), 100 * 1024 * 1024], [request(), 100 * 1024 * 1024 + 256 * 1024]] as const) {
+      input.headers.set('content-length', String(limit + 1));
+      expect((await POST(input, context)).status).toBe(413);
+      expect(input.bodyUsed).toBe(false);
+    }
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  it('never registers incomplete, mislabelled, malformed or encoded streamed uploads', async () => {
+    const missing = streamed(); missing.headers.delete('content-length');
+    const noKey = streamed(); noKey.headers.delete('idempotency-key');
+    const malformed = streamed(); malformed.headers.set('x-upload-file-name', '%ZZ');
+    const encoded = streamed(); encoded.headers.set('content-encoding', 'gzip');
+    const short = streamed(); short.headers.set('content-length', '42');
+    const extra = streamed(); extra.headers.set('content-length', '4');
+    for (const input of [missing, noKey, malformed, encoded, short, extra, streamed('../name.txt')]) {
+      expect((await POST(input, context)).status).toBe(400);
+    }
+    expect((await POST(streamed('invalid.zip'), context)).status).toBe(415);
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual([]);
+  });
+
   it('retains the file whitelist and 100 MiB limit', async () => {
     expect((await POST(request('program.exe'), context)).status).toBe(415);
     const body = new FormData(); const oversized = new File(['small actual fixture'], 'work.txt');
     Object.defineProperty(oversized, 'size', { value: 100 * 1024 * 1024 + 1 });
     body.set('file', oversized);
-    const large = request(); vi.spyOn(large, 'formData').mockResolvedValue(body);
+    const large = request(); large.headers.set('content-length', '1000'); vi.spyOn(large, 'formData').mockResolvedValue(body);
     expect((await POST(large, context)).status).toBe(413);
     expect(mocks.save).not.toHaveBeenCalled();
   });
@@ -139,7 +195,7 @@ describe('local artifact upload route', () => {
     const file = new File([bytes], 'work.txt');
     const materialize = vi.spyOn(file, 'arrayBuffer').mockRejectedValue(new Error('no full materialization'));
     const body = new FormData(); body.set('file', file); body.set('requestId', key);
-    const actual = request(); vi.spyOn(actual, 'formData').mockResolvedValue(body);
+    const actual = request(); actual.headers.set('content-length', '1000'); vi.spyOn(actual, 'formData').mockResolvedValue(body);
     expect((await POST(actual, context)).status).toBe(201);
     expect(materialize).not.toHaveBeenCalled();
     const saved = mocks.save.mock.calls[0][0];
@@ -238,7 +294,7 @@ describe('local artifact upload route', () => {
   it('rejects incomplete File streams before receipt lookup or database mutation', async () => {
     const file = new File(['short'], 'work.txt'); Object.defineProperty(file, 'size', { value: 6 });
     const body = new FormData(); body.set('file', file); body.set('requestId', key);
-    const actual = request(); vi.spyOn(actual, 'formData').mockResolvedValue(body);
+    const actual = request(); actual.headers.set('content-length', '1000'); vi.spyOn(actual, 'formData').mockResolvedValue(body);
     const result = await POST(actual, context);
     expect(result.status).toBe(400); expect(await result.json()).toMatchObject({ code: 'UPLOAD_INCOMPLETE' });
     expect(await readdir(directory)).toEqual([]);

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { uploadMultipartWithReceipt } from '@/lib/browser/upload-request';
+import { UploadProgress } from "@/components/upload-progress";
 import { uploadProgressLabel } from '@/lib/browser/upload-transport';
 import { LoaderCircle, Upload } from "lucide-react";
 import { Pill } from "@/components/ui";
@@ -20,7 +21,8 @@ export function FinalArtifactSubmission({
   variant?: "artifact" | "showcase";
   compact?: boolean;
 }) {
-  const [busy, setBusy] = useState(false);
+  const [uploadName, setUploadName] = useState("");
+  const busy = Boolean(uploadName);
   const [uploadProgress, setUploadProgress] = useState<number>();
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string }>();
 
@@ -35,7 +37,7 @@ export function FinalArtifactSubmission({
       setMessage({ tone: "error", text: "成果文件不能为空且不能超过 100 MiB。" });
       return;
     }
-    setBusy(true);
+    setUploadName(file.name);
     setUploadProgress(undefined);
     setMessage(undefined);
     try {
@@ -52,14 +54,16 @@ export function FinalArtifactSubmission({
     } catch (error) {
       setMessage({ tone: "error", text: error instanceof Error ? error.message : "成果提交失败，请稍后重试。" });
     } finally {
-      setBusy(false);
+      setUploadName("");
     }
   }
 
-  const uploadControl = <label data-pbl-control-feedback="action" data-pbl-focus-surface className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-student)] px-4 text-sm font-semibold text-[var(--pbl-on-color)] transition hover:bg-[var(--pbl-student-hover)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">{busy ? <LoaderCircle className="animate-spin" size={17} /> : <Upload size={17} />}{busy ? uploadProgressLabel(uploadProgress) : compact ? "上传材料" : "选择成果文件"}<input accept=".pdf,.doc,.docx,.pptx,.xlsx,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.txt,.md,.csv,.json,.xml,.yaml,.yml,.sql,.py,.js,.jsx,.ts,.tsx,.html,.css,.java,.c,.cpp,.h" className="sr-only" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void submit(file); }} type="file" />
+  const uploadControl = busy && !message ? <UploadProgress name={uploadName} percent={uploadProgress} /> : <label data-pbl-control-feedback="action" data-pbl-focus-surface className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-student)] px-4 text-sm font-semibold text-[var(--pbl-on-color)] transition hover:bg-[var(--pbl-student-hover)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">
+    <Upload size={17} />{compact ? "上传材料" : "选择成果文件"}
+    <input accept=".pdf,.doc,.docx,.pptx,.xlsx,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.txt,.md,.csv,.json,.xml,.yaml,.yml,.sql,.py,.js,.jsx,.ts,.tsx,.html,.css,.java,.c,.cpp,.h" className="sr-only" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void submit(file); }} type="file" />
   </label>;
 
-  if (compact) return <div className="flex min-w-0 flex-wrap items-center gap-2">{uploadControl}{message ? <span aria-live="polite" className={`max-w-[22rem] text-xs ${message.tone === "ok" ? "text-emerald-700" : "text-rose-700"}`} role={message.tone === "error" ? "alert" : undefined}>{message.text}</span> : null}</div>;
+  if (compact) return <div className={busy && !message ? "col-span-full min-w-0" : "flex min-w-0 flex-wrap items-center gap-2"}>{uploadControl}{message ? <span aria-live="polite" className={`max-w-[22rem] text-xs ${message.tone === "ok" ? "text-emerald-700" : "text-rose-700"}`} role={message.tone === "error" ? "alert" : undefined}>{message.text}</span> : null}</div>;
 
   return (
     <CollaborationDialog
@@ -67,8 +71,8 @@ export function FinalArtifactSubmission({
       title={variant === "showcase" ? "上传汇报材料" : "提交其他成果"}
       trigger={
         <button data-pbl-control-feedback={variant === "artifact" ? "action" : undefined} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-[var(--pbl-border-strong)] bg-[var(--pbl-surface)] px-3.5 text-[13px] font-semibold text-[var(--pbl-text)] transition hover:bg-[var(--pbl-surface-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]" type="button">
-          {busy ? <LoaderCircle aria-hidden="true" className="animate-spin" size={14} /> : <Upload aria-hidden="true" size={14} />}
-          {variant === "showcase" ? "上传汇报材料" : "提交其他成果"}
+          {busy ? <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" size={14} /> : <Upload aria-hidden="true" size={14} />}
+          {busy && !message ? uploadProgressLabel(uploadProgress) : variant === "showcase" ? "上传汇报材料" : "提交其他成果"}
         </button>
       }
     >

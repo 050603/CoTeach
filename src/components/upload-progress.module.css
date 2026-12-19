@@ -1,0 +1,24 @@
+.upload {
+  width:100%; min-width:0; padding-block:6px;
+  color:var(--pbl-text-muted); font-size:13px; line-height:1.6;
+  font-variant-numeric:tabular-nums;
+}
+.row,.phase { display:flex; align-items:center; gap:6px; }
+.row { justify-content:space-between; }
+.phase { color:var(--pbl-student); font-size:14px; font-weight:600; }
+.phase svg,.time,.row button { flex:none; }
+.name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--pbl-text); }
+.row button { min-height:44px; padding-inline:4px; color:var(--pbl-student); font-weight:500; }
+.row button:hover { text-decoration:underline; }
+.track { height:6px; margin-block:9px; border-radius:4px; overflow:hidden; background:var(--pbl-border); }
+.track span { display:block; height:100%; border-radius:inherit; background:var(--pbl-student); transform-origin:left; }
+.track:not([aria-valuenow]) span { width:36%; margin-inline:auto; }
+@media (prefers-reduced-motion:no-preference) {
+  .track[aria-valuenow] span { transition:transform .15s linear; }
+  .track:not([aria-valuenow]) span { animation:waiting 1.45s ease-in-out infinite alternate; }
+}
+@keyframes waiting { from { transform:translateX(-88%); } to { transform:translateX(88%); } }
+@media (forced-colors:active) {
+  .track { forced-color-adjust:none; background:Canvas; outline:1px solid CanvasText; }
+  .track span { background:Highlight; }
+}

@@ -226,7 +226,7 @@ function DocumentArtifactViewer({
 type LocalPdfControls = {
   page: number;
   onPageCount: (count: number) => void;
-  readBytes?: (url: string, signal: AbortSignal) => Promise<ArrayBuffer>;
+  readBytes?: (url: string, signal: AbortSignal) => Promise<ArrayBuffer | null>;
 };
 
 export function PdfArtifactViewer({
@@ -404,7 +404,7 @@ function PdfContinuousViewer({
     }, 140);
   }
   return (
-    <div className="relative h-full min-h-0 overflow-hidden bg-stone-200">
+    <div data-pdf-surface="" className="relative h-full min-h-0 overflow-hidden bg-stone-200">
       <div className={`h-full overflow-y-auto ${mode === "self" ? "p-2" : "p-3 sm:p-5"} ${canScroll ? "" : "pointer-events-none overscroll-none"}`} onScroll={queueSync} ref={scrollRef}>
         <div className="mx-auto space-y-4" style={{ width: `${scale * 100}%` }}>
           {Array.from({ length: pdf.numPages }, (_, index) => {
@@ -475,9 +475,9 @@ function PdfSlidesViewer({
     if (mode === "controller" || mode === "self") onViewStateChange?.({ page: value });
   }
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-stone-950">
+    <div data-pdf-surface="" className="flex h-full min-h-0 flex-col overflow-hidden bg-stone-950">
       <div className={`min-h-0 flex-1 items-center justify-center overflow-auto p-2 ${canScroll ? "flex" : "pointer-events-none flex"}`}>
-        <PdfSlideCanvas key={safePage} pageNumber={safePage} pdf={pdf} scale={scale} onLoadStateChange={onLoadStateChange} onRetry={onRetry} />
+        <PdfSlideCanvas local={controlledPage !== undefined} key={safePage} pageNumber={safePage} pdf={pdf} scale={scale} onLoadStateChange={onLoadStateChange} onRetry={onRetry} />
       </div>
       {controlledPage === undefined ? <div className="flex h-14 shrink-0 items-center justify-center gap-4 border-t border-white/10 bg-stone-900 px-4 text-white">
         {canScroll ? <button aria-label="上一页" className="grid size-11 place-items-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30" disabled={safePage <= 1} onClick={() => changePage(safePage - 1)} type="button"><ChevronLeft size={19} /></button> : null}
@@ -488,7 +488,7 @@ function PdfSlidesViewer({
   );
 }
 
-function PdfSlideCanvas({ pdf, pageNumber, scale, onLoadStateChange, onRetry }: { pdf: PdfDocument; pageNumber: number; scale: number; onLoadStateChange: (state: ShowcaseLoadState, message?: string) => void; onRetry: () => void }) {
+function PdfSlideCanvas({ local, pdf, pageNumber, scale, onLoadStateChange, onRetry }: { local: boolean; pdf: PdfDocument; pageNumber: number; scale: number; onLoadStateChange: (state: ShowcaseLoadState, message?: string) => void; onRetry: () => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -496,7 +496,10 @@ function PdfSlideCanvas({ pdf, pageNumber, scale, onLoadStateChange, onRetry }: 
     let task: { promise: Promise<void>; cancel?: () => void } | undefined;
     void pdf.getPage(pageNumber).then((page) => {
       if (cancelled || !canvasRef.current) return;
-      const viewport = page.getViewport({ scale: 1.75 });
+      // Render assignment slides at the image preview resolution, including
+      // small 4:3 source pages. CSS fits the canvas to the available space.
+      const size = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: local ? 2560 / Math.max(size.width, size.height) : 1.75 });
       const canvas = canvasRef.current;
       const context = canvas.getContext("2d");
       if (!context) throw new Error("Canvas unavailable");
@@ -511,7 +514,7 @@ function PdfSlideCanvas({ pdf, pageNumber, scale, onLoadStateChange, onRetry }: 
       cancelled = true;
       task?.cancel?.();
     };
-  }, [pageNumber, pdf, onLoadStateChange]);
+  }, [local, pageNumber, pdf, onLoadStateChange]);
   if (error) return <ViewerError message={`第 ${pageNumber} 页加载失败`} onRetry={onRetry} />;
   return <canvas aria-label={`PDF 第 ${pageNumber} 页`} className="block max-h-full max-w-full bg-white shadow-2xl" style={scale > 1 ? { maxWidth: "none", maxHeight: "none", width: `${scale * 100}%`, flexShrink: 0 } : undefined} ref={canvasRef} />;
 }

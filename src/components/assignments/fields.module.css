@@ -1,5 +1,5 @@
 .fields,.materials { min-width:0; overflow-wrap:anywhere; font-size:14px; }
-.materials h3,.fileInfo,.tools,.tools :is(button,a),.attachment,.link,.add,.progress {
+.materials h3,.fileInfo,.tools,.tools :is(button,a),.attachment,.link,.add {
   display:flex; align-items:center;
 }
 .materials h3 { gap:9px; font-weight:600; color:var(--pbl-text-strong); font-size:16px; margin-bottom:8px; }
@@ -63,10 +63,6 @@
   box-shadow:0 3px 5px rgb(16 94 87 / 9%);
 }
 .sheets > span { position:absolute; bottom:1px; right:4px; width:30px; height:30px; border:2px solid #f5fbf9; border-radius:50%; background:var(--pbl-student); color:white; display:grid; place-items:center; z-index:1; }
-.progress { justify-content:space-between; flex-wrap:wrap; gap:8px; font-size:14px; color:var(--pbl-text); }
-.progress span { flex:1 1 140px; min-width:0; overflow-wrap:anywhere; }
-.progress button { min-height:44px; color:var(--pbl-student); font-weight:500; }
-.progress progress { width:100%; height:6px; border-radius:4px; accent-color:var(--pbl-student); }
 @media (pointer:coarse),(max-width:560px) {
   .dropAction span { display:none; }
 }

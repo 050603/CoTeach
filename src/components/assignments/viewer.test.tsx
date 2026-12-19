@@ -55,10 +55,10 @@ it("consumes an adjacent preview once and releases the cache on leaving the pres
   const signal=new AbortController().signal;
   const url=assignmentFileUrl(file.id,"teacher");
   queue.prepare([file]);
-  expect((await queue.read(url,signal)).byteLength).toBe(4);
+  expect((await queue.read(url,signal))?.byteLength).toBe(4);
   expect(fetcher).toHaveBeenCalledTimes(1);
   queue.prepare([file]);
   queue.prepare([]);
-  await queue.read(url,signal);
-  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(await queue.read(url,signal)).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });

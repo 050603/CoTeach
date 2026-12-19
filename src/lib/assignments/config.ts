@@ -35,8 +35,18 @@ export function assignmentConfig(raw: unknown): AssignmentConfig {
     fields: [{id: "answer", label: "作业内容", type: "long", maxLength: 30000, required: true}],
   };
 }
+// After a submission, only a wider file allowance can change within a field.
+// Compare each field in place so a rename, reorder or unrelated edit still locks the entire update.
+function lockedFieldChanged(before: AssignmentField, after: AssignmentField) {
+  if (before.type !== "file" || after.type !== "file") return JSON.stringify(before) !== JSON.stringify(after);
+  if ((after.maxFiles ?? 0) < (before.maxFiles ?? 0)) return true;
+  if (before.extensions?.some(ext => !after.extensions?.includes(ext))) return true;
+  return JSON.stringify(before) !== JSON.stringify({ ...after, maxFiles: before.maxFiles, extensions: before.extensions });
+}
+
 export function rulesChanged(before: AssignmentConfig, after: AssignmentConfig) {
-  return before.maxScore !== after.maxScore || JSON.stringify(before.fields) !== JSON.stringify(after.fields)
+  return before.maxScore !== after.maxScore || before.fields.length !== after.fields.length
+    || before.fields.some((field, index) => lockedFieldChanged(field, after.fields[index]))
     || JSON.stringify(before.materials) !== JSON.stringify(after.materials);
 }
 export function assignmentWindow(classDue: string | null, extension: Date | null | undefined, now = new Date()) {

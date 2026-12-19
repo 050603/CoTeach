@@ -13,7 +13,7 @@ export async function validateAssignmentEdit(
   const after = edit.config === undefined ? before : assignmentConfig(edit.config);
   checkWindow(after, edit.opensAt === undefined ? activity.opensAt : edit.opensAt);
   if (rulesChanged(before, after) && await tx.activitySubmission.findFirst({where:{activityId:activity.id},select:{id:true}})) {
-    throw new PlatformError("ASSIGNMENT_LOCKED", "已有学生提交，不能调整收集字段、任务材料或满分。请另建作业。", 409);
+    throw new PlatformError("ASSIGNMENT_LOCKED", "已有学生提交，提交项只能增加文件数量上限或新增格式。任务材料和满分不能更改。", 409);
   }
 }
 export function checkWindow(config: AssignmentConfig, opensAt?: string | Date | null) {

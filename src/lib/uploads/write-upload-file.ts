@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { open, stat, unlink } from "node:fs/promises";
+import { dirname } from "node:path";
 
 const WRITE_CHUNK_BYTES = 64 * 1024;
 
@@ -58,8 +59,16 @@ export async function writeUploadFile(
       }
     }
     if (size !== file.size) throw new UploadFileWriteError("UPLOAD_INCOMPLETE");
+    // A database commit must not outlive the bytes or their new directory
+    // entry after a power loss. Flush once per upload, never per chunk.
+    await handle.sync();
     await handle.close();
     handle = undefined;
+    // Windows does not support opening a directory with fs.open.
+    if (process.platform !== "win32") {
+      const directory = await open(/* turbopackIgnore: true */ dirname(targetPath), "r");
+      try { await directory.sync(); } finally { await directory.close(); }
+    }
     const info = await stat(/* turbopackIgnore: true */ targetPath);
     if (!info.isFile() || info.size !== size) throw new UploadFileWriteError("UPLOAD_INCOMPLETE");
     options.signal?.throwIfAborted();

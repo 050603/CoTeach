@@ -46,7 +46,14 @@ async function checkLimit(key: string, retry = false) {
 
 async function upload(request: Request, claims: AuthClaims, params: URLSearchParams) {
   const scope = await uploadScope(claims, params);
-  const name = (params.get("name") ?? "").trim();
+  const encoded = request.headers.get("x-upload-file-name");
+  let name: string;
+  try {
+    // Keep accepting uploads from tabs opened before the header was added.
+    name = (encoded === null ? params.get("name") ?? "" : decodeURIComponent(encoded)).trim();
+  } catch {
+    throw new PlatformError("INVALID_FILE_NAME", "文件名编码无效，请重新选择文件", 400);
+  }
   const size = Number(request.headers.get("content-length"));
   const { extension, mimeType, maxBytes, status } = assignmentFormat(name, size, scope.field);
   const body = request.body;

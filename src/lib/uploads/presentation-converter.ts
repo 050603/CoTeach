@@ -9,10 +9,12 @@ import {
   rm,
   lstat,
   unlink,
+  writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { createImagePdf } from "../assignments/image-pdf";
 
 const DEFAULT_TIMEOUT_MS = 90_000;
 const DEFAULT_MAX_PREVIEW_BYTES = 100 * 1024 * 1024;
@@ -38,6 +40,7 @@ export class PresentationConversionError extends Error {
 export type PresentationConversionResult = {
   size: number;
   mimeType: "application/pdf";
+  imagePages?: number;
 };
 
 /**
@@ -110,11 +113,14 @@ export async function convertPresentationToPdf({
     }
 
     signal?.throwIfAborted();
-    await copyFile(generatedPath, targetPath, constants.COPYFILE_EXCL);
+    const slides = assignment && /\.pptx?$/i.test(sourcePath)
+      ? await createImagePdf(generatedPath, workDir, maxPreviewBytes, signal ?? new AbortController().signal)
+      : undefined;
+    await copyFile(slides?.file ?? generatedPath, targetPath, constants.COPYFILE_EXCL);
     copied = true;
     signal?.throwIfAborted();
     await chmod(targetPath, assignment ? 0o600 : 0o644);
-    return { size: info.size, mimeType: "application/pdf" };
+    return { size: slides?.size ?? info.size, mimeType: "application/pdf", imagePages: slides?.pages };
   } catch (error) {
     if (copied) await unlink(targetPath).catch(() => undefined);
     signal?.throwIfAborted();
@@ -128,6 +134,30 @@ export async function convertPresentationToPdf({
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
+
+// Keep installed or embedded typefaces first. Only the isolated Office
+// process sees these fallbacks, including the Simplified Chinese TTC faces.
+const assignmentFontFamilies = [
+  {
+    requested: ["Microsoft YaHei", "Microsoft YaHei UI", "微软雅黑", "SimHei", "黑体", "DengXian", "等线",
+      "Source Han Sans SC", "思源黑体", "Noto Sans SC", "PingFang SC", "苹方-简"],
+    fallback: ["Noto Sans CJK SC", "WenQuanYi Micro Hei"],
+  },
+  {
+    requested: ["SimSun", "宋体", "NSimSun", "新宋体", "FangSong", "仿宋", "Source Han Serif SC", "思源宋体"],
+    fallback: ["Noto Serif CJK SC", "AR PL UMing CN"],
+  },
+  { requested: ["KaiTi", "楷体", "楷体_GB2312"], fallback: ["AR PL UKai CN", "Noto Serif CJK SC"] },
+  { requested: ["Calibri", "Calibri Light", "Aptos", "Aptos Display"], fallback: ["Carlito", "Liberation Sans"] },
+  { requested: ["Cambria"], fallback: ["Caladea", "Liberation Serif"] },
+];
+
+const assignmentFontConfig = `<fontconfig>
+${assignmentFontFamilies.flatMap(({ requested, fallback }) => requested.map(family =>
+  `<alias binding="strong"><family>${family}</family><accept>${fallback.map(name => `<family>${name}</family>`).join("")}</accept></alias>`
+)).join("\n")}
+<include>/etc/fonts/fonts.conf</include>
+</fontconfig>`;
 
 async function runConverter({
   converter,
@@ -150,6 +180,8 @@ async function runConverter({
   if (assignment && ![".doc", ".docx", ".ppt", ".pptx"].includes(extension)) {
     throw new PresentationConversionError("CONVERSION_FAILED", "不支持该作业文件格式。");
   }
+  const fontConfig = path.join(profileDir, "fonts.conf");
+  if (assignment) await writeFile(fontConfig, assignmentFontConfig, { mode: 0o600 });
   const input = assignment ? `/tmp/assignment${extension}` : sourcePath;
   // Fail closed if the host cannot isolate an Office process. Only this source
   // and a fresh output directory cross the boundary, never the uploads tree.
@@ -163,10 +195,14 @@ async function runConverter({
       "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
       "--ro-bind-try", "/var/cache/fontconfig", "/var/cache/fontconfig",
       "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+      "--ro-bind", fontConfig, "/tmp/fonts.conf",
+      "--setenv", "FONTCONFIG_FILE", "/tmp/fonts.conf", "--setenv", "FC_LANG", "zh-cn",
       "--ro-bind", path.resolve(sourcePath), input,
       "--bind", outputDir, "/out", "--chdir", "/tmp",
       "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin:/bin",
       "--setenv", "LANG", "C.UTF-8", "--setenv", "SAL_USE_VCLPLUGIN", "svp",
+      // Bound LibreOffice thread stacks within the sandbox address space on many-core hosts.
+      "--setenv", "MAX_CONCURRENCY", "2", "--setenv", "SAL_DISABLE_OPENCL", "1",
       "/usr/bin/prlimit", "--cpu=90", "--as=4294967296", "--fsize=209715200",
       "--nofile=512", "--core=0", "--", converter,
     ] : []),

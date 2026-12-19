@@ -165,7 +165,8 @@ function AssignmentForm({ target }: { target: Target }) {
       {!wide && <button type="button" className={editButton} onClick={() => setPreview(true)}><Eye size={16} />学生视角预览</button>}
     </header>
     {locked && <p className="mb-4 border-l-2 border-[var(--pbl-warning)] pl-3 leading-6 text-[var(--pbl-warning)]">
-      {target.readOnly ? "教学班已归档，仅可查看。" : "已有学生提交，提交字段、任务材料和满分已锁定。仍可调整标题、作业要求、时间和导出文件名。"}
+      {target.readOnly ? "教学班已归档，仅可查看。" : "已有学生提交，提交项结构、任务材料和满分已锁定。仍可调整标题、作业要求、时间和导出文件名。"}
+      {target.locked && !target.readOnly && fileField && <span className="block">可增加文件数量上限、勾选新格式。保存后不能调低上限或取消已选格式，原提交继续有效。</span>}
     </p>}
     <div className={wide ? "grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] items-start gap-6" : "min-w-0"}>
     <form onSubmit={save} className="min-w-0">
@@ -194,7 +195,7 @@ function AssignmentForm({ target }: { target: Target }) {
             <span className="text-xs text-[var(--pbl-text-muted)]">最多 20 份，单个文件不超过 100 MiB</span>
           </div>}
         </fieldset>
-        <AssignmentFieldEditor fields={config.fields} locked={locked} onChange={fields => update({ config: { ...config, fields } })} />
+        <AssignmentFieldEditor fields={config.fields} lockedFields={locked ? target.config.fields : undefined} onChange={fields => update({ config: { ...config, fields } })} />
       </div>
       <section className="min-w-0 space-y-4 rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-4 sm:p-6">
         <h2 className="text-lg font-semibold">收交与评分</h2>

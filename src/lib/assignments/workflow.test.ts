@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => {
     assignmentState: { upsert: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() },
     assignmentGrade: { upsert: vi.fn(), updateMany: vi.fn() },
     assignmentFile: { findMany: vi.fn() },
+    assignmentAttachment: { createMany: vi.fn() },
     activityProgress: { upsert: vi.fn() },
   };
   return { db, student: vi.fn(), teacher: vi.fn(), offering: vi.fn() };
@@ -71,6 +72,38 @@ describe("versioned hand-in and review",()=>{
   it("locks rules after the first formal attempt, including changes via a general edit",async()=>{
     await expect(validateAssignmentEdit(mocks.db as never,activity,{config:{...config,maxScore:20}})).rejects.toMatchObject({code:"ASSIGNMENT_LOCKED"});
     await expect(validateAssignmentEdit(mocks.db as never,activity,{config:{...config,dueAt:"2027-01-01T00:00:00Z"}})).resolves.toBeUndefined();
+  });
+  it("permits only additive file edits after submission and locks the newly saved limits", async () => {
+    const file = { id: "f", type: "file", required: true, label: "汇报", extensions: ["pptx"], maxFiles: 1, maxMiB: 100 };
+    const expanded = { ...file, extensions: ["pptx", "pdf", "mp4"], maxFiles: 2 };
+    const original = { ...config, fields: [file, ...config.fields] };
+    const updated = { ...config, fields: [expanded, ...config.fields] };
+    const check = (before: unknown, after: unknown) => validateAssignmentEdit(mocks.db as never, { ...activity, config: before }, { config: after });
+    await expect(check(original, updated)).resolves.toBeUndefined();
+    for (const change of [{ maxFiles: 1 }, { extensions: ["pptx", "mov", "mp4"] }, { maxMiB: 90 }, { required: false }, { id: "other" }, { label: "新名称" }]) {
+      await expect(check(updated, { ...updated, fields: [{ ...expanded, ...change }, ...config.fields] })).rejects.toMatchObject({ code: "ASSIGNMENT_LOCKED" });
+    }
+    for (const fields of [[expanded], [...config.fields, expanded], [expanded, { ...config.fields[0], required: false }]]) {
+      await expect(check(original, { ...updated, fields })).rejects.toMatchObject({ code: "ASSIGNMENT_LOCKED" });
+    }
+    await expect(check(original, { ...updated, materials: [{ title: "资料", fileId: "new" }] })).rejects.toMatchObject({ code: "ASSIGNMENT_LOCKED" });
+    mocks.db.activitySubmission.findFirst.mockResolvedValueOnce(null);
+    await expect(check(updated, original)).resolves.toBeUndefined();
+  });
+  it("records a new attempt with the original PPTX plus a second file after an expansion", async () => {
+    const expanded = { ...config, fields: [{ id: "f", type: "file", required: true, label: "汇报", extensions: ["pptx", "pdf"], maxFiles: 2, maxMiB: 100 }] };
+    mocks.student.mockResolvedValueOnce({ ...access, config: expanded, activity: { ...activity, version: 3 } });
+    mocks.db.assignmentFile.findMany.mockResolvedValueOnce([
+      { id: "first", fieldId: "f", asset: { originalName: "汇报.pptx", size: 42 } },
+      { id: "extra", fieldId: "f", asset: { originalName: "补充.pdf", size: 42 } },
+    ]);
+    mocks.db.activitySubmission.create.mockResolvedValueOnce({ id: "new" });
+    const answers = { f: ["first", "extra"] };
+    await saveStudentAssignment(me, "a", { ...input, version: 3, latestId: "old", answers });
+    expect(mocks.db.activitySubmission.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      activityVersion: 3, payload: expect.objectContaining({ answers }), activitySnapshot: expect.objectContaining({ config: expanded }),
+    }) }));
+    expect(mocks.db.assignmentAttachment.createMany).toHaveBeenCalledWith({ data: answers.f.map(fileId => ({ fileId, fieldId: "f", submissionId: "new" })) });
   });
   it("only returns the last published snapshot to its author",async()=>{
     const result = await getStudentAssignment(me,"a");

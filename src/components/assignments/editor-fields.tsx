@@ -14,7 +14,8 @@ const kinds = { short: "单行文字", long: "多行文字", link: "链接", sin
 const groups = {
   "文档": [...documentExtensions, "xlsx"],
   "图片": ["png", "jpg", "jpeg", "gif", "webp"],
-  "音视频": ["mp4", "mov", "webm", "mp3", "wav", "m4a", "ogg"],
+  "视频": ["mp4", "mov", "webm"],
+  "音频": ["mp3", "wav", "m4a", "ogg"],
   "压缩包": ["zip", "7z", "rar"],
 };
 const grouped = Object.values(groups).flat();
@@ -48,13 +49,14 @@ export function validateFields(fields: AssignmentField[]) {
   return "";
 }
 
-function FileRules({ field, change }: { field: AssignmentField; change: (patch: Partial<AssignmentField>) => void }) {
+function FileRules({ field, original, change }: { field: AssignmentField; original?: AssignmentField; change: (patch: Partial<AssignmentField>) => void }) {
   const allowed = field.extensions ?? [];
+  const fixed = original?.extensions ?? [];
   return <div className="mt-3 space-y-3">
     <div className="grid gap-3 sm:grid-cols-2">
-      <label>最多上传（个）<input required type="number" min={1} max={10} value={field.maxFiles || ""} className={editControl}
+      <label>最多上传（个）<input required type="number" min={original?.maxFiles ?? 1} max={10} value={field.maxFiles || ""} className={editControl}
         onChange={event => change({ maxFiles: Number(event.target.value) })} /></label>
-      <label>单个文件上限（MiB）<input required type="number" min={1} max={100} value={field.maxMiB || ""} className={editControl}
+      <label>单个文件上限（MiB）<input disabled={Boolean(original)} required type="number" min={1} max={100} value={field.maxMiB || ""} className={editControl}
         onChange={event => change({ maxMiB: Number(event.target.value) })} /></label>
     </div>
     <details className="min-w-0 rounded-lg bg-[var(--pbl-bg)] px-3">
@@ -62,16 +64,17 @@ function FileRules({ field, change }: { field: AssignmentField; change: (patch: 
         允许的格式 <span className="ml-2 text-[var(--pbl-text-muted)]">{allowed.join("、").toUpperCase() || "请选择格式"}</span>
       </summary>
       {Object.entries(extensionGroups).map(([group, extensions]) => {
-        const all = extensions.every(ext => allowed.includes(ext));
+        const editable = extensions.filter(ext => !fixed.includes(ext));
+        const all = editable.length > 0 && editable.every(ext => allowed.includes(ext));
         return <fieldset className="border-t border-[var(--pbl-border)] pb-2" key={group}>
           <legend className="sr-only">{group}</legend>
-          <button type="button" className="min-h-11 font-semibold text-[var(--pbl-teacher)]"
-            onClick={() => change({ extensions: all ? allowed.filter(ext => !extensions.includes(ext)) : [...new Set([...allowed, ...extensions])] })}>
-            {all ? "取消全选" : "全选"}{group}
+          <button type="button" disabled={!editable.length} className="min-h-11 font-semibold text-[var(--pbl-teacher)] disabled:text-[var(--pbl-text-muted)]"
+            onClick={() => change({ extensions: all ? allowed.filter(ext => !editable.includes(ext)) : [...new Set([...allowed, ...editable])] })}>
+            {!editable.length ? "已全选" : all ? "取消全选" : "全选"}{group}
           </button>
           <div className="flex flex-wrap gap-x-3">
-            {extensions.map(ext => <label className="inline-flex min-h-11 cursor-pointer items-center gap-2" key={ext}>
-              <input type="checkbox" checked={allowed.includes(ext)}
+            {extensions.map(ext => <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 has-disabled:cursor-default has-disabled:text-[var(--pbl-text-muted)]" key={ext}>
+              <input type="checkbox" disabled={fixed.includes(ext)} checked={allowed.includes(ext)}
                 onChange={event => change({ extensions: event.target.checked ? [...allowed, ext] : allowed.filter(value => value !== ext) })} />{ext.toUpperCase()}
             </label>)}
           </div>
@@ -81,9 +84,10 @@ function FileRules({ field, change }: { field: AssignmentField; change: (patch: 
   </div>;
 }
 
-export function AssignmentFieldEditor({ fields, onChange, locked }: {
-  fields: AssignmentField[]; onChange: (fields: AssignmentField[]) => void; locked: boolean;
+export function AssignmentFieldEditor({ fields, onChange, lockedFields }: {
+  fields: AssignmentField[]; onChange: (fields: AssignmentField[]) => void; lockedFields?: AssignmentField[];
 }) {
+  const locked = Boolean(lockedFields);
   const [preset, setPreset] = useState<keyof typeof presets | null>(null);
   function move(index: number, offset: number) {
     const next = fields.slice();
@@ -99,37 +103,39 @@ export function AssignmentFieldEditor({ fields, onChange, locked }: {
       </div>}
     </div>
     <p className="mt-1 text-sm text-[var(--pbl-text-muted)]">姓名和学号由教学班自动提供。</p>
-    <fieldset disabled={locked} className="min-w-0 divide-y divide-[var(--pbl-border)]">
+    <div className="min-w-0 divide-y divide-[var(--pbl-border)]">
       {fields.map((field, index) => {
         const replace = (next: AssignmentField) => onChange(fields.map(item => item.id === field.id ? next : item));
         const change = (patch: Partial<AssignmentField>) => replace({ ...field, ...patch });
         return <section key={field.id} aria-label={`第 ${index + 1} 项`} className="min-w-0 py-4">
-          <div className="flex flex-wrap items-center justify-between gap-x-2">
-            <h3 className="font-semibold">第 {index + 1} 项</h3>
-            <div className="flex items-center">
-              <label className="mr-2 inline-flex min-h-11 items-center gap-2"><input type="checkbox" checked={field.required} onChange={event => change({ required: event.target.checked })} />必填</label>
-              {!locked && <>
-                <button type="button" aria-label={`上移第 ${index + 1} 项`} className={iconButton} disabled={!index} onClick={() => move(index, -1)}><ArrowUp size={17} /></button>
-                <button type="button" aria-label={`下移第 ${index + 1} 项`} className={iconButton} disabled={index === fields.length - 1} onClick={() => move(index, 1)}><ArrowDown size={17} /></button>
-                <button type="button" aria-label={`删除第 ${index + 1} 项`} className={`${iconButton} text-[var(--pbl-danger)]`} disabled={fields.length === 1}
-                  onClick={() => onChange(fields.filter(item => item.id !== field.id))}><Trash2 size={16} /></button>
-              </>}
+          <fieldset disabled={locked} className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-x-2">
+              <h3 className="font-semibold">第 {index + 1} 项</h3>
+              <div className="flex items-center">
+                <label className="mr-2 inline-flex min-h-11 items-center gap-2"><input type="checkbox" checked={field.required} onChange={event => change({ required: event.target.checked })} />必填</label>
+                {!locked && <>
+                  <button type="button" aria-label={`上移第 ${index + 1} 项`} className={iconButton} disabled={!index} onClick={() => move(index, -1)}><ArrowUp size={17} /></button>
+                  <button type="button" aria-label={`下移第 ${index + 1} 项`} className={iconButton} disabled={index === fields.length - 1} onClick={() => move(index, 1)}><ArrowDown size={17} /></button>
+                  <button type="button" aria-label={`删除第 ${index + 1} 项`} className={`${iconButton} text-[var(--pbl-danger)]`} disabled={fields.length === 1}
+                    onClick={() => onChange(fields.filter(item => item.id !== field.id))}><Trash2 size={16} /></button>
+                </>}
+              </div>
             </div>
-          </div>
-          <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
-            <label className="min-w-0">名称<input required maxLength={100} className={editControl} placeholder="请填写学生要提交的内容" value={field.label} onChange={event => change({ label: event.target.value })} /></label>
-            <label>类型<select className={editControl} value={field.type} onChange={event => replace({ ...makeField(event.target.value as AssignmentField["type"], field.label), id: field.id, required: field.required, hint: field.hint })}>
-              {Object.entries(kinds).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-            </select></label>
-            <label>填写提示（可选）<input maxLength={500} className={editControl} value={field.hint ?? ""} onChange={event => change({ hint: event.target.value })} /></label>
-            {(field.type === "long" || field.type === "short") && <label>字数上限<input type="number" min={1} max={30000} required className={editControl} value={field.maxLength || ""} onChange={event => change({ maxLength: Number(event.target.value) })} /></label>}
-          </div>
-          {field.type === "file" && <FileRules field={field} change={change} />}
-          {(field.type === "single" || field.type === "multiple") && <label className="mt-3 block">选项（每行一个）<textarea className={editControl} required rows={4}
-            value={field.options?.join("\n") ?? ""} onChange={event => change({ options: event.target.value.split("\n") })} /></label>}
+            <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+              <label className="min-w-0">名称<input required maxLength={100} className={editControl} placeholder="请填写学生要提交的内容" value={field.label} onChange={event => change({ label: event.target.value })} /></label>
+              <label>类型<select className={editControl} value={field.type} onChange={event => replace({ ...makeField(event.target.value as AssignmentField["type"], field.label), id: field.id, required: field.required, hint: field.hint })}>
+                {Object.entries(kinds).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+              </select></label>
+              <label>填写提示（可选）<input maxLength={500} className={editControl} value={field.hint ?? ""} onChange={event => change({ hint: event.target.value })} /></label>
+              {(field.type === "long" || field.type === "short") && <label>字数上限<input type="number" min={1} max={30000} required className={editControl} value={field.maxLength || ""} onChange={event => change({ maxLength: Number(event.target.value) })} /></label>}
+            </div>
+            {(field.type === "single" || field.type === "multiple") && <label className="mt-3 block">选项（每行一个）<textarea className={editControl} required rows={4}
+              value={field.options?.join("\n") ?? ""} onChange={event => change({ options: event.target.value.split("\n") })} /></label>}
+          </fieldset>
+          {field.type === "file" && <FileRules field={field} original={lockedFields?.[index]} change={change} />}
         </section>;
       })}
-    </fieldset>
+    </div>
     {!locked && <button type="button" className={`${editButton} text-[var(--pbl-teacher)]`} disabled={fields.length >= 30} onClick={() => onChange([...fields, makeField("short")])}><Plus size={16} />添加字段</button>}
     <AlertDialog open={Boolean(preset)} onOpenChange={open => { if (!open) setPreset(null); }}>
       <AlertDialogContent className="pbl-platform-theme pbl-platform-dialog">

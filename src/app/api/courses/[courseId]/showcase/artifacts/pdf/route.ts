@@ -18,6 +18,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const MAX_MULTIPART_BYTES = MAX_UPLOAD_BYTES + 256 * 1024;
 const dataDir = process.env.UPLOAD_DIR?.trim() || path.resolve(".openpbl-data", "uploads");
 type AllowedArtifact = { detected?: string[]; mimeType: string; plainText?: boolean; kind: "pdf" | "file" };
 const ALLOWED_ARTIFACTS: Record<string, AllowedArtifact> = {
@@ -69,6 +70,74 @@ const MetadataSchema = z.object({
   requestId: z.string().uuid().optional(),
 }).strict();
 
+function tooLarge(): never {
+  throw new ArtifactUploadError("FILE_TOO_LARGE", "成果文件不能为空且不能超过 100 MiB。", 413);
+}
+
+// Older classroom tabs still send FormData. Cap the envelope before parsing,
+// including chunked requests where the HTTP layer has no declared length.
+async function legacyForm(request: Request): Promise<FormData> {
+  if (!request.body || !/^multipart\/form-data\s*;/i.test(request.headers.get("content-type") ?? "")) {
+    throw new ArtifactUploadError("INVALID_MULTIPART", "请选择要提交的成果文件。", 400);
+  }
+  const length = request.headers.get("content-length");
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) > MAX_MULTIPART_BYTES)) tooLarge();
+  let bytes = 0;
+  try {
+    if (length !== null) return await request.formData();
+    const limited = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        if (bytes > MAX_MULTIPART_BYTES) tooLarge();
+        controller.enqueue(chunk);
+      },
+    }));
+    return await new Response(limited, { headers: request.headers }).formData();
+  } catch {
+    if (bytes > MAX_MULTIPART_BYTES) tooLarge();
+    throw new ArtifactUploadError("INVALID_MULTIPART", "无法读取上传内容，请重新上传。", 400);
+  }
+}
+
+async function readArtifactBody(request: Request) {
+  if (request.headers.has("content-encoding")) {
+    throw new ArtifactUploadError("INVALID_UPLOAD", "请上传未经传输编码的原文件。", 400);
+  }
+  if (request.headers.get("x-openpbl-upload-mode") === "stream") {
+    const body = request.body;
+    const length = request.headers.get("content-length");
+    if (!body || !length || !/^\d+$/.test(length)) {
+      throw new ArtifactUploadError("INVALID_UPLOAD", "缺少有效的文件长度，请重新上传。", 400);
+    }
+    const size = Number(length);
+    if (size <= 0 || size > MAX_UPLOAD_BYTES) tooLarge();
+    try {
+      const name = decodeURIComponent(request.headers.get("x-upload-file-name") ?? "").normalize("NFC");
+      const title = decodeURIComponent(request.headers.get("x-upload-title") ?? "") || undefined;
+      if (!name.trim() || name.length > 255 || /[\\/\u0000-\u001f\u007f]/u.test(name)) {
+        throw new ArtifactUploadError("INVALID_METADATA", "成果文件名无效。", 400);
+      }
+      // A gateway stripping the logical key must not turn a retry into a new version.
+      const requestId = request.headers.get("idempotency-key");
+      if (!requestId) throw new ArtifactUploadError("INVALID_METADATA", "缺少成果提交编号，请刷新后重试。", 400);
+      return { file: { size, stream: () => body }, name, metadata: { title } };
+    } catch (error) {
+      if (!(error instanceof URIError)) throw error;
+      throw new ArtifactUploadError("INVALID_METADATA", "成果文件信息编码无效。", 400);
+    }
+  }
+  const form = await legacyForm(request);
+  const files = form.getAll("file");
+  if (files.length !== 1 || !(files[0] instanceof File)) {
+    throw new ArtifactUploadError("FILE_REQUIRED", "请选择一个成果文件。", 400);
+  }
+  const file = files[0];
+  return {
+    file, name: path.basename(file.name).normalize("NFC"),
+    metadata: { title: form.get("title") ?? undefined, requestId: form.get("requestId") ?? undefined },
+  };
+}
+
 async function postArtifact(
   request: Request,
   context: { params: Promise<{ courseId: string }> },
@@ -92,23 +161,22 @@ async function postArtifact(
   let databaseCommitAttempted = false;
   let committed = false;
   try {
-    const form = await request.formData();
+    const { file, name: originalName, metadata: rawMetadata } = await readArtifactBody(request);
     mark('form');
-    const files = form.getAll("file");
-    if (files.length !== 1 || !(files[0] instanceof File)) return errorResponse("FILE_REQUIRED", "请选择一个成果文件。", 400);
-    const file = files[0];
-    const originalName = path.basename(file.name).normalize("NFC");
     const extension = path.extname(originalName).toLowerCase();
     const allowed = ALLOWED_ARTIFACTS[extension];
     if (!allowed) return errorResponse("FILE_TYPE_UNSUPPORTED", "支持 PDF、Word、PPTX、表格、图片、音视频、压缩包、代码和文本文件。", 415);
-    if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) return errorResponse("FILE_TOO_LARGE", "成果文件不能为空且不能超过 100 MiB。", 413);
-    const metadata = MetadataSchema.safeParse({
-      title: form.get("title") ?? undefined,
-      requestId: form.get("requestId") ?? undefined,
-    });
+    if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) tooLarge();
+    const metadata = MetadataSchema.safeParse(rawMetadata);
     if (!metadata.success) return errorResponse("INVALID_METADATA", "成果提交信息无效。", 400);
     const title = metadata.data.title || originalName;
     if (title.length > 200) return errorResponse("INVALID_METADATA", "成果标题不能超过 200 个字符。", 400);
+    const headerRequestId = request.headers.get('idempotency-key');
+    if (headerRequestId && !z.string().uuid().safeParse(headerRequestId).success) return errorResponse('INVALID_METADATA', '成果提交编号无效。', 400);
+    if (headerRequestId && metadata.data.requestId && headerRequestId !== metadata.data.requestId) return errorResponse('INVALID_METADATA', '成果提交编号不一致。', 400);
+    const legacyTraceId = request.headers.get('x-request-id');
+    const requestId = metadata.data.requestId ?? headerRequestId
+      ?? (legacyTraceId && legacyTraceId.length <= 160 ? legacyTraceId : undefined) ?? randomUUID();
     const uploadId = randomUUID();
     const storedName = `${uploadId}${extension}`;
     const stagedPath = path.join(dataDir, storedName);
@@ -132,12 +200,6 @@ async function postArtifact(
       }
     }
 
-    const headerRequestId = request.headers.get('idempotency-key');
-    if (headerRequestId && !z.string().uuid().safeParse(headerRequestId).success) return errorResponse('INVALID_METADATA', '成果提交编号无效。', 400);
-    if (headerRequestId && metadata.data.requestId && headerRequestId !== metadata.data.requestId) return errorResponse('INVALID_METADATA', '成果提交编号不一致。', 400);
-    const legacyTraceId = request.headers.get('x-request-id');
-    const requestId = metadata.data.requestId ?? headerRequestId
-      ?? (legacyTraceId && legacyTraceId.length <= 160 ? legacyTraceId : undefined) ?? randomUUID();
     const input = { courseId, studentId, sessionVersion: auth.claims.sv, requestId, title, originalName, mimeType: allowed.mimeType, size: staged.size, sha256: staged.sha256, kind: allowed.kind };
     mark('validation');
     const previous = await readArtifactUploadReceipt(input);

@@ -55,6 +55,17 @@ function request(name: string, body: string, scope = "role=student&activityId=hw
 }
 
 describe("private assignment uploads", () => {
+  it("accepts private filenames in headers and rejects invalid encodings and paths", async () => {
+    const send = (name: string) => upload(new Request(`${base}?role=student&activityId=hw&fieldId=file`, {
+      method: "POST", body: "%PDF-1.7\n", headers: { "content-length": "9", "x-upload-file-name": name },
+    }));
+    expect((await send("%zz")).status).toBe(400);
+    expect((await send("..%2Fwork.pdf")).status).toBe(415);
+    expect(await readdir(root)).toEqual([]);
+    const response = await send(encodeURIComponent("报告 100%.pdf"));
+    expect(response.status).toBe(201);
+    expect((await response.json()).file.name).toBe("报告 100%.pdf");
+  });
   it("registers a private original only after checking the current activity twice", async () => {
     const response = await upload(request("演示.pdf", "%PDF-1.7\n"));
     expect(response.status).toBe(201);

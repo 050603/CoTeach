@@ -37,7 +37,7 @@ export class AdjacentPreviews {
     for (const url of urls) {
       if (this.pending.has(url)) continue;
       const cancel = new AbortController();
-      const bytes = fetch(url, { cache: "no-store", signal: cancel.signal }).then(async response => {
+      const bytes = fetch(browserAppUrl(url), { cache: "no-store", signal: cancel.signal }).then(async response => {
         const size = Number(response.headers.get("content-length"));
         if (!response.ok || !size || size > 12 * 1024 * 1024) { await response.body?.cancel(); return null; }
         return response.arrayBuffer();
@@ -48,14 +48,11 @@ export class AdjacentPreviews {
   read = async (url: string, signal: AbortSignal) => {
     const prepared = this.pending.get(url);
     this.pending.delete(url);
-    if (prepared) {
-      const bytes = await prepared.bytes;
-      signal.throwIfAborted();
-      if (bytes) return bytes;
-    }
-    const response = await fetch(url, { cache: "no-store", signal });
-    if (!response.ok) throw new Error("无法读取文档，请重试。");
-    return response.arrayBuffer();
+    // A cache miss lets PDF.js request just the visible pages, especially
+    // for image-only decks larger than the prefetch budget.
+    const bytes = await prepared?.bytes;
+    signal.throwIfAborted();
+    return bytes ?? null;
   };
 }
 
@@ -152,7 +149,7 @@ function FilePreview({ file, role, positions, adjacent, presenting, canRegenerat
     setPage(position?.page ?? page); setMode(next);
     remember({displayMode:next});
   }
-  return <div className={styles.viewer} data-slides={slides} style={{"--zoom": scale * 100 + "%"} as React.CSSProperties}>
+  return <div className={styles.viewer} data-presenting={presenting} data-slides={slides} style={{"--zoom": scale * 100 + "%"} as React.CSSProperties}>
     <div className={styles.content} key={retry}>
       {failure ? <div role="alert" className={styles.message}>{failure}<button type="button" onClick={reload}>重新打开</button></div> :
         kind === "pdf" ? <PdfViewer contentUrl={url} mode="self" canScroll follow={false} displayMode={displayMode}

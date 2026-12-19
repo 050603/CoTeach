@@ -16,3 +16,6 @@
 .controls input { color:inherit; text-align:center; width:3.2em; min-height:40px; background:#edf2f8; margin-right:6px; }
 .viewer[data-slides=true] .content > div > div:first-child { justify-content:normal; align-items:normal; padding:0; }
 .viewer[data-slides=true] .content canvas { object-fit:contain; max-height:none; max-width:none; flex:none; margin:auto; width:var(--zoom, 100%); height:var(--zoom, 100%); }
+.viewer[data-presenting=true],
+.viewer[data-presenting=true] :is([data-pdf-surface],video) { background:#fff; }
+.viewer[data-presenting=true][data-slides=true] canvas { box-shadow:none; }

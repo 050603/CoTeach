@@ -25,23 +25,23 @@ function acknowledgeUpload(key: string, requestId: string) {
   catch { /* A confirmed upload remains successful if storage is restricted. */ }
 }
 
-async function postMultipart(endpoint: string, file: File, body: FormData, requestId: string, onProgress?: (percent: number) => void) {
+async function postUpload(endpoint: string, file: File, body: FormData | File, headers: Record<string, string>, onProgress?: (percent: number) => void) {
   // Keep small requests on the existing fetch path. For larger transfers XHR
   // exposes actual byte progress so a slow but active upload can keep going.
   if (file.size < 1024 * 1024) {
-    return boundedFetch(endpoint, { method: 'POST', headers: { 'Idempotency-Key': requestId }, body }, 180_000);
+    return boundedFetch(endpoint, { method: 'POST', headers, body }, 180_000);
   }
   const request = new XMLHttpRequest();
   request.open('POST', browserAppUrl(endpoint));
-  request.setRequestHeader('Idempotency-Key', requestId);
+  for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value);
   await sendUpload(request, body, onProgress);
-  const headers = new Headers();
+  const responseHeaders = new Headers();
   for (const line of request.getAllResponseHeaders().trim().split(/\r?\n/)) {
     const colon = line.indexOf(':');
-    if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
+    if (colon > 0) responseHeaders.append(line.slice(0, colon), line.slice(colon + 1).trim());
   }
   return new Response([204, 205, 304].includes(request.status) ? null : request.responseText, {
-    status: request.status, statusText: request.statusText, headers,
+    status: request.status, statusText: request.statusText, headers: responseHeaders,
   });
 }
 
@@ -55,8 +55,17 @@ export async function uploadMultipartWithReceipt(scope: string, file: File, body
   const metadata = Array.from(body.entries()).filter(([name, value]) => typeof value === 'string' && name !== options.requestIdField).sort(([a], [b]) => a.localeCompare(b));
   const key = PREFIX + encodeURIComponent(JSON.stringify([options.endpoint ? `${scope}:${endpoint}` : scope, file.name, file.size, file.type, file.lastModified, metadata]));
   const requestId = uploadIdentity(key);
-  if (options.requestIdField) body.set(options.requestIdField, requestId);
-  const response = await postMultipart(endpoint, file, body, requestId, options.onProgress);
+  // Keep the same local identity as pre-streaming tabs so that a retry after
+  // an upgrade can still recover a previously committed artifact receipt.
+  const headers: Record<string, string> = { 'Idempotency-Key': requestId };
+  const artifact = options.receiptShape === 'artifact';
+  if (artifact) {
+    headers['X-OpenPBL-Upload-Mode'] = 'stream';
+    headers['X-Upload-File-Name'] = encodeURIComponent(file.name);
+    const title = body.get('title');
+    if (typeof title === 'string') headers['X-Upload-Title'] = encodeURIComponent(title);
+  } else if (options.requestIdField) body.set(options.requestIdField, requestId);
+  const response = await postUpload(endpoint, file, artifact ? file : body, headers, options.onProgress);
   if (response.ok) {
     const payload = await response.clone().json().catch(() => null) as { id?: string; url?: string; requestId?: string; versionId?: string; uploadId?: string } | null;
     const valid = options.receiptShape === 'artifact'

@@ -173,6 +173,41 @@ describe("作业配置", () => {
     expect(replace).not.toHaveBeenCalled();
   });
 
+  it("only lets teachers expand saved upload limits after submissions, even with group toggles", async () => {
+    const requests = backend();
+    const target = { ...newAssignmentTarget("course", "chapter", "教学班", "汇报", "open"), id: "task", version: 7, title: "汇报", locked: true };
+    target.config.fields[0] = { ...target.config.fields[0], extensions: ["pptx"], maxFiles: 2 };
+    render(<AssignmentEditor initial={target} activityId="task" />);
+    const count = screen.getByLabelText("最多上传（个）");
+    expect(count).toBeEnabled();
+    expect(count).toHaveAttribute("min", "2");
+    expect(screen.getByLabelText("单个文件上限（MiB）")).toBeDisabled();
+    expect(screen.getByLabelText("必填")).toBeDisabled();
+    expect(screen.getByLabelText("名称")).toBeDisabled();
+    expect(screen.getByLabelText("PPTX")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "添加字段" })).toBeNull();
+    fireEvent.change(count, { target: { value: "1" } });
+    expect(count).toBeInvalid();
+    fireEvent.change(count, { target: { value: "3" } });
+    fireEvent.click(screen.getByText("全选文档"));
+    fireEvent.click(screen.getByText("取消全选文档"));
+    expect(screen.getByLabelText("PPTX")).toBeChecked();
+    expect(screen.getByLabelText("PDF")).not.toBeChecked();
+    fireEvent.click(screen.getByLabelText("PDF"));
+    fireEvent.click(screen.getByText("全选视频"));
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].body.config.fields).toEqual([{ ...target.config.fields[0], maxFiles: 3, extensions: ["pptx", "pdf", "mp4", "mov", "webm"] }]);
+  });
+
+  it("keeps file allowances read-only in archived classes", () => {
+    const initial = { ...newAssignmentTarget("course", "chapter", "教学班", "汇报", "archived"), id: "task", locked: true };
+    render(<AssignmentEditor initial={initial} activityId="task" />);
+    expect(screen.getByLabelText("最多上传（个）")).toBeDisabled();
+    expect(screen.getByLabelText("MP4")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "保存设置" })).toBeNull();
+  });
+
   it("locks submitted rules but still lets teachers change the deadline with optimistic concurrency", async () => {
     const activity: AssignmentInfo = {
       id: "task", title: "观察报告", description: "观察社区", offeringId: "course", offeringName: "设计思维", chapterId: "chapter", chapterTitle: "发现问题",

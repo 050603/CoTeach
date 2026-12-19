@@ -40,7 +40,7 @@ systemd 用户服务模板使用 `%h/OpenPBL/openPBL`，其中 `%h` 由 systemd 
 | Python / C 代码运行 | bubblewrap（默认 `/usr/bin/bwrap`）、`/usr/bin/python3`、`/usr/bin/gcc`、`/usr/bin/prlimit`；沙箱绑定 `/usr`、`/bin`、`/lib`、`/lib64`，宿主须允许服务用户创建隔离 user namespace。运行器 `/health` 只证明进程存活，部署后分别运行带标准输入的 Python 与 C 项目。 |
 | 音频时长与紧凑播放 | FFmpeg 提供的 `ffprobe` 用于读取讲解音频时长；Python 3 和系统 `libmp3lame.so.0` 用于紧凑播放转码。缺少转码库时回退原 WAV，不能据此认为紧凑播放已生效。 |
 | 页面容量和渲染检查 | Playwright Chromium 及其系统库，按[课程计量与预览](#课程计量与预览)安装并验证。 |
-| 独立作业 Office 预览 | Linux 上安装 LibreOffice Impress、Writer、中文字体、bubblewrap 和 util-linux，确保 worker 用户能运行隔离命名空间。作业预览使用独立队列，不受课堂 PPTX 开关控制。 |
+| 独立作业 Office 预览 | Linux 上安装 LibreOffice Impress、Writer、poppler-utils（pdfinfo、pdftocairo）、bubblewrap 和 util-linux，确保 worker 用户能运行隔离命名空间。建议安装 Noto CJK、文鼎楷体、Carlito 与 Caladea。作业 PPT、PPTX 在独立队列中逐页生成长边 2560 像素的纯图片 PDF，Word 保留文本 PDF。仅预览使用转换结果，单件下载与整班导出使用原件。 |
 | 可选 PPTX 自动转 PDF | LibreOffice Impress 及所需字体；默认关闭，启用条件见[课程计量与预览](#课程计量与预览)。 |
 
 ### 从源码克隆与迁移现有站点

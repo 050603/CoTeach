@@ -2,6 +2,7 @@ import { expect, test, type BrowserContext } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
+import sharp from "sharp";
 import type { AssignmentAttempt, AssignmentBoard, AssignmentEdit, AssignmentFileInfo } from "../src/lib/assignments/contract";
 import { authCookieName, authTokenAudience, isSecureCookieDeployment } from "../src/lib/auth/deployment";
 
@@ -28,6 +29,14 @@ async function assignmentFixture(context: BrowserContext, baseURL: string | unde
   const pdf = await PDFDocument.create();
   for (const label of ["Observation", "Evidence", "Conclusion"]) pdf.addPage([720, 405]).drawText(label, { x: 45, y: 235 });
   const bytes = Buffer.from(await pdf.save());
+  const slides = await PDFDocument.create();
+  for (const label of ["Observation", "Evidence", "Conclusion"]) {
+    const png = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">
+      <rect width="1280" height="720" fill="#003366"/>
+      <text x="80" y="320" font-size="64" fill="white">${label}</text></svg>`)).png().toBuffer();
+    slides.addPage([720, 405]).drawImage(await slides.embedPng(png), { x: 0, y: 0, width: 720, height: 405 });
+  }
+  const deck = Buffer.from(await slides.save());
   const files: AssignmentFileInfo[] = ["演示.pptx", "说明.docx"].map((name, i) => ({
     id: "file-" + i, name, mimeType: "application/octet-stream", size: bytes.length, status: "ready",
   }));
@@ -83,7 +92,7 @@ async function assignmentFixture(context: BrowserContext, baseURL: string | unde
       }
       if (files.some(file => url.pathname === "/api/platform/assignment-files/" + file.id)
           && url.searchParams.get("role") === "teacher" && !url.searchParams.has("download")) {
-        return route.fulfill({ contentType: "application/pdf", body: bytes });
+        return route.fulfill({ contentType: "application/pdf", body: url.pathname.endsWith("/file-0") ? deck : bytes });
       }
     }
     unexpected.push(request.method() + " " + url.pathname);
@@ -148,8 +157,17 @@ test("课堂讲评全屏换人后恢复 PPT 页码，切换 Word 时保持站内
   await page.goto(path);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await expect(button("下一页")).toBeEnabled();
+  const white = "rgb(255, 255, 255)";
+  for (const surface of ["main", "main header", "main aside", "[data-pdf-surface]", "[data-viewer-tools]"]) {
+    await expect(page.locator(surface)).toHaveCSS("background-color", white);
+  }
+  await expect.poll(() => page.getByLabel("PDF 第 1 页").evaluate(el => {
+    const canvas = el as HTMLCanvasElement;
+    return [canvas.width, canvas.height, ...canvas.getContext("2d")!.getImageData(30, 30, 1, 1).data];
+  })).toEqual([2560, 1440, 0, 51, 102, 255]);
   await button("全屏展示").click();
   await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
+  await expect(page.locator("[data-pdf-surface]")).toHaveCSS("background-color", white);
   await page.keyboard.press("PageDown");
   await expect(page.getByLabel("PDF 第 2 页")).toBeVisible();
   await button("下一位").click();
@@ -159,6 +177,7 @@ test("课堂讲评全屏换人后恢复 PPT 页码，切换 Word 时保持站内
   await expect(page.getByLabel("PDF 第 2 页")).toBeVisible();
   await page.getByLabel("切换材料").selectOption("file-1");
   await expect(button("逐页放映")).toBeVisible();
+  await expect(page.locator("[data-pdf-surface]")).toHaveCSS("background-color", white);
   await expect(page.getByLabel("PDF 第 1 页")).toBeVisible();
   await page.mouse.move(650, 350);
   await page.mouse.wheel(0, 500);
@@ -172,3 +191,21 @@ test("课堂讲评全屏换人后恢复 PPT 页码，切换 Word 时保持站内
   expect(context.pages()).toHaveLength(1);
   expect(unexpected).toEqual([]);
 });
+
+for (const [width, height] of [[768, 1024], [390, 844]]) {
+  test(`课堂讲评在浅色画布内完整放映并可切换学生（${width}×${height}）`, async ({ page, context, baseURL }) => {
+    const unexpected = await assignmentFixture(context, baseURL, "present");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width, height });
+    await page.goto("/teacher/assignments/presentation-fixture/present");
+    const canvas = page.getByLabel("PDF 第 1 页");
+    await expect(canvas).toBeInViewport({ ratio: 1 });
+    await expect(canvas).toHaveCSS("object-fit", "contain");
+    await expect(page.locator("[data-pdf-surface]")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await page.getByRole("button", { name: "学生列表" }).click();
+    await page.getByRole("button", { name: "李同学" }).click();
+    await expect(page.getByText("第二份观察记录")).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    expect(unexpected).toEqual([]);
+  });
+}

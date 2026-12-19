@@ -5,7 +5,7 @@ import { sha256File } from "@/lib/uploads/derived-recovery";
 import { convertPresentationToPdf, PresentationConversionError } from "@/lib/uploads/presentation-converter";
 import { assignmentPath } from "./files-storage";
 
-// A claim is longer than the converter's maximum five-minute timeout. Another
+// A claim is longer than the combined Office and rasterization deadlines. Another
 // process can recover abandoned work without stealing a live conversion.
 const LEASE_MS = 10 * 60_000;
 const POLL_MS = 3_000;
@@ -44,7 +44,13 @@ export async function processAssignmentPreview(signal: AbortSignal): Promise<boo
         where, data: { status: "ready", startedAt: null, error: null },
       });
       if (!claimed.count) return;
-      const data = { storageKey, sha256, size: BigInt(result.size), mimeType: result.mimeType };
+      const data = {
+        storageKey, sha256, size: BigInt(result.size), mimeType: result.mimeType,
+        regenerationRecipe: {
+          schemaVersion: 1, operation: "assignment-office-to-pdf", outputMimeType: result.mimeType,
+          ...(result.imagePages ? { imagePages: result.imagePages } : {}),
+        },
+      };
       if (row.previewId) {
         await tx.fileAsset.update({
           where: { id: previewId, sourceAssetId: row.id, assetRole: "ASSIGNMENT_PREVIEW" },
@@ -55,7 +61,6 @@ export async function processAssignmentPreview(signal: AbortSignal): Promise<boo
           ...data, id: previewId, uploadedById: source.uploadedById, offeringId: row.offeringId,
           originalName: `${path.parse(source.originalName).name}.pdf`,
           assetRole: "ASSIGNMENT_PREVIEW", sourceAssetId: row.id, backupPolicy: "REGENERATE",
-          regenerationRecipe: { schemaVersion: 1, operation: "assignment-office-to-pdf", outputMimeType: result.mimeType },
         } });
         await tx.assignmentFile.update({ where: { id: row.id }, data: { previewId } });
       }

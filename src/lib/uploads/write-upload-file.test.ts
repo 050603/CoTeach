@@ -121,6 +121,20 @@ it("cleans source and disk failures, including a writer making no progress", asy
   }
 });
 
+it.each(["file", "directory"] as const)("rejects a failed %s sync before returning an upload receipt", async (failure) => {
+  if (failure === "directory" && process.platform === "win32") return;
+  const location = path.join(directory, "not-durable");
+  const file = await fs.open(location, "wx", 0o600);
+  vi.mocked(fs.open).mockResolvedValueOnce(file);
+  const handle = failure === "file" ? file : await fs.open(directory, "r");
+  if (failure === "directory") vi.mocked(fs.open).mockResolvedValueOnce(handle);
+  const sync = vi.spyOn(handle, "sync").mockRejectedValue(new Error("sync failed"));
+  await expect(writeUploadFile(streamed(new Uint8Array(10)), location, { maxBytes: 10 })).rejects.toThrow("sync failed");
+  expect(sync).toHaveBeenCalledTimes(1);
+  await expect(handle.stat()).rejects.toMatchObject({ code: "EBADF" });
+  await expect(fs.stat(location)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("never deletes an existing destination when exclusive creation fails", async () => {
   const location = path.join(directory, "owned-by-another-upload"); await fs.writeFile(location, "retain existing bytes");
   await expect(writeUploadFile(streamed(new Uint8Array(4)), location, { maxBytes: 10 })).rejects.toMatchObject({ code: "EEXIST" });

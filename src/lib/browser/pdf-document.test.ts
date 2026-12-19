@@ -40,3 +40,15 @@ it("allows PDF.js to request only the necessary bytes on WebVPN and cancels outs
   expect(destroy).toHaveBeenCalledOnce();
   expect(fetcher).not.toHaveBeenCalled();
 });
+
+it("negotiates ranges for image PDFs on an assignment cache miss", async () => {
+  const file = "/api/platform/assignment-files/deck?role=teacher";
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  getDocument.mockReturnValue({ promise: Promise.resolve({}) });
+  await openPreviewPdf(file, new AbortController().signal, async () => null);
+  expect(getDocument).toHaveBeenCalledWith({
+    url: file, disableAutoFetch: true, disableStream: true, rangeChunkSize: 262144,
+  });
+  expect(fetcher).not.toHaveBeenCalled();
+});

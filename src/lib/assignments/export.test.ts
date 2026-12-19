@@ -100,3 +100,23 @@ it("stops before sending a ZIP for unauthorized, empty, missing or mismatched fi
   mocks.members.mockResolvedValueOnce([mixed]);
   expect((await get()).status).toBe(409);
 });
+
+it("exports the submitted PPTX bytes even when an image PDF exists", async () => {
+  const student = member();
+  const submission = student.submissions[0];
+  submission.payload.answers.docs = ["one"];
+  const ref = submission.assignmentAttachments[0];
+  ref.file.asset.originalName = "演示稿.pptx";
+  const original = Buffer.from([80, 75, 3, 4, 0, 255]);
+  ref.file.asset.size = BigInt(original.length);
+  Object.assign(ref.file, { preview: { storageKey: "preview.pdf", originalName: "演示稿.pdf" } });
+  submission.assignmentAttachments = [ref];
+  mocks.access.mockResolvedValue({ chapter: { offeringId: "course" }, title: "报告",
+    config: { ...config, fields: [{ ...config.fields[0], extensions: ["pptx"] }] } });
+  mocks.members.mockResolvedValue([student]);
+  await writeFile(path.join(dir, "one"), original);
+  await writeFile(path.join(dir, "preview.pdf"), "%PDF-1.7");
+  const zip = await JSZip.loadAsync(await (await get()).arrayBuffer(), { checkCRC32: true });
+  expect(Object.keys(zip.files)).toEqual(["0001_张同学_报告.pptx"]);
+  expect(await zip.file("0001_张同学_报告.pptx")!.async("nodebuffer")).toEqual(original);
+});
