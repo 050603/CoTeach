@@ -77,6 +77,11 @@ async function callAndTimeReceipts(tx: ReadTx, jobIds: string[]) {
       state->'transportCallIds' AS "reservedCallIds",
       COALESCE(state->>'recoveryRequestId', state->>'requestId') AS "recoveryId",
       (state->>'totalTokens')::float8 AS tokens, state->>'usageSource' AS source,
+      state->>'source' AS stage, state->>'purpose' AS purpose,
+      state->'attempt' AS attempt, state->'transportRetry' AS "transportRetry",
+      state->'inputTokens' AS "inputTokens", state->'outputTokens' AS "outputTokens",
+      state->'cacheReadTokens' AS "cacheReadTokens", state->'cacheWriteTokens' AS "cacheWriteTokens",
+      state->'reasoningTokens' AS "reasoningTokens",
       (state #>> '{milestones,first-preview}')::float8 AS "firstPreview",
       (state #>> '{milestones,all-complete}')::float8 AS "allComplete", state->>'outcome' AS "providerOutcome"
     FROM "GenerationCheckpoint" WHERE "jobId" IN (${Prisma.join(jobIds)})

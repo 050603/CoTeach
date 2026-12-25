@@ -258,7 +258,7 @@ function buildCompleteSceneInner(
         widgetType: content.widgetType,
         widgetConfig: content.widgetConfig,
       },
-      actions: content.executionPolicy ? addPageTimingPauses(outline, actions, content.executionPolicy) : actions,
+      actions: content.executionPolicy ? addPageTimingPauses(outline, actions, content.executionPolicy, content.explorationCueId) : actions,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };

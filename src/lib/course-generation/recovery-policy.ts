@@ -24,11 +24,15 @@ export type GenerationRecoveryState = {
     cycleId: string; requestId: string; strategy: RecoveryStrategy; artifactId: string; stage: string;
     originalJobVersion: number; failureDetail: string; automatic: boolean;
     trigger?: 'invalid-spoken-section-structure';
+    maxReplacementCalls?: 1;
+    briefVersion?: 'focused-v1';
     /** Animation-only deterministic replay reads this already paid strategy. */
     replayStrategy?: 'targeted-repair' | 'alternate-generation';
   };
 };
 export type GenerationRecoveryCapability = {
+  /** Internal classification only. Do not serialize diagnostics into teacher views. */
+  failureCode?: string;
   available: boolean; action: 'recover' | 'configure' | 'confirm-source' | 'inspect' | 'wait';
   reason: string; strategy?: RecoveryStrategy; category?: GenerationFailureCategory;
   artifactId?: string; stage?: string; cycleId?: string; remainingContentCalls: number;
@@ -71,9 +75,9 @@ function failureCategoryFromCode(code: unknown): GenerationFailureCategory | und
   if (/^(?:IMAGE_PROVIDER_NOT_CONFIGURED|VIDEO_PROVIDER_NOT_CONFIGURED|INVALID_API_KEY|INSUFFICIENT_BALANCE|UNAUTHORIZED|FORBIDDEN)$/u.test(code)) return 'configuration';
   if (/^diagram-(?:allocation|geometry)$/u.test(code)) return 'capacity';
   if (/^diagram-(?:topology|node-identity|edge-endpoint|edge-identity|group-membership|contract)$/u.test(code)) return 'diagram';
-  if (code === 'COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID') return 'interactive';
+  if (code === 'COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID' || code === 'COURSE_GENERATION_INTERACTIVE_RUNTIME_INVALID' || code === 'COURSE_GENERATION_INTERACTIVE_BROWSER_INVALID') return 'interactive';
   if (code === INVALID_SPOKEN_SECTION_STRUCTURE) return 'invalid-output';
-  if (/^(?:LLM_STREAM_(?:INCOMPLETE|TRUNCATED)|INVALID_GENERATED_CONTENT|INVALID_CONTENT)$/u.test(code)) return 'invalid-output';
+  if (/^(?:LLM_STREAM_(?:INCOMPLETE|TRUNCATED)|INVALID_GENERATED_OUTPUT|INVALID_GENERATED_CONTENT|INVALID_CONTENT)$/u.test(code)) return 'invalid-output';
   if (/^(?:LLM_STREAM_NO_RESPONSE|LLM_RETRY_BUDGET_EXHAUSTED|GENERATION_RECOVERY_BUDGET_EXHAUSTED|REVIEW_AUTHORING_RESULT_UNKNOWN)$/u.test(code)) return 'unknown-result';
   if (/^(?:UND_ERR_HEADERS_TIMEOUT|SERVICE_BUSY|SERVICE_UNAVAILABLE|COURSE_GENERATION_PROMPT_UNAVAILABLE|LLM_(?:STREAM_IDLE_TIMEOUT|REQUEST_TIMEOUT|EXECUTION_BUDGET_EXCEEDED)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|P1001|P1002|P2024)$/u.test(code)) return 'infrastructure';
 }
@@ -223,17 +227,28 @@ export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGe
 
 function planRecovery(kind: 'design' | 'content', job: CourseGenerationJob, saved: SavedGenerationCheckpoints,
   indexed?: { target: ReturnType<typeof unfinishedArtifact>; source: string; callsByCycle: Map<unknown, number> }): GenerationRecoveryCapability {
-  const unavailable = { available: false, remainingContentCalls: 0 };
+  const metadata = recoveryRecord(saved.failureMetadata);
+  const persisted = structuredFailure(job.error);
+  const code = metadata.code ?? persisted.code
+    ?? (metadata.generationFailureKind === 'invalid-generated-output' ? 'INVALID_GENERATED_OUTPUT' : undefined);
+  const failureCode = Number(metadata.status ?? metadata.statusCode ?? persisted.status ?? code) === 402
+    && !failureCategoryFromCode(code) ? 'INSUFFICIENT_BALANCE' : typeof code === 'string' ? code : undefined;
+  const classification = failureCode ? { failureCode } : {};
+  const unavailable = { ...classification, available: false, remainingContentCalls: 0 };
   if (job.status !== 'failed' && job.status !== 'cancelled') return { ...unavailable, action: 'wait', reason: job.status === 'completed'
     ? '课程生成已完成；具体资源可在预览中单独修复。' : '当前任务正在处理，请等待当前操作完成。' };
-  const metadata = recoveryRecord(saved.failureMetadata);
-  const failureCode = metadata.code ?? structuredFailure(job.error).code;
   if (failureIsProviderAdmissionTimeout(job.error, failureCode)) {
     const cycleId = fingerprintGenerationValue({ kind, source: generationRecoverySourceFingerprint(job.request), stage: PROVIDER_ADMISSION_STAGE });
-    return { available: true, action: 'recover', category: 'infrastructure', strategy: 'resume', cycleId, artifactId: PROVIDER_ADMISSION_STAGE,
+    return { failureCode: PROVIDER_ADMISSION_TIMEOUT, available: true, action: 'recover', category: 'infrastructure', strategy: 'resume', cycleId, artifactId: PROVIDER_ADMISSION_STAGE,
       stage: PROVIDER_ADMISSION_STAGE, requestState: 'not-started', remainingContentCalls: 0, reason: PROVIDER_ADMISSION_TIMEOUT_MESSAGE };
   }
-  let category = classifyGenerationRecoveryFailure(job.error, metadata.code);
+  let category = classifyGenerationRecoveryFailure(job.error, failureCode);
+  if (failureCode === 'COURSE_GENERATION_INTERACTIVE_BROWSER_INVALID') {
+    // The local browser path owns its patch receipts. Never stack a page rewrite
+    // on top of a failed patch or try to repair a widget by replacing speech.
+    return { ...unavailable, action: 'inspect', category, artifactId: String(metadata.artifactId ?? ''),
+      stage: String(metadata.stage ?? 'content'), reason: '互动页面未通过执行检查，已保存原稿与局部检查结果。' };
+  }
   if (category === 'source-conflict') return { ...unavailable, action: 'confirm-source', category,
     reason: '已确认来源或任务版本发生变化，请先核对并确认当前资料。' };
   const target = indexed?.target ?? unfinishedArtifact(kind, saved, job, metadata);
@@ -278,17 +293,18 @@ function planRecovery(kind: 'design' | 'content', job: CourseGenerationJob, save
     && target.stage === 'teaching-narration' && complete
     && cannotRecompileSpokenSection(target.response, metadata, target.artifactId, job.error);
   const canRecompile = complete && !unexecutableSpokenSection && !attempts.some((attempt) => attempt.strategy === 'recompile');
+  const callLimit = category === 'invalid-output' || state.cycles[cycleId]?.category === 'invalid-output' ? 1 : 2;
   const strategy: RecoveryStrategy = canRecompile ? 'recompile' : !target.started && !complete
-    && (category === 'finalization' || category === 'infrastructure')
+    && (category === 'finalization' || category === 'infrastructure' || failureCode === 'INSUFFICIENT_BALANCE')
     ? 'resume' : spent === 0 ? 'targeted-repair' : 'alternate-generation';
-  if (!canRecompile && spent >= 2) return { ...unavailable, action: 'inspect', category, artifactId: target.artifactId,
+  if (!canRecompile && spent >= callLimit) return { ...unavailable, action: 'inspect', category, artifactId: target.artifactId,
     stage: target.stage, cycleId, requestState,
-    reason: '该部分已完成两种局部修复尝试，原稿与诊断均已保留。请检查对应内容或服务状态后再处理，重复点击不会重新购买相同请求。' };
+    reason: '该部分已用完局部修复预算，原稿与诊断均已保留。请检查对应内容或服务状态后再处理，重复点击不会重新购买相同请求。' };
   if (strategy === 'resume' && attempts.some((attempt) => attempt.strategy === 'resume')) return { ...unavailable,
     action: 'inspect', category, cycleId, artifactId: target.artifactId, stage: target.stage, requestState,
     reason: '已尝试从保存结果继续，当前错误仍需处理；已保留原稿及具体诊断。' };
-  return { available: true, action: category === 'configuration' ? 'configure' : 'recover', category, strategy, cycleId, artifactId: target.artifactId,
-    stage: target.stage, requestState, remainingContentCalls: Math.max(0, 2 - spent), reason: category === 'configuration'
+  return { ...classification, available: true, action: category === 'configuration' ? 'configure' : 'recover', category, strategy, cycleId, artifactId: target.artifactId,
+    stage: target.stage, requestState, remainingContentCalls: Math.max(0, callLimit - spent), reason: category === 'configuration'
       ? '请先修正模型服务配置、访问权限或余额，再点击恢复生成；已完成内容均已保留。' : strategy === 'recompile'
       ? '优先复用完整首稿并重新编译；必要时只修复失败部分。'
       : strategy === 'resume' ? '复用已保存结果，继续未完成的处理。'
@@ -362,5 +378,7 @@ export function advanceGenerationRecovery(job: CourseGenerationJob, capability: 
     cycles: { ...previous.cycles, [capability.cycleId]: { ...cycle,
     attempts: [...cycle.attempts, { requestId, automatic, strategy: capability.strategy, originalJobVersion: job.version, at: new Date().toISOString() }] } },
     current: { cycleId: capability.cycleId, requestId, strategy: capability.strategy, artifactId: capability.artifactId,
+      ...(cycle.category === 'invalid-output' || capability.category === 'invalid-output' ? { maxReplacementCalls: 1 as const } : {}),
+      ...(capability.strategy === 'targeted-repair' ? { briefVersion: 'focused-v1' as const } : {}),
       stage: capability.stage, originalJobVersion: job.version, failureDetail: failureDetail(job.error).slice(0, 2000), automatic } };
 }

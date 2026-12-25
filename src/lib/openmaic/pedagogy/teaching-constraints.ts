@@ -200,6 +200,24 @@ export function deriveTeachingConstraints(input: {
   };
 }
 
+/** A widget implements an already chosen page objective. Project the relevant
+ * learner context without assigning the course planner's or quiz writer's job. */
+export function explorationLearnerContext(
+  constraints: TeachingConstraints | undefined,
+  knowledgePointIds?: readonly string[],
+) {
+  if (!constraints) return;
+  const { grade, gradeBand, subject, topic, supportLevel, learnerFoundation, learningNeeds,
+    familiarContexts, terminologyRule, abstractionRule, exampleRule, allowedKnowledgePoints } = constraints;
+  return {
+    grade, gradeBand, subject, topic, supportLevel, learnerFoundation, learningNeeds,
+    familiarContexts, terminologyRule, abstractionRule, exampleRule,
+    allowedKnowledgePoints: knowledgePointIds?.length
+      ? allowedKnowledgePoints.filter(point => knowledgePointIds.includes(point.id))
+      : allowedKnowledgePoints,
+  };
+}
+
 export function formatTeachingConstraintsForPrompt(constraints?: TeachingConstraints): string {
   if (!constraints) return '';
   const allowed = constraints.allowedKnowledgePoints.length

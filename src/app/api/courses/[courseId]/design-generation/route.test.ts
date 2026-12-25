@@ -73,7 +73,7 @@ vi.mock("@/lib/textbook/course-evidence", () => ({
   resolveCourseEvidenceSnapshot: mocks.textbookEvidence,
 }));
 
-vi.mock('@/lib/course-generation/recovery', () => ({ recoverCourseGeneration: mocks.managedRecover,
+vi.mock('@/lib/course-generation/recovery', () => ({ canContinueAutomatically: () => true, recoverCourseGeneration: mocks.managedRecover,
   courseGenerationRecoveryCapability: mocks.recoveryCapability, GenerationRecoveryError: mocks.GenerationRecoveryError }));
 import { GET, PATCH, POST } from "./route";
 
@@ -83,7 +83,7 @@ beforeEach(() => {
   mocks.speechVoice.mockImplementation((_provider: string, fallback: string) => fallback);
   mocks.speechProviders.mockReturnValue({ 'qwen-tts': {} });
   vi.stubEnv('COURSE_GENERATION_SINGLE_PASS_QUALITY_ACCEPTED', 'false'); mocks.background.mockReturnValue(true); mocks.claim.mockReset();
-  mocks.managedRecover.mockReset(); mocks.recoveryCapability.mockResolvedValue({ available: false, action: 'wait', remainingContentCalls: 0 }); });
+  mocks.managedRecover.mockReset(); mocks.recoveryCapability.mockResolvedValue({ available: true, action: 'recover', category: 'infrastructure', strategy: 'resume', stage: 'provider-admission', failureCode: 'PROVIDER_ADMISSION_TIMEOUT', requestState: 'not-started', remainingContentCalls: 0 }); });
 function request(body: unknown) {
   return new NextRequest("http://localhost/api/courses/course-1/design-generation", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 }
@@ -275,11 +275,7 @@ describe("saved course design details", () => {
       expect(body).toMatchObject({ knowledgePreview: null, outlinePreview, blueprintPreview });
       expect(body.job?.status ?? null).toBe(status);
       expect(mocks.course).toHaveBeenCalledWith("course-1");
-      if (status === "failed") {
-        expect(mocks.recover).toHaveBeenCalledWith("course-1");
-      } else {
-        expect(mocks.recover).not.toHaveBeenCalled();
-      }
+      expect(mocks.recover).not.toHaveBeenCalled();
     },
   );
 
@@ -302,31 +298,47 @@ describe("saved course design details", () => {
   });
 
   it("returns teacher feedback without revealing stored failure or recovery diagnostics", async () => {
-    const failed = { ...storedJob({ courseId: "course-1" }, "failed"), error: "JSON parse error at byte 42" };
+    const failed = { ...storedJob({ courseId: "course-1" }, "failed"), error: "JSON parse error at byte 42",
+      qualityReport: { diagnostic: "internal-issue" }, currentCall: { details: "internal-call" },
+      trace: [{ checks: ["internal-check"], artifacts: [{ id: "saved-card" }] }] };
     mocks.find.mockResolvedValue(failed);
     mocks.recover.mockResolvedValue(failed);
     mocks.recoveryCapability.mockResolvedValue({ available: true, action: 'recover', strategy: 'recompile',
       reason: '优先复用完整首稿并重新编译；必要时只修复失败部分。', category: 'invalid-output', remainingContentCalls: 2 });
     const response = await GET(new NextRequest("http://localhost/api/courses/course-1/design-generation"), context);
     const body = await response.json();
-    expect(body.job.error).toContain("请联系管理员协助排查");
-    expect(body.job.recovery).toMatchObject({ available: true, action: 'recover', reason: body.job.error });
-    expect(JSON.stringify(body.job)).not.toMatch(/JSON parse error|重新编译/);
+    expect(body.job.error).toBe("课程生成异常中断，已保存当前进度，请联系管理员处理。");
+    expect(body.job.recovery).toEqual({ available: false, action: 'wait', notice: 'interrupted' });
+    expect(body.job.trace).toEqual([{ artifacts: [{ id: "saved-card" }] }]);
+    expect(JSON.stringify(body.job)).not.toMatch(/JSON parse error|重新编译|internal-|recompile|invalid-output/);
   });
 
-  it("returns saved details alongside the job resumed by the existing recovery flow", async () => {
+  it('limits read-only status checks during the worker handoff and does not requeue a stranded draft', async () => {
+    const failed = { ...storedJob({ courseId: 'course-1' }, 'failed'), completedAt: new Date() };
+    mocks.recoveryCapability.mockResolvedValue({ available: true, strategy: 'recompile', category: 'invalid-output', requestState: 'complete' });
+    for (const [elapsed, checkingProgress] of [[0, true], [9_000, false]] as const) {
+      mocks.find.mockResolvedValue({ ...failed, completedAt: new Date(Date.now() - elapsed) });
+      const response = await GET(new NextRequest('http://localhost/api/courses/course-1/design-generation'), context);
+      expect((await response.json()).job).toMatchObject({ status: 'failed', checkingProgress });
+    }
+    expect(mocks.managedRecover).not.toHaveBeenCalled();
+    expect(mocks.replace).not.toHaveBeenCalled();
+  });
+
+  it("reads the saved failed job without requeueing it or reading a different version", async () => {
     mocks.find.mockResolvedValue(storedJob({ courseId: "course-1" }, "failed"));
     mocks.recover.mockResolvedValue(storedJob({ courseId: "course-1" }, "queued"));
 
     const response = await GET(new NextRequest("http://localhost/api/courses/course-1/design-generation"), context);
 
     expect(await response.json()).toMatchObject({
-      job: { status: "queued" },
+      job: { status: "failed" },
       knowledgePreview: null,
       outlinePreview,
       blueprintPreview,
     });
-    expect(mocks.recover).toHaveBeenCalledWith("course-1");
+    expect(mocks.recover).not.toHaveBeenCalled();
+    expect(mocks.find).toHaveBeenCalledOnce();
   });
 
   it("returns empty previews before any course design has been saved", async () => {
@@ -438,6 +450,20 @@ describe("resource-package design generation admission", () => {
     },
   );
 
+  it.each(['recover', 'resume-saved-first-draft', 'post'])('blocks %s when saved design requires a paid replacement', async action => {
+    const old = storedJob({ courseId: 'course-1', teacherBrief: '保留原有要求', generationModelString: 'deepseek:deepseek-v4-flash' }, 'failed');
+    mocks.find.mockResolvedValue(old);
+    mocks.recoveryCapability.mockResolvedValue({ available: true, action: 'recover', requestState: 'unknown',
+      category: 'unknown-result', strategy: 'targeted-repair', reason: 'PRIVATE' });
+    const response = action === 'post' ? await POST(request({ teacherBrief: '保留原有要求' }), context)
+      : await PATCH(patchRequest({ action, expectedVersion: old.version, requestId: 'teacher-recovery-command' }), context);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'GENERATION_RECOVERY_UNAVAILABLE', detail: '课程生成异常中断，已保存当前进度，请联系管理员处理。' });
+    expect(mocks.managedRecover).not.toHaveBeenCalled();
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
   it("continues a saved first draft without replacing the task or creating an authoring request", async () => {
     mocks.find.mockResolvedValue(storedJob({ courseId: "course-1", authoringRequestId: "original-request" }, "failed"));
     mocks.managedRecover.mockResolvedValue({
@@ -462,8 +488,8 @@ describe("resource-package design generation admission", () => {
     ));
     const response = await PATCH(patchRequest({ action: "resume-saved-first-draft" }), context);
     expect(response.status).toBe(status);
-    expect(await response.json()).toMatchObject({ error: "SAVED_FIRST_DRAFT_INVALID",
-      detail: "首稿仍有缺失内容，原稿和已完成成果已保留。" });
+    expect(await response.json()).toMatchObject({ error: "GENERATION_RECOVERY_UNAVAILABLE",
+      detail: "课程生成异常中断，已保存当前进度，请联系管理员处理。" });
     expect(mocks.resume).not.toHaveBeenCalled();
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.replace).not.toHaveBeenCalled();

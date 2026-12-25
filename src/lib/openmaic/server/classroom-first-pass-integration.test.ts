@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deriveTeachingConstraints } from '../pedagogy/teaching-constraints';
 import { teachingBlueprintToOutlines } from '@/lib/course-design/teaching-blueprint';
 import type { TeachingBlueprint, AdaptiveBranchOutline } from '@/lib/session/types';
 import { buildAdaptiveBranchSceneOutline } from '@/lib/course-generation/adaptive-teaching-context';
@@ -27,6 +28,7 @@ import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
 
 const mocks = vi.hoisted(() => ({
   ai: vi.fn(),
+  interactiveAudit: vi.fn(),
   resolve: vi.fn(),
   prepare: vi.fn(),
   sketch: vi.fn(),
@@ -75,6 +77,7 @@ vi.mock('../generation/semantic-page-capacity', async (original) => {
   return { ...actual, evaluateSemanticPageCapacity: (...args: Parameters<typeof actual.evaluateSemanticPageCapacity>) =>
     mocks.capacityAssessment(args[0]) ?? actual.evaluateSemanticPageCapacity(...args) };
 });
+vi.mock('./interactive-browser-audit', () => ({ auditInteractiveBrowser: mocks.interactiveAudit }));
 vi.mock('./resolve-model', () => ({ resolveModel: mocks.resolve }));
 vi.mock('./course-generation-ai-call', () => ({
   createCourseGenerationAiCall: (options: unknown) => mocks.createAiCall(options),
@@ -389,7 +392,8 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
       diagram: { ...diagram, edges: [{ from: 'a', to: 'unknown' }] } } }])).toThrow();
   });
   it.each([
-    { generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION, nativePromptVersion: 'v17' as const },
+    { generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION, nativePromptVersion: 'v18' as const },
+    { generationPolicyVersion: 'course-first-pass-v71-exploration-handoff', nativePromptVersion: 'v17' as const },
     { generationPolicyVersion: 'course-first-pass-v69-observation-led-ppt-composition', nativePromptVersion: 'v16' as const },
     { generationPolicyVersion: 'course-first-pass-v68-coherent-source-and-presentation-contracts', nativePromptVersion: 'v15' as const },
     { generationPolicyVersion: 'course-first-pass-v67-selected-materials-and-visible-grounding', nativePromptVersion: 'v14' as const },
@@ -765,6 +769,61 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(restored.scenes[0].content).toEqual(first.scenes[0].content);
     expect(restored.scenes[0].actions?.find(action => action.type === 'speech' && action.activityCompletionPolicy === 'explicit-completion'))
       .toMatchObject({ activityCompletionPolicy: 'explicit-completion', activityPauseSec: gate && 'activityPauseSec' in gate ? gate.activityPauseSec : 0 });
+  });
+
+  it.each(['course-first-pass-v75-subject-experience', 'course-first-pass-v76-free-design'] as const)(
+    'applies the pinned script policy to the first HTML with its adopted V3 actions (%s)', async generationPolicyVersion => {
+    const text = '移动滑块观察电阻变化。';
+    const page: SceneOutline = { ...structuredClone(outline), id: 'runtime-lesson', type: 'interactive',
+      widgetType: 'simulation', widgetOutline: { controls: ['电阻'], readouts: ['电流'] },
+      plannedTiming: { role: 'teaching', narrationSec: 20, learnerActivitySec: 80, transitionSec: 0, completionPolicy: 'explicit-completion' },
+      interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['control'], estimatedOperationSec: 80,
+        stages: [{ id: 'change', targetIds: ['control'], segmentIds: ['s1'], operation: '调节电阻', feedback: '显示电流', completion: '自主结束' }] },
+      teachingBrief: { ...structuredClone(outline.teachingBrief!), manuscript: { sectionId: 'circuit', segmentIds: ['s1'] } } };
+    const html = '<!doctype html><html><body><input id="control" type="range"><button type="button" data-activity-reset>重置</button>'
+      + '<button type="button" data-activity-complete>完成</button><script>function paint(){}draw();</script></body></html>';
+    mocks.ai.mockResolvedValueOnce(html).mockResolvedValueOnce('{"oldText":"draw();","newText":"paint();"}');
+    const checks = { status: 'checked', ready: true, actions: 1, reset: true, operated: true };
+    mocks.interactiveAudit.mockReset().mockResolvedValueOnce({ ...checks, errors: ['draw is undefined'] })
+      .mockResolvedValueOnce({ ...checks, errors: [] });
+    const writes = vi.fn(), accepted = vi.fn();
+    const stages = capacityStageStore();
+    const options: GenerateClassroomOptions = { preparedOutlines: [page], ...stages.callbacks,
+      onStageAuthoringResponse: writes, onStageAuthoringValidated: accepted,
+      teachingManuscripts: [{ sectionId: 'circuit', segments: [{ id: 's1', text }] }] };
+    const params = { ...input, generationPolicyVersion, generationMode: 'deep-interaction' as const, pageGuidancePolicy: 'bound-page-guidance-v2' as const,
+      interactiveGenerationPolicy: 'baseline-interactive-v3' as const,
+      teachingConstraints: deriveTeachingConstraints({ grade: '初中', subject: '物理', topic: '电阻', hours: 2,
+        knowledgePoints: [], learningObjectives: ['观察电流变化'], learnerProfile: { priorKnowledge: '会读仪表' } }) };
+    if (generationPolicyVersion === 'course-first-pass-v76-free-design') {
+      await expect(generateClassroom(params, options)).rejects.toThrow('互动页面执行失败');
+      expect(mocks.ai).toHaveBeenCalledOnce();
+      expect(mocks.ai.mock.calls[0][0]).toContain('window.maic.mount');
+      expect(mocks.interactiveAudit.mock.calls[0][0].html).toContain('data-maic-free-design');
+      expect(mocks.interactiveAudit.mock.calls[0][1]).toContainEqual(expect.objectContaining({ type: 'widget_highlight' }));
+      expect(writes).toHaveBeenCalledOnce();
+      expect(writes.mock.calls[0][0].text).toBe(html);
+      return;
+    }
+    const result = await generateClassroom(params, options);
+    expect(mocks.ai).toHaveBeenCalledTimes(2);
+    const [system, prompt] = mocks.ai.mock.calls[0];
+    expect(prompt.split(text)).toHaveLength(2);
+    expect(prompt).toContain('会读仪表');
+    expect(prompt).toContain('调节电阻');
+    expect(system).toContain('data-maic-bind');
+    expect(prompt).not.toMatch(/Deliver the entire course|Assessment rule:|Course capacity:|Recommended knowledge-point range:/);
+    expect(mocks.ai.mock.calls[1][0]).toContain('unique exact inline script excerpt');
+    expect(writes.mock.calls[0][0].text).toBe(html);
+    expect(writes.mock.calls[1][0].source).toBe('interactive-runtime-patch');
+    expect(writes.mock.calls[1][0].inputFingerprint).not.toEqual(writes.mock.calls[0][0].inputFingerprint);
+    expect(accepted.mock.calls.map(([receipt]) => receipt.accepted)).toEqual([false, true]);
+    expect(mocks.interactiveAudit.mock.calls[0][1]).toContainEqual(expect.objectContaining({ type: 'widget_highlight' }));
+    expect(result.scenes[0].content).toMatchObject({ type: 'interactive', html: expect.stringContaining('paint();') });
+    const restored = await generateClassroom(params, options);
+    expect(restored.scenes[0].content).toEqual(result.scenes[0].content);
+    expect(mocks.ai).toHaveBeenCalledTimes(2);
+    expect(mocks.interactiveAudit).toHaveBeenCalledTimes(2);
   });
 
   it('authors free HTML with the adopted manuscript before sibling assembly and restores its learner gate', async () => {
@@ -1568,6 +1627,39 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(mocks.mediaGeneration).toHaveBeenCalledOnce();
   }, 30_000);
 
+  it.each(['complete', 'first-section', 'partial', 'adaptive'] as const)('overlaps quizzes with immutable native slides only (%s)', async scope => {
+    const fixture = quizAnimationOverlapFixture();
+    const fixed = scope === 'complete' || scope === 'first-section';
+    if (scope !== 'adaptive') fixture.page.teachingBrief!.pptPlanningVersion = 'joint-native-pages-4615-v1';
+    if (scope === 'partial') fixture.next.lectureSectionId = fixture.page.lectureSectionId;
+    const selected = scope === 'first-section' || scope === 'partial';
+    const gate = Promise.withResolvers<void>();
+    const complete = completedPageStore();
+    mocks.contentInput.mockImplementation((page: SceneOutline) => page.id === fixture.page.id ? gate.promise : undefined);
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => system.includes('MANUSCRIPT_VISUAL_ACTIONS')
+      ? JSON.stringify({ pageId: fixture.page.id, cues: [] }) : fixture.response(system, prompt));
+    const pending = generateClassroom({ ...input, generationMode: 'deep-interaction', testLessonPlanning: 'first-section-v1',
+      pageGuidancePolicy: 'bound-page-guidance-v2', resourcePipelineVersion: 'section-resource-pipeline-v1',
+      enableInteractiveWhiteboard: false }, {
+      ...fixture.sourceOptions, ...complete.callbacks, preparedOutlines: selected ? fixture.outlines : [fixture.page, fixture.check],
+      ...(selected ? { generationOutlineIds: [fixture.page.id, fixture.check.id] } : {}),
+      teachingManuscripts: fixture.teachingManuscripts,
+    });
+    void pending.catch(() => undefined);
+    const started = (id: string) => mocks.contentInput.mock.calls.some(([page]) => page.id === id);
+    try {
+      await vi.waitFor(() => expect(started(fixture.page.id)).toBe(true), { timeout: 10_000 });
+      if (fixed) await vi.waitFor(() => expect(started(fixture.check.id)).toBe(true));
+      else expect(started(fixture.check.id)).toBe(false);
+      expect(complete.pages.has(fixture.page.id)).toBe(false);
+    } finally { gate.resolve(); }
+    const result = await pending;
+    expect(result.scenes.map(scene => scene.outlineId)).toEqual([fixture.page.id, fixture.check.id]);
+    const calls = mocks.ai.mock.calls.filter(([system]) => system.includes('# Quiz Narration Generator'));
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1]).toContain(fixture.teachingManuscripts[0].segments[0].text);
+  }, 30_000);
+
   it.each(['html', 'speech'] as const)('overlaps the exact quiz inputs with pending widget %s and freezes the map only after actual HTML', async (blockedStage) => {
     const fixture = quizAnimationOverlapFixture();
     fixture.check.order = 2;
@@ -1720,6 +1812,53 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(mocks.ai).toHaveBeenCalledTimes(requestCount);
     expect(raw.writes.filter(write => write.outline.id === fixture.check.id)).toHaveLength(1);
   }, 30_000);
+
+  it.each(['unrelated', 'cross-unit', 'opening', 'lecture-end', 'legacy'] as const)(
+    'waits only for the exact quiz speech dependencies with a delayed %s page', async kind => {
+      const fixture = quizAnimationOverlapFixture();
+      const slow = capacityPage('slow-page', 'prior');
+      slow.teachingBrief!.manuscript = { sectionId: 'prior', segmentIds: ['slow-speech'] };
+      slow.teachingUnitIds = ['prior-unit'];
+      const longText = '不同来源的独立性需要逐项核验。'.repeat(85);
+      const manuscripts = [...fixture.teachingManuscripts, {
+        sectionId: 'prior', segments: [{ id: 'slow-speech', text: longText }],
+      }];
+      const pages = kind === 'opening' ? [fixture.page, fixture.check, slow, fixture.next] : [slow, ...fixture.outlines];
+      pages.forEach((page, index) => { page.order = index; });
+      if (kind === 'cross-unit') fixture.check.assessmentUnitIds = ['prior-unit'];
+      if (kind === 'lecture-end') fixture.check.assessmentPlacement = 'lecture-end';
+      const media = await import('./classroom-media-generation');
+      const selection = vi.spyOn(media, 'resolveServerTtsTimingSelection').mockReturnValue({
+        providerId: 'glm-tts', modelId: 'glm-tts', voiceId: 'tongtong', speed: 1, language: 'zh-CN',
+      });
+      const config = { ...input, enableTTS: true, teachingAnimationPolicy: 'teaching-animation-v1' as const,
+        pageGuidancePolicy: kind === 'legacy' ? 'bound-page-guidance-v1' as const : 'bound-page-guidance-v2' as const };
+      const options = () => ({ preparedOutlines: structuredClone(pages), ...fixture.sourceOptions,
+        teachingManuscripts: structuredClone(manuscripts) });
+      const baselineRaw = visualRawCheckpointStore();
+      const gate = Promise.withResolvers<void>();
+      try {
+        mocks.ai.mockImplementation(async (system: string, prompt: string) => fixture.response(system, prompt));
+        await generateClassroom(config, { ...options(), ...baselineRaw.callbacks });
+        const completed = completedPageStore(), raw = visualRawCheckpointStore();
+        mocks.ai.mockImplementation(async (system: string, prompt: string) => {
+          if (system.includes('INDEPENDENT_TEACHING_ANIMATION_V1') && JSON.parse(prompt).pageId === slow.id) await gate.promise;
+          return fixture.response(system, prompt);
+        });
+        const pending = generateClassroom({ ...config, resourcePipelineVersion: 'section-resource-pipeline-v1' },
+          { ...options(), ...completed.callbacks, ...raw.callbacks });
+        try {
+          await vi.waitFor(() => expect(completed.pages.has(fixture.next.id)).toBe(true), { timeout: 10_000 });
+          if (kind === 'unrelated') await vi.waitFor(() => expect(completed.pages.has(fixture.check.id)).toBe(true));
+          else expect(raw.writes.some(write => write.outline.id === fixture.check.id)).toBe(false);
+          expect(completed.pages.has(slow.id)).toBe(false);
+        } finally { gate.resolve(); await pending; }
+        const actual = raw.writes.filter(write => write.outline.id === fixture.check.id);
+        expect(actual).toHaveLength(1);
+        expect(actual).toEqual(baselineRaw.writes.filter(write => write.outline.id === fixture.check.id));
+        if (kind === 'cross-unit' || kind === 'opening') expect(actual[0].prompt).toContain(longText);
+      } finally { selection.mockRestore(); }
+    }, 30_000);
 
   it('drains an animation author after an overlapped quiz becomes unknown and never repurchases that quiz on resume', async () => {
     const fixture = quizAnimationOverlapFixture();
@@ -3046,7 +3185,7 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection',
     'course-first-pass-v67-selected-materials-and-visible-grounding',
     'course-first-pass-v68-coherent-source-and-presentation-contracts',
-    'course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry'] as const)
+    'course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry', 'course-first-pass-v71-exploration-handoff', 'course-first-pass-v72-synchronized-exploration', 'course-first-pass-v73-classroom-instruments', 'course-first-pass-v74-learner-agency', 'course-first-pass-v75-subject-experience', 'course-first-pass-v76-free-design'] as const)
     ('pins a bounded quiz knowledge handoff in the production request (%s)', async (generationPolicyVersion) => {
       const first: SceneOutline = { ...outline, id: 'bounded-teaching', order: 0, lectureSectionId: 'bounded-section' };
       const check: SceneOutline = { id: 'bounded-check', type: 'quiz', title: '第一节 · 节末小测',
@@ -3078,7 +3217,13 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
         || generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding'
         || generationPolicyVersion === 'course-first-pass-v68-coherent-source-and-presentation-contracts'
         || generationPolicyVersion === 'course-first-pass-v69-observation-led-ppt-composition'
-        || generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry') {
+        || generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry'
+        || generationPolicyVersion === 'course-first-pass-v71-exploration-handoff'
+        || generationPolicyVersion === 'course-first-pass-v72-synchronized-exploration'
+        || generationPolicyVersion === 'course-first-pass-v73-classroom-instruments'
+        || generationPolicyVersion === 'course-first-pass-v74-learner-agency'
+        || generationPolicyVersion === 'course-first-pass-v75-subject-experience'
+        || generationPolicyVersion === 'course-first-pass-v76-free-design') {
         expect(prompt).toContain('"continuation":"continues-knowledge-teaching"');
         expect(prompt).toContain('"upcomingKnowledge":["实验中的对照条件"]');
         expect(prompt).toContain('"nextPage":null');

@@ -39,10 +39,13 @@ export {
 } from './generation-retry.js';
 export type { GenerationRetryEvent, GenerationRetryOptions } from './generation-retry.js';
 export { parseActionsFromStructuredOutput } from './action-parser.js';
+export { INTERACTIVE_V3_UPSTREAM_COMMIT, supportsPlayerManagedExploration } from './interactive-exploration.js';
 export { postProcessInteractiveHtml } from './interactive-post-processor.js';
 export {
+  INTERACTIVE_GENERATION_POLICY_V3,
   INTERACTIVE_GENERATION_POLICY,
   LEGACY_INTERACTIVE_GENERATION_POLICY,
+  isExploratoryInteractivePolicy,
   isInteractiveGenerationPolicy,
   INTERACTIVE_GENERATION_BASELINE_COMMIT,
   baselineInteractiveDesignGuidance,

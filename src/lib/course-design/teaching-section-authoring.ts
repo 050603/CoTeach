@@ -1,3 +1,5 @@
+import { GROUNDED_SELECTION, expandEntryFocus } from '@/lib/openmaic/generation/grounded-design';
+import { FREE_DESIGN_CONTRACT, FREE_DESIGN_PLANNING, FREE_DESIGN_SELECTION } from '@/lib/openmaic/generation/free-design';
 import { parseFormulaWalkthrough } from '@/lib/openmaic/teaching-animation/formula-walkthrough';
 import { usesAudioFirstLecture, usesSourceGroundedLecture } from '@/lib/course-design/section-lecture-policy';
 import { isTeachingAnimationPolicy, teachingAnimationNarrationGuidance } from '../openmaic/teaching-animation/policy';
@@ -19,12 +21,15 @@ import { PPT_PAGE_PLANNING_CONTRACT as LEGACY_PAGE_CONTRACT, PPT_PAGE_PLANNING_G
 import type { SourceSequenceUse } from '@/lib/textbook/source-sequence-use';
 import type { CourseEvidenceItem } from '@/lib/textbook/course-evidence-types';
 import { loadSnippet } from '@/lib/openmaic/prompts';
-import { baselineInteractiveDesignGuidance, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, validateDiagramPlan, normalizeDiagramPlan, DiagramValidationError, DiagramGeometryError, type DiagramPlan } from '@openmaic/generation';
+import { baselineInteractiveDesignGuidance, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY_V3, isExploratoryInteractivePolicy, isInteractiveGenerationPolicy, validateDiagramPlan, normalizeDiagramPlan, DiagramValidationError, DiagramGeometryError, type DiagramPlan } from '@openmaic/generation';
 import { compatibleSpokenSectionRequestFingerprints, spokenSectionRequestFingerprint } from './spoken-section-request-identity';
 import { normalizeInteractiveWidgetContract, resolveInteractiveLearningTaskAlias } from '@/lib/openmaic/generation/interactive-widget-contract';
 import { GUIDED_TEACHING_CONTRACT, GUIDED_TEACHING_CONTRACT_V2, GUIDED_TEACHING_CONTRACT_V3, GUIDED_TEACHING_CONTRACT_V4 } from './legacy-guided-prompt-compat';
 import { compileSavedCasePresentation, includeSavedCasePresentation, CONTINUOUS_TEACHING_CONTRACT } from './continuous-teaching';
-import { bestDemoInteraction, projectInteractivePageToLecture, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from '@/lib/openmaic/generation/interaction-mode-policy';
+import { bestDemoInteraction, projectInteractivePageToLecture, projectLearnerExploration, projectSubjectExperience, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from '@/lib/openmaic/generation/interaction-mode-policy';
+import { EXPERIENCE_PLANNING, EXPERIENCE_SCHEMA, EXPERIENCE_SELECTION } from '@/lib/openmaic/generation/subject-experience';
+import { EXPERIENCE_POLICY_VERSION, FREE_DESIGN_POLICY_VERSION, GROUNDED_DESIGN_POLICY_VERSION, usesFreeDesign, usesGroundedDesign, usesLearnerAgency, usesSubjectExperience } from '@/lib/openmaic/generation/learner-agency';
+import { LEARNER_AGENCY_PLANNING } from '@/lib/openmaic/generation/learner-agency-planning';
 import { normalizePageDisplayGroups, recoverPageDisplayGroups, projectPageDisplayGroups } from './page-display-groups';
 import { projectSelectionLearnerConstraints, projectTeachingSelectionSources } from './teaching-material-selection';
 import { normalizePageTeachingMaterials } from './page-teaching-materials';
@@ -74,8 +79,13 @@ export const PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY = 'source-spoken-section-v
 export const PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY = 'source-spoken-section-v38-selected-materials-and-visible-grounding';
 export const PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY = 'source-spoken-section-v39-coherent-source-and-presentation-contracts';
 export const PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY = 'source-spoken-section-v40-observation-led-ppt-composition';
-export const SPOKEN_SECTION_POLICY = 'source-spoken-section-v41-concrete-learning-entry';
-const usesVisibleTeachingMaterials = (policy: SpokenSectionPolicy) => policy === SPOKEN_SECTION_POLICY
+export const PREVIOUS_CONCRETE_LEARNING_SPOKEN_SECTION_POLICY = 'source-spoken-section-v41-concrete-learning-entry';
+export const PREVIOUS_EXPLORATION_HANDOFF_SPOKEN_SECTION_POLICY = 'source-spoken-section-v42-exploration-handoff';
+export const SPOKEN_SECTION_POLICY = 'source-spoken-section-v43-shared-observations';
+const usesConcreteLearningEntry = (policy: SpokenSectionPolicy) => policy === SPOKEN_SECTION_POLICY
+  || policy === PREVIOUS_EXPLORATION_HANDOFF_SPOKEN_SECTION_POLICY
+  || policy === PREVIOUS_CONCRETE_LEARNING_SPOKEN_SECTION_POLICY;
+const usesVisibleTeachingMaterials = (policy: SpokenSectionPolicy) => usesConcreteLearningEntry(policy)
   || policy === PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY
   || policy === PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY
   || policy === PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY;
@@ -104,7 +114,7 @@ const isGenerationModeSpokenPolicy = (policy: SpokenSectionPolicy) => isOperatio
 const isTeachingSurfaceSpokenPolicy = (policy: SpokenSectionPolicy) => isGenerationModeSpokenPolicy(policy) || policy === PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY;
 const isCompleteLectureSpokenPolicy = (policy: SpokenSectionPolicy) => isTeachingSurfaceSpokenPolicy(policy) || policy === PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY;
 const isScopedSpokenPolicy = (policy: SpokenSectionPolicy) => isCompleteLectureSpokenPolicy(policy) || policy === PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY || policy === PREVIOUS_SCOPED_SPOKEN_SECTION_POLICY;
-export type SpokenSectionPolicy = typeof SPOKEN_SECTION_POLICY | typeof PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY | typeof PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_MATERIAL_LIBRARY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY | typeof PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_TEACHING_ARC_SPOKEN_SECTION_POLICY | typeof PREVIOUS_PPT_CASE_CONTEXT_SPOKEN_SECTION_POLICY | typeof PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY | typeof PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY | typeof PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY | typeof PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY | typeof PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY | typeof PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY | typeof PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_PAGE_REFERENCE_POLICY | typeof PREVIOUS_RESPONSE_EVIDENCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_OPERATION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GENERATION_MODE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY | typeof LEGACY_SPOKEN_SECTION_POLICY
+export type SpokenSectionPolicy = typeof SPOKEN_SECTION_POLICY | typeof PREVIOUS_EXPLORATION_HANDOFF_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONCRETE_LEARNING_SPOKEN_SECTION_POLICY | typeof PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY | typeof PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_MATERIAL_LIBRARY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY | typeof PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_TEACHING_ARC_SPOKEN_SECTION_POLICY | typeof PREVIOUS_PPT_CASE_CONTEXT_SPOKEN_SECTION_POLICY | typeof PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY | typeof PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY | typeof PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY | typeof PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY | typeof PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY | typeof PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY | typeof PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_PAGE_REFERENCE_POLICY | typeof PREVIOUS_RESPONSE_EVIDENCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_OPERATION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GENERATION_MODE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY | typeof LEGACY_SPOKEN_SECTION_POLICY
   | typeof PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_ORAL_SPOKEN_SECTION_POLICY
   | typeof PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY | typeof PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SCOPED_SPOKEN_SECTION_POLICY;
 type RecordValue = Record<string, unknown>;
@@ -191,6 +201,8 @@ export function savedSpokenSectionPolicy(rows: readonly { state: unknown }[],
     if (!state || typeof state !== 'object' || Array.isArray(state)) return [];
     const value = state as RecordValue;
     if (value.authoringPolicy === SPOKEN_SECTION_POLICY) return [SPOKEN_SECTION_POLICY];
+    if (value.authoringPolicy === PREVIOUS_EXPLORATION_HANDOFF_SPOKEN_SECTION_POLICY) return [PREVIOUS_EXPLORATION_HANDOFF_SPOKEN_SECTION_POLICY];
+    if (value.authoringPolicy === PREVIOUS_CONCRETE_LEARNING_SPOKEN_SECTION_POLICY) return [PREVIOUS_CONCRETE_LEARNING_SPOKEN_SECTION_POLICY];
     if (value.authoringPolicy === PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY) return [PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY];
     if (value.authoringPolicy === PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY) return [PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY];
     if (value.authoringPolicy === PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY) return [PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY];
@@ -1083,13 +1095,62 @@ ${SECTION_ASSESSMENT_WORKLOAD_GUIDANCE} 每题只保留一个核心判断。题�
 const FORMULA_WHITEBOARD_AUTHORING = `互动白板已启用。先决定各页的教学介质，再共同写实际材料和讲词。只引用结果或简单定义按静态页安排。凡需要把原式中的量换成本例的具体对象、跟踪多个状态、分步推理或推导的公式讲授页，选 teachingSurface:"mixed"。PPT 的 displayGroups 用可渲染的数学式保留教材原式与已知条件；白板沿同一份真实讲词一次写清一步，不在 PPT 堆放整套步骤。
 在这些页的 pages[] 顶层填写 formulaWalkthrough:{"formula":"教材原式的 TeX，无排版式号","steps":[{"speechQuote":"本页讲词中实际开始解释这一步的连续原话","label":"这一步检查或求什么","latex":"本步具体代入或变换后的 TeX","explanation":"可选，写清原符号与本例的对应"}],"exitQuote":"最后一步之后实际总结或过渡的原话"}。steps 按语音出现顺序给出至少两个不同、实质且有据的步骤；定性关系可以把本例的对象、取值或时间范围写入式子，不虚构计算规则。每个 speechQuote 都从本页 segments.text 原样截取，能唯一定位到该步开始，不能跨段或复用。exitQuote 必填，从末步后总结、回看原式或自然过渡的讲词中截取唯一原话，用于收束白板。口播依然独立讲完整个例子，不读动作指令或字段名。`;
 
-const EXPLORATORY_INTERACTIVE_PAGE_SCHEMA = [
+const EXPLORATION_SEQUENCE = [
+  '先按教师指定的顺序和教法组织。若要通过改变条件、比较结果来发现一个尚未讲明的关系，按真实播放顺序在同一份 pages 中安排：',
+  '① 探索前的 slide 用原始材料交代对象、已知条件和要比较的问题，指出改变什么、保持什么、观察什么。PPT、标题和口播都把待发现的对应结果、推导和结论留到探索后，不把完整答案表提前展示。',
+  '② interactive 承接这个问题，口播直接指向初始可见状态，给出从初值到另一合法状态的具体第一步和要看的变化，再交给学生。操作后即时解释当前结果。相邻两页不重复念背景和操作说明。',
+  '③ 探索后紧接独立的 slide 归纳，PPT 并列可复核的条件与结果。讲稿从同一材料的具体对照出发，依据原理推导，回应开场问题，说明适用条件与易错处。对照来自资料或有据的计算，不假定学生做过某步或看到某个结果；即使直接继续也能听懂。之后再按既定安排检测。',
+  '把原有的完整解释放在归纳页，沿用已有页面和时间预算。验证已讲知识、练习操作等其他任务按实际需要组织，不强制增加页面或互动。',
+].join('\n');
+
+const EXPLORATION_HANDOFF = [
+  EXPLORATION_SEQUENCE,
+  '仅当任务只需在 2–12 个明确预设之间切换、一步观察静态结果且用一个下拉框就能完整实现时，在 widgetOutline 声明 stateModel:"finite-choices-v1"。此时 controls 只放一个 {id,label,type:"select",options:[{value,label},…],initialValue}，列全真实选项与单位，value 唯一，initialValue 与某一 value 的值和类型一致。重置和完成探索独立保留，不计入 controls。保留全部读数、图形、解释和操作要求。连续调节、时间演化、拖动或有额外操作时省略 stateModel，完整设计原有机制，不能简化成预设切换。',
+].join('\n');
+
+const SHARED_OBSERVATIONS = [
+  '跨页核对同一个例子的对象、单位、操作前条件和操作后结果。将本节实际用到的对照组写入已有 sharedContext.caseFacts，按原文逐项验算。序列注明起点是否计入，每一步一项，保持各组步数和行列含义一致。',
+  '互动口播给出可执行的第一步，并指出随后能独立尝试的对照。归纳若回到初始状态或切换基准，要说清从哪组重新开始。让学生先观察再给出解释，初屏不把待发现的关系写成标签或答案。后续检测可换新情境，但必须自带完整前提。',
+].join('\n');
+
+const EXPLORATION_CLOSING = '讲稿只交接到实际下一步。后面还有探索或讲授时不收课、不预告检测。只有 isFinalSection=true 且最后一页是 slide，才在该页解释完成后用一两句回应目标并收束；末页是操作页时只交接操作，不把收束移到前页。不要假定学生已经完成操作或掌握知识。检测由测验页自行引导，讲授和互动口播都不宣布进入检测。';
+
+// Select the mechanism before composing any speech or controls. The previous
+// fixed-choice example and disclosure-based design guidance stay on their
+// original request paths, never alongside the new selection criteria.
+function learnerAgencySpokenSystem(base: string, experience: boolean, freeDesign: boolean) {
+  const execution = freeDesign ? FREE_DESIGN_CONTRACT : [
+    ...(experience ? [
+      '根 interactionDecision 填 selected 和具体 reason。先逐页比较操作能带来的新证据与静态图解。判断讲授已足够就直接写 slide，不写互动配置。选型理由仅留后台。',
+      '每个 interactive 在 pages[] 页顶层声明 widgetType、learningTask、widgetOutline、interactionPlan。widgetType 选 simulation|diagram|code|game|visualization3d|procedural-skill，最后一种仅能力启用时采用。learningTask 简述要尝试或观察什么，widgetOutline.designIdea 说明如何呈现。',
+      EXPERIENCE_SCHEMA + '。subject 写一个能具体画出、构建或执行的对象。before 与 after 用短语分别描述同一对象在操作前后的可见差别，insight 写由此可判断的关系。按教学目的选择 mode，按画面变化选择 effect。不能用控件状态、说明文字或读数代替对象变化。',
+      '讲稿只说学科情境、具体条件和观察问题，脱离按钮也能独立讲授。把界面操作提示放在 interactionPlan 和页面中。引导观察保持同一参照，逐层看清关系，不强求实验变量或独立创作。操作与观察可自然衔接，不强求两者同时出现。',
+    ] : [
+      '根 interactionDecision 填 selected 和具体 reason，说明学生自己能试什么、比静态对照多获得哪条证据，或说明讲授已足够。选型理由仅留后台。',
+      '每个 interactive 在 pages[] 页顶层声明 widgetType、learningTask、widgetOutline、interactionPlan。widgetType 选 simulation|diagram|code|game|visualization3d|procedural-skill，最后一种仅能力启用时采用。learningTask 是一句具体的自主操作任务。widgetOutline.designIdea 讲清机制、布局及难点。widgetOutline.experiment 是 {input,rule,evidence,contrast} 对象，值均为非空短文本。input 写学生自主决定和能修改的内容，rule 写根据哪些已知关系或执行规则推演，evidence 写学生能直接核对的结果和原因，contrast 写保留什么、改变什么来检验另一种尝试。不要代学生指定唯一过程或填好结果。',
+    ]),
+    'widgetOutline.controls 与 readouts 都是对象数组，每项含稳定 id、label。控件另写 type 和初态，keyVariables 保留适用范围与单位。直接操作的图形也给稳定 id。保留必要的真实结构、原程序或材料。变化显示在相关对象上，解释紧邻证据。时间过程按学生的输入演化，可暂停检查、修改再试。非时间关系即时响应。采用明亮浅色背景，主要空间留给操作对象。重置恢复起始条件和全部反馈。',
+    'interactionPlan 采用 {version:"guided-operation-v1",initialVisibleTargetIds,stages,estimatedOperationSec}。stages 数组每项有 id、targetIds、segmentIds、operation、feedback、completion。initialVisibleTargetIds、targetIds 和 segmentIds 为字符串数组。targetIds 引用实际 DOM id，初始讲解只指向 initialVisibleTargetIds 中首屏已可见的对象。segmentIds 仅引用本页活动前的真实段落 id。operation 与 feedback 说明可做的动作及对应变化，不规定闯关顺序。completion 为随时自主点击“完成探索”继续，禁止首次操作自动结束或要求作答、提交、记录、正确性、次数和时长。estimatedOperationSec 是正整数，只为 speechBudget 估算操作时间，另计页面转换与检测，保留学生机动时间。',
+    '同一互动页的 displayGroups 保留可独立讲授的已知事实、必要条件和简短对照材料，不能只写控件或提示语。未揭示的结论不提前放入对照。讲稿用学科对象和条件交接，给一个可尝试的起点，再把下一次怎么改留给学生。不念按钮、菜单或点击顺序，不虚构学生做过什么。所有必教事实、案例和推理都要在实际讲授页面与连续讲稿中讲完整。',
+  ].join('\n');
+  const teaching = base.split('\n').map(line => {
+    if (line.startsWith('只有 isFinalSection=true 时，')) return EXPLORATION_CLOSING;
+    if (line.startsWith('互动执行合同：')) return execution;
+    if (line.startsWith('assessmentPlan 只规划节末检测，')) return '独立作答、判断及提交推理依据由原 assessmentPlan 对应的章节小测承担，保留原任务的知识、检测目标与配置。探索用实际操作理解机制，不复制答题和评分。';
+    if (line.startsWith('互动白板未启用：')) return '讲授页使用 PPT，teachingSurface 取 ppt，不规划白板或独立教学动画。互动页内部仍可按学生的实际操作呈现动态过程。';
+    return line;
+  }).join('\n');
+  return [freeDesign ? FREE_DESIGN_PLANNING : experience ? EXPERIENCE_PLANNING : LEARNER_AGENCY_PLANNING, EXPLORATION_SEQUENCE, SHARED_OBSERVATIONS, teaching].join('\n\n');
+}
+
+const exploratoryInteractivePageSchema = (structured: boolean) => [
   '互动页字段位置：每个 pages[] 互动页在顶层同时声明 type、widgetType、learningTask、widgetOutline、interactionPlan。learningTask 首选一条明确描述探索操作的非空字符串，不只放在 widgetOutline 中；也可采用正式六字段对象 {learnerAction,newContribution,reasoningFocus,caseUse,changedConditions,preservedConditions}，caseUse 为 introduce|reuse|variant|independent，两个 Conditions 字段为数组，按真实任务填写，不为结构制造案例条件。不要用 {target,operation,expectedOutput} 代替顶层 learningTask 合同；可观察的系统结果可作为 widgetOutline.expectedOutput 保留，不要求学生作答。',
   'interactionPlan 必须是同一页的顶层对象，version 固定 guided-operation-v1，包含 initialVisibleTargetIds、stages 数组与正整数 estimatedOperationSec。每个 stages[] 含 id、targetIds、segmentIds、operation、feedback、completion；不写单数 stage 或用 studentActions/immediateFeedback 替代 stages。targetIds 是该阶段真实 DOM id；segmentIds 只引用本页 segments 中活动前讲稿的真实 id；feedback 解释操作引起的当前变化，completion 写成可随时点击完成探索自主继续，不增加作答、次数、时长或正确性条件。',
   'estimatedOperationSec 放在 interactionPlan 顶层，不只放 interactionDecision 或 stage；它只估计操作占用的现有内容预算，按 speechBudget 扣除操作与每页转换后安排完整讲授和章节检测，不占学生机动时间，不作为倒计时或完成门槛。以下示例的组件、DOM id、段落 id、变量和秒数仅说明结构，必须换成本页实际设计与预算，不限定选型或固定操作时间。',
   `互动页结构示例：\n${JSON.stringify({ type: 'interactive', widgetType: 'simulation',
     learningTask: '调节当前变量，观察系统结果与即时解释',
-    widgetOutline: { designIdea: '让变量变化直接揭示当前知识关系', controls: ['当前变量控件'], readouts: ['当前状态与变化原因'] },
+    widgetOutline: { designIdea: '让变量变化直接揭示当前知识关系', controls: structured ? [{ id: 'variable-control', label: '当前变量控件' }] : ['当前变量控件'],
+      readouts: structured ? [{ id: 'workspace', label: '当前状态与变化原因' }] : ['当前状态与变化原因'] },
     interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['workspace', 'variable-control', 'complete-exploration'],
       stages: [{ id: 'explore', targetIds: ['workspace', 'variable-control'], segmentIds: ['s1'],
         operation: '调节当前变量并观察真实结果', feedback: '即时显示当前状态及变化原因',
@@ -1185,7 +1246,7 @@ function assembleSpokenSegments(segments: unknown[], target: NonNullable<Teacher
 export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: number,
   previousSections: readonly TeachingBlueprintSection[] = [],
   authoringPolicy: SpokenSectionPolicy = SPOKEN_SECTION_POLICY): SpokenSectionRequest {
-  if (input.priorTeachingEvidencePolicy === PRIOR_TEACHING_EVIDENCE_POLICY && authoringPolicy === SPOKEN_SECTION_POLICY && index > 0) {
+  if (input.priorTeachingEvidencePolicy === PRIOR_TEACHING_EVIDENCE_POLICY && usesConcreteLearningEntry(authoringPolicy) && index > 0) {
     const base = buildSpokenSectionRequest({ ...input, priorTeachingEvidencePolicy: undefined }, index, previousSections, authoringPolicy);
     const evidence = priorTeachingEvidence(input, index, previousSections);
     if (!evidence) return base;
@@ -1234,10 +1295,33 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
   const guidedLecture = input.sectionLecturePolicy === 'progressive-explanation-v4';
   const formulaWhiteboard = guidedLecture && input.enableInteractiveWhiteboard !== false
     && (input.teachingAnimationPolicy === 'teaching-animation-v5' || input.teachingAnimationPolicy === 'teaching-animation-v6');
-  if (input.manuscriptPptCues && authoringPolicy === SPOKEN_SECTION_POLICY) {
+  if (input.manuscriptPptCues && usesConcreteLearningEntry(authoringPolicy)) {
     const original = buildSpokenSectionRequest({ ...input, manuscriptPptCues: undefined }, index, previousSections, authoringPolicy);
-    if (input.manuscriptPptCues === 'planned-ppt-v1') {
+    if (input.manuscriptPptCues === 'planned-ppt-v1' || input.manuscriptPptCues === 'planned-ppt-v2') {
       const system = original.system + '\n已经决定以 PPT 独立讲授的静态页，随口播给出 pptCues:[{segmentId,displayQuote,speechQuote,endSpeechQuote?}]。每个有助于理解的指示分别引用本页可见证据及本段开始讲解它的连续原话。没有准确目标时留空。保留原先的讲授介质、全部互动、动画、图示、口播与证据要求。';
+      if (input.manuscriptPptCues === 'planned-ppt-v2') {
+        // Build this index from the final transmitted projection. The raw course
+        // catalogue also contains excluded originals and later sections.
+        const payload = JSON.parse(original.prompt);
+        const ids = (items: unknown, key = 'id') => Array.isArray(items)
+          ? [...new Set(items.map(item => text(object(item)[key])).filter(Boolean))] : [];
+        const referenceScope = {
+          knowledgePointIds: ids(payload.scope.knowledgePoints),
+          sourceRefs: [...ids(payload.sourceBlocks), ...ids(payload.additionalSources)],
+          requirementIds: ids(payload.teachingRequirements?.items),
+          textbookResourceIds: ids(payload.textbookFigures, 'resourceId'),
+          figureSourceRefs: ids(payload.sourceFigures, 'sourceRef'),
+          ...(input.resourceCapabilities ? { generatedMedia: [
+            ...(input.resourceCapabilities.imageGenerationEnabled ? ['image'] : []),
+            ...(input.resourceCapabilities.videoGenerationEnabled ? ['video'] : []),
+          ] } : {}),
+        };
+        const prompt = JSON.stringify({ ...payload, referenceScope });
+        const scoped = system + '\n逐页核对 referenceScope。本节新教 knowledgePointIds、原段 sourceRefs、教学要求 requirementIds 分别照抄对应编号，不互相代替。无可引用原段时 sourceRefs 用 []。先前内容仅作回顾，后续小节不计入本节。原图使用实际提供的 textbookResourceIds 或 figureSourceRefs 及其对应图注。generatedMedia 只约束生成媒体。'
+          + '\n每页独立绑定自己的 segments 和可见材料。沿用全课字号层级、配色和同一对象的称呼，承接上一页的已知条件再讲新关系。displayQuote 逐字取本页将实际显示且唯一的正文或表格行，speechQuote 与 endSpeechQuote 逐字取同一 segmentId 的连续讲词。不能明确定位时省略该指示，保留完整讲解和证据。';
+        return { ...original, system: scoped, prompt, manuscriptPptCues: true,
+          fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system: scoped, prompt }, input.generationModelFingerprint) };
+      }
       return { ...original, system, manuscriptPptCues: true,
         fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt: original.prompt }, input.generationModelFingerprint) };
     }
@@ -1260,7 +1344,7 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
     return { ...original, system, prompt: firstDraft.prompt, manuscriptPptCues: true,
       fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt: firstDraft.prompt }, input.generationModelFingerprint) };
   }
-  if (authoringPolicy === SPOKEN_SECTION_POLICY && input.generationMode === 'deep-interaction'
+  if (usesConcreteLearningEntry(authoringPolicy) && input.generationMode === 'deep-interaction'
     && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy)) {
     // The independent interaction pin must not alter the paid request contract
     // of ordinary mode or any historical section-authoring policy.
@@ -1274,13 +1358,24 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
       authoringOrder: 'select-interaction-before-page-materials-and-narration-in-the-same-response',
       authority: 'pages.widgetOutline-and-interactionPlan',
     };
-    const exploratory = interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY;
+    const exploratory = isExploratoryInteractivePolicy(interactiveGenerationPolicy);
+    const handoff = (authoringPolicy === SPOKEN_SECTION_POLICY || authoringPolicy === PREVIOUS_EXPLORATION_HANDOFF_SPOKEN_SECTION_POLICY) && interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY_V3;
+    const learnerAgency = handoff && authoringPolicy === SPOKEN_SECTION_POLICY && usesLearnerAgency(input.generationPolicyVersion);
+    const freeDesign = learnerAgency && usesFreeDesign(input.generationPolicyVersion);
+    const grounded = freeDesign && usesGroundedDesign(input.generationPolicyVersion);
+    const experience = learnerAgency && usesSubjectExperience(input.generationPolicyVersion);
+    if (handoff) {
+      const arc = object(payload.teachingArc);
+      if (arc.ending !== undefined) arc.ending = arc.isFinalSection ? 'close-after-final-explanation' : 'follow-actual-page-order';
+    }
     if (exploratory) Object.assign(planning.interactiveDesign as RecordValue, {
-      purpose: 'understand-mechanisms-through-direct-exploration',
+      purpose: experience ? 'manipulate-or-inspect-the-subject' : 'understand-mechanisms-through-direct-exploration',
       assessmentAuthority: 'section-assessmentPlan', completionAuthority: 'learner-controlled-exploration',
+      ...(learnerAgency ? { selection: grounded ? GROUNDED_SELECTION : freeDesign ? FREE_DESIGN_SELECTION : experience ? EXPERIENCE_SELECTION : 'learner-agency-v1' } : {}),
     });
-    const system = exploratory
-      ? `${EXPLORATORY_INTERACTIVE_PAGE_SCHEMA}\n\n${original.system.split('\n').map((line) => {
+    const system = learnerAgency ? learnerAgencySpokenSystem(original.system, experience, freeDesign) : exploratory
+      ? `${handoff ? EXPLORATION_HANDOFF + (authoringPolicy === SPOKEN_SECTION_POLICY ? '\n' + SHARED_OBSERVATIONS : '') + '\n\n' : ''}${exploratoryInteractivePageSchema(interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY_V3)}\n\n${original.system.split('\n').map((line) => {
+        if (handoff && line.startsWith('只有 isFinalSection=true 时，')) return EXPLORATION_CLOSING;
         if (line.startsWith('互动执行合同：')) return '互动执行合同：widgetType 只支持 simulation|diagram|code|game|visualization3d|procedural-skill，procedural-skill 仅在能力已启用时采用；widgetOutline 是完整非空对象。interactive 用于直观理解与探索：学生操作变量、结构、代码或视角，页面即时呈现真实状态、读数、关系及其因果解释。选择形式依据具体知识机制，game 采用实际操控或策略机制，不默认 gameType=quiz。learningTask 描述探索对象与操作，expectedOutput 表示可观察的系统结果，不是要求学生作答。完整声明控件、初始状态、变量范围与单位、读数、反馈解释和重置；不要求回答问题、用自己的话说明、记录或提交，不强制 responseInputs。interactionPlan 与 widgetOutline 同级，targetIds 对应真实 DOM id，initialVisibleTargetIds 和活动前讲解目标初始可见；stage.segmentIds 只引用本页活动前讲稿。讲稿讲清前提、可见对象与首个操作后交接，互动页即时解释操作揭示的关系；完整必教知识、案例与推理仍由实际 PPT 和连续讲稿讲清。completion 是学生点击始终可用的中性“完成探索”控件自主继续课程，不在首次操作时自动完成；不检查知识掌握、正确性、固定操作次数或时长，预计操作时间只用于课程预算。沿用既有桥接记录真实操作事件，可附当前状态快照，不声称完整状态已入库；重置恢复探索起始状态，不增加学生填写学习记录的任务。';
         if (line.startsWith('assessmentPlan 只规划节末检测，')) return '讲授、探索与检测职责：原始资料中的题目、独立判断、写出推理或说明依据要求归入已有 assessmentPlan 对应的章节小测，按原测验配置保留目标与检测责任；互动保留这些知识内容、真实对象和机制，用可视操作与即时解释帮助理解，不复制答题任务或正确性门槛。深度交互在根 interactionDecision 中记录 selected 与具体教学 reason，不宣读后台理由。';
         return line;
@@ -1291,7 +1386,7 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
     return { ...original, system, prompt, interactiveGenerationPolicy,
       fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt }, input.generationModelFingerprint) };
   }
-  if (authoringPolicy === SPOKEN_SECTION_POLICY) {
+  if (usesConcreteLearningEntry(authoringPolicy)) {
     const archived = buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY);
     const payload = JSON.parse(archived.prompt) as RecordValue;
     const planning = object(payload.pagePlanningContract);
@@ -2101,6 +2196,15 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   const interactiveGenerationPolicy = input.generationMode === 'deep-interaction'
     && isInteractiveGenerationPolicy(sent.interactiveGenerationPolicy) ? sent.interactiveGenerationPolicy : undefined;
   const baselineInteraction = interactiveGenerationPolicy !== undefined;
+  // An already purchased section keeps its actual sent selection contract
+  // even if it is compiled by a newer worker with a different default.
+  const selection = interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY_V3
+    ? (sent.pagePlanningContract as { interactiveDesign?: { selection?: string } } | undefined)?.interactiveDesign?.selection
+    : undefined;
+  const subjectPolicy = selection === GROUNDED_SELECTION ? GROUNDED_DESIGN_POLICY_VERSION
+    : selection === FREE_DESIGN_SELECTION ? FREE_DESIGN_POLICY_VERSION
+    : selection === EXPERIENCE_SELECTION ? EXPERIENCE_POLICY_VERSION : undefined;
+  const learnerAgency = selection === 'learner-agency-v1' || Boolean(subjectPolicy);
   const priorConfirmed = new Set(input.sectionPlans!.slice(0, index).flatMap((section) => section.knowledgePointIds));
   const sentPrior = isConfirmedContextSpokenPolicy(request.authoringPolicy) ? sent.priorKnowledge : undefined;
   // Background prerequisites already declared in the immutable request are
@@ -2144,6 +2248,12 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     })) };
   }
   raw = normalizePageOwnedSpokenSegments(raw, request.authoringPolicy);
+  if (selection === GROUNDED_SELECTION && Array.isArray(raw.pages)) {
+    raw = { ...raw, pages: raw.pages.map(value => {
+      const page = object(value);
+      return page.type === 'interactive' ? expandEntryFocus(page) : value;
+    }) };
+  }
   const referencedOriginalIds = new Set<string>();
   const sequences = spokenSentSequences(input, request);
   const sourceCatalog = spokenCompilationSources(input, request);
@@ -2275,11 +2385,31 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   })) : -1;
   const sectionInteractivePageCount = baselineInteraction
     ? raw.pages.filter((value) => object(value).type === 'interactive').length : 0;
+  const lectureDecisions: string[] = [];
   const pages: TeachingBlueprintPage[] = raw.pages.map((value, pageIndex) => {
     const originalPage = object(value);
-    const projected = (demo && pageIndex !== selectedPage) || (isGuidedSpokenPolicy(request.authoringPolicy) && input.generationMode !== 'deep-interaction')
-      ? projectInteractivePageToLecture(originalPage as RecordValue & { type: string }, demo) : { page: originalPage };
-    if ('diagnostic' in projected && projected.diagnostic) sourceDiagnostics.add(String(projected.diagnostic));
+    const useLecture = (demo && pageIndex !== selectedPage) || (isGuidedSpokenPolicy(request.authoringPolicy) && input.generationMode !== 'deep-interaction');
+    const checkExploration = !useLecture && learnerAgency && originalPage.type === 'interactive';
+    const narration = checkExploration
+      ? list(originalPage.segmentIds).map(id => text(segmentById.get(id)?.text)) : [];
+    const projected: { page: RecordValue; diagnostic?: string; lectureNarration?: string[] } = useLecture
+      ? projectInteractivePageToLecture(originalPage as RecordValue & { type: string }, demo)
+      : checkExploration
+        ? subjectPolicy
+          ? projectSubjectExperience(originalPage, { ...input, generationPolicyVersion: subjectPolicy }, narration)
+          : projectLearnerExploration(originalPage, input, narration.every(Boolean) ? narration : [])
+        : { page: originalPage };
+    if ('diagnostic' in projected && projected.diagnostic) {
+      sourceDiagnostics.add(String(projected.diagnostic));
+      if (checkExploration && projected.page.type === 'slide') lectureDecisions.push(String(projected.diagnostic));
+    }
+    if (projected.lectureNarration) {
+      const ids = list(originalPage.segmentIds);
+      projected.lectureNarration.forEach((speech, i) => {
+        const node = nodes.find(n => n.id === idMap.get(ids[i]));
+        if (node) node.content = speech;
+      });
+    }
     const page = projected.page, title = text(page.title);
     const visualRelationship = page.visualRelationship
       ? native ? nativeVisualRelationship(page.visualRelationship, isWorkloadFirstSpokenPolicy(request.authoringPolicy),
@@ -2294,13 +2424,19 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       for (const diagnostic of recovered.diagnostics) sourceDiagnostics.add(`${title}：${diagnostic}`);
     }
     let keyPoints = displayGroups ? projectPageDisplayGroups(displayGroups) : list(page.keyPoints);
-    if (native && interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY && page.type === 'interactive'
+    if (native && isExploratoryInteractivePolicy(interactiveGenerationPolicy) && page.type === 'interactive'
       && !keyPoints.length && page.widgetOutline && typeof page.widgetOutline === 'object') {
       // The instrument's labeled readings are its actual visible content.
       // Preserve them verbatim when the author supplied no static slide copy.
       const { readouts } = page.widgetOutline as RecordValue;
-      if (Array.isArray(readouts) && readouts.length && readouts.every(label => typeof label === 'string' && label.trim())) {
-        keyPoints = readouts.map(label => label.trim());
+      const labels = Array.isArray(readouts) ? readouts.map(readout => {
+        if (typeof readout === 'string') return readout.trim();
+        const item = object(readout);
+        return interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY_V3 && text(item.id)
+          && typeof item.label === 'string' && (!item.name || item.label === item.name) ? item.label.trim() : '';
+      }) : [];
+      if (labels.length && labels.every(Boolean)) {
+        keyPoints = labels;
         displayGroups = keyPoints.map(text => ({ kind: 'statement' as const, text }));
       }
     }
@@ -2385,7 +2521,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       && Boolean(page.formulaWalkthrough);
     const formulaWalkthrough = formulaBoardRequested ? parseFormulaWalkthrough(page.formulaWalkthrough) : undefined;
     if (formulaBoardRequested && !formulaWalkthrough) sourceDiagnostics.add(`${title}：公式白板计划缺少有效的原式、步骤或返回短语，保留原讲稿并交由分步动画编排`);
-    const staticPpt = page.teachingSurface === 'ppt' || (input.manuscriptPptCues === 'planned-ppt-v1'
+    const staticPpt = page.teachingSurface === 'ppt' || ((input.manuscriptPptCues === 'planned-ppt-v1' || input.manuscriptPptCues === 'planned-ppt-v2')
       && input.enableInteractiveWhiteboard === false && page.teachingSurface === undefined);
     const manuscriptPptCues = request.manuscriptPptCues && type === 'slide' && !formulaBoardRequested && staticPpt
       ? compileManuscriptPptCues(page.pptCues, nodes.filter(node => ids.includes(node.id)), idMap, keyPoints) : [];
@@ -2433,11 +2569,11 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     const uses = object(value).sourceSequenceUses;
     return Array.isArray(uses) ? uses.filter((entry): entry is string => typeof entry === 'string') : [];
   }))] : [];
-  for (const page of pages) {
+  for (const [pageIndex, page] of pages.entries()) {
     page.knowledgePointIds = [...new Set(nodes.filter((node) => page.introducesNodeIds!.includes(node.id)).flatMap((node) => node.knowledgePointIds ?? []))];
     page.referencesNodeIds = [...new Set(page.presentationItems?.flatMap((item) => item.nodeIds) ?? [])].filter((id) => !page.introducesNodeIds!.includes(id));
     if (isGuidedSpokenPolicy(request.authoringPolicy)) {
-      const rawPage = object(raw.pages[pages.indexOf(page)]);
+      const rawPage = object(raw.pages[pageIndex]);
       page.casePresentation = compileSavedCasePresentation(rawPage.casePresentation, idMap, page.introducesNodeIds!,
         (message) => sourceDiagnostics.add(`${page.title}：${message}`));
       if (page.casePresentation) {
@@ -2450,9 +2586,15 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
         }
       }
     }
-    if (native) page.sourceSequenceUses = nativeSequenceUses(page.sourceSequenceUses ?? ([SPOKEN_SECTION_POLICY, PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY, PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY, PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY, PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY].includes(request.authoringPolicy) ? [] : undefined), page, nodes, sequences, sourceCatalog, sourceDiagnostics);
+    if (native) page.sourceSequenceUses = nativeSequenceUses(page.sourceSequenceUses ?? ([SPOKEN_SECTION_POLICY, PREVIOUS_EXPLORATION_HANDOFF_SPOKEN_SECTION_POLICY, PREVIOUS_CONCRETE_LEARNING_SPOKEN_SECTION_POLICY, PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY, PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY, PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY, PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY].includes(request.authoringPolicy) ? [] : undefined), page, nodes, sequences, sourceCatalog, sourceDiagnostics);
     if (page.type === 'slide') {
       const speech = nodes.filter((node) => page.introducesNodeIds!.includes(node.id)).map((node) => node.content).join('');
+      const next = pages[pageIndex + 1];
+      if ((request.authoringPolicy === SPOKEN_SECTION_POLICY || request.authoringPolicy === PREVIOUS_EXPLORATION_HANDOFF_SPOKEN_SECTION_POLICY) && interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY_V3
+        && next?.type === 'interactive'
+        && /(?:^|[。！？；，])\s*(?:接下来|下面|现在|下一步)[，,\s]*(?:我们)?(?:进入|开始)(?:本节|章节|节末|本章|本次)?(?:检测|测验|小测)[。！!\s]*$/u.test(speech)) {
+        sourceDiagnostics.add(`${page.title}：下一页是互动「${next.title}」，本页末句却已引入检测。保留原讲稿，请核对探索交接。`);
+      }
       const deferredFeedback = /(?:选完|作答|回答|选择|填写|提交|完成)[^。！？]{0,24}(?:以后|之后|后)[^。！？]{0,24}(?:反馈|核对答案|查看解析)/u.test(speech);
       const delegatedAnswer = /请(?:先|独立|自行)?(?:作答|选择答案|填写答案|提交答案|写出你的答案)/u.test(speech);
       const completedExplanation = /(?:答案(?:是|为)|所以(?:应该|应当|应)|因此(?:应该|应当|应)|正确(?:答案|选项|做法)(?:是|为))/u.test(speech);
@@ -2464,7 +2606,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     if (page.type === 'interactive') page.interactionPlan = compileInteractiveTeachingPlan(
       object((raw.pages as unknown[])[pageIndex]).interactionPlan, page, idMap, sourceDiagnostics,
       isResponseEvidenceSpokenPolicy(request.authoringPolicy), isExplicitInitialVisibilitySpokenPolicy(request.authoringPolicy),
-      interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY);
+      isExploratoryInteractivePolicy(interactiveGenerationPolicy));
   });
   // A summary page can refer to a list actually taught on earlier pages.
   // Recover tracking only on pages whose scope was unspecified, from their
@@ -2522,8 +2664,10 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   }
   const currentMode = isGenerationModeSpokenPolicy(request.authoringPolicy);
   const selectedInteraction = pages.some((page) => page.type === 'interactive');
-  const decision = raw.interactionDecision && typeof raw.interactionDecision === 'object' && !Array.isArray(raw.interactionDecision)
-    ? raw.interactionDecision as RecordValue : undefined;
+  const decision = !selectedInteraction && lectureDecisions.length
+    ? { selected: false, reason: lectureDecisions.join(' ') }
+    : raw.interactionDecision && typeof raw.interactionDecision === 'object' && !Array.isArray(raw.interactionDecision)
+      ? raw.interactionDecision as RecordValue : undefined;
   if (currentMode && (!text(decision?.reason) || decision?.selected !== selectedInteraction)) sourceDiagnostics.add(
     `${plan.title}：${input.generationMode === 'deep-interaction' ? '深度交互' : '普通模式'}选型理由缺失或与实际互动页面不一致；保留实际页面，请结合教学目标核对`);
   const preserveCoherentContext = usesVisibleTeachingMaterials(request.authoringPolicy)
@@ -2709,7 +2853,7 @@ export async function generateSpokenTeachingBlueprint(input: TeachingBlueprintIn
       .map((id) => `${section.title}：首稿未声明实际讲授知识点 ${id}，保留首稿供审阅`)];
   });
   const blueprint: TeachingBlueprint = { schemaVersion: 3, inputFingerprint, createdAt: new Date().toISOString(),
-    ...(authoringPolicy === SPOKEN_SECTION_POLICY && input.generationMode === 'deep-interaction'
+    ...(usesConcreteLearningEntry(authoringPolicy) && input.generationMode === 'deep-interaction'
       && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy)
       ? { interactiveGenerationPolicy: input.interactiveGenerationPolicy } : {}),
     ...(input.assessmentPlacement && input.sectionPlans.length > 1

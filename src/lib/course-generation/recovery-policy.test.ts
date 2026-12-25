@@ -311,3 +311,13 @@ describe('durable generation recovery policy', () => {
       .toMatchObject({ artifactId: 'aux:search-query', stage: 'search-query', strategy: 'targeted-repair', requestState: 'incomplete' });
   });
 });
+
+it('offers a balance resume only before any request, with machine-readable evidence', () => {
+  const saved = { ...attempted(), stageAttempts: [], failureMetadata: { status: 402 } };
+  expect(planGenerationRecovery('content', job(), saved)).toMatchObject({
+    failureCode: 'INSUFFICIENT_BALANCE', requestState: 'not-started', strategy: 'resume' });
+  expect(planGenerationRecovery('content', job(), { ...attempted(), failureMetadata: { status: 402 } }))
+    .toMatchObject({ requestState: 'unknown', strategy: 'targeted-repair' });
+  expect(planGenerationRecovery('content', job(), { ...saved, failureMetadata: { code: 'PREPARATION_SOURCE_CHANGED' } }))
+    .toMatchObject({ failureCode: 'PREPARATION_SOURCE_CHANGED', available: false });
+});

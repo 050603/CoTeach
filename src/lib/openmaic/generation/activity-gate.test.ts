@@ -54,6 +54,24 @@ describe('addStudentActivityPause', () => {
       && action.activityCompletionPolicy === 'explicit-completion')).toBe(false);
     expect(outline).not.toHaveProperty('interactionPlan');
   });
+  it('holds later highlights and explanations until the learner finishes the entry task', () => {
+    const outline = { id: 'compare', type: 'interactive', timingPlan: { studentActivitySec: 50 } } as SceneOutline;
+    const actions: Action[] = [
+      { type: 'speech', id: 'context', text: '先确定比较条件。' },
+      { type: 'speech', id: 'cue', text: '试着改变条件，观察两侧。' },
+      { type: 'widget_highlight', id: 'focus', target: '#subject' },
+      { type: 'speech', id: 'reason', text: '下面解释差异。' },
+    ];
+    const fresh = addPageTimingPauses(outline, actions, 'learner-paced-v1', 'cue');
+    expect(fresh.map(a => a.id)).toEqual(['context', 'cue', 'compare:activity-pause', 'focus', 'reason']);
+    expect(fresh[2]).toMatchObject({ activityPauseSec: 50, activityCompletionPolicy: 'explicit-completion' });
+    expect(normalizeStudentActivityPause(JSON.parse(JSON.stringify(fresh)))).toEqual(fresh);
+    for (const missing of [undefined, 'stale']) {
+      expect(addPageTimingPauses(outline, actions, 'learner-paced-v1', missing).at(-1))
+        .toMatchObject({ activityPausePurpose: 'interaction' });
+    }
+  });
+
   it('waits for the learner before automatic widget demonstrations', () => {
     const outline = {
       type: 'interactive',

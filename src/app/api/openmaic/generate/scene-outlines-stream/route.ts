@@ -34,7 +34,7 @@ import {
 import { splitLongStudentSlides } from '@openmaic/lib/generation/student-slide-duration-policy';
 import { resolveCourseGenerationMode, resolveOutlinePromptPlan } from '@openmaic/lib/generation/outline-prompt-plan';
 import { activeInteractiveGenerationPolicy, newInteractiveGenerationPins, withInteractiveGenerationPolicy } from '@/lib/openmaic/generation/interactive-generation-policy';
-import { COURSE_GENERATION_POLICY_VERSION } from '@/lib/openmaic/generation/course-generation-policy';
+import { COURSE_GENERATION_POLICY_VERSION, usesLearnerAgency, PREVIOUS_CLASSROOM_INSTRUMENTS_GENERATION_POLICY_VERSION, PREVIOUS_SYNCHRONIZED_EXPLORATION_GENERATION_POLICY_VERSION } from '@/lib/openmaic/generation/course-generation-policy';
 import { baselineInteractiveDesignGuidance } from '@openmaic/generation';
 import { applyInteractionModeToOutlines, interactionModePrompt, outlineInteractionPlanningVariables } from '@openmaic/lib/generation/interaction-mode-policy';
 import {
@@ -337,8 +337,11 @@ async function handlePost(req: NextRequest) {
     };
     const demoInteractionPolicy = organizationDemoInteractionPolicy();
     const requirements = { ...submittedRequirements, demoInteractionPolicy,
+      generationPolicyVersion: submittedRequirements.generationPolicyVersion ?? COURSE_GENERATION_POLICY_VERSION,
       ...(!organizationWhiteboardAllowed() ? { enableInteractiveWhiteboard: false } : {}),
-      ...(!submittedRequirements.generationPolicyVersion || submittedRequirements.generationPolicyVersion === COURSE_GENERATION_POLICY_VERSION
+      ...(!submittedRequirements.generationPolicyVersion || usesLearnerAgency(submittedRequirements.generationPolicyVersion)
+        || submittedRequirements.generationPolicyVersion === PREVIOUS_CLASSROOM_INSTRUMENTS_GENERATION_POLICY_VERSION
+        || submittedRequirements.generationPolicyVersion === PREVIOUS_SYNCHRONIZED_EXPLORATION_GENERATION_POLICY_VERSION
         ? newInteractiveGenerationPins({ generationMode: resolveCourseGenerationMode(submittedRequirements) }) : {}) };
     const interactiveGenerationPolicy = activeInteractiveGenerationPolicy({ ...requirements,
       generationMode: resolveCourseGenerationMode(requirements) });
@@ -467,7 +470,7 @@ async function handlePost(req: NextRequest) {
       prompts.system = current.system;
       prompts.user = current.user;
       if (!modeVariables.lecturePlanning) prompts.system = [prompts.system, interactionModePrompt(requirements),
-        interactiveGenerationPolicy ? baselineInteractiveDesignGuidance() : ''].filter(Boolean).join('\n\n');
+        interactiveGenerationPolicy && !usesLearnerAgency(requirements.generationPolicyVersion) ? baselineInteractiveDesignGuidance(interactiveGenerationPolicy) : ''].filter(Boolean).join('\n\n');
     }
 
     log.info(
@@ -607,7 +610,7 @@ async function handlePost(req: NextRequest) {
                     ? normalizeTaskEngineOutline(enrichedBase, requirements.requirement)
                     : sanitizeNonTaskEngineOutline(enrichedBase);
                   const enriched = ensureUniqueOutlineId(withInteractiveGenerationPolicy(
-                    applyInteractionModeToOutlines([normalized], { ...requirements, demoInteractionPolicy: undefined })[0]!, interactiveGenerationPolicy), usedOutlineIds);
+                    applyInteractionModeToOutlines([normalized], { ...requirements, demoInteractionPolicy: undefined }, true)[0]!, interactiveGenerationPolicy), usedOutlineIds);
                   parsedOutlines.push(enriched);
                   // Selection needs all candidates; emit only the final adopted outlines in demo mode.
                   if (requirements.demoInteractionPolicy) continue;
@@ -685,7 +688,7 @@ async function handlePost(req: NextRequest) {
             const contractOutlines = requirements.pblProfile?.generationTemplate === 'pbl-six-stage'
               ? enforcePblOutlineContract(parsedOutlines, requirements)
               : parsedOutlines;
-            const modeOutlines = applyInteractionModeToOutlines(contractOutlines, requirements)
+            const modeOutlines = applyInteractionModeToOutlines(contractOutlines, requirements, true)
               .map(outline => withInteractiveGenerationPolicy(outline, interactiveGenerationPolicy));
             const normalizedOutlines = useOpenMaicBaseline
               ? modeOutlines

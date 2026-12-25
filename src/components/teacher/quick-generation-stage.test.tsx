@@ -58,19 +58,15 @@ describe("QuickGenerationStage", () => {
     expect(onReview).toHaveBeenCalledTimes(inspectOnly ? 0 : 1);
   });
 
-  it.each(["configure", "confirm-source", "inspect"] as const)("exposes the %s remedy without retrying a blocked task", (action) => {
-    const retry = vi.fn(), source = vi.fn(), inspect = vi.fn();
+  it("only exposes a source confirmation when there is no safe recovery", () => {
+    const source = vi.fn();
     render(<QuickGenerationStage artifacts={[]} backgroundEnabled brief="课程要求" cancelling={false} completed={false}
-      confirmCancel={false} failed failureMessage="已保存原稿" message="课程生成未完成" onCancel={vi.fn()}
-      onOpenCourse={vi.fn()} onReview={vi.fn()} onRetry={retry} recoveryAvailable={false} recoveryAction={action}
-      configurationHref="/teacher/settings?section=ai&tab=llm" onConfirmSource={source} onInspectRecovery={inspect}
+      confirmCancel={false} failed failureMessage="请重新核对资料" message="课程生成未完成" onCancel={vi.fn()}
+      onOpenCourse={vi.fn()} onReview={vi.fn()} onConfirmSource={source}
       progress={50} paused={false} reviewAvailable={false} startedAt={null} />);
-    expect(screen.getByRole("button", { name: "恢复生成" })).toBeDisabled();
-    if (action === "configure") expect(screen.getByRole("link", { name: "检查 AI 服务配置" })).toHaveAttribute("href", "/teacher/settings?section=ai&tab=llm");
-    if (action === "confirm-source") { fireEvent.click(screen.getByRole("button", { name: "核对并确认来源" })); expect(source).toHaveBeenCalledOnce(); }
-    if (action === "inspect") { fireEvent.click(screen.getByRole("button", { name: "查看已保存内容" })); expect(inspect).toHaveBeenCalledOnce(); }
-    fireEvent.click(screen.getByRole("button", { name: "恢复生成" }));
-    expect(retry).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /继续生成|恢复生成/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "核对并确认来源" }));
+    expect(source).toHaveBeenCalledOnce();
   });
   it("lets the teacher leave without cancelling the persisted task", () => {
     const onLeave = vi.fn();
@@ -627,6 +623,7 @@ describe("QuickGenerationStage", () => {
         completed={false}
         confirmCancel={false}
         failed
+        stoppedAt="2026-08-10T10:01:05.000Z"
         failureMessage="已完成 15 / 16 个课堂页面，最后一页生成超时。"
         message="课程生成未完成"
         onCancel={vi.fn()}
@@ -642,7 +639,9 @@ describe("QuickGenerationStage", () => {
 
     expect(screen.getAllByText("课程生成未完成").length).toBeGreaterThan(0);
     expect(screen.getByText(/已完成 15 \/ 16/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /恢复生成/ }));
+    expect(screen.getByText("已用时 1 分 05 秒")).toBeVisible();
+    expect(screen.queryByText("统计中")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /继续生成/ }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
@@ -668,7 +667,7 @@ describe("QuickGenerationStage", () => {
     );
 
     expect(screen.getAllByText("正在自动恢复").length).toBeGreaterThan(0);
-    expect(screen.getByText(/任务心跳暂时中断/)).toBeTruthy();
+    expect(screen.getByText(/正在同步后台生成进度/)).toBeTruthy();
     expect(screen.getByRole("progressbar", { name: "课程生成总进度" })).toHaveAttribute("aria-valuenow", "82");
   });
 
@@ -694,7 +693,7 @@ describe("QuickGenerationStage", () => {
     const toolbar = within(screen.getByTestId("quick-generation-command-bar"));
     expect(toolbar.getByRole("progressbar", { name: "课程生成总进度" })).toHaveAttribute("aria-valuenow", "70");
     expect(screen.queryByRole("heading", { name: "正在生成课程" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "恢复生成" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "继续生成" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "重新同步" }));
     expect(refresh).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "预览已生成 2 页" }));

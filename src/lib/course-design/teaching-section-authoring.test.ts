@@ -8,7 +8,7 @@ import { buildAssessmentContext } from '@/lib/openmaic/generation/assessment-dep
 import { deriveKnowledgeLectureSectionsFromOutlines } from '@/lib/knowledge-lecture';
 import { selectClassroomGenerationOutlines } from '@/lib/course-generation/generation-scope';
 import { createHash } from 'node:crypto';
-import { PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY, PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY, PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY, PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY, PREVIOUS_MATERIAL_LIBRARY_SPOKEN_SECTION_POLICY, PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY, PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY, PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY } from './teaching-section-authoring';
+import { PREVIOUS_CONCRETE_LEARNING_SPOKEN_SECTION_POLICY, PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY, PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY, PREVIOUS_COHERENT_PRESENTATION_SPOKEN_SECTION_POLICY, PREVIOUS_VISIBLE_MATERIALS_SPOKEN_SECTION_POLICY, PREVIOUS_MATERIAL_LIBRARY_SPOKEN_SECTION_POLICY, PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY, PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY, PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY } from './teaching-section-authoring';
 import { describe, expect, it, vi } from 'vitest';
 import { buildSpokenSectionRequest, compileSavedSpokenSection, compileSpokenSection, generateSpokenTeachingBlueprint, spokenBlueprintIssues, spokenBlueprintCoverageDiagnostics,
   LEGACY_SPOKEN_SECTION_POLICY, PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY, PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY, PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY,
@@ -545,6 +545,168 @@ it('assembles only first-call elaborations and keeps short quiz workload from in
   expect(validateTeachingBlueprintBudget(blueprint, outlines)).toEqual([]);
 });
 
+it.each([
+  ['standard', '94552fc691e60f607ea06b94a67536289ba32e1a5e8c3b9917bb7b8fd701d842'],
+  ['deep-interaction', '84576ec92863db8166d9ccdab68fae252bbdfb8cf32f853d91e19af727f9b163'],
+] as const)('freezes the source41 paid %s authoring request and isolates the exploration handoff', (generationMode, hash) => {
+  const source: TeachingBlueprintInput = { ...input(), generationMode, interactiveGenerationPolicy: 'baseline-interactive-v3',
+    sectionLecturePolicy: 'progressive-explanation-v4', manuscriptPptCues: 'planned-ppt-v2' };
+  const previous = buildSpokenSectionRequest(source, 0, [], PREVIOUS_CONCRETE_LEARNING_SPOKEN_SECTION_POLICY);
+  expect(createHash('sha256').update(JSON.stringify({ system: previous.system, prompt: previous.prompt, fingerprint: previous.fingerprint }))
+    .digest('hex')).toBe(hash);
+  const current = buildSpokenSectionRequest(source, 0);
+  expect(current.fingerprint).not.toBe(previous.fingerprint);
+  expect(semanticRequest(current)).toEqual(semanticRequest(previous));
+  if (generationMode === 'standard') {
+    expect(current.system).toBe(previous.system);
+    expect(current.prompt).toBe(previous.prompt);
+    return;
+  }
+  const handoff = buildSpokenSectionRequest(source, 0, [], 'source-spoken-section-v42-exploration-handoff');
+  expect(handoff.system).toContain('探索后紧接独立的 slide 归纳');
+  expect(handoff.system).not.toContain('序列注明起点是否计入');
+  expect(current.system).toContain('序列注明起点是否计入');
+  expect(current.prompt).toBe(handoff.prompt);
+  expect(current.system).toContain('把待发现的对应结果、推导和结论留到探索后');
+  expect(current.system).toContain('从初值到另一合法状态的具体第一步');
+  expect(current.system).toContain('探索后紧接独立的 slide 归纳');
+  expect(current.system).toContain('不假定学生做过某步');
+  expect(current.system).toContain('检测由测验页自行引导');
+  expect(current.system).toContain('不强制增加页面或互动');
+  expect(current.system).toContain('stateModel:"finite-choices-v1"');
+  expect(current.system).toContain('连续调节、时间演化、拖动或有额外操作时省略 stateModel');
+  expect(current.system).not.toContain('将简短讲授收束放在操作交接前');
+  expect(previous.system).toContain('将简短讲授收束放在操作交接前');
+  expect(JSON.parse(current.prompt).teachingArc.ending).toBe('follow-actual-page-order');
+  expect(JSON.parse(buildSpokenSectionRequest(source, 1).prompt).teachingArc.ending).toBe('close-after-final-explanation');
+  expect(JSON.parse(buildSpokenSectionRequest({ ...source, assessmentPlacement: 'lecture-end' }, 0).prompt)
+    .teachingArc.ending).toBe('continue-to-next-section');
+  const legacy = { ...source, interactiveGenerationPolicy: 'baseline-interactive-v2' as const };
+  expect(buildSpokenSectionRequest(legacy, 0).system)
+    .toBe(buildSpokenSectionRequest(legacy, 0, [], PREVIOUS_CONCRETE_LEARNING_SPOKEN_SECTION_POLICY).system);
+});
+
+it('selects learner-designed experiments only on the new deep-interaction contract and freezes the previous spoken request', () => {
+  const source: TeachingBlueprintInput = { ...input(), generationMode: 'deep-interaction', interactiveGenerationPolicy: 'baseline-interactive-v3',
+    generationPolicyVersion: 'course-first-pass-v73-classroom-instruments', sectionLecturePolicy: 'progressive-explanation-v4',
+    manuscriptPptCues: 'planned-ppt-v2' };
+  const prior = buildSpokenSectionRequest(source, 0);
+  const { system, prompt, fingerprint } = prior;
+  expect(createHash('sha256').update(JSON.stringify({ system, prompt, fingerprint })).digest('hex'))
+    .toBe('dce75081654d273dd0d1b687713deb2cbffad9b1b2323e0f914c47e3d61ead7d');
+  const current = { ...source, generationPolicyVersion: 'course-first-pass-v74-learner-agency' as const };
+  const request = buildSpokenSectionRequest(current, 0);
+  expect(request.fingerprint).not.toBe(fingerprint);
+  expect(semanticRequest(request)).toEqual(semanticRequest(prior));
+  expect(JSON.parse(request.prompt).pagePlanningContract.interactiveDesign.selection).toBe('learner-agency-v1');
+  for (const clause of ['学生能自己构造、修改或组合条件', '用滑块翻几幅预设图', '直接用 slide', '不设配额',
+    'widgetOutline.experiment', 'input 写', 'rule 写', 'evidence 写', 'contrast 写', '不虚构参数、公式或因果',
+    '保留可独立讲授的已知事实', '不念按钮、菜单或点击顺序', '探索后紧接独立的 slide 归纳',
+    '序列注明起点是否计入', '检测由测验页自行引导', '不假定学生做过某步']) expect(request.system).toContain(clause);
+  for (const obsolete of ['finite-choices-v1', '节点选择、路径追踪或分步展开', 'variable-control',
+    '不强制 responseInputs', '互动页结构示例']) expect(request.system).not.toContain(obsolete);
+  expect(buildSpokenSectionRequest({ ...current, enableInteractiveWhiteboard: false }, 0).system)
+    .toContain('互动页内部仍可按学生的实际操作呈现动态过程');
+  expect(buildSpokenSectionRequest({ ...current, generationMode: 'standard' }, 0))
+    .toEqual(buildSpokenSectionRequest({ ...source, generationMode: 'standard' }, 0));
+  expect(buildSpokenSectionRequest({ ...source, generationPolicyVersion: undefined }, 0)).toEqual(prior);
+  expect(buildSpokenSectionRequest({ ...current, interactiveGenerationPolicy: 'baseline-interactive-v2' }, 0))
+    .toEqual(buildSpokenSectionRequest({ ...source, interactiveGenerationPolicy: 'baseline-interactive-v2' }, 0));
+  expect(buildSpokenSectionRequest(current, 0, [], 'source-spoken-section-v42-exploration-handoff'))
+    .toEqual(buildSpokenSectionRequest(source, 0, [], 'source-spoken-section-v42-exploration-handoff'));
+});
+
+it('returns a preset-only comparison to a complete slide before allocating operation time and preserves the paid manuscript', () => {
+  const source: TeachingBlueprintInput = { ...input(), generationMode: 'deep-interaction', interactiveGenerationPolicy: 'baseline-interactive-v3',
+    generationPolicyVersion: 'course-first-pass-v74-learner-agency', teacherBrief: '用材料比较两个样本组。' };
+  const raw = JSON.parse(response(0));
+  const displayGroups = [{ kind: 'comparison', subjects: ['甲组', '乙组'],
+    rows: [{ dimension: '样本总数', values: ['20 个', '30 个'] }, { dimension: '保留样本', values: ['10 个', '15 个'] }] }];
+  const speech = ['甲组有二十个样本，保留了十个。乙组有三十个样本，保留了十五个。', '两组样本总数不同，保留的样本都占总数的一半。'];
+  raw.interactionDecision = { selected: true, reason: '并列展示两组数量。' };
+  Object.assign(raw.pages[0], { type: 'interactive', widgetType: 'simulation', title: '样本数量与保留比例', displayGroups,
+    segments: raw.segments.map((segment: object, i: number) => ({ ...segment, text: speech[i] })),
+    widgetOutline: { stateModel: 'finite-choices-v1', controls: [{ id: 'variant', type: 'select', label: '样本组', initialValue: 'a',
+      options: [{ value: 'a', label: '甲组' }, { value: 'b', label: '乙组' }] }], readouts: [{ id: 'result', label: '数量' }] },
+    learningTask: '比较两组样本的数量',
+    interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['variant', 'result'], estimatedOperationSec: 35,
+      stages: [{ id: 'compare', targetIds: ['variant', 'result'], segmentIds: ['s1', 's2'], operation: '切换预设',
+        feedback: '展示两组数量', completion: '随时继续' }] } });
+  delete raw.pages[0].segmentIds;
+  delete raw.pages[0].keyPoints;
+  delete raw.segments;
+  const responseText = JSON.stringify(raw);
+  const current = buildSpokenSectionRequest(source, 0);
+  const section = compileSpokenSection(responseText, source, 0, current);
+  expect(section.pages[0]).toMatchObject({ type: 'slide', displayGroups });
+  expect(section.pages[0]).not.toHaveProperty('interactionPlan');
+  expect(section.pages[0]).not.toHaveProperty('widgetOutline');
+  expect(section.units[0]!.explanationNodes?.map(node => node.content)).toEqual(speech);
+  expect(section.interactionDecision?.selected).toBe(false);
+  expect(section.qualityDiagnostics?.join('')).not.toContain('与实际互动页面不一致');
+  expect(section.interactionDecision?.reason).not.toBe(raw.interactionDecision.reason);
+  expect(section.learnerActivityDurationSec).toBe(0);
+  const legacy = buildSpokenSectionRequest({ ...source, generationPolicyVersion: 'course-first-pass-v73-classroom-instruments' }, 0);
+  const saved = compileSpokenSection(responseText, source, 0, legacy);
+  expect(saved.pages[0]?.type).toBe('interactive');
+  expect(saved.learnerActivityDurationSec).toBe(35);
+  expect(section.teachingDurationSec).toBe(saved.teachingDurationSec + 35);
+  const experiment = { input: '自由修改两组数量', rule: '保留数除以总数', evidence: '两个比例的差异', contrast: '保留数不变，修改总数' };
+  raw.pages[0].widgetOutline = { experiment, controls: [{ id: 'variant', type: 'number', label: '总数', min: 15, max: 300 }],
+    readouts: [{ id: 'result', label: '保留比例' }] };
+  const editable = compileSpokenSection(JSON.stringify(raw), source, 0, current);
+  expect(editable.pages[0]).toMatchObject({ type: 'interactive', widgetOutline: { experiment } });
+  expect(editable.learnerActivityDurationSec).toBe(35);
+});
+
+it('keeps an observable question, one operation, independent explanation and quiz in playback order without reauthoring', async () => {
+  const source: TeachingBlueprintInput = { ...input(), generationMode: 'deep-interaction',
+    interactiveGenerationPolicy: 'baseline-interactive-v3', sectionLecturePolicy: 'progressive-explanation-v4' };
+  const evidence = '同一组样本得分为 0.4、0.6、0.8，得分达到阈值时保留。比较阈值 0.5 和 0.7 下的结果。';
+  source.sourceEvidence!.items[0]!.completeSourceBlocks![0]!.content = evidence;
+  const raw = JSON.parse(response(0));
+  const speech = [
+    '三个样本得分依次为 0.4、0.6、0.8。得分达到阈值时保留。样本不变，调高阈值会影响哪些样本？',
+    '请把阈值从 0.5 切换到 0.7，对照保留的样本编号。',
+    '在阈值 0.5 下，第二、三个样本达到标准。改为 0.7 后，只有第三个样本达标。变化的是筛选标准，样本本身的得分没有变。',
+  ];
+  raw.segments = speech.map((text, index) => ({ ...raw.segments[0], id: `s${index + 1}`, text }));
+  raw.interactionDecision = { selected: true, reason: '对照两个阈值下保留的样本' };
+  const widgetOutline = {
+    designIdea: '固定样本，仅切换阈值并对照保留编号', stateModel: 'finite-choices-v1',
+    controls: [{ id: 'threshold', label: '阈值', type: 'select', initialValue: 0.5,
+      options: [{ value: 0.5, label: '0.5' }, { value: 0.7, label: '0.7' }] }],
+    readouts: [{ id: 'samples', label: '保留的样本编号' }],
+  };
+  const slide = raw.pages[0];
+  raw.pages = [
+    { ...slide, title: '样本与筛选标准', segmentIds: ['s1'], keyPoints: [evidence] },
+    { ...slide, title: '切换阈值', segmentIds: ['s2'], type: 'interactive', widgetType: 'simulation',
+      learningTask: '切换阈值，对照保留编号', keyPoints: ['阈值', '保留的样本编号'], widgetOutline,
+      interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['threshold', 'samples'],
+        stages: [{ id: 'compare', targetIds: ['threshold', 'samples'], segmentIds: ['s2'], operation: '切换阈值',
+          feedback: '列出保留编号和入选原因', completion: '随时点击完成探索继续' }], estimatedOperationSec: 25 } },
+    { ...slide, title: '阈值对筛选结果的影响', segmentIds: ['s3'], keyPoints: ['0.5 保留第二、三个样本', '0.7 只保留第三个样本'] },
+  ];
+  const author = vi.fn(async () => JSON.stringify(raw));
+  const blueprint = await generateSpokenTeachingBlueprint(source, 'explore-and-explain', author, undefined, SPOKEN_SECTION_POLICY, { sectionLimit: 1 });
+  expect(author).toHaveBeenCalledOnce();
+  const outlines = teachingBlueprintToOutlines(blueprint, '用简体中文授课');
+  expect(outlines.map(page => page.type)).toEqual(['slide', 'interactive', 'slide', 'quiz']);
+  expect(outlines[1]!.widgetOutline).toEqual(widgetOutline);
+  expect(blueprint.sections[0]!.units[0]!.explanationNodes?.map(node => node.content)).toEqual(speech);
+  const warning = '本页末句却已引入检测';
+  expect(blueprint.sections[0]!.qualityDiagnostics?.join('')).not.toContain(warning);
+  raw.segments[0].text += '下面进入章节检测。';
+  const draft = JSON.stringify(raw);
+  const flagged = compileSpokenSection(draft, source, 0, buildSpokenSectionRequest(source, 0));
+  expect(flagged.qualityDiagnostics?.join('')).toContain(warning);
+  expect(flagged.units[0]!.explanationNodes![0]!.content).toBe(raw.segments[0].text);
+  const saved = compileSpokenSection(draft, source, 0,
+    buildSpokenSectionRequest(source, 0, [], PREVIOUS_CONCRETE_LEARNING_SPOKEN_SECTION_POLICY));
+  expect(saved.qualityDiagnostics?.join('')).not.toContain(warning);
+});
+
 it('freezes the source40 paid authoring request bytes', () => {
   const request = buildSpokenSectionRequest(input(), 0, [], PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY);
   expect(createHash('sha256').update(JSON.stringify({ system: request.system, prompt: request.prompt, fingerprint: request.fingerprint })).digest('hex'))
@@ -564,7 +726,7 @@ it.each(['standard', 'deep-interaction'] as const)('grounds new learning in a co
   const request = buildSpokenSectionRequest(source, 0);
   const archived = buildSpokenSectionRequest(source, 0, [], PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY);
   const sent = JSON.parse(request.prompt), old = JSON.parse(archived.prompt);
-  expect(request.authoringPolicy).toBe('source-spoken-section-v41-concrete-learning-entry');
+  expect(request.authoringPolicy).toBe(SPOKEN_SECTION_POLICY);
   expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: archived.authoringPolicy } }])).toBe(PREVIOUS_OBSERVATION_LED_SPOKEN_SECTION_POLICY);
   expect(request.fingerprint).not.toBe(archived.fingerprint);
   expect(request.system).toContain(sent.pagePlanningContract.caseEntryRule);
@@ -5084,3 +5246,99 @@ it.each(['no-originals', 'teacher-only', 'mixed-originals', 'textbook-only'] as 
     expect(archived.system).toContain('use only the supplied course facts in the actual script');
     expect(source).toEqual(originalInput);
   });
+
+it('indexes only the transmitted originals, enabled media and current knowledge without changing adopted material', () => {
+  const source = { ...input(), resourceCapabilities: { imageGenerationEnabled: false, videoGenerationEnabled: false } };
+  const previous = buildSpokenSectionRequest({ ...source, manuscriptPptCues: 'planned-ppt-v1' }, 0);
+  const current = buildSpokenSectionRequest({ ...source, manuscriptPptCues: 'planned-ppt-v2' }, 0);
+  const { referenceScope, ...sent } = JSON.parse(current.prompt);
+  expect(sent).toEqual(JSON.parse(previous.prompt));
+  expect(referenceScope).toMatchObject({ knowledgePointIds: ['k1'], generatedMedia: [],
+    sourceRefs: sent.sourceBlocks.map((block: { id: string }) => block.id), textbookResourceIds: [], figureSourceRefs: [] });
+  expect(current.system).toContain('逐字取同一 segmentId');
+  expect(current.fingerprint).not.toBe(previous.fingerprint);
+});
+
+it('selects the visual experience before HTML, keeping guided inspection and projecting a readout-only neighbour', () => {
+  const source: TeachingBlueprintInput = { ...input(), generationMode: 'deep-interaction',
+    interactiveGenerationPolicy: 'baseline-interactive-v3', generationPolicyVersion: 'course-first-pass-v75-subject-experience',
+    teacherBrief: '比较两种情况，找出关系。' };
+  const request = buildSpokenSectionRequest(source, 0);
+  expect(JSON.parse(request.prompt).pagePlanningContract.interactiveDesign.selection).toBe('subject-experience-v1');
+  expect(request.system).toContain('遮住解释和数值面板');
+  expect(request.system).toContain('widgetOutline.experience');
+  expect(request.system).not.toContain('widgetOutline.experiment');
+  const raw = JSON.parse(response(0));
+  raw.interactionDecision = { selected: true, reason: '追踪同一结构中的相邻关系' };
+  raw.pages = ['structure', 'readout'].map((effect, index) => ({
+    ...raw.pages[0], type: 'interactive', widgetType: 'diagram', segmentIds: [raw.segments[index].id],
+    title: index ? '两组数量' : '相邻关系', learningTask: '观察变换前后的对应位置',
+    displayGroups: [{ kind: 'statement', text: index ? '两组数量相同，各有三个。' : '边界在两部分之间。' }],
+    widgetOutline: { experience: { mode: 'guided', subject: '相邻区域', effect, before: '共同边界被遮挡', after: '边界轮廓显现', insight: '两部分共边' },
+      controls: [{ id: 'focus', type: 'next', label: '聚焦' }], readouts: [{ id: 'detail', label: '细节' }] },
+    interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['focus', 'detail'], estimatedOperationSec: 30,
+      stages: [{ id: 'inspect', targetIds: ['focus'], segmentIds: [raw.segments[index].id], operation: '聚焦边界', feedback: '显现轮廓', completion: '自行继续' }] },
+  }));
+  const section = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+  expect(section.pages.map(p => p.type)).toEqual(['interactive', 'slide']);
+  expect(section.pages[0].widgetOutline).toMatchObject({ experience: { mode: 'guided' } });
+  expect(section.pages[1].keyPoints).toEqual(['两组数量相同，各有三个。']);
+  expect(section.pages[1]).not.toHaveProperty('interactionPlan');
+  expect(section.learnerActivityDurationSec).toBe(30);
+  expect(section.units[0].explanationNodes?.map(n => n.content)).toEqual(raw.segments.map((s: { text: string }) => s.text));
+  expect(section.interactionDecision?.selected).toBe(true);
+  raw.segments[1].text = '先把每组数量从两个改到三个，留意两边。你可以继续把数量改为四个，再作比较。';
+  const comparison = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+  expect(comparison.pages[1].type).toBe('slide');
+  expect(comparison.units[0].explanationNodes?.[1].content).toBe('先看每组数量从两个改到三个时的情况，留意两边。再看数量改为四个时的情况，再作比较。');
+  expect(comparison.units[0].explanationNodes?.[0].content).toBe(raw.segments[0].text);
+  const saved = buildSpokenSectionRequest({ ...source, generationPolicyVersion: 'course-first-pass-v74-learner-agency' }, 0);
+  expect(compileSpokenSection(JSON.stringify(raw), source, 0, saved).pages.map(p => p.type)).toEqual(['interactive', 'interactive']);
+});
+
+it('freezes the direct design brief with its spoken request and keeps the full observed lesson', () => {
+  const source: TeachingBlueprintInput = { ...input(), generationMode: 'deep-interaction', teacherBrief: '比较两种形状。',
+    interactiveGenerationPolicy: 'baseline-interactive-v3', generationPolicyVersion: 'course-first-pass-v76-free-design' };
+  const request = buildSpokenSectionRequest(source, 0);
+  expect(JSON.parse(request.prompt).pagePlanningContract.interactiveDesign.selection).toBe('free-design-v1');
+  expect(request.system).toContain('分层揭示');
+  expect(request.system).not.toMatch(/widgetOutline\.(experience|experiment)/);
+  const raw = JSON.parse(response(0));
+  raw.interactionDecision = { selected: true, reason: '观察折叠中保持不变的边' };
+  const [original] = raw.pages;
+  raw.pages = [{ ...original, type: 'interactive', widgetType: 'diagram', learningTask: '尝试展开',
+    widgetOutline: { designIdea: '推动其中一面，观察公共边' },
+    interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['edge'], estimatedOperationSec: 25,
+      stages: [{ id: 'inspect', targetIds: ['edge'], segmentIds: [raw.segments[0].id],
+        operation: '推动面', feedback: '公共边位置保持不变', completion: '自行继续' }] } }];
+  const saved = { ...source, generationPolicyVersion: 'course-first-pass-v75-subject-experience' } as const;
+  const section = compileSpokenSection(JSON.stringify(raw), saved, 0, request);
+  expect(section.pages[0].type).toBe('interactive');
+  expect(section.learnerActivityDurationSec).toBe(25);
+  expect(section.units[0].explanationNodes?.map(n => n.content)).toEqual(raw.segments.map((s: { text: string }) => s.text));
+  expect(compileSpokenSection(JSON.stringify(raw), source, 0, buildSpokenSectionRequest(saved, 0)).pages[0].type).toBe('slide');
+});
+
+it('binds new draft operations to their visible entry subject before authoring HTML', () => {
+  const source: TeachingBlueprintInput = { ...input(), generationMode: 'deep-interaction',
+    interactiveGenerationPolicy: 'baseline-interactive-v3', generationPolicyVersion: 'course-first-pass-v78-verified-free-design' };
+  const request = buildSpokenSectionRequest(source, 0);
+  expect(JSON.parse(request.prompt).pagePlanningContract.interactiveDesign.selection).toBe('verified-free-design-v1');
+  const previous = buildSpokenSectionRequest({ ...source, generationPolicyVersion: 'course-first-pass-v76-free-design' }, 0);
+  expect(request.system).toBe(previous.system);
+  expect(JSON.parse(request.prompt.replace('verified-free-design-v1', 'free-design-v1'))).toEqual(JSON.parse(previous.prompt));
+  const raw = JSON.parse(response(0));
+  raw.interactionDecision = { selected: true, reason: '比较构件在展开前后遮挡关系的变化' };
+  raw.pages = [{ ...raw.pages[0], type: 'interactive', widgetType: 'diagram', learningTask: '展开构件',
+    widgetOutline: { designIdea: '推动其中一面，观察遮挡变化' },
+    interactionPlan: { version: 'guided-operation-v1', focusId: 'faces', estimatedOperationSec: 25,
+      stages: [{ id: 'inspect', segmentIds: [raw.segments[0].id],
+        operation: '推动面', feedback: '下层构件露出', completion: '自行继续' }] } }];
+  const section = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+  expect(section.pages[0]).toMatchObject({ type: 'interactive', interactionPlan: {
+    initialVisibleTargetIds: ['faces'], stages: [{ targetIds: ['faces'], feedback: '下层构件露出' }],
+  } });
+  expect(section.units[0].explanationNodes?.map(n => n.content)).toEqual(raw.segments.map((s: { text: string }) => s.text));
+  raw.pages[0].interactionPlan.stages[0].segmentIds = ['other-page'];
+  expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, request)).toThrow('互动阶段讲稿引用超出本页实际段落');
+});

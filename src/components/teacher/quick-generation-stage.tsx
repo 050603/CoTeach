@@ -22,7 +22,6 @@ import {
 import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CourseDesignGenerationArtifact } from "@/lib/session/types";
-import type { GenerationRecoveryCapability } from "@/lib/course-generation/recovery-policy";
 import { GENERATION_SUPPORT_MESSAGE, teacherGenerationFailureMessage } from "@/lib/course-generation/teacher-generation-feedback";
 import { cn } from "@/lib/utils";
 import { userFacingStageLabel } from "@/lib/user-facing-labels";
@@ -50,19 +49,6 @@ const STAGE_LABELS: Record<string, string> = {
 
 const MIN_CARD_DISPLAY_MS = 8_000;
 
-export function GenerationRecoveryAction({ action, configurationHref, onConfirmSource, onInspect }: {
-  action?: GenerationRecoveryCapability["action"];
-  configurationHref: string;
-  onConfirmSource: () => void;
-  onInspect: () => void;
-}) {
-  const className = "inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--pbl-border)] bg-white px-3.5 text-xs font-semibold text-[var(--pbl-teacher)] hover:bg-[var(--pbl-teacher-soft)]";
-  if (action === "configure") return <a className={className} href={configurationHref}>检查 AI 服务配置<ArrowRight className="size-3.5" /></a>;
-  if (action === "confirm-source") return <button className={className} onClick={onConfirmSource} type="button">核对并确认来源<ArrowRight className="size-3.5" /></button>;
-  if (action === "inspect") return <button className={className} onClick={onInspect} type="button">查看已保存内容<Eye className="size-3.5" /></button>;
-  return null;
-}
-
 export function QuickGenerationStage({
   activeArtifactId,
   artifacts,
@@ -71,6 +57,7 @@ export function QuickGenerationStage({
   queue,
   progress,
   startedAt,
+  stoppedAt,
   tokenUsage = 0,
   paused,
   reviewAvailable,
@@ -84,15 +71,12 @@ export function QuickGenerationStage({
   completed,
   recovering = false,
   failed = false,
+  checkingProgress = false,
   failureMessage,
   operationError,
   onReturnToPreparation,
   retrying = false,
-  recoveryAvailable = true,
-  recoveryAction,
-  configurationHref = "/teacher/settings?section=ai&tab=llm",
   onConfirmSource,
-  onInspectRecovery,
   previewScenesCount = 0,
   onCancel,
   onLeave,
@@ -114,6 +98,7 @@ export function QuickGenerationStage({
   queue?: import('@/lib/course-generation/course-queue').CourseQueueStatus;
   progress: number;
   startedAt: string | null;
+  stoppedAt?: string | null;
   tokenUsage?: number;
   paused: boolean;
   reviewAvailable: boolean;
@@ -127,15 +112,12 @@ export function QuickGenerationStage({
   completed: boolean;
   recovering?: boolean;
   failed?: boolean;
+  checkingProgress?: boolean;
   failureMessage?: string;
   operationError?: string;
   onReturnToPreparation?: () => void;
   retrying?: boolean;
-  recoveryAvailable?: boolean;
-  recoveryAction?: GenerationRecoveryCapability["action"];
-  configurationHref?: string;
   onConfirmSource?: () => void;
-  onInspectRecovery?: () => void;
   onCancel: () => void;
   onLeave?: () => void;
   onOpenCourse: () => void;
@@ -195,10 +177,10 @@ export function QuickGenerationStage({
   }, [activeArtifactId, activeIndex, artifacts, reducedMotion, setActiveIndex]);
 
   useEffect(() => {
-    if (!startedAt && !reviewAvailableUntil) return;
+    if (failed || completed || (!startedAt && !reviewAvailableUntil)) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
-  }, [reviewAvailableUntil, startedAt]);
+  }, [completed, failed, reviewAvailableUntil, startedAt]);
 
   const safeActiveIndex = artifacts.length > 0
     ? Math.min(Math.max(activeIndex, 0), artifacts.length - 1)
@@ -208,14 +190,15 @@ export function QuickGenerationStage({
     id: "new-system-base",
     kind: "facts",
     eyebrow: "课程生成 · 课程定位",
-    title: "正在确认课程定位",
+    title: failed ? "已保存的课程要求" : "正在确认课程定位",
     summary: message || "正在识别课程主题、学习对象、课时边界与生成要求。",
     accent: "orange",
     items: [{ label: "教师要求", value: brief || "按已确认的课程资料开始生成" }],
   };
   const startedAtMs = startedAt ? Date.parse(startedAt) : NaN;
-  const elapsedLabel = Number.isFinite(startedAtMs)
-    ? formatElapsed(Math.max(0, Math.floor((now - startedAtMs) / 1_000)))
+  const endMs = stoppedAt ? Date.parse(stoppedAt) : now;
+  const elapsedLabel = Number.isFinite(startedAtMs) && Number.isFinite(endMs)
+    ? formatElapsed(Math.max(0, Math.floor((endMs - startedAtMs) / 1_000)))
     : "—";
   const previousArtifact = safeActiveIndex > 0 ? artifacts[safeActiveIndex - 1] : null;
   const nextArtifact = safeActiveIndex >= 0 && safeActiveIndex < artifacts.length - 1 ? artifacts[safeActiveIndex + 1] : null;
@@ -262,7 +245,7 @@ export function QuickGenerationStage({
   }
 
   const safeProgress = Number.isFinite(progress) ? Math.min(100, Math.max(0, progress)) : 0;
-  const statusLabel = completed ? "课程已保存" : failed ? "课程生成未完成" : recovering ? "正在自动恢复" : cancelling ? "正在中断" : paused ? "等待教师确认" : null;
+  const statusLabel = completed ? "课程已保存" : checkingProgress ? "正在确认课程进度" : failed ? "课程生成未完成" : recovering ? "正在自动恢复" : cancelling ? "正在中断" : paused ? "等待教师确认" : null;
   const controlClass = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-[var(--pbl-border)] bg-white px-2.5 text-xs font-medium text-[var(--pbl-text)] transition-colors hover:bg-[var(--pbl-surface-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)] disabled:cursor-default disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-sm";
   const primaryClass = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-4 text-sm font-medium text-white transition-colors hover:bg-[var(--pbl-teacher-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)] disabled:cursor-default disabled:opacity-50";
 
@@ -274,9 +257,9 @@ export function QuickGenerationStage({
             {onLeave ? <button className={controlClass} onClick={onLeave} type="button"><ArrowLeft className="size-4" />返回课程库</button> : null}
             <div className={styles.commandMetrics}>
               <span className="whitespace-nowrap text-xs text-[var(--pbl-text-muted)] sm:text-sm"
-                aria-label={tokenUsage > 0 ? `本次课程生成约使用 ${Math.round(tokenUsage)} tokens` : completed ? "本次课程生成未产生新的 token 用量" : "正在统计本次课程生成 token 用量"}
+                aria-label={tokenUsage > 0 ? `本次课程生成约使用 ${Math.round(tokenUsage)} tokens` : failed ? "本次课程生成暂无用量记录" : completed ? "本次课程生成未产生新的 token 用量" : "正在统计本次课程生成 token 用量"}
                 data-testid="course-generation-token-usage" title="基于模型回传数据与文本长度估算，仅供参考">
-                AI 用量 <span className="ml-2 tabular-nums">{formatTokenUsage(tokenUsage, completed)}</span>
+                AI 用量 <span className="ml-2 tabular-nums">{failed && !tokenUsage ? "—" : formatTokenUsage(tokenUsage, completed)}</span>
               </span>
               <section aria-label="课程生成状态" className={cn(styles.commandProgress, "text-xs leading-5 sm:text-sm")}>
                 <h1 className={statusLabel ? "font-medium text-[var(--pbl-text-strong)]" : "sr-only"}>{statusLabel ?? "课程生成"}</h1>
@@ -292,12 +275,12 @@ export function QuickGenerationStage({
               </section>
             </div>
             <div className={cn(styles.commandActions, "flex flex-wrap items-center gap-1.5 sm:gap-2")}>
-              {onViewOutline ? <button className={controlClass} disabled={!outlineDetailsAvailable} onClick={onViewOutline} type="button"><BookOpenCheck className="size-4" />查看大纲与蓝图</button> : null}
+              {onViewOutline && (!failed || outlineDetailsAvailable) ? <button className={controlClass} disabled={!outlineDetailsAvailable} onClick={onViewOutline} type="button"><BookOpenCheck className="size-4" />查看大纲与蓝图</button> : null}
               {(previewScenesCount > 0 || !completed && !failed) ? <button className={controlClass} disabled={previewScenesCount <= 0 || !onPreviewGenerated} onClick={onPreviewGenerated} type="button"><Eye className="size-4" />{previewScenesCount > 0 ? `预览已生成 ${previewScenesCount} 页` : "预览生成"}</button> : null}
-              {failed ? <>
+              {checkingProgress ? null : failed ? <>
                 {onReturnToPreparation ? <button className={controlClass} onClick={onReturnToPreparation} type="button">返回备课</button> : null}
-                <GenerationRecoveryAction action={recoveryAction} configurationHref={configurationHref} onConfirmSource={onConfirmSource ?? (() => undefined)} onInspect={onInspectRecovery ?? (() => undefined)} />
-                <button className={primaryClass} disabled={retrying || !onRetry || !recoveryAvailable} onClick={onRetry} type="button"><RotateCcw className="size-4" />{retrying ? "正在恢复" : "恢复生成"}</button>
+                {onConfirmSource ? <button className={primaryClass} onClick={onConfirmSource} type="button">核对并确认来源<ArrowRight className="size-3.5" /></button> : null}
+                {onRetry ? <button className={primaryClass} disabled={retrying} onClick={onRetry} type="button"><RotateCcw className="size-4" />{retrying ? "正在继续" : "继续生成"}</button> : null}
               </> : completed ? <button className={primaryClass} onClick={onOpenCourse} type="button">查看课程总览<ArrowRight className="size-4" /></button> : <button
                 className={cn(controlClass, confirmCancel && "border-red-600 bg-red-600 text-white hover:bg-red-700")}
                 disabled={cancelling} onClick={onCancel} type="button"><Square className="size-3" fill="currentColor" />{cancelling ? "正在中断" : confirmCancel ? "确认中断" : "中断生成"}</button>}
@@ -313,8 +296,8 @@ export function QuickGenerationStage({
           ) : null}
           {backgroundEnabled === false && !failed && !completed ? <p className="text-xs text-[var(--pbl-text-muted)]">当前环境请保持页面打开，任务与已完成内容已保存。</p> : null}
           {syncError ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2" role="status"><div className="text-sm leading-6 text-amber-950"><p>暂时无法同步生成进度，请重新同步。如果仍无法同步，{GENERATION_SUPPORT_MESSAGE}</p>{lastSyncedAt ? <p>最后同步 {new Date(lastSyncedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</p> : null}</div>{onRefreshSync ? <button className={controlClass} disabled={syncing} onClick={onRefreshSync} type="button">{syncing ? "正在同步" : "重新同步"}</button> : null}</div> : null}
-          {recovering && !failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm leading-6 text-amber-950" role="status">任务心跳暂时中断，系统正在重新连接后台生成任务。已完成内容已经保存。</p> : null}
-          {failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm leading-6 text-amber-950" role="alert">{failureMessage || teacherGenerationFailureMessage()}</p> : null}
+          {recovering && !failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm leading-6 text-amber-950" role="status">正在同步后台生成进度，已完成内容已经保存。</p> : null}
+          {failed && !checkingProgress ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm leading-6 text-amber-950" role="alert">{failureMessage || teacherGenerationFailureMessage()}</p> : null}
           {operationError ? <p className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm leading-6 text-red-950" role="alert">{operationError}</p> : null}
         </header>
 
@@ -393,7 +376,7 @@ export function QuickGenerationStage({
                 <article className={styles.slide}>
                   <ArtifactCard artifact={displayed} active={!paused && !completed && !failed && !recovering && !cancelling}
                     scopeLabel={testMode ? (firstSectionTest ? "首小节测试" : "测试模式") : undefined}
-                    suspendedLabel={failed ? "等待重试" : recovering ? "正在恢复" : cancelling ? "正在中断" : paused ? "已暂停" : undefined} />
+                    suspendedLabel={checkingProgress ? "正在确认进度" : failed ? "已中断" : recovering ? "正在恢复" : cancelling ? "正在中断" : paused ? "已暂停" : undefined} />
                 </article>
               </div>
               {artifacts.length > 1 ? (
@@ -545,7 +528,7 @@ function stageState(stage: PageStageProgress, planStatus: string): { label: stri
   if (stage.activePages.length) return { label: "进行中", tone: "active" };
   if (stage.total === 0) return { label: "无需生成", tone: "done" };
   if (stage.completedPages.length >= stage.total) return { label: "已完成", tone: "done" };
-  if (planStatus === "failed") return { label: "等待继续", tone: "retry" };
+  if (planStatus === "failed") return { label: "未完成", tone: "waiting" };
   return { label: stage.completedPages.length ? "等待后续" : "等待开始", tone: "waiting" };
 }
 
@@ -558,14 +541,14 @@ function AiLearningPageProductionPreview({ artifact, suspendedLabel }: { artifac
     counts[scene.type] = (counts[scene.type] ?? 0) + 1;
     return counts;
   }, {});
-  const statusLabels = { queued: "等待开始", running: "正在生成", recovering: "正在恢复", cancelling: "正在中断", cancelled: "已中断", completed: "已完成", failed: "等待重试" };
+  const statusLabels = { queued: "等待开始", running: "正在生成", recovering: "正在恢复", cancelling: "正在中断", cancelled: "已中断", completed: "已完成", failed: "已中断" };
   const statusLabel = suspendedLabel ?? statusLabels[plan.status];
   const stages = resolvedStageProgress(plan);
   const completedUnits = stages.reduce((total, stage) => total + Math.min(stage.completedPages.length, stage.total), 0);
   const totalUnits = stages.reduce((total, stage) => total + stage.total, 0);
   const stageProgress = totalUnits > 0 ? Math.min(100, (completedUnits / totalUnits) * 100) : 0;
   const runningPages = new Set(stages.flatMap((stage) => stage.activePages.map((page) => page.index))).size;
-  const retryingPages = new Set(stages.flatMap((stage) => stage.activePages.filter((page) => (page.retryCount ?? 0) > 0).map((page) => page.index))).size;
+  const waitingPages = Math.max(0, plan.totalScenes - plan.completedScenes - runningPages);
 
   return (
     <div className={styles.pageProduction}>
@@ -592,7 +575,7 @@ function AiLearningPageProductionPreview({ artifact, suspendedLabel }: { artifac
           <div className="grid grid-cols-3">
             {[
               { label: "执行中", value: runningPages },
-              { label: "重试中", value: retryingPages },
+              { label: "待完成", value: waitingPages },
               { label: "已保存页", value: plan.completedScenes },
             ].map((stat) => (
               <div className={cn(styles.productionStat, "min-w-0 border-l border-[var(--pbl-border)] px-1 py-1.5 text-center first:border-l-0")} key={stat.label}>
@@ -669,7 +652,7 @@ function AiLearningPageProductionPreview({ artifact, suspendedLabel }: { artifac
                   <p className="flex min-w-0 items-baseline gap-1.5"><span className="shrink-0 font-semibold text-emerald-700">成功</span><span className="text-[var(--pbl-text-muted)]">{compactPageNumbers(stage.completedPages)}</span></p>
                   {activeNumbers.length ? <p className="flex min-w-0 items-baseline gap-1.5"><span className={cn("shrink-0 font-semibold", retrying ? "text-amber-700" : "text-blue-700")}>{retrying ? "重试" : "生成"}</span><span className="text-[var(--pbl-text-muted)]">{compactPageNumbers(activeNumbers)}</span></p> : null}
                   {failedNumbers.length ? <p className="flex min-w-0 items-baseline gap-1.5"><span className="shrink-0 font-semibold text-red-700">失败</span><span className="text-[var(--pbl-text-muted)]">{compactPageNumbers(failedNumbers)}</span></p> : null}
-                  <p className="text-[var(--pbl-text-subtle)]">队列中 {pending} 页</p>
+                  <p className="text-[var(--pbl-text-subtle)]">{plan.status === "failed" ? "未完成" : "队列中"} {pending} 页</p>
                 </div>
               </motion.section>
             );

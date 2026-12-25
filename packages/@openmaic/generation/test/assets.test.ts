@@ -52,6 +52,8 @@ const SNIPPET_IDS = [
   'baseline-interactive-visualization3d-v1',
   'baseline-interactive-design-v2',
   'baseline-interactive-exploration-v2',
+  'baseline-interactive-design-v3',
+  'baseline-interactive-exploration-v3',
 ] as const satisfies readonly SnippetId[];
 
 const GRANDFATHERED_NON_CAMEL_CASE_PLACEHOLDERS = [

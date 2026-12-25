@@ -15,6 +15,9 @@ export type SubmissionJobVersion = {
 export type SubmissionReceipt = {
   jobId: string; step: string; handoff: string | null; executionId: string | null;
   callId: string | null; recoveryId: string | null; tokens: number | null; source: string | null;
+  stage?: string | null; purpose?: string | null; attempt?: number | null; transportRetry?: boolean | null;
+  inputTokens?: number | null; outputTokens?: number | null; cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null; reasoningTokens?: number | null;
   firstPreview: number | null; allComplete: number | null; providerOutcome: string | null;
   jobVersion?: number; authoringRequestId?: string | null; sectionFirstExecutable?: boolean | null;
   localReplayOutcome?: 'validated' | 'rejected';
@@ -179,17 +182,18 @@ function receiptClaims(receipts: readonly SubmissionReceipt[], slots: Map<string
     }
     if (!raw.callId) continue;
     if (modelUsage(raw)) remember(calls, raw.callId,
-      key(...identity, raw.step, raw.executionId, raw.recoveryId, raw.source, raw.tokens, raw.providerOutcome));
+      key(...identity, raw.step, raw.executionId, raw.recoveryId, raw.source, raw.tokens, raw.providerOutcome,
+        raw.stage, raw.purpose, raw.attempt, raw.transportRetry, ...tokenDetails.map(field => raw[field])));
   }
   return { calls, reservations, replays, performance };
 }
 
 function recoveryRequests(versions: readonly Version[]) {
-  const requests = new Map<string, { strategies: Set<string>; automatic: Set<boolean> }>();
+  const requests = new Map<string, { strategies: Set<string>; automatic: Set<boolean>; jobId: string; requestId: string }>();
   const observe = (jobId: string, cycleId: string, attempt: { requestId: string; strategy: string; automatic?: boolean }) => {
     if (!attempt.requestId) return;
     const id = key(jobId, cycleId, attempt.requestId);
-    const record = requests.get(id) ?? { strategies: new Set<string>(), automatic: new Set<boolean>() };
+    const record = requests.get(id) ?? { strategies: new Set<string>(), automatic: new Set<boolean>(), jobId, requestId: attempt.requestId };
     record.strategies.add(attempt.strategy);
     if (typeof attempt.automatic === 'boolean') record.automatic.add(attempt.automatic);
     requests.set(id, record);
@@ -202,7 +206,9 @@ function recoveryRequests(versions: readonly Version[]) {
     if (state?.current) observe(row.jobId, state.current.cycleId, state.current);
   }
   const records = [...requests.values()];
+  const automatic = records.filter(r => r.automatic.size === 1 && r.automatic.has(true));
   return { total: records.length, explicit: records.filter(r => r.automatic.size === 1 && r.automatic.has(false)).length,
+    automatic,
     localRecompileRequests: records.filter(r => r.strategies.size === 1 && r.strategies.has('recompile')).length };
 }
 
@@ -231,6 +237,85 @@ function observedStages(receipts: readonly SubmissionReceipt[], owners: Map<stri
     else localBlueprintReplays.rejected++;
   }
   return { sectionFirstExecutable, conflictingSectionEvidence: [...stages.values()].filter(values => values.size > 1).length, localBlueprintReplays };
+}
+
+// Restrict labels to host-owned stages. Never expose arbitrary provider,
+// source, course or page identifiers from an old or malformed checkpoint.
+const knownStages = new Set([
+  'legacy-course-authoring', 'knowledge-structure', 'ai-duration-planning', 'teaching-blueprint',
+  'classic-course-outline', 'generate-classroom', 'generate-classroom-interactive', 'teaching-narration',
+  'scene-content', 'scene-actions', 'agent-profiles', 'course-mind-map', 'web-search-query-rewrite', 'native-render-repair',
+]);
+const tokenDetails = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens'] as const;
+type TokenDetail = typeof tokenDetails[number];
+type TokenTotals = { calls: number; totalTokens: number | null; observed: Record<TokenDetail, number> }
+  & Record<TokenDetail, number | null>;
+function emptyTokens(): TokenTotals {
+  return { calls: 0, totalTokens: null, inputTokens: null, outputTokens: null, cacheReadTokens: null,
+    cacheWriteTokens: null, reasoningTokens: null,
+    observed: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 } };
+}
+function emptyStage() {
+  return { provider: emptyTokens(), estimated: emptyTokens(), repairCalls: 0, transportRetryCalls: 0,
+    failedCalls: 0, abortedCalls: 0, matchedInvoiceCalls: 0, matchedInvoiceMicroCny: null as number | null };
+}
+type StageUsage = Record<string, ReturnType<typeof emptyStage>>;
+const repairPurposes = new Set(['repair', 'native-render-repair', 'source-widget-repair', 'source-diagram-repair',
+  'teaching-animation-resource-authoring', 'interactive-runtime-patch']);
+const repairCall = (r: SubmissionReceipt) => Boolean(r.recoveryId || r.stage === 'native-render-repair'
+  || r.purpose && repairPurposes.has(r.purpose));
+const transportRetry = (r: SubmissionReceipt) => r.transportRetry === true || (r.attempt ?? 0) > 1;
+
+function byStage(calls: readonly SubmissionReceipt[], charges: ReadonlyMap<string, number>) {
+  const stages: StageUsage = {};
+  for (const call of calls) {
+    const stage = call.stage && knownStages.has(call.stage) ? call.stage : 'unknown';
+    const metrics = stages[stage] ??= emptyStage();
+    const tokens = call.source === 'provider' ? metrics.provider : metrics.estimated;
+    tokens.calls++;
+    tokens.totalTokens = (tokens.totalTokens ?? 0) + call.tokens!;
+    // Cache and reasoning are subsets. Keep coverage per field so missing
+    // detail is never interpreted as zero or added to the billed total.
+    for (const field of tokenDetails) {
+      const value = call[field];
+      if (value == null || !Number.isSafeInteger(value) || value < 0) continue;
+      tokens[field] = (tokens[field] ?? 0) + value;
+      tokens.observed[field]++;
+    }
+    if (repairCall(call)) metrics.repairCalls++;
+    if (transportRetry(call)) metrics.transportRetryCalls++;
+    if (call.providerOutcome === 'failed') metrics.failedCalls++;
+    if (call.providerOutcome === 'aborted') metrics.abortedCalls++;
+    const amount = charges.get(call.callId!);
+    if (amount !== undefined) {
+      metrics.matchedInvoiceCalls++;
+      metrics.matchedInvoiceMicroCny = (metrics.matchedInvoiceMicroCny ?? 0) + amount;
+    }
+  }
+  return stages;
+}
+
+function aggregateStages(rows: readonly StageUsage[]) {
+  const totals: StageUsage = {};
+  for (const row of rows) for (const [stage, metrics] of Object.entries(row)) {
+    const result = totals[stage] ??= emptyStage();
+    for (const field of ['repairCalls', 'transportRetryCalls', 'failedCalls', 'abortedCalls', 'matchedInvoiceCalls'] as const) {
+      result[field] += metrics[field];
+    }
+    if (metrics.matchedInvoiceMicroCny !== null) {
+      result.matchedInvoiceMicroCny = (result.matchedInvoiceMicroCny ?? 0) + metrics.matchedInvoiceMicroCny;
+    }
+    for (const source of ['provider', 'estimated'] as const) {
+      const tokens = result[source], usage = metrics[source];
+      tokens.calls += usage.calls;
+      if (usage.totalTokens !== null) tokens.totalTokens = (tokens.totalTokens ?? 0) + usage.totalTokens;
+      for (const field of tokenDetails) {
+        if (usage[field] !== null) tokens[field] = (tokens[field] ?? 0) + usage[field];
+        tokens.observed[field] += usage.observed[field];
+      }
+    }
+  }
+  return totals;
 }
 
 function usageFor(orig: Original, claims: ReturnType<typeof receiptClaims>, charges: ReadonlyMap<string, number>) {
@@ -273,6 +358,9 @@ function usageFor(orig: Original, claims: ReturnType<typeof receiptClaims>, char
   return { replacementReservations: reservations.size, meteredReplacementCalls,
     reservationsWithoutMeteringEvidence: reservations.size - meteredReservations,
     usage: { observedCalls: valid.length, conflictingCalls: conflicts.size, invalidUsageReceipts,
+      byStage: byStage(valid, charges), repairCalls: valid.filter(repairCall).length,
+      transportRetryCalls: valid.filter(transportRetry).length,
+      unsuccessfulCalls: valid.filter(call => call.providerOutcome === 'failed' || call.providerOutcome === 'aborted').length,
       providerReportedCalls: provider.length, providerReportedTokens: subtotal(provider), estimatedCalls: estimated.length, estimatedTokens: subtotal(estimated),
       ledgerState: reconciled ? 'reconciled-jobs' : 'unknown-or-incomplete', matchedInvoiceCalls: priced.length,
       matchedInvoiceMicroCny: priced.length ? priced.reduce((sum, id) => sum + charges.get(id)!, 0) : null } };
@@ -291,14 +379,31 @@ function summarize(orig: Original, claims: ReturnType<typeof receiptClaims>, cha
   const completed = status === 'completed' && contentStatus === 'completed' && Boolean(content?.classroomId);
   const singleClaim = orig.design.length === 1 && orig.content.length === 1 && versions.every(v => v.row.attempt === 1);
   const recoveryMetering = orig.receipts.some(r => modelUsage(r) && Boolean(r.recoveryId));
-  const direct = completed && singleClaim && !(recovery.total || recoveryMetering || usage.replacementReservations || observations.localBlueprintReplays.observed)
-    && !orig.ambiguousFirstPath && !observations.conflictingSectionEvidence && usage.usage.ledgerState === 'reconciled-jobs'
+  const knownPath = completed && !orig.ambiguousFirstPath && !observations.conflictingSectionEvidence
+    && usage.usage.ledgerState === 'reconciled-jobs';
+  const originalExecution = knownPath && singleClaim && !recovery.total && !recoveryMetering
+    && !usage.replacementReservations && !observations.localBlueprintReplays.observed;
+  const direct = originalExecution && !usage.usage.repairCalls && !usage.usage.transportRetryCalls
+    && !usage.usage.unsuccessfulCalls && !observations.sectionFirstExecutable.some(s => s.outcome === 'failed');
+  // A local model patch may happen in the original execution. Later attempts
+  // need an explicit automatic receipt for this same job and request. Never
+  // attribute a spare retry, trial promotion or orphan recovery to automation.
+  const automaticPath = knownPath && recovery.total > 0 && recovery.automatic.length === recovery.total
+    && orig.design.length === 1 && orig.content.length === 1
+    && versions.every(({ row }) => row.attempt != null && row.attempt >= 1
+      && row.attempt <= 1 + recovery.automatic.filter(r => r.jobId === row.jobId).length)
+    && orig.receipts.every(r => !(modelUsage(r) || r.step.startsWith(recoveryPrefix)) || !r.recoveryId
+      || recovery.automatic.some(a => a.jobId === r.jobId && a.requestId === r.recoveryId));
+  const repaired = (originalExecution || automaticPath) && usage.usage.repairCalls > 0;
+  const transportOnly = originalExecution && !usage.usage.repairCalls && usage.usage.transportRetryCalls > 0
     && !observations.sectionFirstExecutable.some(s => s.outcome === 'failed');
   const active = new Set(['pending', 'queued', 'running', 'paused', 'cancelling', 'review_available']);
   let outcome = 'unknown';
   if (status === 'cancelled' || contentStatus === 'cancelled') outcome = 'cancelled';
   else if (status === 'failed' || contentStatus === 'failed') outcome = 'failed';
-  else if (completed) outcome = recovery.explicit ? 'completedAfterExplicitRecovery' : direct ? 'firstCompletionSupported' : 'completedPathUncertain';
+  else if (completed) outcome = recovery.explicit ? 'completedAfterExplicitRecovery'
+    : direct ? 'firstCompletionSupported' : repaired ? 'completedWithAutomaticRepair'
+      : transportOnly ? 'completedAfterTransportRetry' : automaticPath ? 'completedAfterAutomaticRecovery' : 'completedPathUncertain';
   else if (status === 'completed' && !content) outcome = 'unmatchedHandoff';
   else if (active.has(status ?? '') || status === 'completed' && active.has(contentStatus ?? '')) outcome = 'inProgress';
 
@@ -318,7 +423,9 @@ function summarize(orig: Original, claims: ReturnType<typeof receiptClaims>, cha
     submissionId: createHash('sha256').update('original-course-submission-v1\0' + orig.key).digest('hex').slice(0, 16),
     scope: scopeOf(first.row), finalScope: scopeOf(last.row),
     submittedAt: submittedAt.toISOString(), outcome, localRecompileRequests: recovery.localRecompileRequests,
-    explicitRecoveries: recovery.explicit, ...usage, ...observations,
+    explicitRecoveries: recovery.explicit, automaticRecoveries: recovery.automatic.length,
+    completedWithoutTeacherRecovery: direct || repaired || transportOnly || automaticPath,
+    ...usage, ...observations,
     timeToFirstPreviewMs: duration(perf.map(r => milestone(r, 'firstPreview'))),
     timeToCompleteMs: completed ? duration(finalTimes) ?? duration([content?.completedAt?.getTime()]) : null,
     technicalDeliveryCompleted: completed, firstPassSealRecorded: Boolean(content?.classroomId && content.firstPassSealRecorded),
@@ -352,12 +459,19 @@ function group(rows: Result[]) {
   const priced = rows.filter(r => r.usage.matchedInvoiceMicroCny !== null);
   const knownStages = totals.supported + totals.failed;
   const firstCompleted = outcomes.firstCompletionSupported ?? 0;
+  const withoutTeacher = rows.filter(r => r.completedWithoutTeacherRecovery).length;
   const observedTokens = (name: 'providerReportedTokens' | 'estimatedTokens') => {
     const known = rows.flatMap(r => r.usage[name] ?? []);
     return known.length ? known.reduce((sum, n) => sum + n, 0) : null;
   };
   return { submissions: rows.length, outcomes, technicalDeliveryCompleted,
     firstCompletionSupported: firstCompleted, supportedFirstCompletionsPerSubmission: rows.length ? firstCompleted / rows.length : null,
+    completedWithoutTeacherRecovery: withoutTeacher, withoutTeacherRecoveryPerSubmission: rows.length ? withoutTeacher / rows.length : null,
+    completedWithAutomaticRepair: outcomes.completedWithAutomaticRepair ?? 0,
+    automaticRecoveries: rows.reduce((sum, r) => sum + r.automaticRecoveries, 0),
+    usageByStage: aggregateStages(rows.map(r => r.usage.byStage)),
+    repairCalls: rows.reduce((sum, r) => sum + r.usage.repairCalls, 0),
+    transportRetryCalls: rows.reduce((sum, r) => sum + r.usage.transportRetryCalls, 0),
     knownLedgerSubmissions: rows.filter(r => r.usage.ledgerState === 'reconciled-jobs').length,
     observedProviderCalls: rows.reduce((sum, r) => sum + r.usage.providerReportedCalls, 0),
     observedProviderTokens: observedTokens('providerReportedTokens'), observedEstimatedTokens: observedTokens('estimatedTokens'),

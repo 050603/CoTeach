@@ -27,6 +27,38 @@ import { generateSchema } from '../scripts/gen-schema.mjs';
 // A minimal, well-formed slide box shared by the element cases.
 const box = { id: 'e1', left: 10, top: 20, width: 30, height: 40, rotate: 0 };
 
+describe('table normalization', () => {
+  const table = { ...box, type: 'table', colWidths: [0.4, 0.6], rowHeights: [50],
+    data: [[{ id: 'heading', text: '<b>原始表头</b>', colspan: 2, rowspan: 1 }]] };
+  it.each([
+    ['data', { data: null }], ['data[1]', { data: [table.data[0], 'not a row'] }],
+    ['data[0][0]', { data: [[null]] }], ['data[0][0]', { data: [['unbound text']] }],
+    ['data[0][0].text', { data: [[{ text: { heading: 'wrong shape' } }]] }],
+    ['data[0][0].rowspan', { data: [[{ rowspan: Infinity }]] }],
+    ['colWidths', { colWidths: null }], ['colWidths', { colWidths: ['wide'] }],
+    ['colWidths', { colWidths: [NaN] }],
+  ] as const)('identifies malformed table field %s', (field, patch) => {
+    expect(() => normalizeElement({ ...table, ...patch })).toThrow(field);
+  });
+  it('preserves merged rich cells, unresolved references and legacy empty cells without mutating the input', () => {
+    const legacy = { ...table, data: [...table.data, [{ id: 'a', contentRef: 'source' }, { id: 'b', text: null }]] };
+    const original = structuredClone(legacy);
+    const normalized = normalizeElement(legacy);
+    expect(normalized).toEqual(original);
+    expect(normalizeElement(normalized)).toEqual(original);
+    expect(legacy).toEqual(original);
+  });
+  it('reports a dropped table only to producers opting into per-element degradation', () => {
+    const broken = { ...table, data: [null] };
+    const slide = { elements: [broken, table] as unknown as PPTElement[] };
+    const dropped: unknown[] = [];
+    expect(() => normalizeSlide(slide)).toThrow('data[0]');
+    const normalized = normalizeSlideWith({ onInvalid: 'drop', onDropped: el => dropped.push(el) })(slide);
+    expect(normalized.elements).toEqual([table]);
+    expect(dropped).toEqual([broken]);
+  });
+});
+
 describe('normalizeElement — static defaults', () => {
   it('fills missing text defaults with the canonical values', () => {
     const out = normalizeElement({ ...box, type: 'text' }) as Extract<PPTElement, { type: 'text' }>;

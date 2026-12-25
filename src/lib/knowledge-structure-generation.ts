@@ -1,3 +1,7 @@
+import { GROUNDED_SELECTION } from '@/lib/openmaic/generation/grounded-design';
+import { FREE_DESIGN_SELECTION } from '@/lib/openmaic/generation/free-design';
+import { EXPERIENCE_SELECTION } from '@/lib/openmaic/generation/subject-experience';
+import { EXPERIENCE_POLICY_VERSION, FREE_DESIGN_POLICY_VERSION, GROUNDED_DESIGN_POLICY_VERSION, LEARNER_AGENCY_POLICY_VERSION } from '@/lib/openmaic/generation/learner-agency';
 import { callLLM, normalizeKnowledgeGraphOutput, parseLLMJson } from "@/lib/llm/client";
 import { buildKnowledgeGraphPrompt } from "@/lib/llm/prompts";
 import { normalizeTeachingMaterialSelection } from "@/lib/course-design/teaching-material-selection";
@@ -30,7 +34,7 @@ import { normalizeKnowledgeAuthoring, type KnowledgeAuthoring } from '@/lib/cour
 import { lectureSectionGroupId, type TeacherLectureSection } from '@/lib/resource-package/types';
 
 import { upfrontInteractionPlanningPrompt, type teachingInteractionCapabilities } from '@/lib/openmaic/generation/interaction-mode-policy';
-import { INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, baselineInteractiveDesignGuidance, type InteractiveGenerationPolicy } from '@openmaic/generation';
+import { isExploratoryInteractivePolicy, isInteractiveGenerationPolicy, baselineInteractiveDesignGuidance, type InteractiveGenerationPolicy } from '@openmaic/generation';
 
 type ModelCall = typeof callLLM;
 
@@ -832,11 +836,22 @@ export async function generateKnowledgeStructureOnce(
   } else {
     const prompt = buildKnowledgeGraphPrompt(input, context);
     const existingPlanningMode = context.teachingCapabilities
-      ? upfrontInteractionPlanningPrompt({ generationMode: context.teachingCapabilities.mode }) : '';
-    const planningMode = context.teachingCapabilities?.mode === 'deep-interaction'
+      ? upfrontInteractionPlanningPrompt({ generationMode: context.teachingCapabilities.mode,
+        generationPolicyVersion: context.teachingCapabilities.interactionSelection === GROUNDED_SELECTION
+          ? GROUNDED_DESIGN_POLICY_VERSION : context.teachingCapabilities.interactionSelection === FREE_DESIGN_SELECTION
+          ? FREE_DESIGN_POLICY_VERSION : context.teachingCapabilities.interactionSelection === EXPERIENCE_SELECTION
+          ? EXPERIENCE_POLICY_VERSION : context.teachingCapabilities.interactionSelection === 'learner-agency-v1'
+          ? LEARNER_AGENCY_POLICY_VERSION : undefined }) : '';
+    const planningMode = context.teachingCapabilities?.interactionSelection === GROUNDED_SELECTION
+      || context.teachingCapabilities?.interactionSelection === FREE_DESIGN_SELECTION
+      || context.teachingCapabilities?.interactionSelection === EXPERIENCE_SELECTION
+      ? existingPlanningMode + '\n本阶段只识别原文中值得动手或逐层观察的关系，保持知识范围和来源条件，不指定互动页或控件。'
+      : context.teachingCapabilities?.interactionSelection === 'learner-agency-v1'
+      ? existingPlanningMode + '\n当前只确定适合直接探究的关系，保持知识范围和来源条件，不预设控件、页数或操作流程。'
+      : context.teachingCapabilities?.mode === 'deep-interaction'
       && isInteractiveGenerationPolicy(context.interactiveGenerationPolicy)
       ? [existingPlanningMode, baselineInteractiveDesignGuidance(context.interactiveGenerationPolicy),
-        context.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY
+        isExploratoryInteractivePolicy(context.interactiveGenerationPolicy)
           ? '当前只规划知识范围和有直观探索价值的关系：互动通过操控变量、结构、代码或视角并即时观察与解释帮助理解。原始资料中的题目、独立判断和说明推理要求保留为章节小测的检测责任，不预先变成互动问答、填写记录、正确性或操作次数门槛；学习表现不等于互动必须收集答案。具体互动选题、形式、步骤、即时讲解与讲稿在后续同一次小节首稿中共同确定，不预定执行器；保留来源事实、确认目标、教学顺序、完整讲授及现有时间预算，不占学生机动时间。'
           : '当前只规划知识范围和有探索价值的关系。具体互动选题、形式、步骤与讲稿在后续同一次小节首稿中共同确定，不预定执行器或把操作门槛写成必教知识。'].join('\n\n')
       : existingPlanningMode;

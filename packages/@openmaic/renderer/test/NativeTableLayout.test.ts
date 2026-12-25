@@ -11,6 +11,26 @@ const table: PPTTableElement = { id: 'table', type: 'table', left: 50, top: 150,
   [{ id: 'body', text: '保留全部正文', colspan: 2, rowspan: 1, padding: '3px 8px', style: { fontsize: '18px' } }]] };
 
 describe('measured native table playback contract', () => {
+  it.each([undefined, 'measured-native-table-v1'] as const)('isolates malformed saved tables without hiding other content (%s)', layoutVersion => {
+    for (const invalid of [{ data: [table.data[0], 'bad row'] }, { data: [[null]] }, { data: [[{ text: {} }]] },
+      { colWidths: null }, { colWidths: [NaN] }, { data: [[{ rowspan: Infinity }]] }]) {
+      const elementInfo = { ...table, layoutVersion, ...invalid } as unknown as PPTTableElement;
+      const html = renderToStaticMarkup(createElement('div', null, '原文材料', createElement(StaticTable, { elementInfo }),
+        createElement(StaticTable, { elementInfo: table })));
+      expect(html).toContain('原文材料');
+      expect(html).toContain('保留全部正文');
+      expect(html.match(/<table\b/g)).toHaveLength(1);
+    }
+  });
+
+  it('recognizes empty merged-cell placeholders even when historical text is null', () => {
+    const elementInfo = { ...table, layoutVersion: 'measured-native-table-v1',
+      data: [table.data[0], [table.data[1][0], { id: 'blank', text: null }]] } as unknown as PPTTableElement;
+    const html = renderToStaticMarkup(createElement(StaticTable, { elementInfo }));
+    expect(html).toContain('保留全部正文');
+    expect(html).not.toContain('data-slide-cell-id="blank"');
+  });
+
   it('matches production cell metrics, exact rich HTML and row minima without a second min-height container', () => {
     const html = renderToStaticMarkup(createElement(StaticTable, { elementInfo: { ...table, layoutVersion: 'measured-native-table-v1' } }));
     expect(html).toContain('line-height:1.55'); expect(html).toContain('padding:1px 5px');

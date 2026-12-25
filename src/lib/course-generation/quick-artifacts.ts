@@ -24,6 +24,7 @@ export type QuickClassroomScenePreview = {
 };
 
 export type QuickClassroomGenerationSnapshot = {
+  checkingProgress?: boolean;
   status: "queued" | "running" | "cancelling" | "cancelled" | "completed" | "failed";
   step: string;
   progress: number;
@@ -581,7 +582,8 @@ function buildAiLearningGenerationPlan(
   }, {});
   const completedScenes = Math.max(0, Math.min(job.scenesGenerated, totalScenes));
   const phaseIndex = resolveAiLearningPhase(job);
-  const title = job.status === "failed" ? "课堂页面制作等待继续"
+  const title = job.checkingProgress ? "正在确认课堂页面进度"
+    : job.status === "failed" ? "课堂页面制作已中断"
     : job.status === "cancelled" ? "课堂页面制作已中断"
     : job.status === "cancelling" ? "正在中断课堂页面制作"
     : job.status === "completed" ? "课堂页面已经制作完成"

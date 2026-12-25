@@ -113,6 +113,30 @@ function unsupportedStructuredType(rawType: string): boolean {
   return /connect|line|order|sort|排序|连线/.test(rawType.toLowerCase());
 }
 
+// Two independently ordered columns may be accompanied by an explicit key.
+// Rebuild complete pairs only from a bijection of the authored IDs. Legacy
+// row-paired items without a key retain their original order and wording.
+function alignMatchingAnswer(pairs: QuizMatchingPair[], answer: unknown): QuizMatchingPair[] | undefined {
+  if (!Array.isArray(answer) || !answer.length) return pairs;
+  if (pairs.length !== answer.length) return;
+  const rightById = new Map(pairs.map(pair => [pair.rightId, pair.right]));
+  const assignment = new Map<string, string>();
+  const used = new Set<string>();
+  for (const item of answer) {
+    if (typeof item !== 'string') return;
+    const ids = item.split(':').map(id => id.trim());
+    const [left, right] = ids;
+    if (ids.length !== 2 || assignment.has(left) || used.has(right) || !rightById.has(right)) return;
+    assignment.set(left, right);
+    used.add(right);
+  }
+  if (!pairs.every(pair => assignment.has(pair.leftId))) return;
+  return pairs.map(pair => {
+    const rightId = assignment.get(pair.leftId)!;
+    return { ...pair, rightId, right: rightById.get(rightId)! };
+  });
+}
+
 function normalizeMatchingPairs(value: unknown): QuizMatchingPair[] {
   if (!Array.isArray(value)) return [];
   const pairs = value.slice(0, 8).flatMap((item, index): QuizMatchingPair[] => {
@@ -252,8 +276,10 @@ export function compileAuthoredQuizQuestions(input: unknown, policy?: { maxItems
         || new Set(pairs.map((pair) => pair.rightId)).size !== pairs.length) {
         throw new Error('quiz matching pair ids must be unique');
       }
+      const aligned = alignMatchingAnswer(pairs, record.answer);
+      if (!aligned) throw new Error('quiz matching answer must assign each left and right ID exactly once');
       const matchingPairs = policy
-        ? assessedMatchingPairs(pairs, record.assessedLeftIds, [question, analysis].join('\n')) : pairs;
+        ? assessedMatchingPairs(aligned, record.assessedLeftIds, [question, analysis].join('\n')) : aligned;
       return { ...base, type: 'matching', matchingPairs,
         answer: matchingPairs.map((pair) => `${pair.leftId}:${pair.rightId}`), hasAnswer: true };
     }
@@ -343,7 +369,7 @@ export function normalizeQuizQuestions(
 
     const format = semanticFormat(rawType, text(record.format));
     if (format === 'matching') {
-      const matchingPairs = normalizeMatchingPairs(record.matchingPairs ?? record.pairs);
+      const matchingPairs = alignMatchingAnswer(normalizeMatchingPairs(record.matchingPairs ?? record.pairs), record.answer) ?? [];
       if (matchingPairs.length >= 2) {
         return [{
           id,

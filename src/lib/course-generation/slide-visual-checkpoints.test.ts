@@ -18,6 +18,25 @@ const page: SceneOutline = { id: 'page', type: 'slide', title: '支架撤除', d
   } };
 
 describe('PPT-only visual checkpoint identities', () => {
+  it('recovers a saved draft after fonts return without relaxing the original content or attachment identity', () => {
+    const system = `## ${RESTORED_SLIDE_OPERATION}`;
+    const catalog = 'Optional source provenance catalog (not immutable display slots): [{"id":"fact","text":"保留原文"}]';
+    const measured = 'Optional source text measurement examples: [{"contentRef":"fact","width":480,"height":92,"fontSize":24}]';
+    const protectedUnits = 'Protected teaching-material units (each requires one complete alternative): [{"id":"unit"}]';
+    const original = [catalog, protectedUnits].join('\n');
+    const current = [catalog, measured, protectedUnits].join('\n');
+    const attachments = [{ id: 'figure', src: '/source.png' }];
+    const oldKey = slideVisualRequestFingerprint('page-source', system, original, attachments);
+    const restore = (prompt: string, images = attachments) =>
+      previousSlideVisualRequestFingerprints(page, 'page-source', system, prompt, images);
+    expect(restore(current)).toEqual([oldKey]);
+    expect(restore(current, [])).not.toContain(oldKey);
+    expect(restore(current.replace('保留原文', '新的原文'))).not.toContain(oldKey);
+    expect(restore(current.replace(protectedUnits, ''))).not.toContain(oldKey);
+    expect(restore(current.replace('480', 'null'))).toEqual([]);
+    expect(restore(current.replace(measured, measured + '\n' + measured))).toEqual([]);
+    expect(restore(original)).toEqual([]);
+  });
   it('isolates whole-page native14 requests while retaining exact native13 saved identities', () => {
     const outline: SceneOutline = { ...page, displayGroups: [{ kind: 'statement', text: '当前行动改变后续状态。' }] };
     const historical = slideVisualContentFingerprint(outline, 'same-source', 'references-v1', 'v13');

@@ -1,4 +1,6 @@
+import { usesLearnerAgency } from './learner-agency';
 import {
+  INTERACTIVE_GENERATION_POLICY_V3,
   baselineInteractiveDesignGuidance,
   buildOutlinePrompt as buildOpenMaicOutlinePrompt,
   generateSceneOutlinesFromRequirements as generateOpenMaicSceneOutlines,
@@ -159,6 +161,9 @@ export function applyContinuousLectureOutlinePrompt(
   if (!usesContinuousLecturePolicy(requirements)) return prompts;
   const policy = interactionModePrompt(requirements);
   if (!policy) return prompts;
+  if (usesLearnerAgency(requirements.generationPolicyVersion) && !isLectureOnlyMode(requirements)) {
+    return prompts;
+  }
   const system = prompts.system
     .replace('Plan explanations, examples, visible demonstrations, concrete thinking questions and subsequent reasoning directly as lecture pages.',
       'Plan complete continuous explanations, examples and visible demonstrations directly as lecture pages.')
@@ -179,6 +184,9 @@ function applyLegacyOutlineInteractionMode(
   requirements: UserRequirements,
   prompts: { system: string; user: string },
 ): { system: string; user: string } {
+  if (usesLearnerAgency(requirements.generationPolicyVersion) && !isLectureOnlyMode(requirements)) {
+    return { ...prompts, system: [prompts.system, interactionModePrompt(requirements)].join('\n\n') };
+  }
   const continuous = applyContinuousLectureOutlinePrompt(requirements, prompts);
   if (continuous !== prompts) return continuous;
   const lecturePrompt = usesUpfrontInteractionPlanning(requirements) ? '' : interactionModePrompt(requirements);
@@ -200,6 +208,7 @@ function applyLegacyOutlineInteractionMode(
 function applyOutlineInteractionMode(requirements: UserRequirements, prompts: { system: string; user: string }) {
   const current = applyLegacyOutlineInteractionMode(requirements, prompts);
   const policy = activeInteractiveGenerationPolicy(requirements);
+  if (usesLearnerAgency(requirements.generationPolicyVersion) && policy) return current;
   return policy
     ? { ...current, system: `${current.system}\n\n${baselineInteractiveDesignGuidance(policy)}` }
     : current;
@@ -289,13 +298,17 @@ export async function generateOpenMaicBaselineOutlines(
               },
             }
           : {}),
-      })) as SceneOutline[], requirements).map((outline) => withInteractiveGenerationPolicy(
+      })) as SceneOutline[], requirements, true).map((outline) => withInteractiveGenerationPolicy(
         outline, activeInteractiveGenerationPolicy(requirements))),
     },
   };
 }
 
 export interface BaselineContentOptions {
+  canonicalNarration?: import('./action-binding-types').NarrationModuleOutput;
+  interactiveActivityLifecycle?: 'player-managed-v1';
+  /** Local sink for the old composed prompt. This does not call a provider. */
+  interactiveBudgetReference?: AICallFn;
   bindManuscriptToNativeTargets?: boolean;
   /** Explicit request pin: absence retains the published native7 contract. */
   adoptedDisplayText?: import('@/lib/course-design/page-display-groups').AdoptedDisplayTextPolicy;
@@ -356,13 +369,19 @@ function withWebsiteReferenceProfile(
 /** Generate a slide or generic widget through the pinned upstream package. */
 export async function generateOpenMaicBaselineContent(
   outline: SceneOutline,
-  aiCall: AICallFn,
+  providerCall: AICallFn,
   options: BaselineContentOptions = {},
 ): Promise<GeneratedSlideContent | GeneratedInteractiveContent | null> {
   const qualityDiagnostics: string[] = [];
   if (outline.type !== 'slide' && outline.type !== 'interactive') {
     throw new Error(`OpenMAIC baseline content adapter does not own ${outline.type} scenes`);
   }
+  const exploration = outline.type === 'interactive' && outline.widgetType !== 'procedural-skill'
+    && outline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY_V3;
+  // The new widget prompt has its own source envelope. Only the local budget
+  // reference traverses the historical slide/teaching wrappers below.
+  const aiCall = exploration && options.interactiveBudgetReference
+    ? options.interactiveBudgetReference : providerCall;
   if (outline.type === 'slide' && options.slideAuthoring !== 'flow' && options.visualProjection !== false) {
     return generateRestoredSlideContent(outline, adaptOutlineToOpenMaicBaseline(outline), aiCall, options);
   }
@@ -420,8 +439,12 @@ export async function generateOpenMaicBaselineContent(
   }
   const generated = await generateOpenMaicSceneContent(
     adapted,
-    nativeEnvelopeCall,
+    exploration ? providerCall : nativeEnvelopeCall,
     {
+      ...(exploration ? { interactiveActivityLifecycle: options.interactiveActivityLifecycle } : {}),
+      ...(exploration && options.interactiveBudgetReference ? {
+        onWidgetBudgetReference: async (system, user) => { await nativeEnvelopeCall(system, user); },
+      } : {}),
       assignedImages: options.assignedImages,
       imageMapping: options.imageMapping,
       visionEnabled: options.visionEnabled,

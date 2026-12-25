@@ -1,4 +1,5 @@
 import { deferUnsentCourseGeneration } from '@/lib/course-generation/admission-requeue';
+import { EXPERIENCE_POLICY_VERSION, FREE_DESIGN_POLICY_VERSION, GROUNDED_DESIGN_POLICY_VERSION, usesLearnerAgency } from '@/lib/openmaic/generation/learner-agency';
 import { bestDemoInteraction } from '@/lib/openmaic/generation/interaction-mode-policy';
 import { usesLectureEndAssessment, type LectureAssessmentPolicy } from './lecture-assessment';
 import { withTeacherOrganizationAi } from '@/lib/organizations/ai-context';
@@ -78,6 +79,7 @@ import { refreshSectionQuizForGeneration } from "@/lib/openmaic/generation/termi
 import type { AICallFn } from "@/lib/openmaic/generation/pipeline-types";
 import { invalidGeneratedOutput } from "@/lib/openmaic/generation/generated-output-retry";
 import { nativeCapacityTypography, prepareTeachingPageCapacity, TeachingPagePreflightError, usesFullPageTeachingAnimation } from '@/lib/openmaic/generation/teaching-page-preflight';
+import { preflightSlideMeasurement } from '@/lib/openmaic/generation/slide-spatial-measurement';
 import { scopeCourseTextbookFigures } from '@/lib/textbook/figure-use';
 import { COURSE_FIRST_PASS_CONTRACT_VERSION } from '@/lib/course-generation/first-pass-policy';
 import { generateOpenMaicBaselineOutlines } from "@/lib/openmaic/generation/openmaic-baseline";
@@ -2621,6 +2623,7 @@ export function buildTeachingBlueprintInput(
     ...(usesPlayerManagedInteractiveMicrocourse(request.hostMicrocoursePolicy) ? { manuscriptPptCues: 'native-targets-v1' as const }
       : request.hostMicrocoursePolicy === 'single-inquiry-v3' || request.hostMicrocoursePolicy === 'single-inquiry-v4'
         ? { manuscriptPptCues: true }
+        : request.pageGuidancePolicy === 'bound-page-guidance-v2' ? { manuscriptPptCues: 'planned-ppt-v2' as const }
         : request.pageGuidancePolicy === 'bound-page-guidance-v1' ? { manuscriptPptCues: 'planned-ppt-v1' as const } : {}),
     ...(usesFirstPassInteractiveMicrocourse(request.hostMicrocoursePolicy) ? {
       firstPassMicrocourse: { speechTarget: readTeacherSpeechTarget(teacherBrief),
@@ -2662,7 +2665,7 @@ export function buildTeachingBlueprintInput(
         ? [`已确认教学组织理由（范围与教法约束，不是事实证据或现成讲稿；按当前小节承担的责任采用）：\n${content.knowledgeScopePlan.rationale}`]
         : []),
     ].filter(Boolean).join("\n"),
-    ...(['course-first-pass-v64-teacher-priority-textbook-progression', 'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection', 'course-first-pass-v67-selected-materials-and-visible-grounding', 'course-first-pass-v68-coherent-source-and-presentation-contracts', 'course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry'].includes(request.generationPolicyVersion ?? '') && content.knowledgeScopePlan?.rationale
+    ...(['course-first-pass-v64-teacher-priority-textbook-progression', 'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection', 'course-first-pass-v67-selected-materials-and-visible-grounding', 'course-first-pass-v68-coherent-source-and-presentation-contracts', 'course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry', 'course-first-pass-v71-exploration-handoff', 'course-first-pass-v72-synchronized-exploration', 'course-first-pass-v73-classroom-instruments', 'course-first-pass-v74-learner-agency', EXPERIENCE_POLICY_VERSION, FREE_DESIGN_POLICY_VERSION, GROUNDED_DESIGN_POLICY_VERSION].includes(request.generationPolicyVersion ?? '') && content.knowledgeScopePlan?.rationale
       ? { teachingOrganizationReference: content.knowledgeScopePlan.rationale } : {}),
     teachingRequirements: recoverCourseTeachingRequirements(content.teachingRequirements, request.resourcePackage),
     sourceContext,
@@ -2931,6 +2934,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
     const sectionRows = stored.spokenSections ?? [];
     const authoringPolicy = savedSpokenSectionPolicy(sectionRows, spokenSectionPolicyForSavedRequest(request));
     const sectionCheckpoints = new Map(sectionRows.map((row) => [row.step, row.state]));
+    let layoutReady: Promise<void> | undefined;
     blueprint = await generateSpokenTeachingBlueprint({ ...input, generationModelFingerprint: narrationModelFingerprint },
       expectedFingerprint, async (sectionRequest, index) => {
         const step = `spoken-section:${index + 1}`;
@@ -2947,6 +2951,11 @@ async function generateNewSystemTeachingBlueprintOutlines(
             throw new Error('已保存小节响应未完整返回；保留原稿，不自动重新编写');
           }
           return saved.rawResponse;
+        }
+        // Never gate the readback of a purchased manuscript. Check the real
+        // renderer once before fresh narration for a planned native lecture.
+        if (input.manuscriptPptCues === 'planned-ppt-v2' && !input.teachingAnimationPolicy) {
+          await (layoutReady ??= preflightSlideMeasurement());
         }
         const attemptStep = `course-design-attempt:${step}`;
         const streaming = await createDesignStreamingAiCall({ job, request, signal,
@@ -3893,7 +3902,7 @@ async function runNewSystemCourseDesign(
   assertCourseDesignFirstPassRequest(request);
   const packageJob = await resourcePackageJobs.findUnique({ where: { courseId: request.courseId } });
   if (!canResumeCourseDesignWithPackageState(request, packageJob)) {
-    throw new Error("课程已开始导入或修改资源包，请完成资源包确认后重新生成，旧输入不会继续运行。");
+    throw Object.assign(new Error("课程已开始导入或修改资源包，请完成资源包确认后重新生成，旧输入不会继续运行。"), { code: 'PREPARATION_SOURCE_CHANGED', isRetryable: false });
   }
   // A downstream worker can adopt the classroom before this design lease
   // expires. Close the committed submission before reapplying any course
@@ -3913,13 +3922,13 @@ async function runNewSystemCourseDesign(
   }
   await updateCourseForDesignExecution(job, request.courseId, (current) => {
     if (!request.resourcePackage && activeCourseResourcePackage(current)) {
-      throw new Error("课程已接入资源包，请使用已确认资源包重新开始生成，不能继续旧的无包任务。");
+      throw Object.assign(new Error("课程已接入资源包，请使用已确认资源包重新开始生成，不能继续旧的无包任务。"), { code: 'PREPARATION_SOURCE_CHANGED', isRetryable: false });
     }
     if (request.resourcePackage
       && (!activeCourseResourcePackage(current)?.confirmedAt
         || activeCourseResourcePackage(current)!.id !== request.resourcePackage.id
         || activeCourseResourcePackage(current)!.revision !== request.resourcePackage.revision)) {
-      throw new Error("资源包版本已变更，请按最新确认的教案重新开始生成，原任务不会覆盖新包。");
+      throw Object.assign(new Error("资源包版本已变更，请按最新确认的教案重新开始生成，原任务不会覆盖新包。"), { code: 'PREPARATION_SOURCE_CHANGED', isRetryable: false });
     }
     if (request.testLessonExpansion) return current;
     const prepared = request.resourcePackage
@@ -4085,10 +4094,14 @@ async function runNewSystemCourseDesign(
     const knowledgeContext = {
       ...(request.generationMode === 'deep-interaction' && request.interactiveGenerationPolicy
         ? { interactiveGenerationPolicy: request.interactiveGenerationPolicy } : {}),
-      ...(request.generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry' && request.learningEntryPolicy
+      ...((request.generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry'
+        || request.generationPolicyVersion === 'course-first-pass-v71-exploration-handoff'
+        || request.generationPolicyVersion === 'course-first-pass-v72-synchronized-exploration'
+        || request.generationPolicyVersion === 'course-first-pass-v73-classroom-instruments'
+        || usesLearnerAgency(request.generationPolicyVersion)) && request.learningEntryPolicy
         ? { learningEntryPolicy: request.learningEntryPolicy } : {}),
       ...(['course-first-pass-v62-coherent-case-thread-and-explanation',
-        'course-first-pass-v63-goal-led-instructional-design', 'course-first-pass-v64-teacher-priority-textbook-progression', 'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection', 'course-first-pass-v67-selected-materials-and-visible-grounding', 'course-first-pass-v68-coherent-source-and-presentation-contracts', 'course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry'].includes(request.generationPolicyVersion ?? '')
+        'course-first-pass-v63-goal-led-instructional-design', 'course-first-pass-v64-teacher-priority-textbook-progression', 'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection', 'course-first-pass-v67-selected-materials-and-visible-grounding', 'course-first-pass-v68-coherent-source-and-presentation-contracts', 'course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry', 'course-first-pass-v71-exploration-handoff', 'course-first-pass-v72-synchronized-exploration', 'course-first-pass-v73-classroom-instruments', 'course-first-pass-v74-learner-agency', EXPERIENCE_POLICY_VERSION, FREE_DESIGN_POLICY_VERSION, GROUNDED_DESIGN_POLICY_VERSION].includes(request.generationPolicyVersion ?? '')
         ? { contentSelectionPolicy: 'duration-first-clear-explanation-v1' as const } : {}),
       ...(instructionalDesignPolicy ? { instructionalDesignPolicy } : {}),
       ...(usesConciseKnowledgeTopicNamingPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion)

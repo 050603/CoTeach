@@ -5,7 +5,7 @@ import { PRIOR_TEACHING_EVIDENCE_POLICY } from '@/lib/course-design/prior-teachi
 import { templateGenerationPermissions, getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { withOrganizationMediaPermissions } from "@/lib/organizations/media-policy";
 import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT, isValidStudentTimeReservePercent } from "@/lib/classroom/knowledge-lecture-budget";
-import { courseGenerationRecoveryCapability, recoverCourseGeneration, GenerationRecoveryError } from '@/lib/course-generation/recovery';
+import { GenerationRecoveryError } from '@/lib/course-generation/recovery';
 import { newCourseTeachingAnimationPolicy } from '@/lib/course-generation/animation-rollout';
 import { newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { newInteractiveGenerationPins } from '@/lib/openmaic/generation/interactive-generation-policy';
@@ -24,7 +24,6 @@ import {
   promoteTestLessonToFullCourse,
   resumeCourseDesignAfterOutlineReview,
   runCourseDesignJob,
-  resumeRecoverableCourseDesignJob,
   TestLessonPromotionError,
   TestLessonSelectionError,
   initialQuickGenerationEstimateSeconds,
@@ -33,7 +32,7 @@ import {
 import { authorizeTemplateRequest } from "@/lib/platform/template-access";
 import { loadPblTemplateCourse } from "@/lib/platform/pbl-template-repository";
 import { isSameCourseDesignRequest } from "@/lib/course-design/resume-policy";
-import { teacherGenerationFailureMessage } from "@/lib/course-generation/teacher-generation-feedback";
+import { teacherJobFeedback, recoverTeacherGeneration, teacherRecoveryErrorResponse } from "@/lib/course-generation/teacher-recovery";
 import type {
   KnowledgeGraph,
   KnowledgePoint,
@@ -68,15 +67,15 @@ export const dynamic = "force-dynamic";
 async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.findUnique>>) {
   if (!job) return null;
   const queue = await readCourseQueueStatus(job);
-  const recovery = await courseGenerationRecoveryCapability("design", job);
-  const error = job.status === "failed" ? teacherGenerationFailureMessage(recovery) : null;
+  const { error, recovery, checkingProgress } = await teacherJobFeedback("design", job);
   const request = job.request as unknown as Partial<QuickDesignRequest>;
   const packageDocumentIds = new Set(Object.values(request.resourcePackage?.documents ?? {}).map((document) => document.id));
   return {
     id: job.id,
     queue,
     version: job.version,
-    recovery: error && recovery ? { ...recovery, reason: error } : recovery,
+    recovery,
+    checkingProgress,
     status: job.status,
     step: job.step,
     retryAt: job.retryAt?.toISOString() ?? null,
@@ -91,7 +90,9 @@ async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.f
     reviewAvailableUntil: job.reviewAvailableUntil?.toISOString() ?? null,
     stepIndex: job.stepIndex,
     progress: job.progress,
-    message: error ? "课程生成未完成" : queue?.reason === "resource" ? job.message + " · " + courseQueueMessage(queue) : courseQueueMessage(queue) ?? job.message,
+    message: checkingProgress ? "正在确认课程进度" : error ? "课程生成未完成"
+      : ["recovering", "recovering_scenes", "infrastructure_retry"].includes(job.step) ? "正在继续生成课程"
+      : queue?.reason === "resource" ? job.message + " · " + courseQueueMessage(queue) : courseQueueMessage(queue) ?? job.message,
     estimatedRemainingSeconds: job.estimatedRemainingSeconds,
     tokenUsage: {
       totalTokens: job.tokenUsage,
@@ -99,9 +100,12 @@ async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.f
       complete: typeof job.tokenUsageIncomplete === 'boolean' ? !job.tokenUsageIncomplete : null,
       approximate: true,
     },
-    currentCall: job.currentCall,
-    trace: job.trace,
-    qualityReport: job.qualityReport,
+    currentCall: error ? null : job.currentCall,
+    // Only the teaching cards are used by the progress canvas. The trace
+    // also contains internal checks, compiler diagnostics and repair details.
+    trace: Array.isArray(job.trace) ? job.trace.flatMap(entry =>
+      entry && typeof entry === 'object' && !Array.isArray(entry) && Array.isArray(entry.artifacts)
+        ? [{ artifacts: entry.artifacts }] : []) : [],
     // Failed first drafts remain available until the teacher explicitly
     // replaces them. Polling never opens another authoring request.
     error,
@@ -185,20 +189,20 @@ async function structuredResponse(work: () => Promise<Response>): Promise<Respon
     if (error instanceof CourseGenerationInactiveError) {
       return Response.json({ error: 'TEMPLATE_ARCHIVED', detail: error.message }, { status: 409 });
     }
-    if (error instanceof TestLessonPromotionError || error instanceof TestLessonSelectionError
-      || error instanceof SavedCourseDesignFirstDraftResumeError || error instanceof GenerationRecoveryError) {
+    if (error instanceof GenerationRecoveryError) return teacherRecoveryErrorResponse(error);
+    if (error instanceof SavedCourseDesignFirstDraftResumeError) {
+      return teacherRecoveryErrorResponse(new GenerationRecoveryError(error.code, error.message, error.status));
+    }
+    if (error instanceof TestLessonPromotionError || error instanceof TestLessonSelectionError) {
       return Response.json({ error: error.code, detail: error.message }, { status: error.status });
     }
     if (error instanceof CourseEvidenceError || error instanceof PreparationError) {
       return Response.json({ error: error.code, detail: error.message }, { status: error.status });
     }
-    const migrationMissing = error instanceof Prisma.PrismaClientKnownRequestError
-      && (error.code === "P2021" || error.code === "P2022");
+    console.error("[design-generation] request failed", error);
     return Response.json({
-      error: migrationMissing ? "FAST_GENERATION_MIGRATION_REQUIRED" : "FAST_GENERATION_UNAVAILABLE",
-      detail: migrationMissing
-        ? "快速生成所需的数据库迁移尚未应用，请先执行 prisma migrate deploy 后重试。"
-        : "快速生成服务暂时不可用，请稍后重试。",
+      error: "FAST_GENERATION_UNAVAILABLE",
+      detail: "课程生成服务暂时不可用，请联系管理员处理。",
     }, { status: 503 });
   }
 }
@@ -212,9 +216,6 @@ export async function GET(request: NextRequest, context: { params: Promise<{ cou
     const systemMode = getOpenPblSystemMode();
     if (job && persistedJobMode(job) !== systemMode) {
       job = null;
-    }
-    if (job?.status === "failed") {
-      job = await resumeRecoverableCourseDesignJob(courseId);
     }
     const course = await getCourse(courseId);
     const reviewAvailable = job && ["review_available", "paused"].includes(job.status);
@@ -520,7 +521,7 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
       || (job.status === "completed" && !isSameCourseDesignRequest(job.request, quickRequest))
     ) {
       if (isSameCourseDesignRequest(job.request, quickRequest)) {
-        job = await recoverCourseGeneration('design', courseId, {
+        job = await recoverTeacherGeneration('design', courseId, job, {
           requestId: `legacy-post:${job.id}:${job.version}`, expectedVersion: job.version,
         }, requestedBy) ?? job;
       } else try {
@@ -593,16 +594,11 @@ async function handlePatch(request: NextRequest, context: { params: Promise<{ co
     }
 
     if (body.action === 'recover' || body.action === 'resume-saved-first-draft') {
-      const existing = body.action === 'recover' ? null : await designGenerationJobs.findUnique({ where: { courseId } });
-      if (body.action !== 'recover' && !existing) return Response.json({ error: 'FAST_GENERATION_NOT_FOUND' }, { status: 404 });
-      let recovered;
-      try { recovered = await recoverCourseGeneration('design', courseId, body.action === 'recover' ? body : {
-        requestId: `legacy-draft:${existing!.id}:${existing!.version}`, expectedVersion: existing!.version,
-      }, requestedBy); }
-      catch (error) {
-        if (error instanceof GenerationRecoveryError) return Response.json({ error: error.code, detail: error.message }, { status: error.status });
-        throw error;
-      }
+      const existing = await designGenerationJobs.findUnique({ where: { courseId } });
+      if (!existing) return Response.json({ error: 'FAST_GENERATION_NOT_FOUND' }, { status: 404 });
+      let recovered = await recoverTeacherGeneration('design', courseId, existing, body.action === 'recover' ? body : {
+        requestId: `legacy-draft:${existing.id}:${existing.version}`, expectedVersion: existing.version,
+      }, requestedBy);
       if (!recovered) return Response.json({ error: 'FAST_GENERATION_NOT_FOUND' }, { status: 404 });
       const backgroundEnabled = isBackgroundCourseGenerationEnabled();
       if (!backgroundEnabled && recovered.status === 'queued') {

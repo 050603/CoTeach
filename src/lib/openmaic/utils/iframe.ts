@@ -1,6 +1,12 @@
 import { browserAppUrl } from "@/lib/browser/campus-path";
 import { INTERACTIVE_RUNTIME_VERSIONS } from '@/lib/browser/runtime-asset-versions';
 import { insertInteractiveHeadMarkup } from '@openmaic/generation/interactive-html';
+import { editorTeachingTargetBridge } from './interactive-editor-target';
+import { interactiveMirrorMarkup } from './interactive-mirrors';
+import { interactiveFeedbackMarkup } from './interactive-feedback';
+import { interactiveScaleMarkup } from './interactive-scales';
+import { interactiveStateBridge } from './interactive-state';
+import { interactiveWorkspaceMarkup } from './interactive-workspace';
 
 /**
  * In-memory localStorage/sessionStorage shim, injected as the FIRST thing in the
@@ -278,7 +284,6 @@ const errorCaptureShim = (documentRevision?: string) => `<script data-iframe-err
  */
 const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, initialVisibleTargetIds: readonly string[], documentRevision?: string, learnerPaced = false, playerManaged = false) => `<script data-iframe-interaction-sync>
 (function () {
-  var lastApplied = '';
   var declarativeComplete = ${!explicitComplete};
   var declarativeReset = ${!explicitReset};
   var ready = false;
@@ -294,6 +299,71 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
     }
     return null;
   }
+  function targetHit(el, x, y) {
+    if (!(x >= 0 && x < window.innerWidth && y >= 0 && y < window.innerHeight)) return false;
+    var stack = document.elementsFromPoint(x, y);
+    if (!stack.length || !el.contains(stack[0])) return false;
+    if (!el.ownerSVGElement) return true;
+    // A transparent hit area can be the top child of an otherwise painted
+    // group. Only look through the group's own layers. A sibling overlay
+    // still blocks the target, even when something underneath is visible.
+    for (var i = 0; i < stack.length && i < 16 && el.contains(stack[i]); i++) {
+      if (hasSvgPaint(el, stack[i])) return true;
+    }
+    return false;
+  }
+  function hasSvgPaint(el, hit) {
+    // SVG hit testing can include fully transparent paint and invisible groups.
+    for (var child = hit; child !== el; child = child.parentElement) {
+      var style = window.getComputedStyle(child);
+      if (style.opacity === '0' || style.visibility !== 'visible') return false;
+    }
+    if (hit.localName === 'g') return false;
+    if (!hit.getPointAtLength && hit.localName !== 'text' && hit.localName !== 'tspan') return true;
+    var css = window.getComputedStyle(hit);
+    var clear = /^(none|transparent|rgba\\(.+,\\s*0\\))$/;
+    return (hit.localName !== 'line' && !clear.test(css.fill) && css.fillOpacity !== '0')
+      || (!clear.test(css.stroke) && css.strokeOpacity !== '0' && parseFloat(css.strokeWidth) > 0);
+  }
+  function visibleSvgMark(el) {
+    // A sparse diagram can miss every grid point. Probe actual projected marks
+    // with a bounded walk, still requiring the top hit to belong to the target.
+    var walker = document.createTreeWalker(el, window.NodeFilter.SHOW_ELEMENT);
+    var shape = el, samples = [0.5, 0.25, 0.75];
+    for (var i = 0; shape && i < 32; i++, shape = walker.nextNode()) {
+      if (!shape.matches('path,rect,circle,ellipse,line,polyline,polygon,text,use,image')) continue;
+      var box = shape.getBoundingClientRect();
+      if (!box.width && !box.height) continue;
+      if (visibleMarkAtSample(el, shape, box, samples)) return true;
+      // An illustration can be deliberately transparent to pointer input so
+      // dragging the underlying scene still works. Probe its painted pixels
+      // synchronously, without exposing a disabled control or retaining edits.
+      if (window.getComputedStyle(shape).pointerEvents !== 'none' || !shape.style
+        || shape.closest('a,button,[onclick],[draggable=true],[role=button],[role=link],[role=slider],[role=checkbox],[role=radio],[role=switch]')) continue;
+      var original = shape.getAttribute('style');
+      try {
+        shape.style.setProperty('pointer-events', 'visiblePainted', 'important');
+        if (visibleMarkAtSample(el, shape, box, samples)) return true;
+      } finally {
+        if (original === null) shape.removeAttribute('style');
+        else shape.setAttribute('style', original);
+      }
+    }
+    return false;
+  }
+  function visibleMarkAtSample(el, shape, box, samples) {
+    if (targetHit(el, box.left + box.width / 2, box.top + box.height / 2)) return true;
+    if (!shape.getPointAtLength) return false;
+    try {
+      var matrix = shape.getScreenCTM(), length = shape.getTotalLength();
+      if (!matrix || !length) return false;
+      for (var j = 0; j < samples.length; j++) {
+        var point = shape.getPointAtLength(length * samples[j]).matrixTransform(matrix);
+        if (targetHit(el, point.x, point.y)) return true;
+      }
+    } catch { /* An unrenderable path must not hide another valid mark. */ }
+    return false;
+  }
   function availableInitialTarget(el, rect) {
     if (!document.elementsFromPoint) return true;
     var x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
@@ -303,10 +373,9 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
     var xs = [0.25, 0.5, 0.75], ys = [0.25, 0.5, 0.75];
     for (var ix = 0; ix < xs.length; ix++) for (var iy = 0; iy < ys.length; iy++) {
       var px = rect.left + rect.width * xs[ix], py = rect.top + rect.height * ys[iy];
-      if (px < 0 || px >= window.innerWidth || py < 0 || py >= window.innerHeight) continue;
-      var hit = document.elementsFromPoint(px, py)[0];
-      if (hit && (hit === el || el.contains(hit))) return true;
+      if (targetHit(el, px, py)) return true;
     }
+    if (el.ownerSVGElement && visibleSvgMark(el)) return true;
     var blocker = viewportOverlay(document.elementsFromPoint(x, y)[0]);
     if (!blocker || viewportOverlay(el)) return false;
     // A sticky task toolbar can temporarily cover a normal-flow control.
@@ -337,6 +406,7 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
     return false;
   }
   function postActivity(kind, payload) {
+    if (applying && kind !== 'activity-ready') return;
     var message = { __maicInteractive: true, documentRevision: ${JSON.stringify(documentRevision ?? null).replace(/</g, '\\u003c')}, kind: kind };
     if (payload && payload.responses && typeof payload.responses === 'object' && !Array.isArray(payload.responses)) message.responses = payload.responses;
     try { window.parent.postMessage(message, '*'); } catch (e) {}
@@ -355,9 +425,13 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
         && availableInitialTarget(label, box);
     });
   }
+  ${editorTeachingTargetBridge}
   function reportActivityReady() {
       for (var i = 0; i < initialTargets.length; i++) {
         var el = document.getElementById(initialTargets[i]);
+        // A learner-paced page can signal readiness itself or delegate it
+        // to the player. Both paths must inspect the same visible surface.
+        if (learnerPaced) el = editorTeachingTarget(el);
         var visible = !!el;
         for (var ancestor = el; ancestor && visible; ancestor = ancestor.parentElement) {
           var css = window.getComputedStyle(ancestor);
@@ -365,7 +439,8 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
             || (css.opacity === '0' && !(ancestor === el && visibleToggleLabel(el)))) visible = false;
         }
         var rect = el && el.getBoundingClientRect();
-        if (!rect || rect.width <= 0 || rect.height <= 0) visible = false;
+        // Horizontal and vertical SVG strokes can have a zero-area geometry box.
+        if (!rect || (!rect.width && !rect.height) || (!el.ownerSVGElement && (!rect.width || !rect.height))) visible = false;
         if (visible && !availableInitialTarget(el, rect)) visible = false;
         if (!visible) {
           window.dispatchEvent(new window.CustomEvent('maic-activity-error', { detail: 'Teaching target is missing, hidden or covered: ' + initialTargets[i] }));
@@ -406,40 +481,10 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
       reset: function () { postActivity('activity-reset'); }
     };
   }
-  function collectState() {
-    var state = {};
-    var nodes = document.querySelectorAll('[data-sync], [data-sync-region] [name], [data-sync-region] input, [data-sync-region] select, [data-sync-region] textarea');
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      var key = el.getAttribute('data-sync') || el.id || el.name;
-      if (!key) continue;
-      if (el.type === 'checkbox' || el.type === 'radio') {
-        state[key] = { checked: el.checked, value: el.value };
-      } else if (el.tagName === 'SELECT') {
-        state[key] = { value: el.value };
-      } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-        state[key] = { value: el.value };
-      } else {
-        // Generic element: record active class state for toggle-style controls
-        var cls = el.getAttribute('data-sync-class');
-        if (cls) state[key] = { active: el.classList.contains(cls), class: cls };
-      }
-    }
-    return state;
+  function postState(state) {
+    window.parent.postMessage({ __maicInteractive: true, documentRevision: ${JSON.stringify(documentRevision ?? null).replace(/</g, '\\u003c')}, kind: 'state-broadcast', state: state }, '*');
   }
-  function broadcast() {
-    try {
-      var state = collectState();
-      window.parent.postMessage({ __maicInteractive: true, documentRevision: ${JSON.stringify(documentRevision ?? null).replace(/</g, '\\u003c')}, kind: 'state-broadcast', state: state }, '*');
-    } catch (e) {}
-  }
-  // Throttle broadcasts to one per animation frame
-  var pending = false;
-  function scheduleBroadcast() {
-    if (pending) return;
-    pending = true;
-    window.requestAnimationFrame(function () { pending = false; broadcast(); });
-  }
+  ${interactiveStateBridge}
   function retainLearnerAction(e) {
     // Replay/apply-state and scripted setup must never count as learner actions.
     if (!e.isTrusted) return;
@@ -458,6 +503,10 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
     var t = e.target;
     if (t && t.closest && t.closest('[data-sync],[data-sync-region]')) scheduleBroadcast();
     if (!t || !t.closest) return;
+    if (adapter && t.closest('button[data-activity-reset]')) {
+      resetEvent = e;
+      window.setTimeout(function () { if (resetEvent === e) resetEvent = null; }, 0);
+    }
     if (playerManaged) {
       var control = t.closest('button[data-activity-reset],button[data-activity-complete]');
       if (!e.isTrusted || !ready || !control || control.disabled || control.type !== 'button') return;
@@ -480,8 +529,11 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
     }
   }, true);
   // Initial broadcast once the DOM is ready so late-loading viewers get current state
-  if (document.readyState === 'complete') broadcast();
-  else window.addEventListener('load', function () { setTimeout(broadcast, 100); });
+  function initialBroadcast() {
+    if (!lastApplied && !lastSent) scheduleBroadcast();
+  }
+  if (document.readyState === 'complete') initialBroadcast();
+  else window.addEventListener('load', function () { setTimeout(initialBroadcast, 100); });
 
   // Apply side: receive state from parent and restore element values
   window.addEventListener('message', function (e) {
@@ -506,30 +558,8 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, 
       if (ready) postActivity('activity-ready');
       return;
     }
-    if (!d || d.__maicInteractive !== true || d.kind !== 'apply-state') return;
-    var state = d.state;
-    if (!state || typeof state !== 'object') return;
-    var stamp = JSON.stringify(state);
-    if (stamp === lastApplied) return;
-    lastApplied = stamp;
-    Object.keys(state).forEach(function (key) {
-      var el = document.querySelector('[data-sync="' + key + '"]') ||
-               (document.getElementById(key)) ||
-               document.querySelector('[name="' + key + '"]');
-      if (!el) return;
-      var s = state[key];
-      if (!s || typeof s !== 'object') return;
-      if ('checked' in s && (el.type === 'checkbox' || el.type === 'radio')) {
-        el.checked = !!s.checked;
-      } else if ('value' in s && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA')) {
-        el.value = s.value;
-      } else if ('active' in s && s.class) {
-        if (s.active) el.classList.add(s.class); else el.classList.remove(s.class);
-      }
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    window.dispatchEvent(new CustomEvent('sync-apply', { detail: state }));
+    if (e.source !== window.parent || !d || d.__maicInteractive !== true || d.kind !== 'apply-state') return;
+    applyState(d.state);
   });
 })();
 </script>`;
@@ -583,7 +613,11 @@ export function patchHtmlForIframe(html: string, options: {
     options.executionPolicy === 'learner-paced-v1',
     options.activityLifecycle === 'player-managed-v1' && options.executionPolicy === 'learner-paced-v1',
   );
-  const injection = '\n' + errorCaptureShim(options.documentRevision) + '\n' + STORAGE_SHIM + '\n' + syncShim + pyodideLoader + '\n' + iframeCss;
+  const injection = '\n' + errorCaptureShim(options.documentRevision) + '\n' + STORAGE_SHIM + '\n' + syncShim + pyodideLoader + '\n' + iframeCss
+    + interactiveWorkspaceMarkup(runtimePatchedHtml, options)
+    + interactiveMirrorMarkup(runtimePatchedHtml)
+    + (options.activityLifecycle === 'player-managed-v1' && options.executionPolicy === 'learner-paced-v1'
+      ? interactiveFeedbackMarkup(runtimePatchedHtml) + interactiveScaleMarkup(runtimePatchedHtml) : '');
 
   const page = insertInteractiveHeadMarkup(runtimePatchedHtml, injection);
   // A sandboxed srcdoc has its own fetch and cannot inherit the page adapter.

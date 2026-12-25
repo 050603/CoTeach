@@ -21,6 +21,8 @@ export type PromptId =
 
 /** Snippets referenced by generation-owned prompt templates. */
 export type SnippetId =
+  | 'baseline-interactive-design-v3'
+  | 'baseline-interactive-exploration-v3'
   | 'baseline-interactive-design-v2'
   | 'baseline-interactive-exploration-v2'
   | 'baseline-interactive-design-v1'

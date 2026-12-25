@@ -3,6 +3,7 @@ import type { AICallFn } from './pipeline-types';
 import { auditSlideLayout, type SlideLayoutAudit, type SlideLayoutFinding } from './slide-layout-audit';
 import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
 import { throwIfAborted } from './generation-retry';
+import { localTextEdits, resolvedOrphanWarning, verifiedLocalTextEdits } from './native-render-local-geometry';
 
 export const NATIVE_RENDER_REPAIR_POLICY = 'joint-native-render-geometry-v1';
 const SEVERE = /:(overflow|box-overflow|invisible-text|small-type|overlap-[^:]+|collision-[^:]+|occluded-[^:]+|connector-[^:]+):/u;
@@ -139,13 +140,34 @@ export async function repairNativeRenderOnce(input: {
   throwIfAborted(input.signal);
   if (initial.status !== 'checked') return retain(`实际渲染计量不可用：${initial.reason ?? '未知原因'}`);
   const severe = (initial.findings ?? []).filter((finding) => SEVERE.test(finding.id));
-  if (!severe.length) return result;
+  if (!severe.length && !input.content.qualityDiagnostics?.some(issue => issue.includes('single-character wrapped line'))) return result;
   if (input.content.relationshipPresentation?.regions.some((region) => region.frames.length > 1)) {
     return retain('分步关系画面的诊断按各步骤保留，不能用整页平移补丁替代语义重编译');
   }
   if (input.content.continuationPages?.length) return retain('已有续页的画布不适用单页局部补丁');
   const rigid = Boolean(input.outline.visualIntent?.diagram
     || input.content.elements.some((element) => element.type === 'line' || element.groupId));
+  const edits = rigid || input.content.relationshipPresentation ? [] : localTextEdits(input.content, initial, severe);
+  if (edits.length) {
+    const baseFingerprint = fingerprintGenerationValue(input.content);
+    const local = applyPatch(input.content, { baseFingerprint, edits }, false);
+    if (typeof local !== 'string') {
+      const checked = await audit(local.content, input.outline.id, input.signal);
+      throwIfAborted(input.signal);
+      if (fingerprintGenerationValue(input.content) !== baseFingerprint) {
+        throw Object.assign(new Error('局部排版检查期间原稿身份发生变化'), { code: 'NATIVE_RENDER_REPAIR_IDENTITY_MISMATCH', isRetryable: false });
+      }
+      if (checked.status !== 'checked') return retain('本地调整的实际渲染计量不可用');
+      const structural = new Set(structuralIssues(initial));
+      if (!checked.findings?.length && structuralIssues(checked).every(issue => structural.has(issue))
+        && verifiedLocalTextEdits(edits, initial, checked)) {
+        if (local.content.qualityDiagnostics) local.content.qualityDiagnostics = local.content.qualityDiagnostics
+          .filter(issue => !resolvedOrphanWarning(issue, edits));
+        return { ...result, ...local, finalAudit: checked, adopted: 'patch' };
+      }
+    }
+  }
+  if (!severe.length) return result;
   const repairable = editableFindings(input.content, initial, severe, rigid);
   if (!repairable.length) return retain('当前几何补丁不能改善这些渲染问题，不占用小节修复机会');
   if (!await input.claimAttempt()) return retain('本小节的一次排版修复机会已使用，实际渲染问题仍未解决');

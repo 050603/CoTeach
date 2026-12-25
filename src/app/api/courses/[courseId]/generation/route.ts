@@ -5,7 +5,7 @@ import { newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins } f
 import { newInteractiveGenerationPins } from '@/lib/openmaic/generation/interactive-generation-policy';
 import { IMAGE_GUIDANCE_VERSION } from '@/lib/openmaic/generation/image-grounded-guidance';
 import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
-import { courseGenerationRecoveryCapability, recoverCourseGeneration, GenerationRecoveryError } from '@/lib/course-generation/recovery';
+import { GenerationRecoveryError } from '@/lib/course-generation/recovery';
 import { newCourseTeachingAnimationPolicy } from '@/lib/course-generation/animation-rollout';
 import { teachingAnimationAuthoringVersionForNewRequest } from '@/lib/openmaic/teaching-animation/policy';
 import { Prisma } from "@prisma/client";
@@ -16,11 +16,10 @@ import { isBackgroundCourseGenerationEnabled } from "@/lib/course-generation/cap
 import {
   cancelCourseGeneration,
   estimatePersistedCourseGenerationSeconds,
-  resumeRecoverableCourseGenerationJob,
   runQueuedCourseGenerationToCompletion,
   type PersistedCourseGenerationRequest,
 } from "@/lib/course-generation/job-runner";
-import { teacherGenerationFailureMessage } from "@/lib/course-generation/teacher-generation-feedback";
+import { teacherJobFeedback, recoverTeacherGeneration, teacherRecoveryErrorResponse } from "@/lib/course-generation/teacher-recovery";
 import { courseGenerationPreviewClassroomId } from "@/lib/course-generation/generation-preview";
 import { authorizeTemplateRequest } from "@/lib/platform/template-access";
 import { loadPblTemplateCourse } from "@/lib/platform/pbl-template-repository";
@@ -57,8 +56,7 @@ function teachingInputFingerprint(input: PersistedCourseGenerationRequest): stri
 async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.findUnique>>) {
   if (!job) return null;
   const queue = await readCourseQueueStatus(job);
-  const recovery = await courseGenerationRecoveryCapability("content", job);
-  const error = job.status === "failed" ? teacherGenerationFailureMessage(recovery) : null;
+  const { error, recovery, checkingProgress } = await teacherJobFeedback("content", job);
   const persistedRequest = job.request as unknown as Partial<PersistedCourseGenerationRequest>;
   const testOutlineIds = persistedRequest.generationScope === "test-lesson"
     ? new Set(persistedRequest.testLesson?.sceneOutlineIds ?? [])
@@ -70,12 +68,15 @@ async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.
     id: job.id,
     queue,
     version: job.version,
-    recovery: error && recovery ? { ...recovery, reason: error } : recovery,
+    recovery,
+    checkingProgress,
     status: job.status,
     step: job.step,
     retryAt: job.retryAt?.toISOString() ?? null,
     progress: job.progress,
-    message: error ? "课程生成未完成" : queue?.reason === "resource" ? job.message + " · " + courseQueueMessage(queue) : courseQueueMessage(queue) ?? job.message,
+    message: checkingProgress ? "正在确认课程进度" : error ? "课程生成未完成"
+      : ["recovering", "recovering_scenes", "infrastructure_retry"].includes(job.step) ? "正在继续生成课程"
+      : queue?.reason === "resource" ? job.message + " · " + courseQueueMessage(queue) : courseQueueMessage(queue) ?? job.message,
     scenesGenerated: job.scenesGenerated,
     totalScenes: job.totalScenes,
     estimatedRemainingSeconds: job.estimatedRemainingSeconds,
@@ -85,12 +86,13 @@ async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.
       complete: typeof job.tokenUsageIncomplete === 'boolean' ? !job.tokenUsageIncomplete : null,
       approximate: true,
     },
-    activePages: job.activePages,
-    stageProgress: job.stageProgress,
-    currentStage: job.currentStage,
-    events: job.events,
-    result: job.result,
-    qualityReport: job.qualityReport,
+    activePages: error ? [] : job.activePages,
+    stageProgress: error && Array.isArray(job.stageProgress) ? job.stageProgress.flatMap(stage =>
+      stage && typeof stage === 'object' && !Array.isArray(stage) && Array.isArray(stage.completedPages)
+        ? [{ stage: stage.stage, total: stage.total, completedPages: stage.completedPages, activePages: [], failedPages: [] }] : []) : job.stageProgress,
+    currentStage: error ? null : job.currentStage,
+    events: error ? [] : job.events,
+    result: error ? null : job.result,
     delivery: job.status === 'completed' ? {
       status: job.qualityReport && typeof job.qualityReport === 'object' && !Array.isArray(job.qualityReport)
         && job.qualityReport.ok === true ? 'ready' : 'needs-review',
@@ -132,10 +134,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ cou
   const requestedBy = await authorizeTemplateRequest(request, courseId);
   if (requestedBy instanceof Response) return requestedBy;
   const backgroundEnabled = isBackgroundCourseGenerationEnabled();
-  let job = await contentGenerationJobs.findUnique({ where: { courseId } });
-  if (job?.status === "failed") {
-    job = await resumeRecoverableCourseGenerationJob(courseId);
-  }
+  const job = await contentGenerationJobs.findUnique({ where: { courseId } });
   return Response.json({ backgroundEnabled, job: await responseJob(job) });
 }
 
@@ -159,22 +158,21 @@ async function handlePatch(request: NextRequest, context: { params: Promise<{ co
   if (body.action === 'recover' || body.action === 'resume-from-checkpoints' || body.action === 'regenerate-failed-stages') {
     if (!existingJob) return Response.json({ error: 'GENERATION_JOB_NOT_FOUND' }, { status: 404 });
     try {
-      const recovered = await recoverCourseGeneration('content', courseId, body.action === 'recover' ? body : {
-        requestId: `legacy:${existingJob!.id}:${existingJob!.version}:${body.action}`, expectedVersion: existingJob!.version,
+      const recovered = await recoverTeacherGeneration('content', courseId, existingJob, body.action === 'recover' ? body : {
+        requestId: `legacy:${existingJob.id}:${existingJob.version}:${body.action}`, expectedVersion: existingJob.version,
       }, requestedBy);
       if (!recovered) return Response.json({ error: 'GENERATION_JOB_NOT_FOUND' }, { status: 404 });
       if (!backgroundEnabled && recovered.status === 'queued') retainRequestBoundGeneration(courseId);
       return Response.json({ backgroundEnabled, job: await responseJob(recovered) }, { status: 202 });
     } catch (error) {
-      if (error instanceof GenerationRecoveryError) return Response.json({ error: error.code, detail: error.message }, { status: error.status });
+      if (error instanceof GenerationRecoveryError) return teacherRecoveryErrorResponse(error);
       if (error instanceof Error && error.message === 'GENERATION_JOB_NOT_FOUND') return Response.json({ error: 'GENERATION_JOB_CONFLICT' }, { status: 409 });
       throw error;
     }
   }
-  if (!backgroundEnabled) retainRequestBoundGeneration(courseId);
-  const job = await contentGenerationJobs.findUnique({ where: { courseId } });
-  if (!job) return Response.json({ error: "GENERATION_JOB_NOT_FOUND" }, { status: 404 });
-  return Response.json({ backgroundEnabled, job: await responseJob(job) }, { status: 202 });
+  if (!existingJob) return Response.json({ error: "GENERATION_JOB_NOT_FOUND" }, { status: 404 });
+  if (!backgroundEnabled && existingJob.status === 'queued') retainRequestBoundGeneration(courseId);
+  return Response.json({ backgroundEnabled, job: await responseJob(existingJob) }, { status: 202 });
 }
 
 export async function DELETE(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {
@@ -281,12 +279,12 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
     const effectiveSubmission = prior.demoInteractionPolicy ? { ...body, enableInteractiveWhiteboard: false } : body;
     if (teachingInputFingerprint(prior) === teachingInputFingerprint(effectiveSubmission)) {
       try {
-        job = await recoverCourseGeneration('content', courseId, {
+        job = await recoverTeacherGeneration('content', courseId, job, {
           requestId: `legacy-post:${job.id}:${job.version}`, expectedVersion: job.version,
         }, requestedBy) ?? job;
         return Response.json({ backgroundEnabled, job: await responseJob(job) }, { status: 202 });
       } catch (error) {
-        if (error instanceof GenerationRecoveryError) return Response.json({ error: error.code, detail: error.message }, { status: error.status });
+        if (error instanceof GenerationRecoveryError) return teacherRecoveryErrorResponse(error);
         throw error;
       }
     }

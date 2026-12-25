@@ -7,7 +7,9 @@ type ActivityPauseSpeechAction = Extract<Action, { type: 'speech' }> & {
   activityPauseSec: number;
   activityPausePurpose: 'interaction' | 'quiz-submit' | 'quiz';
   activityPauseSource?: 'page-timing';
-  /** Canonical interactive speech is complete before the learner begins. */
+  /** Preserve the entry boundary through editing, serialization and playback. */
+  explorationCueId?: string;
+  /** Historical plans put all manuscript speech before exploration. */
   activityPausePosition?: 'after-narration';
 };
 
@@ -125,7 +127,13 @@ export function normalizeSlideActivityPause(actions: Action[]): Action[] {
   ];
 }
 
-function getStudentActivityInsertionIndex(actions: Action[], afterNarration = false): number {
+function getStudentActivityInsertionIndex(actions: Action[], gate?: ActivityPauseSpeechAction): number {
+  if (gate?.explorationCueId && gate.activityPausePurpose === 'interaction') {
+    const cue = actions.findIndex(a => a.type === 'speech' && a.id === gate.explorationCueId && a.text.trim());
+    // Keep the next highlight with the explanation it introduces.
+    if (cue >= 0) return cue + 1;
+  }
+  const afterNarration = gate?.activityPausePosition === 'after-narration' || Boolean(gate?.explorationCueId);
   const speechIndex = afterNarration
     ? actions.findLastIndex((action) => action.type === 'speech' && Boolean(action.text.trim()))
     : actions.findIndex((action) => action.type === 'speech');
@@ -174,7 +182,7 @@ export function normalizeStudentActivityPause(actions: Action[] | undefined): Ac
       : clampStudentActivitySec(originalGate.activityPauseSec),
   };
   const withoutGate = actions.filter((_, index) => index !== gateIndex);
-  const insertionIndex = getStudentActivityInsertionIndex(withoutGate, gate.activityPausePosition === 'after-narration');
+  const insertionIndex = getStudentActivityInsertionIndex(withoutGate, gate);
   if (
     gateIndex === insertionIndex
     && gate.activityPauseSec === originalGate.activityPauseSec
@@ -193,7 +201,9 @@ export function normalizeStudentActivityPause(actions: Action[] | undefined): Ac
  * optional control highlight. Automatic widget changes happen only after the
  * learner has completed the page task.
  */
-export function addStudentActivityPause(outline: SceneOutline, actions: Action[], executionPolicy?: 'learner-paced-v1'): Action[] {
+export function addStudentActivityPause(
+  outline: SceneOutline, actions: Action[], executionPolicy?: 'learner-paced-v1', explorationCueId?: string,
+): Action[] {
   actions = normalizeRetiredGuidedActions(actions, outline.id);
   const configuredActivitySec = Math.round(outline.timingPlan?.studentActivitySec ?? 0);
   if (outline.type === 'quiz' && hasThreeQuizNarrationPhases(actions)) {
@@ -274,10 +284,10 @@ export function addStudentActivityPause(outline: SceneOutline, actions: Action[]
     activityPauseSource: 'page-timing',
     ...(explicitCompletion ? { activityCompletionPolicy: 'explicit-completion' as const } : {}),
     ...(outline.type === 'interactive' && (outline.teachingBrief?.manuscript || explicitCompletion)
-      ? { activityPausePosition: 'after-narration' as const } : {}),
+      ? (explorationCueId ? { explorationCueId } : { activityPausePosition: 'after-narration' as const }) : {}),
   };
 
-  const insertionIndex = getStudentActivityInsertionIndex(normalizedActions, pauseAction.activityPausePosition === 'after-narration');
+  const insertionIndex = getStudentActivityInsertionIndex(normalizedActions, pauseAction);
   return normalizeStudentActivityPause([
     ...normalizedActions.slice(0, insertionIndex),
     pauseAction,
@@ -307,6 +317,8 @@ export function addPageTransitionPause(outline: SceneOutline, actions: Action[])
 }
 
 /** Apply both learner-completable work time and the fixed page transition. */
-export function addPageTimingPauses(outline: SceneOutline, actions: Action[], executionPolicy?: 'learner-paced-v1'): Action[] {
-  return addPageTransitionPause(outline, addStudentActivityPause(outline, actions, executionPolicy));
+export function addPageTimingPauses(
+  outline: SceneOutline, actions: Action[], executionPolicy?: 'learner-paced-v1', explorationCueId?: string,
+): Action[] {
+  return addPageTransitionPause(outline, addStudentActivityPause(outline, actions, executionPolicy, explorationCueId));
 }

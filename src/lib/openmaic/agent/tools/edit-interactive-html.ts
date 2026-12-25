@@ -140,7 +140,9 @@ export function makeEditInteractiveHtmlTool(
       if (isInteractiveGenerationPolicy(ctxData.outline.interactiveGenerationPolicy)) {
         const plan = ctxData.outline.interactionPlan ?? ctxData.outline.teachingBrief?.interactionPlan;
         const issues = findInteractiveRuntimeContractIssues(newHtml, { requireReady: true,
-          requiredTargetIds: plan ? [...plan.initialVisibleTargetIds, ...plan.stages.flatMap(stage => stage.targetIds)] : undefined });
+          activityLifecycle: content.activityLifecycle,
+          requiredTargetIds: plan ? [...plan.initialVisibleTargetIds, ...plan.stages.flatMap(stage => stage.targetIds)]
+            : content.initialVisibleTargetIds });
         if (issues.length) return {
           content: [{ type: 'text', text: `Edit failed: ${issues.join('; ')}. The page has NOT been changed. Read the current HTML and correct only the affected region.` }],
           details: { sceneId, html: null, editCount: 0 }, isError: true,

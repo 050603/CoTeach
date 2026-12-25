@@ -46,7 +46,7 @@ describe('bounded recovery authoring scope', () => {
       expect(result.prompt).toContain('完整原稿：事实、条件和例题');
     }
     expect(mocks.history).toHaveBeenCalledWith(expect.objectContaining({ where: {
-      jobId: 'job', step: { startsWith: 'authoring-history:v8:authoring-response:page-2:content' },
+      jobId: 'job', OR: [{ step: 'authoring-history:v8:authoring-response:page-2:content' }, { step: { startsWith: 'authoring-history:v8:authoring-response:page-2:content:' } }],
     } }));
   });
   it.each(['targeted-repair', 'alternate-generation'] as const)('preserves a budgetable JSON animation request for %s', async strategy => {
@@ -61,6 +61,16 @@ describe('bounded recovery authoring scope', () => {
     expect(JSON.parse(reference.prompt)).toMatchObject({ sourceEvidence: { adoptedOriginalSources: '起始读数' },
       RECOVERY_DATA: { priorDrafts: [{ complete: true, text: '完整原稿：事实、条件和例题' }] } });
   });
+  it('isolates section 1 from section 10 and pins focused instructions only on new commands', async () => {
+    const invoke = (briefVersion?: 'focused-v1') => runWithGenerationExecution({
+      jobId: 'job', courseId: 'course', executionId: 'lease', recovery: recovery({
+        stage: 'teaching-narration', artifactId: 'spoken-section:1', briefVersion }),
+    }, () => prepareAuthorizedRecoveryPrompt('s', 'p', 'teaching-narration', { sectionId: 'teaching-section-1' }));
+    expect((await invoke()).system).not.toContain('referenceScope');
+    expect((await invoke('focused-v1')).system).toContain('referenceScope');
+    const prefix = 'authoring-history:v8:design-authoring:spoken-section:1';
+    expect(mocks.history.mock.calls[0][0].where.OR).toEqual([{ step: prefix }, { step: { startsWith: `${prefix}:` } }]);
+  });
   it('loads the auxiliary archive and leaves independent calls unchanged', async () => {
     await runWithGenerationExecution({ jobId: 'job', courseId: 'course', executionId: 'lease',
       recovery: recovery({ artifactId: 'aux:search-query', stage: 'search-query' }),
@@ -69,7 +79,7 @@ describe('bounded recovery authoring scope', () => {
       expect(await prepareAuthorizedRecoveryPrompt('s', 'p', 'scene-content', { pageId: 'healthy' })).toEqual({ system: 's', prompt: 'p' });
     });
     expect(mocks.history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ where: {
-      jobId: 'job', step: { startsWith: 'authoring-history:v8:aux-authoring:search-query' },
+      jobId: 'job', OR: [{ step: 'authoring-history:v8:aux-authoring:search-query' }, { step: { startsWith: 'authoring-history:v8:aux-authoring:search-query:' } }],
     } }));
   });
 });

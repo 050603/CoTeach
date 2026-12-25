@@ -278,6 +278,23 @@ describe('course generation model input', () => {
       messages: [{ role: 'user', content: 'prepared source' }] });
     expect(mocks.call.mock.calls[0][3]).toEqual(thinking);
   });
+  it('uses the same-task reference only for output headroom and sends and persists only the actual prompt', async () => {
+    mocks.call.mockReset().mockResolvedValue({ text: '<html></html>' });
+    const onResponse = vi.fn(), estimateInputTokens = vi.fn().mockReturnValue(100);
+    const budget = vi.fn((system: string) => system === 'old' ? 1200 : 800);
+    const call = withCourseGenerationAiCallContext(createCourseGenerationAiCall({
+      model: {} as LanguageModel, source: 'generate-classroom-interactive', vision: false,
+      outputBudget: budget, estimateInputTokens, modelContextWindow: 1600, onResponse,
+    }), { minimumBudgetInput: () => ({ system: 'old', prompt: 'old'.repeat(2000) }) });
+    await call('new', 'one plan');
+    expect(estimateInputTokens).toHaveBeenCalledExactlyOnceWith('new', 'one plan');
+    expect(mocks.call).toHaveBeenCalledOnce();
+    expect(mocks.call.mock.calls[0][0]).toMatchObject({ maxOutputTokens: 1200, system: 'new',
+      messages: [{ role: 'user', content: 'one plan' }] });
+    expect(onResponse).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      system: 'new', prompt: 'one plan', maxOutputTokens: 1200,
+    }));
+  });
   it('budgets only images actually sent to a vision model without charging base64 as text', async () => {
     mocks.call.mockReset().mockResolvedValue({ text: '{}' });
     const options = { model: {} as LanguageModel, source: 'capacity', maxOutputTokens: 1000,

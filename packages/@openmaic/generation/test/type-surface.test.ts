@@ -43,6 +43,8 @@ type _SceneContentKeys = Assert<
     | 'targetLanguage'
     | 'userRequirements'
     | 'allowProceduralSkill'
+    | 'interactiveActivityLifecycle'
+    | 'onWidgetBudgetReference'
     | 'editDirective'
     | 'baselineContent'
     | 'pblLoopFallback'

@@ -32,7 +32,7 @@ it('keeps at most the best actionable comparison in a demo and keeps ordinary qu
 
 describe('explicit interaction opt-in', () => {
   it.each((['standard', 'deep-interaction'] as const).flatMap(generationMode =>
-    (['course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry'] as const)
+    (['course-first-pass-v69-observation-led-ppt-composition', 'course-first-pass-v70-concrete-learning-entry', 'course-first-pass-v71-exploration-handoff', 'course-first-pass-v72-synchronized-exploration', 'course-first-pass-v73-classroom-instruments'] as const)
       .map(generationPolicyVersion => ({ generationMode, generationPolicyVersion }))))('retains saved v67 $generationMode execution and upfront planning in $generationPolicyVersion', ({ generationMode, generationPolicyVersion }) => {
     const saved = { generationMode, generationPolicyVersion: 'course-first-pass-v67-selected-materials-and-visible-grounding' as const };
     const current = { generationMode, generationPolicyVersion };

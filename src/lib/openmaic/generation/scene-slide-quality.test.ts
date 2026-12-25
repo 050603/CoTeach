@@ -77,14 +77,16 @@ describe('first-pass slide generation', () => {
     expect(ai).toHaveBeenCalledOnce();
   });
 
-  it('leaves malformed first-draft table evidence for the browser/structure audit', async () => {
+  it('reports malformed teaching tables before a partial slide can be accepted', async () => {
     const malformed = JSON.stringify({ elements: [
       { type: 'text', left: 60, top: 55, width: 800, height: 55, content: '<p>评价与拆解</p>' },
       { type: 'table', left: 80, top: 180, width: 840, height: 240, data: [[{ content: '缺少规范 text 的原始证据' }]] },
     ] });
     const ai = vi.fn().mockResolvedValue(malformed);
-    const result = await generateSceneContent(outline, ai);
-    expect(result && 'elements' in result && result.elements).toHaveLength(2);
+    const onFailure = vi.fn();
+    const result = await generateSceneContent(outline, ai, { onFailure });
+    expect(result).toBeNull();
+    expect(onFailure).toHaveBeenCalledWith(expect.objectContaining({ code: 'invalid-model-output', detail: expect.stringMatching(/table|cell/i) }));
     expect(ai).toHaveBeenCalledOnce();
   });
 });

@@ -408,28 +408,33 @@ export async function prepareClassroomPageAssets(input: PageAssetInput & {
 }): Promise<void> {
   throwIfAborted(input.signal);
   const { scene, outline } = input;
-  const warmed = await Promise.all((input.prewarmed ?? []).map(async warmup => ({ warmup, result: await warmup.settled })));
-  for (const { warmup } of warmed) {
+  const warmed = input.prewarmed ?? [];
+  // Both identities are available before either provider settles. Validate them
+  // together before dispatching any new work, then wait only on the matching receipt.
+  for (const warmup of warmed) {
     const expected = warmup.kind === 'image' ? imageWarmupFingerprint(outline, input.classroomId)
       : speechWarmupFingerprint(input, warmup.speechIds ?? []);
-    if (warmup.fingerprint !== expected) throw Object.assign(new Error('页面预热资源与最终正文、讲稿或语音配置身份不一致，保留原请求并停止重复购买'),
-      { code: 'CLASSROOM_PAGE_ASSET_IDENTITY_CHANGED', isRetryable: false });
+    if (warmup.fingerprint !== expected) {
+      await Promise.allSettled(warmed.map(item => item.settled));
+      throw Object.assign(new Error('页面预热资源与最终正文、讲稿或语音配置身份不一致，保留原请求并停止重复购买'),
+        { code: 'CLASSROOM_PAGE_ASSET_IDENTITY_CHANGED', isRetryable: false });
+    }
   }
   const outcomes = await Promise.allSettled([
     (async () => {
+      const warm = await warmed.find(item => item.kind === 'image')?.settled;
       if (!input.enableImageGeneration || !outline.mediaGenerations?.some(request => request.type === 'image')) return;
-      const warm = warmed.find(item => item.warmup.kind === 'image');
-      if (warm?.result.status === 'rejected') throw warm.result.reason;
-      const result = warm?.result.status === 'fulfilled' && warm.result.value ? warm.result.value
+      if (warm?.status === 'rejected') throw warm.reason;
+      const result = warm?.status === 'fulfilled' && warm.value ? warm.value
         : await generateMediaForClassroom([outline], input.classroomId, '', { image: true, video: false }, input.signal);
       replaceMediaPlaceholders([scene], result.mediaMap, [outline]);
       if (result.failures.length) throw Object.assign(new Error(result.failures.map(failure => failure.error).join('；')),
         { code: result.failures.find(failure => failure.code)?.code ?? 'CLASSROOM_PAGE_IMAGE_INCOMPLETE' });
     })(),
     (async () => {
+      const warm = await warmed.find(item => item.kind === 'tts')?.settled;
       if (!input.enableTTS || scene.audience === 'teacher' || scene.generationPurpose === 'teacher-resource') return;
-      const warm = warmed.find(item => item.warmup.kind === 'tts');
-      if (warm?.result.status === 'rejected') throw warm.result.reason;
+      if (warm?.status === 'rejected') throw warm.reason;
       await generateTTSForClassroom([scene], input.classroomId, '', input.signal, input.ttsTimingSelection);
       if (scene.content.type === 'slide') scene.actions = calibrateGeneratedVisualCues({
         outline, elements: scene.content.canvas.elements, actions: scene.actions ?? [],

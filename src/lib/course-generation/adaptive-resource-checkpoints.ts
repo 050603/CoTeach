@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/db/client';
+import { INTERACTIVE_GENERATION_POLICY_V3 } from '@openmaic/generation';
 import { getCourse } from '@/lib/session/server-store';
 import type { Course, AdaptiveBranchOutline } from '@/lib/session/types';
 import type { GenerateClassroomOptions, GenerateClassroomResult } from '@/lib/openmaic/server/classroom-generation';
@@ -68,8 +69,6 @@ export async function durableAdaptiveResource(course: Course, branch: AdaptiveBr
   const model = pinned?.generationModelString ?? recoveryRecord(current?.request).generationModelString
     ?? recoveryRecord(content?.request).generationModelString;
   if (typeof model !== 'string' || !model.trim()) throw strict('ADAPTIVE_RESOURCE_CONFIGURATION_REQUIRED', '个性化资源缺少已锁定的课程模型，请先确认生成配置。');
-  const policyPins = resolveCourseGenerationPolicyPins(pinned as CourseGenerationPolicyPins | undefined,
-    pinned ? 'saved-job' : 'new-request');
   // Freeze the original course's effective mode with a new branch request.
   // A paid historical configuration without this field retains its original
   // input shape; never retrofit the current default into its fingerprints.
@@ -78,6 +77,11 @@ export async function durableAdaptiveResource(course: Course, branch: AdaptiveBr
   const generationMode = pinned
     ? savedMode === 'deep-interaction' || savedMode === 'standard' ? savedMode : undefined
     : resolveCourseGenerationMode(parentRequest);
+  const newExploration = generationMode === 'deep-interaction'
+    && parentRequest.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY_V3;
+  const requestPins = pinned ?? (newExploration ? { interactiveGenerationPolicy: INTERACTIVE_GENERATION_POLICY_V3 } : undefined);
+  const policyPins = resolveCourseGenerationPolicyPins(requestPins as CourseGenerationPolicyPins | undefined,
+    pinned ? 'saved-job' : 'new-request');
   if (!pinned) await save('configuration', { generationModelString: model, sourceFingerprint, ...policyPins, generationMode });
   const key = (...parts: unknown[]) => fingerprintGenerationValue(parts);
   const matches = (saved: Record<string, unknown> | undefined, outline: { id: string }, modelFingerprint: string, inputFingerprint?: string) =>

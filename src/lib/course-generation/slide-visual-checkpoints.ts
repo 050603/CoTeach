@@ -76,6 +76,25 @@ export function slideVisualRequestFingerprint(contentInputFingerprint: string, s
       ...(images?.length ? { images: images.map((image) => fingerprintGenerationValue(image)) } : {}) }) });
 }
 
+// The whole-page author omits this optional line if font measurement fails.
+// Reconstruct only that exact original request. Never discard the source
+// catalog, protected units, attachments or authored page responsibilities.
+function withoutOptionalTextMeasurements(prompt: string): string | undefined {
+  const lines = prompt.split('\n');
+  const label = 'Optional source text measurement examples: ';
+  const index = lines.findIndex(line => line.startsWith(label));
+  if (index < 1 || !lines[index - 1]!.startsWith('Optional source provenance catalog (not immutable display slots): ')
+    || lines.some((line, i) => i !== index && line.startsWith(label))) return;
+  try {
+    const values = JSON.parse(lines[index]!.slice(label.length));
+    if (!Array.isArray(values) || !values.length || !values.every(value =>
+      typeof value?.contentRef === 'string' && Object.keys(value).length === 4
+      && [value.width, value.height, value.fontSize].every(n => Number.isFinite(n) && n > 0))) return;
+  } catch { return; }
+  lines.splice(index, 1);
+  return lines.join('\n');
+}
+
 /** Reconstruct exact published historical contracts after an unmeasurable
  * branch becomes supported or later feasible choices extend a valid prefix.
  * The raw loader still verifies the complete original request/source/model;
@@ -84,7 +103,8 @@ export function previousSlideVisualRequestFingerprints(outline: SceneOutline, co
   system: string, prompt: string, images?: readonly { id: string; src: string }[]): string[] {
   if (!usesRestoredSlideAuthoring(outline) || !system.includes(`## ${RESTORED_SLIDE_OPERATION}`)) return [];
   const previous = previousUnmeasuredDiagramPrompt(outline, prompt);
-  return [...(previous === null ? [] : [previous]), ...previousMeasuredDiagramPrefixPrompts(outline, prompt)]
+  const unmeasuredText = withoutOptionalTextMeasurements(prompt);
+  return [...(unmeasuredText ? [unmeasuredText] : []), ...(previous === null ? [] : [previous]), ...previousMeasuredDiagramPrefixPrompts(outline, prompt)]
     .map(savedPrompt => slideVisualRequestFingerprint(contentInputFingerprint, system, savedPrompt, images));
 }
 

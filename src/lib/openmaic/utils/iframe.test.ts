@@ -40,6 +40,38 @@ describe('patchHtmlForIframe activity bridge', () => {
       .filter((message) => message?.kind === 'activity-complete' || message?.kind === 'activity-reset') };
   }
 
+  it('reapplies a repeated parent snapshot only when local controls have diverged', () => {
+    const page = runPage('<select id="mode" data-sync><option>a</option><option>b</option></select>' +
+      '<input data-sync="muted" type="checkbox"><div data-sync="tab" data-sync-class="selected"></div>');
+    const frame = page.document.defaultView!;
+    const applied = vi.fn();
+    frame.addEventListener('sync-apply', applied);
+    const apply = (source = frame.parent) => frame.dispatchEvent(new frame.MessageEvent('message', { source,
+      data: { __maicInteractive: true, kind: 'apply-state', state: {
+        mode: { value: 'b' }, muted: { checked: true, value: 'on' }, tab: { active: true, class: 'selected' },
+      } } }));
+    apply(frame);
+    expect(applied).not.toHaveBeenCalled();
+    apply();
+    apply();
+    expect(applied).toHaveBeenCalledTimes(1);
+    const select = page.document.querySelector('select')!;
+    const checkbox = page.document.querySelector('input')!;
+    const tab = page.document.querySelector('div')!;
+    select.value = 'a';
+    apply();
+    expect(select.value).toBe('b');
+    checkbox.checked = false;
+    apply();
+    expect(checkbox.checked).toBe(true);
+    tab.classList.remove('selected');
+    apply();
+    expect(tab.classList.contains('selected')).toBe(true);
+    apply();
+    expect(applied).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(frame.parent.postMessage).mock.calls.some(([message]) => message.kind === 'learner-action')).toBe(false);
+  });
+
   it('retains trusted iframe controls without raw text or credentials and skips scripted input', () => {
     const page = runPage('<input id="reason"><input id="password" type="password"><input id="api-key"><button id="run">Run</button>', { documentRevision: 'current' });
     const frameWindow = page.document.defaultView!;
@@ -202,6 +234,36 @@ describe('patchHtmlForIframe activity bridge', () => {
     });
     activity.ready();
     expect(post.mock.calls.filter(([message]) => message?.kind === 'activity-ready')).toHaveLength(1);
+  });
+
+  it('samples sparse SVG marks in screen coordinates and requires an unobstructed paint hit', () => {
+    const page = runPage('<svg><g id="orbit"><path/><ellipse style="fill:none;stroke:blue;stroke-width:2"/></g><rect/></svg>', {
+      initialVisibleTargetIds: ['orbit'],
+    });
+    const frame = page.document.defaultView!;
+    const group = page.document.querySelector('g')!, mark = page.document.querySelector('ellipse')!;
+    const emptyPath = page.document.querySelector('path')!, mask = page.document.querySelector('rect')!;
+    const rect = new frame.DOMRect(20, 20, 180, 120);
+    for (const node of [group, emptyPath, mark]) vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(rect);
+    Object.assign(emptyPath, { getScreenCTM: () => ({}), getTotalLength: () => { throw Error('empty path'); }, getPointAtLength: vi.fn() });
+    const matrix = { a: 2, d: 2, e: 10, f: 5 };
+    const project = vi.fn(() => ({ x: 20, y: 80 }));
+    Object.assign(mark, { getScreenCTM: () => matrix, getTotalLength: () => 50, getPointAtLength: () => ({ matrixTransform: project }) });
+    let covered = true;
+    Object.defineProperty(page.document, 'elementsFromPoint', { value: (x: number, y: number) =>
+      x === 20 && y === 80 ? (covered ? [mask, mark] : [mark]) : [group.parentElement] });
+    const activity = (frame as unknown as { __maicActivity: { ready: () => void } }).__maicActivity;
+    const ready = () => vi.mocked(frame.parent.postMessage).mock.calls.filter(([m]) => m.kind === 'activity-ready');
+    activity.ready();
+    expect(project).toHaveBeenCalledWith(matrix);
+    expect(ready()).toHaveLength(0);
+    covered = false;
+    mark.style.opacity = '0';
+    activity.ready();
+    expect(ready()).toHaveLength(0);
+    mark.style.opacity = '1';
+    activity.ready();
+    expect(ready()).toHaveLength(1);
   });
 
   it('keeps declarative completion and reset controls as compatibility fallbacks', () => {

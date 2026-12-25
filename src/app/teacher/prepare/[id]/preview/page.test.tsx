@@ -122,10 +122,11 @@ function setConfigurableCourse() {
 describe('course publication readiness', () => {
   it('shows saved generation failures in the course overview with a route back to progress', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(url.endsWith('/design-workspace')
-      ? { jobs: { design: { status: 'completed' }, classroom: { status: 'failed', error: '课程生成遇到问题。请联系管理员协助排查。' } } }
+      ? { jobs: { design: { status: 'completed' }, classroom: { status: 'failed', error: 'PRIVATE_DIAGNOSTIC' } } }
       : { issues: [], repair: { status: 'idle' }, syncRepair: { status: 'idle' } })));
     render(<PreviewCoursePage />);
-    expect(await screen.findByText('课程生成遇到问题。请联系管理员协助排查。')).toBeVisible();
+    expect(await screen.findByText('课程生成异常中断，已保存当前进度，请联系管理员处理。')).toBeVisible();
+    expect(screen.queryByText('PRIVATE_DIAGNOSTIC')).toBeNull();
     expect(screen.getByRole('link', { name: '查看生成状态' })).toHaveAttribute('href', '/teacher/prepare/course/verify');
   });
 

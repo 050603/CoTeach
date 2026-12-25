@@ -125,7 +125,7 @@ describe("buildQuickClassroomArtifacts", () => {
       events: [{ step: "generating_scenes", progress: 40, message: "正在制作页面", scenesGenerated: 2, totalScenes: 6, ts: 1 }],
     });
     const artifact = buildQuickClassroomArtifacts(snapshot, { aiLearningOnly: true })[0];
-    expect(artifact.title).toBe("课堂页面制作等待继续");
+    expect(artifact.title).toBe("课堂页面制作已中断");
     expect(artifact.visualization?.generationPlan).toMatchObject({ completedScenes: 2, phaseIndex: 1, status: "failed" });
   });
 

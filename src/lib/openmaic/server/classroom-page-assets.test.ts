@@ -110,6 +110,46 @@ describe('frozen-page assets', () => {
     expect(scene.actions?.[0]).toMatchObject({ id: 'speech-a', text: '保留完整原讲稿。' });
   });
 
+  it.each(['image', 'tts'] as const)('does not hold the other resource behind a slow %s warmup', async kind => {
+    const gate = Promise.withResolvers<void>();
+    const scene = page();
+    const request = { outline, scene, classroomId: 'stable-final', enableImageGeneration: true,
+      enableTTS: true, ttsTimingSelection: timing };
+    if (kind === 'image') mocks.media.mockImplementationOnce(async () => {
+      await gate.promise;
+      return { mediaMap: { 'image-a': '/saved/image.png' }, failures: [] };
+    });
+    else mocks.speech.mockImplementationOnce(() => gate.promise);
+    const warmup = prewarmClassroomPageAssets({ ...request, kind })!;
+    const pending = prepareClassroomPageAssets({ ...request, prewarmed: [warmup] });
+    try {
+      await vi.waitFor(() => expect(kind === 'image' ? mocks.speech : mocks.replace).toHaveBeenCalledOnce());
+      expect(mocks.media).toHaveBeenCalledOnce();
+      expect(mocks.speech).toHaveBeenCalledOnce();
+    } finally { gate.resolve(); await pending; }
+    expect(mocks.media).toHaveBeenCalledOnce();
+    expect(mocks.speech).toHaveBeenCalledTimes(kind === 'tts' ? 2 : 1);
+  });
+
+  it('checks every warmup identity before dispatch and drains the original operation on mismatch', async () => {
+    const gate = Promise.withResolvers<void>();
+    mocks.speech.mockImplementationOnce(() => gate.promise);
+    const scene = page();
+    const request = { outline, scene, classroomId: 'stable-final', enableImageGeneration: true,
+      enableTTS: true, ttsTimingSelection: timing };
+    const warmup = prewarmClassroomPageAssets({ ...request, kind: 'tts' })!;
+    const pending = prepareClassroomPageAssets({ ...request, classroomId: 'changed', prewarmed: [warmup] });
+    let settled = false;
+    void pending.finally(() => { settled = true; }).catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(mocks.speech).toHaveBeenCalledOnce());
+      expect(settled).toBe(false);
+      expect(mocks.media).not.toHaveBeenCalled();
+    } finally { gate.resolve(); }
+    await expect(pending).rejects.toMatchObject({ code: 'CLASSROOM_PAGE_ASSET_IDENTITY_CHANGED' });
+    expect(mocks.speech).toHaveBeenCalledOnce();
+  });
+
   it('drains successful paid work before surfacing the other resource failure', async () => {
     let speechDone!: () => void;
     const speech = new Promise<void>(resolve => { speechDone = resolve; });

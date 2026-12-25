@@ -40,8 +40,8 @@ export async function reserveRecoveryContentCall(source: string, call: {
       }
       throw Object.assign(new Error('该局部修复请求已发送或结果未知，不能重复购买。'), { code: 'LLM_RETRY_BUDGET_EXHAUSTED', isRetryable: false });
     }
-    if (receipts.length >= MAX_RECOVERY_CONTENT_CALLS) throw Object.assign(
-      new Error('该失败资源已用完两次新增内容调用，原稿与诊断均已保留。'), { code: 'GENERATION_RECOVERY_BUDGET_EXHAUSTED', isRetryable: false });
+    if (receipts.length >= (recovery.maxReplacementCalls ?? MAX_RECOVERY_CONTENT_CALLS)) throw Object.assign(
+      new Error('该失败资源已用完新增内容调用预算，原稿与诊断均已保留。'), { code: 'GENERATION_RECOVERY_BUDGET_EXHAUSTED', isRetryable: false });
     await tx.generationCheckpoint.create({ data: { jobId: execution.jobId, step, state: {
       schemaVersion: 1, cycleId: recovery.cycleId, requestId: recovery.requestId, strategy: recovery.strategy,
       artifactId: recovery.artifactId, stage: recovery.stage, source, ...(providerCallId ? { providerCallId } : {}),

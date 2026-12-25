@@ -166,3 +166,26 @@ describe('bounded matching in new section assessments', () => {
     expect(() => compileAuthoredQuizQuestions([{ ...draft, assessedLeftIds: ['l1', 'l2'], analysis: '操作[0]用于第一项。' }], workload)).toThrow('feedback');
   });
 });
+
+describe('explicit matching keys across independently ordered columns', () => {
+  const item = { type: 'matching', question: '将城市与所在国家配对。', pairs: [
+    { left: '开罗', leftId: 'a', right: '法国', rightId: 'one' },
+    { left: '巴黎', leftId: 'b', right: '日本', rightId: 'two' },
+    { left: '东京', leftId: 'c', right: '埃及', rightId: 'three' },
+  ], answer: ['c:two', 'a:three', 'b:one'] };
+  it('keeps text, ids, grading and a second normalization in agreement', () => {
+    const draft = compileAuthoredQuizQuestions([item], { maxItems: 1 })[0];
+    for (const quiz of [draft, normalizeQuizQuestions([item]).questions[0], normalizeQuizQuestions([draft]).questions[0]]) {
+      expect(quiz.answer).toEqual(['a:three', 'b:one', 'c:two']);
+      expect(quiz.matchingPairs?.map(pair => [pair.left, pair.right])).toEqual([
+        ['开罗', '埃及'], ['巴黎', '法国'], ['东京', '日本'],
+      ]);
+    }
+    expect(item.pairs[0].right).toBe('法国');
+  });
+  it.each([['a:one', 'b:one', 'c:two'], ['a:one', 'b:two', 'z:three'], ['c:one', 'c:two', 'a:three']])(
+    'does not infer a key from row order on conflict %s %s %s', (...answer) => {
+      expect(() => compileAuthoredQuizQuestions([{ ...item, answer }])).toThrow('matching answer');
+      expect(normalizeQuizQuestions([{ ...item, answer }]).questions[0].type).not.toBe('matching');
+    });
+});

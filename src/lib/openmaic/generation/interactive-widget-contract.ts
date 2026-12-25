@@ -1,7 +1,7 @@
 import { isWidgetType } from '@openmaic/dsl';
 import type { WidgetType } from '../types/widgets';
 import type { WidgetOutline } from '../types/generation';
-import { INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, type InteractiveGenerationPolicy } from '@openmaic/generation';
+import { isExploratoryInteractivePolicy, isInteractiveGenerationPolicy, type InteractiveGenerationPolicy } from '@openmaic/generation';
 
 /** Only the pinned source envelope may supply a missing task. An existing
  * page-level task stays authoritative; natural language is never compared. */
@@ -14,7 +14,7 @@ export function resolveInteractiveLearningTaskAlias(input: {
   }
   if (!input.widgetOutline || typeof input.widgetOutline !== 'object' || Array.isArray(input.widgetOutline)) return undefined;
   const task = (input.widgetOutline as Record<string, unknown>).learningTask;
-  if (input.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY && task
+  if (isExploratoryInteractivePolicy(input.interactiveGenerationPolicy) && task
     && typeof task === 'object' && !Array.isArray(task)) {
     const exploration = task as Record<string, unknown>;
     // Some complete exploration drafts put the explicit operation in the
@@ -76,7 +76,7 @@ export function normalizeInteractiveWidgetContract(input: {
   const describedSimulation = hasLabeledControls(config.controls) && hasLabeledControls(config.readouts)
     && hasText(input.learningTask ?? config.learningTask) && hasText(config.expectedOutput) && hasText(config.designIdea)
     && Array.isArray(config.keyVariables) && config.keyVariables.every(variable => variable && variable.range);
-  if (input.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY && widgetType === undefined
+  if (isExploratoryInteractivePolicy(input.interactiveGenerationPolicy) && widgetType === undefined
     && config.widgetType === undefined && !['gameType', 'nodes', 'edges', 'language', 'scene3d', 'responseInputs'].some(key => key in config)
     && !(input.interactionDecision && typeof input.interactionDecision === 'object' && 'widgetType' in input.interactionDecision)
     && hasNamedEntries(config.keyVariables, 'name') && (explicitSimulation || describedSimulation)) widgetType = 'simulation';

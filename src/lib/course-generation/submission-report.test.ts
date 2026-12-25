@@ -31,6 +31,60 @@ function section(row: SubmissionJobVersion, n: number, verdict: boolean | null, 
 }
 
 describe('read-only original teacher submission cohort', () => {
+  it('accounts for stage usage and matched charges once, with coverage for provider subsets and estimates', () => {
+    const d = design(), c = content(d), other = design('other', { jobId: 'other' });
+    const paid = call(c.jobId, 'paid', { stage: 'scene-content', inputTokens: 75, outputTokens: 25,
+      cacheReadTokens: 40, cacheWriteTokens: 0, reasoningTokens: 12 });
+    const r = report([d, c, other, content(other)], [paid, paid,
+      call(other.jobId, 'second', { stage: 'scene-content', tokens: 35, inputTokens: 30, outputTokens: 5 }),
+      call(c.jobId, 'estimate', { stage: 'scene-content', tokens: 18, inputTokens: 8, outputTokens: 10, source: 'estimated' }),
+      call(d.jobId, 'private', { stage: 'private-model-id', purpose: 'private-evidence', tokens: 17 })],
+    [{ callId: 'paid', amountMicroCny: 14 }, { callId: 'second', amountMicroCny: 2 }]);
+    expect(r.groups.fullCourse.usageByStage['scene-content']).toMatchObject({
+      provider: { calls: 2, totalTokens: 135, inputTokens: 105, outputTokens: 30, cacheReadTokens: 40,
+        cacheWriteTokens: 0, reasoningTokens: 12, observed: { inputTokens: 2, cacheReadTokens: 1, cacheWriteTokens: 1, reasoningTokens: 1 } },
+      estimated: { calls: 1, totalTokens: 18, cacheReadTokens: null, observed: { cacheReadTokens: 0 } },
+      matchedInvoiceCalls: 2, matchedInvoiceMicroCny: 16,
+    });
+    expect(r.groups.fullCourse.usageByStage.unknown.provider.totalTokens).toBe(17);
+    expect(JSON.stringify(r)).not.toContain('private-');
+    const conflict = report([d, c], [paid, { ...paid, cacheReadTokens: 4 }]);
+    expect(conflict.results[0]!.usage).toMatchObject({ conflictingCalls: 1, byStage: {}, observedCalls: 0 });
+  });
+
+  it('separates one-pass delivery, an in-flight repair, a transport retry and automatic versus explicit recovery', () => {
+    const d = design(), c = content(d);
+    const initial = call(c.jobId, 'initial', { stage: 'generate-classroom-interactive', purpose: 'initial' });
+    const repair = call(c.jobId, 'patched', { stage: initial.stage, purpose: 'interactive-runtime-patch' });
+    const recovered = (automatic: boolean) => {
+      const request = { requestId: 'recover', strategy: 'targeted-repair' as const, automatic, originalJobVersion: 1, at: at(5).toISOString() };
+      return content(d, { attempt: 2, request: { ...c.request, generationRecovery: { schemaVersion: 1, cycles: {
+        cycle: { artifactId: 'page', stage: 'content', category: 'invalid-output', attempts: [request] },
+      } } } });
+    };
+    expect(report([d, c], [initial]).groups.fullCourse).toMatchObject({
+      firstCompletionSupported: 1, completedWithoutTeacherRecovery: 1, completedWithAutomaticRepair: 0,
+    });
+    expect(report([d, c], [initial, repair, repair]).groups.fullCourse).toMatchObject({
+      firstCompletionSupported: 0, completedWithoutTeacherRecovery: 1, completedWithAutomaticRepair: 1, repairCalls: 1,
+    });
+    expect(report([d, c], [{ ...initial, providerOutcome: 'failed' },
+      call(c.jobId, 'transport', { stage: initial.stage, transportRetry: true, attempt: 2 })]).groups.fullCourse).toMatchObject({
+      firstCompletionSupported: 0, outcomes: { completedAfterTransportRetry: 1 }, transportRetryCalls: 1,
+      usageByStage: { 'generate-classroom-interactive': { transportRetryCalls: 1, failedCalls: 1 } },
+    });
+    const repaired = [initial, { ...repair, recoveryId: 'recover' }];
+    expect(report([d, recovered(true)], repaired).groups.fullCourse).toMatchObject({
+      firstCompletionSupported: 0, completedWithoutTeacherRecovery: 1, completedWithAutomaticRepair: 1, automaticRecoveries: 1,
+    });
+    expect(report([d, recovered(false)], repaired).groups.fullCourse).toMatchObject({
+      firstCompletionSupported: 0, completedWithoutTeacherRecovery: 0, outcomes: { completedAfterExplicitRecovery: 1 },
+    });
+    expect(report([d, recovered(true)], [initial, { ...repair, recoveryId: 'unrelated' }]).results[0]).toMatchObject({
+      completedWithoutTeacherRecovery: false, outcome: 'completedPathUncertain',
+    });
+  });
+
   it('joins both workers by confirmed handoff, separates delivery/teacher/section, and omits private identifiers', () => {
     const d = design(), c = content(d, { firstPassSealRecorded: true });
     const r = report([d, c, { ...d }], [call(c.jobId, 'provider'), call(d.jobId, 'estimate', { source: 'estimated', tokens: 13 }),

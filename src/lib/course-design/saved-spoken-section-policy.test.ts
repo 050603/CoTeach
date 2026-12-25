@@ -5,7 +5,25 @@ import { savedSpokenSectionPolicy, SPOKEN_SECTION_POLICY, PREVIOUS_TEXTBOOK_PROG
 import { COURSE_GENERATION_POLICY_VERSION, PREVIOUS_TEXTBOOK_PROGRESSION_GENERATION_POLICY_VERSION, PREVIOUS_COHERENT_CASE_GENERATION_POLICY_VERSION, PREVIOUS_TEACHING_ARC_GENERATION_POLICY_VERSION, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 
 describe('source policy of a durable course request', () => {
-  it('keeps v69 unstarted, paid and unknown source40 sections separate from new v70/source41', () => {
+  it('retains v70 and source41 for queued requests and checkpoints even after a new default is deployed', () => {
+    const saved = { generationPolicyVersion: 'course-first-pass-v70-concrete-learning-entry' } as const;
+    const historical = 'source-spoken-section-v41-concrete-learning-entry';
+    expect(savedSpokenSectionPolicy([], spokenSectionPolicyForSavedRequest(saved))).toBe(historical);
+    for (const state of [{ authoringPolicy: historical, attemptsStarted: 0 },
+      { authoringPolicy: historical, attemptsStarted: 1 }, { authoringPolicy: historical, rawResponse: '{}' }]) {
+      expect(savedSpokenSectionPolicy([{ state }], SPOKEN_SECTION_POLICY)).toBe(historical);
+    }
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: 'course-first-pass-v74-learner-agency' })).toBe(SPOKEN_SECTION_POLICY);
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: 'course-first-pass-v73-classroom-instruments' })).toBe(SPOKEN_SECTION_POLICY);
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: 'course-first-pass-v72-synchronized-exploration' }))
+      .toBe('source-spoken-section-v43-shared-observations');
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: 'course-first-pass-v71-exploration-handoff' }))
+      .toBe('source-spoken-section-v42-exploration-handoff');
+    expect(() => savedSpokenSectionPolicy([{ state: { authoringPolicy: historical } },
+      { state: { authoringPolicy: SPOKEN_SECTION_POLICY } }])).toThrow('合同冲突');
+  });
+
+  it('keeps v69 unstarted, paid and unknown source40 sections separate from the current policy', () => {
     const request = { generationPolicyVersion: 'course-first-pass-v69-observation-led-ppt-composition' } as const;
     const original = structuredClone(request);
     const historical = 'source-spoken-section-v40-observation-led-ppt-composition';
@@ -16,7 +34,7 @@ describe('source policy of a durable course request', () => {
       expect(savedSpokenSectionPolicy([{ state }], SPOKEN_SECTION_POLICY)).toBe(historical);
     }
     expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION }))
-      .toBe('source-spoken-section-v41-concrete-learning-entry');
+      .toBe('source-spoken-section-v43-shared-observations');
     expect(() => savedSpokenSectionPolicy([{ state: { authoringPolicy: historical } },
       { state: { authoringPolicy: SPOKEN_SECTION_POLICY } }])).toThrow('合同冲突');
     expect(request).toEqual(original);
@@ -32,7 +50,7 @@ describe('source policy of a durable course request', () => {
       expect(savedSpokenSectionPolicy([{ state }], SPOKEN_SECTION_POLICY)).toBe(historical);
     }
     expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION })).toBe(SPOKEN_SECTION_POLICY);
-    expect(SPOKEN_SECTION_POLICY).toBe('source-spoken-section-v41-concrete-learning-entry');
+    expect(SPOKEN_SECTION_POLICY).toBe('source-spoken-section-v43-shared-observations');
     expect(() => savedSpokenSectionPolicy([{ state: { authoringPolicy: historical } },
       { state: { authoringPolicy: SPOKEN_SECTION_POLICY } }])).toThrow('合同冲突');
   });

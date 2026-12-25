@@ -3,13 +3,20 @@ import { loadSnippet } from './prompts/loader.js';
 import type { SnippetId } from './prompts/types.js';
 
 /** Explicit opt-in: historical outlines retain their exact authoring prompts. */
+export const INTERACTIVE_GENERATION_POLICY_V3 = 'baseline-interactive-v3';
 export const INTERACTIVE_GENERATION_POLICY = 'baseline-interactive-v2';
 export const LEGACY_INTERACTIVE_GENERATION_POLICY = 'baseline-interactive-v1';
 export type InteractiveGenerationPolicy = typeof INTERACTIVE_GENERATION_POLICY
+  | typeof INTERACTIVE_GENERATION_POLICY_V3
   | typeof LEGACY_INTERACTIVE_GENERATION_POLICY;
 
+export function isExploratoryInteractivePolicy(value: unknown): value is
+  typeof INTERACTIVE_GENERATION_POLICY | typeof INTERACTIVE_GENERATION_POLICY_V3 {
+  return value === INTERACTIVE_GENERATION_POLICY || value === INTERACTIVE_GENERATION_POLICY_V3;
+}
+
 export function isInteractiveGenerationPolicy(value: unknown): value is InteractiveGenerationPolicy {
-  return value === INTERACTIVE_GENERATION_POLICY || value === LEGACY_INTERACTIVE_GENERATION_POLICY;
+  return isExploratoryInteractivePolicy(value) || value === LEGACY_INTERACTIVE_GENERATION_POLICY;
 }
 
 export const INTERACTIVE_GENERATION_BASELINE_COMMIT =
@@ -21,6 +28,7 @@ export const INTERACTIVE_GENERATION_BASELINE_COMMIT =
  * the caller's responsibility; no extra planning call or scene quota is added.
  */
 export function baselineInteractiveDesignGuidance(policy: InteractiveGenerationPolicy = INTERACTIVE_GENERATION_POLICY): string {
+  if (policy === INTERACTIVE_GENERATION_POLICY_V3) return loadSnippet('baseline-interactive-design-v3');
   return loadSnippet(policy === LEGACY_INTERACTIVE_GENERATION_POLICY
     ? 'baseline-interactive-design-v1' : 'baseline-interactive-design-v2');
 }

@@ -1,3 +1,6 @@
+import { FREE_DESIGN_CONTRACT } from '@/lib/openmaic/generation/free-design';
+import { EXPERIENCE_OUTLINE } from '@/lib/openmaic/generation/subject-experience';
+import { usesFreeDesign, usesLearnerAgency, usesSubjectExperience, LEARNER_AGENCY_OUTLINE } from '@/lib/openmaic/generation/learner-agency';
 import { LECTURE_ASSESSMENT_ID } from './lecture-assessment';
 import { parseFormulaWalkthrough } from '@/lib/openmaic/teaching-animation/formula-walkthrough';
 import { usesSourceGroundedLecture } from '@/lib/course-design/section-lecture-policy';
@@ -20,7 +23,7 @@ import { loadSnippet } from "@/lib/openmaic/prompts";
 import type { PageLearningTask, SharedTeachingContext, TeacherReviewItem, TeachingBrief, TeachingDifficultyStrategy, TeachingLearningBoundary, TeachingResourceNeed, TeachingTaskConnection, TeachingUnderstandingCriteria } from "@/lib/course-quality-review/types";
 import { deriveTeachingLearningBoundaries, groupKnowledgePointsBySection } from "@/lib/course-design/learning-boundary";
 import type { MediaGenerationRequest } from "@/lib/openmaic/media/types";
-import { baselineInteractiveDesignGuidance, compileDiagramComponent, DIAGRAM_TOPOLOGIES, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, validateDiagramPlan, normalizeDiagramEdgeEndpoints, normalizeDiagramPlan as executableDiagramPlan, DiagramValidationError, resolveDiagramSequenceGroups, type DiagramPlan, type InteractiveGenerationPolicy } from "@openmaic/generation";
+import { baselineInteractiveDesignGuidance, compileDiagramComponent, DIAGRAM_TOPOLOGIES, DIAGRAM_AUTHORING_CONTRACT, isExploratoryInteractivePolicy, isInteractiveGenerationPolicy, validateDiagramPlan, normalizeDiagramEdgeEndpoints, normalizeDiagramPlan as executableDiagramPlan, DiagramValidationError, resolveDiagramSequenceGroups, type DiagramPlan, type InteractiveGenerationPolicy } from "@openmaic/generation";
 import type { TextbookTeachingOrder } from "@/lib/textbook/teaching-order";
 import type { CourseEvidenceSnapshot, CourseEvidenceSource, CourseSourceSequenceContract } from "@/lib/textbook/course-evidence-types";
 import { findBlueprintFigureSequenceIssues } from "@/lib/textbook/course-visual-binding";
@@ -40,7 +43,7 @@ import { buildTeachingSpeechBudget, type TeacherSpeechPart, type TeacherSpeechTa
 import type { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
 import { REFERENCE_LECTURE_TYPOGRAPHY } from '@/lib/openmaic/generation/slide-presentation-typography';
 import { formatLecturePresentationReference } from '@/lib/openmaic/generation/lecture-presentation-reference';
-import { bestDemoInteraction, isLectureOnlyMode, projectInteractivePageToLecture, usesUpfrontInteractionPlanning, usesContinuousLecturePolicy, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from "@/lib/openmaic/generation/interaction-mode-policy";
+import { bestDemoInteraction, isLectureOnlyMode, projectInteractivePageToLecture, projectSubjectExperience, usesUpfrontInteractionPlanning, usesContinuousLecturePolicy, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from "@/lib/openmaic/generation/interaction-mode-policy";
 import { spokenBlueprintCoverageDiagnostics, spokenBlueprintIssues } from './teaching-section-authoring';
 import { PPT_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
 import { normalizePageDisplayGroups, projectPageDisplayGroups } from './page-display-groups';
@@ -102,7 +105,7 @@ export type TeachingBlueprintInput = {
   demoInteractionTarget?: { knowledgePointId: string; reason: string } | null;
   sectionLecturePolicy?: TeachingBlueprintSection['sectionLecturePolicy'];
   priorTeachingEvidencePolicy?: typeof import('./prior-teaching-evidence').PRIOR_TEACHING_EVIDENCE_POLICY;
-  manuscriptPptCues?: true | 'native-targets-v1' | 'planned-ppt-v1';
+  manuscriptPptCues?: true | 'native-targets-v1' | 'planned-ppt-v1' | 'planned-ppt-v2';
   firstPassMicrocourse?: {
     speechTarget?: TeacherSpeechTarget;
     manuscriptAssembly?: { parts: TeacherSpeechPart[]; preferTargetLength?: true };
@@ -616,7 +619,8 @@ function blueprintFingerprint(
       ? { interactiveGenerationPolicy: input.interactiveGenerationPolicy } : {}),
     ...((!policy || policy === TEACHING_BLUEPRINT_POLICY_VERSION) && usesUpfrontInteractionPlanning(input)
       ? { teachingCapabilities: teachingInteractionCapabilities(input) } : {}),
-    ...((input.generationPolicyVersion === "course-first-pass-v52-guided-thinking-and-case-context"
+    ...((usesLearnerAgency(input.generationPolicyVersion) && input.generationMode === 'deep-interaction'
+      || input.generationPolicyVersion === "course-first-pass-v52-guided-thinking-and-case-context"
       || input.generationPolicyVersion === "course-first-pass-v53-upfront-capabilities-and-illustrated-cases"
       || input.generationPolicyVersion === "course-first-pass-v54-case-image-state-consistency"
       || input.generationPolicyVersion === "course-first-pass-v55-relation-led-visual-teaching"
@@ -1493,7 +1497,7 @@ export function buildTeachingBlueprintPrompt(
   }
   const baselineInteraction = input.generationMode === 'deep-interaction'
     && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy);
-  const exploratoryInteraction = baselineInteraction && input.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY;
+  const exploratoryInteraction = baselineInteraction && isExploratoryInteractivePolicy(input.interactiveGenerationPolicy);
   const lecturePlanning = usesUpfrontInteractionPlanning(input) && input.generationMode !== 'deep-interaction';
   const boundaryGroups = input.sectionPlans?.length
     ? input.sectionPlans
@@ -1927,7 +1931,7 @@ ${JSON.stringify(returnExample, null, 2)}
     system: `${prompt.system
       .replace('只有明确提供作答操作的 type=interactive 页面才可规划课中作答。',
         'type=interactive 用可操作的变量、结构、代码或视角和即时因果解释帮助直观理解，不布置知识作答；原始资料中的题目与说明推理要求归入已有章节检测责任。')
-      .replace('独立作答放在正式测验或可操作互动中。', '独立作答放在正式章节测验中。')}\n\n${baselineInteractiveDesignGuidance(input.interactiveGenerationPolicy)}\n在同一次首稿中先依据原始资料、已确认目标与理解难点选择真正帮助理解的互动机制，再共同编写对应的可见状态、读数、即时因果讲解与完整页面正文，不设互动比例或类型配额。互动页 learningTask 描述探索操作，expectedOutput 只指系统展示的结果，不是学生需要填写的答案；widgetOutline.designIdea 说明学生改变什么、观察什么及如何形成理解，完整声明变量范围与单位、控件、读数、反馈和重置。不默认 gameType=quiz，不强制问题、自己的话、记录、responseInputs 或正确性门槛；既有桥接记录真实操作事件，可附当前状态快照，不声称完整状态已入库。completion 是学生点击始终可用的中性“完成探索”控件自主继续，不在首次操作时自动完成，不检查知识掌握、固定次数或时长。来源中的题目、独立判断与说明依据要求归入现有章节检测，不在互动重复答题；保留知识内容和机制、全部来源事实、确认目标、教学顺序及完整PPT讲稿。操作与转换使用既有内容预算，不占学生机动时间，不增加调用。`,
+      .replace('独立作答放在正式测验或可操作互动中。', '独立作答放在正式章节测验中。')}\n\n${usesFreeDesign(input.generationPolicyVersion) ? FREE_DESIGN_CONTRACT : `${usesSubjectExperience(input.generationPolicyVersion) ? EXPERIENCE_OUTLINE : usesLearnerAgency(input.generationPolicyVersion) ? LEARNER_AGENCY_OUTLINE : baselineInteractiveDesignGuidance(input.interactiveGenerationPolicy)}\n在同一次首稿中先依据原始资料、已确认目标与理解难点选择真正帮助理解的互动机制，再共同编写对应的可见状态、读数、即时因果讲解与完整页面正文，不设互动比例或类型配额。互动页 learningTask 描述探索操作，expectedOutput 只指系统展示的结果，不是学生需要填写的答案；widgetOutline.designIdea 说明学生改变什么、观察什么及如何形成理解，完整声明变量范围与单位、控件、读数、反馈和重置。不默认 gameType=quiz，不强制问题、自己的话、记录、responseInputs 或正确性门槛；既有桥接记录真实操作事件，可附当前状态快照，不声称完整状态已入库。completion 是学生点击始终可用的中性“完成探索”控件自主继续，不在首次操作时自动完成，不检查知识掌握、固定次数或时长。来源中的题目、独立判断与说明依据要求归入现有章节检测，不在互动重复答题；保留知识内容和机制、全部来源事实、确认目标、教学顺序及完整PPT讲稿。操作与转换使用既有内容预算，不占学生机动时间，不增加调用。`}`,
     user: `互动生成策略：${input.interactiveGenerationPolicy}\n${prompt.user.replace(
       'learningTask 仅在具备实际作答控件的 interactive 页确有学习价值时提供；slide 页的判断示范在 example/concept 解释节点完整展开',
       'learningTask 仅在实际探索有理解价值的 interactive 页提供，描述操控与可观察结果；不将 expectedOutput 变成学生作答；slide 页的判断示范在 example/concept 解释节点完整展开')}`,
@@ -2326,7 +2330,8 @@ function normalizeRawBlueprint(
         return normalized ? [normalized] : [];
       }))];
       const unitKnowledgeIds = [...new Set(unitIds.flatMap((id) => unitById.get(id)?.knowledgePointIds ?? []))];
-      const interactiveProjection = isLectureOnlyMode(input) ? projectInteractivePageToLecture(rawPage) : { page: rawPage };
+      const interactiveProjection = isLectureOnlyMode(input) ? projectInteractivePageToLecture(rawPage)
+        : acceptedSection ? { page: rawPage } : projectSubjectExperience(rawPage, input);
       if ('diagnostic' in interactiveProjection && interactiveProjection.diagnostic) projectionDiagnostics.push(String(interactiveProjection.diagnostic));
       const requestedType = interactiveProjection.page.type === "interactive" ? "interactive" : "slide";
       const declaredWidget = requestedType === 'interactive' && input.generationMode === 'deep-interaction'

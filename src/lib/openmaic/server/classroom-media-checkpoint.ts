@@ -1,11 +1,24 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 
 /** Publish a complete file; a killed writer can leave only an unused temp file. */
 export async function writeClassroomMediaAtomically(filename: string, value: string | Uint8Array,
   exclusive = false, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
+  // Only retry an uncommitted local write of these exact received bytes.
+  // The provider call, reservation, download and decoding are outside this loop.
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try { return await publishMediaFile(filename, value, exclusive, signal); }
+    catch (error) {
+      if (attempt >= 2 || !['EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE', 'EINTR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      await delay(50 * (attempt + 1), undefined, { signal });
+    }
+  }
+}
+
+async function publishMediaFile(filename: string, value: string | Uint8Array, exclusive: boolean, signal?: AbortSignal) {
   const temporary = `${filename}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(temporary, value, { mode: 0o600, signal });

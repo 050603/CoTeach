@@ -1,4 +1,4 @@
-import { INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, type InteractiveGenerationPolicy } from '@openmaic/generation';
+import { INTERACTIVE_GENERATION_POLICY_V3, isInteractiveGenerationPolicy, type InteractiveGenerationPolicy } from '@openmaic/generation';
 import type { CourseGenerationMode, SceneOutline } from '../types/generation';
 
 /** Only submission boundaries opt in. Absence on a saved request stays legacy. */
@@ -6,7 +6,7 @@ export function newInteractiveGenerationPins(input: { generationMode?: CourseGen
   interactiveGenerationPolicy: InteractiveGenerationPolicy | undefined;
 } {
   return { interactiveGenerationPolicy: input.generationMode === 'deep-interaction'
-    ? INTERACTIVE_GENERATION_POLICY : undefined };
+    ? INTERACTIVE_GENERATION_POLICY_V3 : undefined };
 }
 
 export function activeInteractiveGenerationPolicy(input: {

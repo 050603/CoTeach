@@ -10,6 +10,7 @@ export function compileManuscriptInteractiveActions(input: {
   outline: SceneOutline;
   content: GeneratedInteractiveContent;
   narration: NarrationModuleOutput;
+  verifyMountedDesign?: boolean;
 }): Action[] {
   const { outline, content, narration } = input;
   const plan = outline.interactionPlan ?? outline.teachingBrief?.interactionPlan;
@@ -19,6 +20,7 @@ export function compileManuscriptInteractiveActions(input: {
   const targets = [...new Set([...plan.initialVisibleTargetIds, ...plan.stages.flatMap(stage => stage.targetIds)])];
   const issues = findInteractiveRuntimeContractIssues(content.html, {
     requiredTargetIds: targets, requireReady: true, activityLifecycle: content.activityLifecycle,
+    verifyAfterMount: input.verifyMountedDesign,
   });
   const segmentIds = new Set(narration.segments.map(segment => segment.id));
   for (const stage of plan.stages) for (const id of stage.segmentIds) {

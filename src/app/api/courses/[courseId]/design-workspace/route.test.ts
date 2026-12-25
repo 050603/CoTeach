@@ -24,6 +24,9 @@ vi.mock("@/lib/platform/pbl-template-repository", () => ({
   getPblTemplatePublicationState: mocks.publication,
 }));
 vi.mock("@/lib/session/server-store", () => ({ updateCourse: mocks.updateCourse }));
+vi.mock("@/lib/course-generation/recovery", () => ({
+  courseGenerationRecoveryCapability: async () => ({ available: false, action: 'inspect', reason: 'PRIVATE_DIAGNOSTIC' }),
+}));
 vi.mock("@/lib/course-generation/job-storage", () => ({
   designGenerationJobs: { findUnique: mocks.designJob },
   contentGenerationJobs: { findUnique: mocks.contentJob, replace: vi.fn() },
@@ -184,7 +187,9 @@ describe("course design workspace route", () => {
     expect(response.status).toBe(202);
     expect(contentGenerationJobs.replace).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'job', version: 5, status: 'completed' },
       data: expect.objectContaining({ totalScenes: 1, request: expect.objectContaining({ generationModelString: 'test:model',
-        updateTarget: expect.objectContaining({ insertAfterOutlineId: anchor.id, baseClassroomRevision: 3, affectedOutlineIds: [expect.stringMatching(/^explore-/)] }) }) }) }));
+        generationMode: 'standard',
+        updateTarget: expect.objectContaining({ insertAfterOutlineId: anchor.id, interactiveGenerationPolicy: 'baseline-interactive-v3',
+          baseClassroomRevision: 3, affectedOutlineIds: [expect.stringMatching(/^explore-/)] }) }) }) }));
     expect(updatePersistedClassroomForEditing).not.toHaveBeenCalled();
   });
 
@@ -553,6 +558,8 @@ describe("course design workspace route", () => {
     expect(payload.generationInput).toEqual({ sourceStatus: "current", resourcePackageId: source.id, resourcePackageRevision: 3,
       taskStatus: "failed", teacherBrief: "保留本地案例。", referenceMaterials: [{ id: referenceId, fileName: "补充案例.pdf", mimeType: "application/pdf" }] });
     expect(JSON.stringify(payload.generationInput)).not.toMatch(/content|storageKey|options|私有资料全文|资料正文/);
+    expect(payload.jobs.design.error).toBe('课程生成异常中断，已保存当前进度，请联系管理员处理。');
+    expect(JSON.stringify(payload.jobs)).not.toMatch(/PRIVATE_DIAGNOSTIC|失败草稿/);
     expect(mocks.updateCourse).not.toHaveBeenCalled();
     expect(runQueuedCourseGenerationToCompletion).not.toHaveBeenCalled();
   });

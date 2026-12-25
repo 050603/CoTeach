@@ -25,6 +25,7 @@ vi.mock('@openmaic/lib/prompts', () => ({ PROMPT_IDS: { REQUIREMENTS_TO_OUTLINES
 
 import { POST } from './route';
 import { COURSE_GENERATION_POLICY_VERSION } from '@/lib/openmaic/generation/course-generation-policy';
+import { LEARNER_AGENCY_OUTLINE } from '@/lib/openmaic/generation/learner-agency';
 import { interactionModePrompt } from '@/lib/openmaic/generation/interaction-mode-policy';
 
 describe('streamed interaction opt-in', () => {
@@ -88,7 +89,36 @@ describe('streamed interaction opt-in', () => {
   });
 
   it.each([
-    { generationMode: 'deep-interaction' },
+    [undefined, 'baseline-interactive-v3'],
+    [COURSE_GENERATION_POLICY_VERSION, 'baseline-interactive-v3'],
+    ['course-first-pass-v74-learner-agency', 'baseline-interactive-v3'],
+    ['course-first-pass-v73-classroom-instruments', 'baseline-interactive-v3'],
+    ['course-first-pass-v72-synchronized-exploration', 'baseline-interactive-v3'],
+    ['course-first-pass-v71-exploration-handoff', undefined],
+  ])('keeps the streamed interactive policy pinned for %s', async (generationPolicyVersion, expected) => {
+    const response = await POST(new NextRequest('http://localhost/api/openmaic/generate/scene-outlines-stream', {
+      method: 'POST', body: JSON.stringify({ requirements: { requirement: '讲解案例', generationMode: 'deep-interaction', generationPolicyVersion } }),
+    }));
+    const events = (await response.text()).split('\n\n').filter((part) => part.startsWith('data: ')).map((part) => JSON.parse(part.slice(6)));
+    if (!generationPolicyVersion || generationPolicyVersion === COURSE_GENERATION_POLICY_VERSION) {
+      // The mock has no working model, no visual plan and no operations.
+      for (const page of [events.find((event) => event.type === 'outline').data, events.find((event) => event.type === 'done').outlines[0]]) {
+        expect(page).toMatchObject({ type: 'slide', keyPoints: ['原事实'] });
+        expect(page).not.toHaveProperty('widgetOutline');
+        expect(page).not.toHaveProperty('interactiveGenerationPolicy');
+      }
+      return;
+    }
+    expect(events.find((event) => event.type === 'outline').data.interactiveGenerationPolicy).toBe(expected);
+    expect(events.find((event) => event.type === 'done').outlines[0].interactiveGenerationPolicy).toBe(expected);
+    if (generationPolicyVersion === 'course-first-pass-v74-learner-agency') {
+      const request = mocks.stream.mock.calls.at(-1)![0] as { system: string };
+      expect(request.system).toBe('outline system\n\n' + LEARNER_AGENCY_OUTLINE);
+    }
+  });
+
+  it.each([
+    { generationMode: 'deep-interaction', generationPolicyVersion: 'course-first-pass-v74-learner-agency' },
     { generationMode: 'standard', generationPolicyVersion: 'course-first-pass-v35-measured-section-pagination' },
   ])('preserves a requested or historical interaction: %j', async (mode) => {
     const response = await POST(new NextRequest('http://localhost/api/openmaic/generate/scene-outlines-stream', {

@@ -52,21 +52,23 @@ async function assetCss(cssPath: string, prefix: string): Promise<string> {
   // Resolve both local forms so measuring a formula loads the actual glyphs.
   const localUrl = /url\(['"]?((?!data:|https?:|\/)[^)'"\s]+)['"]?\)/g;
   const matches = [...css.matchAll(localUrl)];
-  for (const match of matches) {
-    const name = `${prefix}/${path.basename(match[1])}`;
-    if (!assets.has(name)) assets.set(name, { body: await readFile(path.resolve(path.dirname(cssPath), match[1])), contentType: 'font/woff2' });
+  for (let i = 0; i < matches.length; i += 12) {
+    await Promise.all(matches.slice(i, i + 12).map(async ([, file]) => {
+      const name = `${prefix}/${path.basename(file)}`;
+      if (!assets.has(name)) assets.set(name, { body: await readFile(path.resolve(path.dirname(cssPath), file)), contentType: 'font/woff2' });
+    }));
   }
   return css.replace(localUrl, (_match, file: string) => `url('https://spatial.local/${prefix}/${path.basename(file)}')`);
 }
 
 async function getPage(): Promise<Page> {
-  if (page && browser?.isConnected()) return page;
-  browser = await launchSlideBrowser();
-  page = await browser.newPage({ viewport: { width: 1000, height: 563 } });
+  if (page && !page.isClosed() && browser?.isConnected()) return page;
   const [fontCss, katexCss] = await Promise.all([
     Promise.all([400, 700].map((weight) => assetCss(path.join(process.cwd(), `node_modules/@fontsource/noto-sans-sc/${weight}.css`), 'noto'))).then((styles) => styles.join('\n')),
     assetCss(path.join(process.cwd(), 'node_modules/katex/dist/katex.min.css'), 'katex'),
   ]);
+  if (!browser?.isConnected()) browser = await launchSlideBrowser();
+  page = await browser.newPage({ viewport: { width: 1000, height: 563 } });
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     const asset = url.hostname === 'spatial.local' ? assets.get(url.pathname.slice(1)) : undefined;
@@ -74,6 +76,14 @@ async function getPage(): Promise<Page> {
     else await route.abort();
   });
   await page.setContent(`<!doctype html><meta charset="utf-8"><style>${fontCss}\n${katexCss}\n${SLIDE_RENDERER_STYLES}\nbody{margin:0;background:white}:is(#measure,.authored-measure){position:absolute;box-sizing:border-box;padding:10px;font-family:'Noto Sans SC';line-height:1.5;overflow-wrap:break-word;--paragraphSpace:5px}table{width:100%;border-collapse:collapse;table-layout:fixed}td{border:1px solid #888;padding:6px;line-height:1}</style><div id="measure" class="slide-renderer-prose"></div>`);
+  // A successful fonts.check also permits fallback fonts when the family
+  // was never registered. Require real decoded faces before paying for work.
+  await page.evaluate(async () => {
+    await Promise.all(['400 20px "Noto Sans SC"', '700 20px "Noto Sans SC"', '20px KaTeX_Main'].map(async face => {
+      const faces = await document.fonts.load(face, face.includes('KaTeX') ? 'x' : '课程A');
+      if (!faces.length || faces.some(font => font.status !== 'loaded')) throw new Error(`Missing slide font: ${face}`);
+    }));
+  });
   return page;
 }
 
@@ -94,6 +104,7 @@ function serialized<T>(work: (page: Page) => Promise<T>): Promise<T> {
         catch (error) {
           lastError = error;
           await resetBrowser();
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') break;
         }
       }
       throw new SpatialMeasurementUnavailableError(lastError);
@@ -110,6 +121,12 @@ function serialized<T>(work: (page: Page) => Promise<T>): Promise<T> {
   });
   queue = run;
   return run;
+}
+
+/** Check the same browser, local font files and page used by the compiler.
+ * This bypasses result caches, but shares a healthy browser with layout. */
+export function preflightSlideMeasurement(): Promise<void> {
+  return serialized(async () => {});
 }
 
 /** Natural native whiteboard formula size at the shared 28px KaTeX setting.

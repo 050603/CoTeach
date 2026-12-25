@@ -33,7 +33,7 @@ export interface GeneratedSlideData {
   components?: unknown[];
   layout?: import('./flow-layout-compiler.js').FlowLayout;
   elements: Array<{
-    type: 'text' | 'image' | 'video' | 'shape' | 'chart' | 'latex' | 'line';
+    type: 'text' | 'image' | 'video' | 'shape' | 'chart' | 'latex' | 'line' | 'table';
     left: number;
     top: number;
     width: number;

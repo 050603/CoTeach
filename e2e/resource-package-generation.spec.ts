@@ -149,6 +149,40 @@ async function assertNoHorizontalOverflow(page: Page) {
 }
 
 for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 576 }, { width: 390, height: 844 }]) {
+  test(`saved generation workspace design interruption ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const fixture = await mockGeneration(page);
+    let queue = false;
+    const mutations: string[] = [];
+    await page.route(`**/api/courses/${courseId}/design-generation`, route => {
+      if (route.request().method() !== 'GET') mutations.push(route.request().method());
+      return route.fulfill({ json: { backgroundEnabled: true, job: {
+        id: 'saved-design', version: 3, status: 'failed', step: 'knowledgePoints', progress: 35,
+        message: 'PRIVATE_ERROR', error: 'PRIVATE_ERROR', trace: [], requestPreview: { teacherBrief: '用两个样本比较分类方法' },
+        recovery: queue ? { available: true, action: 'recover', notice: 'queue' }
+          : { available: true, action: 'recover', reason: 'PRIVATE_ERROR', strategy: 'targeted-repair' },
+      } } });
+    });
+    await page.reload();
+    const toolbar = page.getByTestId('quick-generation-command-bar');
+    await expect(toolbar.getByRole('heading', { name: '课程生成未完成' })).toBeVisible();
+    await expect(toolbar.getByRole('alert')).toHaveText('课程生成异常中断，已保存当前进度，请联系管理员处理。');
+    await expect(page.getByText('用两个样本比较分类方法', { exact: true })).toBeVisible();
+    await expect(page.getByText(/PRIVATE_ERROR|等待重试|恢复生成|继续生成|检查 AI 服务配置/)).toHaveCount(0);
+    await expect(toolbar.getByRole('button', { name: '返回备课' })).toBeInViewport();
+    await assertNoHorizontalOverflow(page);
+    queue = true;
+    await page.reload();
+    await expect(toolbar.getByRole('button', { name: '继续生成' })).toBeInViewport();
+    await expect(toolbar.getByRole('alert')).toContainText('排队超时');
+    await assertNoHorizontalOverflow(page);
+    expect(mutations).toEqual([]);
+    expect(fixture.writes).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.pageErrors).toEqual([]);
+  });
+
   for (const disconnected of [false, true]) {
     test(`saved generation workspace ${disconnected ? 'connection recovery' : 'failed task'} ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
       await page.setViewportSize(viewport);
@@ -224,13 +258,15 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 576
       if (disconnected) {
         const syncNotice = page.getByRole('status').filter({ hasText: '暂时无法同步生成进度' });
         await expect(syncNotice).toBeVisible({ timeout: 15_000 });
-        expect(await page.getByRole('button', { name: '恢复生成', exact: true }).count()).toBe(0);
+        await expect(page.getByRole('button', { name: /恢复生成|继续生成/ })).toHaveCount(0);
         unavailable = false;
         await syncNotice.getByRole('button', { name: '重新同步', exact: true }).click();
         await expect(syncNotice).toHaveCount(0);
       } else {
         await expect(page.getByRole('heading', { name: '课程生成未完成', exact: true })).toBeVisible();
-        await expect(page.getByRole('button', { name: '恢复生成', exact: true })).toBeEnabled();
+        await expect(page.getByRole('alert').filter({ hasText: '课程生成异常中断，已保存当前进度，请联系管理员处理。' })).toBeInViewport();
+        await expect(page.getByRole('button', { name: /恢复生成|继续生成|重试/ })).toHaveCount(0);
+        await expect(page.getByText('剩余页面需要恢复', { exact: true })).toHaveCount(0);
       }
       const navigation = page.getByRole('navigation', { name: '生成记录', exact: true });
       await navigation.getByRole('button', { name: /已确认教学要求/ }).click();

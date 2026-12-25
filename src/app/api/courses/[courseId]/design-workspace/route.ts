@@ -1,4 +1,5 @@
 import { isCompleteSupplementScene } from '@/lib/course-generation/interactive-supplement-plan';
+import { INTERACTIVE_GENERATION_POLICY_V3 } from '@openmaic/generation';
 import { insertClassroomSupplement } from '@/lib/course-design/workspace';
 import { applyInteractionModeToOutlines } from '@/lib/openmaic/generation/interaction-mode-policy';
 import { isCourseMindMapSourceFingerprintCurrent } from '@/lib/course-mind-map/source';
@@ -46,8 +47,8 @@ import { deriveKnowledgeLectureSectionsFromOutlines } from "@/lib/knowledge-lect
 import { buildNewSystemAiTeachingOutline } from "@/lib/classroom/new-system-course";
 import { recalculateKnowledgeLectureContentBudget } from "@/lib/classroom/knowledge-lecture-budget";
 import { contentGenerationJobs, designGenerationJobs } from "@/lib/course-generation/job-storage";
-import { classifyGenerationRecoveryFailure } from "@/lib/course-generation/recovery-policy";
-import { teacherGenerationFailureMessage } from "@/lib/course-generation/teacher-generation-feedback";
+import { teacherJobFeedback } from "@/lib/course-generation/teacher-recovery";
+import type { CourseGenerationJob } from "@/lib/course-generation/job-storage";
 import {
   estimatePersistedCourseGenerationSeconds,
   runQueuedCourseGenerationToCompletion,
@@ -489,17 +490,16 @@ function applySectionSave(course: Course, section: CourseDesignWorkspaceSectionK
   return next;
 }
 
-function jobSummary(job: { status: string; step: string; message: string; progress: number; error?: string | null } | null) {
+async function jobSummary(kind: 'design' | 'content', job: CourseGenerationJob | null) {
   if (!job) return null;
-  const error = job.status === "failed"
-    ? teacherGenerationFailureMessage({ category: classifyGenerationRecoveryFailure(job.error ?? null) }) : null;
-  return { status: job.status, step: job.step, message: error ? "课程生成未完成" : job.message, progress: job.progress, error };
+  const { error, recovery } = await teacherJobFeedback(kind, job);
+  return { status: job.status, step: job.step, message: error ? "课程生成未完成" : job.message, progress: job.progress, error, recovery };
 }
 
 async function responsePayload(course: Course) {
   const [designJob, contentJob, publication] = await Promise.all([
-    designGenerationJobs.findUnique({ where: { courseId: course.id }, select: { status: true, step: true, message: true, progress: true, error: true, request: true } }),
-    contentGenerationJobs.findUnique({ where: { courseId: course.id }, select: { status: true, step: true, message: true, progress: true, error: true } }),
+    designGenerationJobs.findUnique({ where: { courseId: course.id } }),
+    contentGenerationJobs.findUnique({ where: { courseId: course.id } }),
     getPblTemplatePublicationState(course.id),
   ]);
   return {
@@ -509,7 +509,7 @@ async function responsePayload(course: Course) {
     pendingUpdates: course.content.designWorkspaceRevision?.pendingUpdates ?? [],
     publication,
     generationInput: summarizeCourseGenerationInput(course, designJob),
-    jobs: { design: jobSummary(designJob), classroom: jobSummary(contentJob) },
+    jobs: { design: await jobSummary("design", designJob), classroom: await jobSummary("content", contentJob) },
   };
 }
 
@@ -598,7 +598,8 @@ async function queueClassroomCandidate(
     moduleTimingPlan: course.content.moduleTimingPlan,
     updateTarget: {
       baseDesignRevision: revision?.revision ?? 0,
-      ...(anchor ? { insertAfterOutlineId: anchor.id, baseSourceFingerprint: fingerprintGenerationValue(anchor) } : {}),
+      ...(anchor ? { insertAfterOutlineId: anchor.id, baseSourceFingerprint: fingerprintGenerationValue(anchor),
+        interactiveGenerationPolicy: INTERACTIVE_GENERATION_POLICY_V3 } : {}),
       baseClassroomId,
       baseClassroomRevision: baseClassroom.revision ?? 0,
       ...(course.content.teachingBlueprint ? { baseBlueprintFingerprint: fingerprintGenerationValue(course.content.teachingBlueprint) } : {}),

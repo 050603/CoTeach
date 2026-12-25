@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveTeachingConstraints, formatTeachingConstraintsForPrompt, inferGradeBand } from './teaching-constraints';
+import { deriveTeachingConstraints, explorationLearnerContext, formatTeachingConstraintsForPrompt, inferGradeBand } from './teaching-constraints';
 
 describe('teaching constraints', () => {
   it('infers a conservative high-school learner foundation', () => {
@@ -28,6 +28,27 @@ describe('teaching constraints', () => {
     }));
     expect(text).toContain('kp-1: 文本分类 (core)');
     expect(text).toContain('must never become a hidden prerequisite');
+  });
+
+  it('scopes exploration scaffolding to the adopted knowledge without prescribing course or assessment work', () => {
+    const constraints = deriveTeachingConstraints({
+      grade: '高一', subject: '地理', topic: '气候', hours: 2,
+      learnerProfile: { priorKnowledge: '能读取气温曲线', learningNeeds: '容易混淆降水总量与分布', familiarContexts: '本地气象记录' },
+      learningObjectives: ['判读气候图', '设计调查问卷'],
+      knowledgePoints: [{ id: 'rain', name: '降水分布' }, { id: 'survey', name: '抽样方法' }],
+    });
+    const original = structuredClone(constraints);
+    const context = explorationLearnerContext(constraints, ['rain']);
+    expect(context).toMatchObject({
+      grade: '高一', learnerFoundation: '能读取气温曲线', learningNeeds: ['容易混淆降水总量与分布'],
+      familiarContexts: ['本地气象记录'], allowedKnowledgePoints: [{ id: 'rain', name: '降水分布' }],
+      abstractionRule: constraints.abstractionRule, terminologyRule: constraints.terminologyRule,
+    });
+    for (const field of ['assessmentRule', 'courseHours', 'totalMinutes', 'recommendedKnowledgePointRange',
+      'scopeRule', 'progressionRule', 'learningObjectives']) expect(context).not.toHaveProperty(field);
+    expect(explorationLearnerContext(undefined)).toBeUndefined();
+    expect(constraints).toEqual(original);
+    expect(formatTeachingConstraintsForPrompt(constraints)).toContain(constraints.assessmentRule);
   });
 
   it('scales the content boundary to the available course hours', () => {

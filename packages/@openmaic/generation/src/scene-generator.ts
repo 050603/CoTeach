@@ -34,8 +34,10 @@ import type {
 import { DEFAULT_LANGUAGE_DIRECTIVE } from './outline-generator.js';
 import { postProcessInteractiveHtml } from './interactive-post-processor.js';
 import { extractInteractiveHtml } from './interactive-html.js';
+import { buildExplorationPrompt } from './interactive-exploration.js';
 import {
   INTERACTIVE_GENERATION_POLICY,
+  INTERACTIVE_GENERATION_POLICY_V3,
   isInteractiveGenerationPolicy,
   buildBaselineInteractiveContentPrompt,
 } from './interactive-generation-policy.js';
@@ -45,6 +47,7 @@ import {
   resolveWidgetDesignIdea,
 } from './widget-outline-format.js';
 import { parseActionsFromStructuredOutput } from './action-parser.js';
+import { generatedShapeIssue, recoverShapeLabel } from './generated-shape.js';
 import { parseJsonResponse } from './json-repair.js';
 import {
   buildCourseContext,
@@ -154,6 +157,10 @@ async function measureAdoptedTextAllocations(content: readonly AuthoringContentI
 }
 
 export interface SceneContentOptions {
+  /** Only selected synchronous V3 widgets may delegate navigation to the player. */
+  interactiveActivityLifecycle?: 'player-managed-v1';
+  /** Local V2 reference used solely for preserving same-task output allocation. */
+  onWidgetBudgetReference?: (system: string, user: string) => Promise<void>;
   /** Compile first-draft components before native slide normalization. */
   componentAuthoring?: boolean;
   /** Explicit alternative; an oversized planned diagram can also select flow before authoring. */
@@ -426,6 +433,8 @@ export async function generateSceneContent(
 
     // Route to widget generation (handles all 5 types)
     return generateWidgetContent(outline, aiCall, languageDirective, {
+      interactiveActivityLifecycle: options.interactiveActivityLifecycle,
+      onWidgetBudgetReference: options.onWidgetBudgetReference,
       allowProceduralSkill,
       logger: log,
       onFailure: options.onFailure,
@@ -662,8 +671,9 @@ function normalizeGeneratedVideoRefs(
  */
 function fixElementDefaults(
   elements: GeneratedSlideData['elements'],
-  assignedImages?: PdfImage[],
-  log: GenerationLogger = noopGenerationLogger,
+  assignedImages: PdfImage[] | undefined,
+  log: GenerationLogger,
+  recoverShape: (element: Record<string, unknown>, issue: string) => PPTElement | null,
   defaultTextVAlign?: 'middle',
 ): GeneratedSlideData['elements'] {
   // Index assigned images by id once (O(m)) so the per-image-element lookup
@@ -690,10 +700,15 @@ function fixElementDefaults(
       try {
         normalized = normalizeElement(stripNulls(el));
       } catch (err) {
+        if (el?.type === 'shape') return recoverShape(el, err instanceof Error ? err.message : 'malformed shape');
         log.warn(
           `Dropping malformed generated element: ${err instanceof Error ? err.message : String(err)}`,
         );
         return null;
+      }
+      if (normalized.type === 'shape') {
+        const issue = generatedShapeIssue(normalized);
+        if (issue) return recoverShape(el, issue);
       }
 
       // The restored first-response design contract centers text in its authored
@@ -701,6 +716,14 @@ function fixElementDefaults(
       // producer default out of the shared DSL and saved-slide rendering.
       if (normalized.type === 'text' && normalized.vAlign === undefined && defaultTextVAlign) {
         normalized = { ...normalized, vAlign: defaultTextVAlign };
+      }
+
+      // Source references have now been expanded. Empty legacy placeholders
+      // need concrete defaults before layout and action summaries read them.
+      if (normalized.type === 'table') {
+        normalized = { ...normalized, data: normalized.data.map(row => row.map(cell => ({
+          ...cell, text: cell.text ?? '', colspan: cell.colspan ?? 1, rowspan: cell.rowspan ?? 1,
+        }))) };
       }
 
       // Fit the image box to the assigned PDF image's real aspect ratio (`src` is
@@ -830,6 +853,15 @@ async function generateSlideContent(
   const reportQuality = (detail: string) => {
     qualityDiagnostics.push(detail);
     log.warn(`Slide quality finding for ${outline.title}: ${detail}`);
+  };
+  const recoveredShapes = new Map<string, number>();
+  const recoverShape = (element: Record<string, unknown>, issue: string) => {
+    const label = recoverShapeLabel(element);
+    const id = typeof element.id === 'string' ? element.id : 'unknown';
+    if (label) recoveredShapes.set(id, label.rotate);
+    const detail = `Shape ${id}: ${issue.slice(0, 250)}; ${label ? 'preserved the original label as editable text' : 'omitted invalid geometry without a label'}`;
+    if (!qualityDiagnostics.includes(detail)) reportQuality(detail);
+    return label;
   };
   // Reject invalid source graphs before authoring. A complete graph with an
   // inapplicable renderer can still be measured and compiled on a local copy.
@@ -1234,6 +1266,36 @@ async function generateSlideContent(
     }
   }
   let generatedData = parseJsonResponse<GeneratedSlideData>(response);
+  // Validate before binding source IDs or measuring the table. The general
+  // element normalizer can drop unsupported decorations, but a teaching
+  // table may own an entire comparison that no other element presents.
+  if (Array.isArray(generatedData?.elements)) {
+    const retained: GeneratedSlideData['elements'] = [];
+    for (const element of generatedData.elements) {
+      if (element?.type === 'table') {
+        try {
+          const table = normalizeElement(element);
+          if (table.type === 'table') {
+            for (const row of table.data) for (const cell of row) {
+              if (cell.rowspan > table.data.length || cell.colspan > table.colWidths.length) {
+                throw new Error('Table merge exceeds its declared rows or columns');
+              }
+            }
+          }
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          if (componentAuthoring || preserveNativeComposition || nativeDesignBaseline || authoringContent) {
+            onFailure?.({ code: 'invalid-model-output', detail });
+            return null;
+          }
+          reportQuality(`Omitted malformed table: ${detail}`);
+          continue;
+        }
+      }
+      retained.push(element);
+    }
+    generatedData.elements = retained;
+  }
   if (useComponents && !useFlow && preserveNativeComposition && generatedData?.layout) {
     reportQuality('Unexpected flow layout was ignored; retaining authored native elements and local components');
     delete generatedData.layout;
@@ -1360,7 +1422,7 @@ async function generateSlideContent(
         }
       }
       let nativeMeasurementUnavailable = false;
-      const normalizedNative = fixElementDefaults(generatedData.elements, assignedImages, log,
+      const normalizedNative = fixElementDefaults(generatedData.elements, assignedImages, log, recoverShape,
         nativeDesignBaseline === '4615a98d' && preserveNativeComposition && !baselineContent ? 'middle' : undefined) as unknown as PPTElement[];
       let measuredNative: PPTElement[];
       try { measuredNative = await compileNativeTextLayout(normalizedNative, textMeasure, { preserveNativeComposition: true,
@@ -1688,7 +1750,7 @@ async function generateSlideContent(
     ? { ...element, id: typeof element.id === 'string' && element.id ? element.id : `${outline.id}-element-${index}` } : element) : generatedData.elements;
   const defaultTextVAlign = nativeDesignBaseline === '4615a98d' && preserveNativeComposition && !baselineContent
     ? 'middle' : undefined;
-  let fixedElements = fixElementDefaults(authoredElements, assignedImages, log, defaultTextVAlign);
+  let fixedElements = fixElementDefaults(authoredElements, assignedImages, log, recoverShape, defaultTextVAlign);
   if (fixedElements.length === 0) {
     log.error(`Generated slide has no renderable elements for: ${outline.title}`);
     onFailure?.({ code: 'invalid-model-output' });
@@ -1769,7 +1831,8 @@ async function generateSlideContent(
     }
     usedIds.add(id);
     if (typeof el.id === 'string') finalIds.set(el.id, id);
-    return { ...el, id, rotate: 0 };
+    const recoveredRotation = el.type === 'text' && typeof el.id === 'string' ? recoveredShapes.get(el.id) : undefined;
+    return { ...el, id, rotate: recoveredRotation ?? 0 };
   }) as PPTElement[];
 
   if (processedElements.length === 0) {
@@ -2171,21 +2234,53 @@ export async function generateWidgetContent(
   outline: SceneOutline,
   aiCall: AICallFn,
   languageDirective?: string,
-  options: {
-    allowProceduralSkill?: boolean;
-    logger?: GenerationLogger;
-    onFailure?: (failure: SceneContentFailure) => void;
-  } = {},
+  options: Pick<SceneContentOptions, 'allowProceduralSkill' | 'logger' | 'onFailure'
+    | 'interactiveActivityLifecycle' | 'onWidgetBudgetReference'> = {},
 ): Promise<GeneratedInteractiveContent | null> {
   const log = options.logger ?? noopGenerationLogger;
-  const widgetType = outline.widgetType;
-  const widgetOutline = outline.widgetOutline;
+  const { widgetType, widgetOutline } = outline;
+  if (!widgetType || !widgetOutline || !isWidgetType(widgetType)) {
+    log.warn('Interactive outline missing a supported widget configuration');
+    return null;
+  }
+  let prompts;
+  if (outline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY_V3 && widgetType !== 'procedural-skill') {
+    if (options.onWidgetBudgetReference) {
+      const reference = legacyWidgetPrompt({ ...outline, interactiveGenerationPolicy: INTERACTIVE_GENERATION_POLICY },
+        widgetType, widgetOutline, languageDirective, options);
+      if (!reference) return null;
+      await options.onWidgetBudgetReference(reference.system, reference.user);
+    }
+    prompts = buildExplorationPrompt(outline, widgetType, languageDirective, options.interactiveActivityLifecycle);
+  } else {
+    prompts = legacyWidgetPrompt(outline, widgetType, widgetOutline, languageDirective, options);
+  }
+  if (!prompts) return null;
+  log.info(`Generating ${widgetType} widget for: ${outline.title}`);
+  const response = await aiCall(prompts.system, prompts.user);
+  const html = extractInteractiveHtml(response);
 
-  if (!widgetType || !widgetOutline) {
-    log.warn(`Interactive outline missing widget config, falling back to standard interactive`);
+  if (!html) {
+    log.error(`Failed to extract HTML from ${widgetType} response for: ${outline.title}`);
+    options.onFailure?.({ code: 'invalid-model-output' });
     return null;
   }
 
+  // Extract widget config from HTML if present
+  const widgetConfig = extractWidgetConfig(html, widgetType);
+
+  return {
+    html: postProcessInteractiveHtml(html),
+    widgetType,
+    widgetConfig,
+  };
+}
+
+function legacyWidgetPrompt(
+  outline: SceneOutline, widgetType: WidgetType, widgetOutline: WidgetOutline, languageDirective: string | undefined,
+  options: Pick<SceneContentOptions, 'allowProceduralSkill' | 'logger' | 'onFailure'>,
+) {
+  const log = options.logger ?? noopGenerationLogger;
   const baselineInteractive = isInteractiveGenerationPolicy(outline.interactiveGenerationPolicy)
     && widgetType !== 'procedural-skill';
 
@@ -2316,24 +2411,7 @@ export async function generateWidgetContent(
     };
   }
 
-  log.info(`Generating ${widgetType} widget for: ${outline.title}`);
-  const response = await aiCall(prompts.system, prompts.user);
-  const html = extractInteractiveHtml(response);
-
-  if (!html) {
-    log.error(`Failed to extract HTML from ${widgetType} response for: ${outline.title}`);
-    options.onFailure?.({ code: 'invalid-model-output' });
-    return null;
-  }
-
-  // Extract widget config from HTML if present
-  const widgetConfig = extractWidgetConfig(html, widgetType);
-
-  return {
-    html: postProcessInteractiveHtml(html),
-    widgetType,
-    widgetConfig,
-  };
+  return prompts;
 }
 
 /**
@@ -2727,6 +2805,9 @@ export async function generateSceneActions(
     const response = await aiCall(prompts.system, prompts.user);
     const actions = parseActionsFromStructuredOutput(response, outline.type, undefined, log);
 
+    if (requireStructuredOutput && !actions.some(action => action.type === 'speech' && action.text.trim())) {
+      throw invalidActionsOutput(outline);
+    }
     if (actions.length > 0) {
       // Validate and fill in Action IDs
       return processActions(actions, content.elements, agents, log);

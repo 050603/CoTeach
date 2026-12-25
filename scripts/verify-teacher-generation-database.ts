@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { PrismaClient, type Prisma } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
+import { PROVIDER_ADMISSION_TIMEOUT_MESSAGE } from '../src/lib/course-generation/provider-admission-wait';
 import { hash } from '@node-rs/argon2';
 import { createPblTemplateCourse, encodePblTemplate } from '../src/lib/platform/pbl-template';
 import { preparationIdentity } from '../src/lib/course-design/preparation-source';
@@ -164,7 +165,13 @@ async function verify(environment: {
                 trace: { schemaVersion: 1, entries: [], state: { requestedBy: manifest.teacherId, version: 4, stepIndex: 3 } },
                 checkpoints: { create: [{ step: 'course-design:knowledge-structure', state: { status: 'response-complete', complete: true, rawResponse: '{"knowledgePoints":[{"id":"equation","name":"等式性质"}]}' } }] } } });
             const designBefore = (await api(`/api/courses/${courseId}/design-generation`)).value.job;
-            assert.equal(designBefore.recovery.strategy, 'recompile');
+            assert.deepEqual(designBefore.recovery, { available: false, action: 'wait', notice: 'interrupted' });
+            assert.doesNotMatch(JSON.stringify(designBefore), /JSON compilation failed|recompile|remainingContentCalls/);
+            await api(`/api/courses/${courseId}/design-generation`, 'PATCH', { action: 'resume-saved-first-draft' }, 409);
+            // A separate admission failure proves that this request was never dispatched.
+            await db.generationJob.update({ where: { id: designJob.id }, data: { error: PROVIDER_ADMISSION_TIMEOUT_MESSAGE } });
+            assert.deepEqual((await api(`/api/courses/${courseId}/design-generation`)).value.job.recovery,
+                { available: true, action: 'recover', notice: 'queue' });
             const designCommand = { action: 'recover', requestId: 'real-recovery-design-001', expectedVersion: designBefore.version };
             const designQueued = (await api(`/api/courses/${courseId}/design-generation`, 'PATCH', designCommand, 202)).value.job;
             assert.equal(designQueued.status, 'queued');
@@ -186,9 +193,15 @@ async function verify(environment: {
             manifest.classroomId = classroomId;
             const contentRequest = { courseId, requirement: historical.teachingSourceContext, courseTitle: course.name, enableImageGeneration: false, enableVideoGeneration: false, enableTTS: false, teachingAnimationPolicy: 'teaching-animation-v5', sceneOutlines: [historical.outline], preparationIdentity: preparationIdentity(confirmed) };
             const job = await db.generationJob.create({ data: { targetType: 'CLASSROOM_TEMPLATE', targetId: courseId, jobType: 'COURSE_CONTENT', status: 'FAILED', step: 'generating_scenes', error: 'invalid content: saved action response compilation failed', request: contentRequest, trace: { schemaVersion: 1, entries: [], state: { requestedBy: manifest.teacherId, version: 8, scenesGenerated: 1, totalScenes: 2, stageProgress: [], activePages: [], message: 'fixture failure', tokenUsage: 0, tokenUsageCalls: 0 } }, checkpoints: { create: [{ step: 'page:' + scene.id, state: { pageKey: scene.id, scene } }, { step: 'stage-attempt:failed-page:actions', state: { pageKey: 'failed-page', stage: 'actions', attemptsStarted: 1, inputFingerprint: 'fixture-input' } }, { step: 'authoring-response:failed-page:actions', state: { pageKey: 'failed-page', stage: 'actions', inputFingerprint: 'fixture-input', complete: true, text: JSON.stringify({ actions: compiled.actions, teachingAnimations: compiled.teachingAnimations }) } }] } } });
-            let jobView = (await api(`/api/courses/${courseId}/generation`)).value.job;
-            assert.equal(jobView.recovery.strategy, 'recompile');
-            assert.equal(jobView.recovery.requestState, 'complete');
+            const jobView = (await api(`/api/courses/${courseId}/generation`)).value.job;
+            assert.deepEqual(jobView.recovery, { available: false, action: 'wait', notice: 'interrupted' });
+            assert.doesNotMatch(JSON.stringify(jobView), /saved action response compilation failed|recompile|remainingContentCalls/);
+            for (const action of ['recover', 'resume-from-checkpoints', 'regenerate-failed-stages']) {
+                await api(`/api/courses/${courseId}/generation`, 'PATCH', { action, requestId: 'real-unsafe-recovery', expectedVersion: 8 }, 409);
+            }
+            await db.generationJob.update({ where: { id: job.id }, data: { error: PROVIDER_ADMISSION_TIMEOUT_MESSAGE } });
+            assert.deepEqual((await api(`/api/courses/${courseId}/generation`)).value.job.recovery,
+                { available: true, action: 'recover', notice: 'queue' });
             await api(`/api/courses/${courseId}/generation`, 'PATCH', { action: 'recover', requestId: 'real-recovery-stale', expectedVersion: 7 }, 409);
             const request = { action: 'recover', requestId: 'real-recovery-content-001', expectedVersion: 8 };
             let recovered = (await api(`/api/courses/${courseId}/generation`, 'PATCH', request, 202)).value.job;
@@ -198,21 +211,6 @@ async function verify(environment: {
             assert.equal(recovered.version, version);
             assert.equal(await db.generationCheckpoint.count({ where: { jobId: job.id, step: 'page:' + scene.id } }), 1);
             assert.equal(await db.generationCheckpoint.count({ where: { jobId: job.id, step: 'authoring-response:failed-page:actions' } }), 1);
-            // Worker remains external; mark only this fixture task failed again, then verify distinct bounded methods persist across API calls.
-            async function failAgain() { const row = await db.generationJob.findUniqueOrThrow({ where: { id: job.id } }); const trace = row.trace as {schemaVersion:number;entries:Prisma.InputJsonValue[];state:{version:number}}; await db.generationJob.update({ where: { id: job.id }, data: { status: 'FAILED', error: 'invalid content remains', trace: { ...trace, state: { ...trace.state, version: trace.state.version + 1 } } } }); }
-            await failAgain();
-            jobView = (await api(`/api/courses/${courseId}/generation`)).value.job;
-            assert.equal(jobView.recovery.strategy, 'targeted-repair');
-            await api(`/api/courses/${courseId}/generation`, 'PATCH', { action: 'recover', requestId: 'real-recovery-content-002', expectedVersion: jobView.version }, 202);
-            await failAgain();
-            jobView = (await api(`/api/courses/${courseId}/generation`)).value.job;
-            assert.equal(jobView.recovery.strategy, 'alternate-generation');
-            await api(`/api/courses/${courseId}/generation`, 'PATCH', { action: 'recover', requestId: 'real-recovery-content-003', expectedVersion: jobView.version }, 202);
-            await failAgain();
-            jobView = (await api(`/api/courses/${courseId}/generation`)).value.job;
-            assert.equal(jobView.recovery.available, false);
-            assert.equal(jobView.recovery.remainingContentCalls, 0);
-            await api(`/api/courses/${courseId}/generation`, 'PATCH', { action: 'recover', requestId: 'real-recovery-content-004', expectedVersion: jobView.version }, 409);
             await db.generationJob.update({ where: { id: job.id }, data: { status: 'COMPLETED', error: null, result: { id: classroomId }, qualityReport: { ok: false, diagnostics: ['fixture needs review preserved'] } } });
             const preview = (await api(`/api/courses/${courseId}/classroom-resource`)).value.classroom;
             assert.equal(preview.scenes.length, 1);
@@ -268,7 +266,7 @@ async function verify(environment: {
             manifest.activityId = activity.id;
             manifest.finished = true;
 
-            report.results.push({ assertions: 'real auth, ownership, upload/source confirmation, durable method-changing recovery and two-method bound, unchanged draft/response preservation, edit CAS, sealed review, publication, offering/classroom start/student registration and entry/stages/teacher evaluation submit and publication/CSV and research exports/finish', passed: true });
+            report.results.push({ assertions: 'real auth, ownership, upload/source confirmation, blocked technical recovery aliases and idempotent unsent queue continuation, unchanged draft/response preservation, edit CAS, sealed review, publication, offering/classroom start/student registration and entry/stages/teacher evaluation submit and publication/CSV and research exports/finish', passed: true });
             save();
             console.log(`PASS real teacher backend chain (${results.length} HTTP checks)`);
         }

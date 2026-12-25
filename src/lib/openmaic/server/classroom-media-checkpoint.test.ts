@@ -189,3 +189,18 @@ describe('durable classroom media resource recovery', () => {
     ]);
   });
 });
+
+it('persists the same received result through transient disk contention without a second purchase', async () => {
+  const input = resource();
+  const writeFile = fs.writeFile.bind(fs);
+  let writes = 0;
+  vi.spyOn(fs, 'writeFile').mockImplementation(async (file, value, options) => {
+    if (String(file).includes('.result.json.') && ++writes <= 2) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    await writeFile(file, value, options);
+  });
+  const url = await restoreOrGenerateClassroomMedia(input);
+  expect(await restoreOrGenerateClassroomMedia(input)).toBe(url);
+  expect(writes).toBe(3);
+  expect(input.generate).toHaveBeenCalledOnce();
+  expect(input.persist).toHaveBeenCalledOnce();
+});

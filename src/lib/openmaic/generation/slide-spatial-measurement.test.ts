@@ -1,6 +1,6 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { TextMeasureInput } from '../../../../packages/@openmaic/generation/src/text-layout-compiler';
-import { closeSpatialMeasurementBrowser, measureAuthoredSlideText, measureWhiteboardFormula } from './slide-spatial-measurement';
+import { closeSpatialMeasurementBrowser, measureAuthoredSlideText, measureWhiteboardFormula, preflightSlideMeasurement } from './slide-spatial-measurement';
 
 afterAll(closeSpatialMeasurementBrowser);
 
@@ -8,6 +8,17 @@ const spec: TextMeasureInput = { html: '', text: '', width: 400, fontSize: 18, f
   fontFamily: 'Noto Sans SC', padding: 10, preserveRichText: true, lineHeight: 1.5, paragraphSpace: 5, align: 'left' };
 
 describe('actual browser font ink for native layouts', () => {
+  it('rejects missing worker assets before authoring and recovers after the runtime is restored', async () => {
+    await closeSpatialMeasurementBrowser();
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue('/missing-slide-worker-assets');
+    try {
+      await expect(preflightSlideMeasurement()).rejects.toMatchObject({
+        name: 'SpatialMeasurementUnavailableError', cause: { code: 'ENOENT' },
+      });
+    } finally { cwd.mockRestore(); }
+    await expect(preflightSlideMeasurement()).resolves.toBeUndefined();
+  }, 20_000);
+
   it('matches native table paragraph spacing while preserving the legacy cell gap', async () => {
     const cell: TextMeasureInput = { ...spec, tableCell: true, fontSize: 16,
       padding: 0, paddingCss: '1px 5px', lineHeight: 1.55, paragraphSpace: 0,

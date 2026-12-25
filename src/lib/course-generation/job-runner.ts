@@ -5,7 +5,7 @@ import { withOrganizationMediaPermissions } from "@/lib/organizations/media-poli
 import { durableAdaptiveResource, adaptiveResourceSourceFingerprint } from './adaptive-resource-checkpoints';
 import { courseWorkerScheduler } from '@/lib/course-generation/worker-scheduler';
 import { insertClassroomSupplement } from '@/lib/course-design/workspace';
-import { newInteractiveGenerationPins } from '@/lib/openmaic/generation/interactive-generation-policy';
+import { INTERACTIVE_GENERATION_POLICY } from '@openmaic/generation';
 import { deferUnsentCourseGeneration } from './admission-requeue';
 import { isExternalCourseGenerationWorkerEnabled } from './capability';
 import { createCourseGenerationUsageRecorder } from '@/lib/course-generation/usage-ledger';
@@ -1371,6 +1371,7 @@ export type PersistedCourseGenerationRequest = GenerateClassroomInput & {
   updateTarget?: {
     kind?: 'teaching-animation';
     insertAfterOutlineId?: string;
+    interactiveGenerationPolicy?: 'baseline-interactive-v3';
     baseDesignRevision: number;
     baseClassroomId: string;
     baseClassroomRevision?: number;
@@ -2110,7 +2111,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     await assertGenerationCourseActive(courseId);
     const insertAfter = request.updateTarget?.insertAfterOutlineId;
     if (insertAfter) Object.assign(generationInput, { generationMode: 'deep-interaction',
-      ...newInteractiveGenerationPins({ generationMode: 'deep-interaction' }), enableTTS: true,
+      interactiveGenerationPolicy: request.updateTarget?.interactiveGenerationPolicy ?? INTERACTIVE_GENERATION_POLICY, enableTTS: true,
       enableImageGeneration: false, enableVideoGeneration: false, enableWebSearch: false });
     Object.assign(generationInput, withOrganizationMediaPermissions(generationInput));
     if (request.updateTarget?.kind === 'teaching-animation') {
@@ -2153,7 +2154,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       items: await hydrateCourseEvidenceFigureReferences(course.content.courseEvidence.items,
         { includeAncestorIntroductions: true, includeSectionContext: true }) } : undefined;
     const { sourceKnowledgePoints, teachingAuthoringKnowledge } = buildCourseGenerationKnowledgeContext(course?.content.knowledgePoints,
-      ['v15', 'v16', 'v17'].includes(nativePromptVersionForPolicy(generationInput.generationPolicyVersion)) ? 'selected-materials-v1' : undefined);
+      ['v15', 'v16', 'v17', 'v18'].includes(nativePromptVersionForPolicy(generationInput.generationPolicyVersion)) ? 'selected-materials-v1' : undefined);
     const sourceSequenceContracts = scopeSourceSequenceContracts(sourceEvidence
       ? resolveCourseSourceSequenceContracts(sourceEvidence, course!.content.knowledgePoints)
       : [], generationInput.sceneOutlines ?? checkpointState.preparedOutlines);
@@ -2191,7 +2192,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     if (request.resourcePackageIdentity
       ? !currentPackage?.confirmedAt || currentPackage.id !== request.resourcePackageIdentity.id || currentPackage.revision !== request.resourcePackageIdentity.revision
       : Boolean(currentPackage)) {
-      throw new Error("资源包已更换或重新编辑，请按最新确认的教案重新生成，旧课堂检查点不会应用到新包。");
+      throw Object.assign(new Error("资源包已更换或重新编辑，请按最新确认的教案重新生成，旧课堂检查点不会应用到新包。"), { code: 'PREPARATION_SOURCE_CHANGED', isRetryable: false });
     }
     const timing = course?.content.moduleTimingPlan;
     const outlines = checkpointState.preparedOutlines.length ? checkpointState.preparedOutlines : generationInput.sceneOutlines ?? [];
@@ -2249,7 +2250,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       && request.resourcePipelineVersion === 'section-resource-pipeline-v1' && !isTestLesson && !request.updateTarget;
     // Image materialization replaces src only. The concept-map source uses
     // visible content and canonical speech, with audio binding after assets.
-    const parallelPptMap = request.pageGuidancePolicy === 'bound-page-guidance-v1' && !request.hostMicrocoursePolicy
+    const parallelPptMap = Boolean(request.pageGuidancePolicy) && !request.hostMicrocoursePolicy
       && request.resourcePipelineVersion === 'section-resource-pipeline-v1' && request.enableInteractiveWhiteboard === false
       && !request.enableVideoGeneration && !isTestLesson && !request.updateTarget && Boolean(request.preparationIdentity);
     const mindMapOptions = {

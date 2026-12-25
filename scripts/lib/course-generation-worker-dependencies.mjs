@@ -120,6 +120,23 @@ export async function traceCourseGenerationWorkerRuntime(sourceRoot, entry = 'wo
   // The app loader reads these templates/snippets by cwd on its first real job.
   await walk(path.join(root, 'src/lib/openmaic/prompts/templates'));
   await walk(path.join(root, 'src/lib/openmaic/prompts/snippets'));
+  // Browser audits and slide measurement read assets via cwd, without a JS
+  // import. A standalone worker must work even without Next's route traces.
+  for (const [name, directories] of [
+    ['three', ['build', 'examples/jsm']], ['monaco-editor', ['min/vs']],
+    ['codemirror', ['.']], ['pyodide', ['.']], ['katex', ['dist']],
+  ]) {
+    const { resolved } = await add(path.join(root, 'node_modules', name));
+    for (const directory of directories) await walk(path.join(resolved, directory));
+  }
+  // Retain just the two measured weights and every format their CSS reads.
+  const font = await add(path.join(root, 'node_modules/@fontsource/noto-sans-sc'));
+  for (const weight of [400, 700]) {
+    const css = await add(path.join(font.resolved, `${weight}.css`));
+    const urls = [...(await readFile(css.resolved, 'utf8')).matchAll(/url\(['"]?\.\/(files\/[\w.-]+\.woff2?)['"]?\)/g)];
+    assert.ok(urls.length, `Missing slide measurement fonts for weight ${weight}`);
+    for (const [, file] of urls) await add(path.join(font.resolved, file));
+  }
   return [...records.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 

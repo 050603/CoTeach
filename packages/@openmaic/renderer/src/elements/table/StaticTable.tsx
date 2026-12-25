@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, type CSSProperties } from 'react';
-import type { PPTTableElement, TableCellBorder } from '@openmaic/dsl';
+import { normalizeElement, type PPTTableElement, type TableCellBorder } from '@openmaic/dsl';
 import { getTableSubThemeColor } from '../../utils/element';
 import { getTextStyle } from './tableUtils';
 
@@ -16,6 +16,18 @@ interface StaticTableProps {
 }
 
 export function StaticTable({ elementInfo }: StaticTableProps) {
+  // An old thumbnail can bypass generation-time validation. Isolate an
+  // unrenderable table without mutating its saved cells or its siblings.
+  let table;
+  try {
+    table = normalizeElement(elementInfo);
+  } catch {
+    return null;
+  }
+  return table.type === 'table' ? <ValidTable elementInfo={table} /> : null;
+}
+
+function ValidTable({ elementInfo }: StaticTableProps) {
   const { width, data, colWidths, cellMinHeight, rowHeights, outline, theme } = elementInfo;
 
   const [subThemeDark, subThemeLight] = useMemo(() => {
@@ -71,17 +83,20 @@ export function StaticTable({ elementInfo }: StaticTableProps) {
           {cells.flatMap((cell, index) => {
             const colspan = Math.max(1, cell.colspan ?? 1), rowspan = Math.max(1, cell.rowspan ?? 1);
             if (cells.length === colWidths.length && occupied.has(`${row}:${index}`)
-              && colspan === 1 && rowspan === 1 && !cell.text.trim()) return [];
+              && colspan === 1 && rowspan === 1 && !cell.text?.trim()) return [];
             while (occupied.has(`${row}:${column}`)) column += 1;
             const anchor = column;
-            for (let r = row; r < row + rowspan; r++) for (let c = column; c < column + colspan; c++) occupied.add(`${r}:${c}`);
+            // Only grid positions that exist can be continuation placeholders.
+            for (let r = row; r < Math.min(data.length, row + rowspan); r++) {
+              for (let c = column; c < Math.min(colWidths.length, column + colspan); c++) occupied.add(`${r}:${c}`);
+            }
             column += colspan;
             return [<td key={cell.id} data-slide-cell-id={cell.id} colSpan={colspan > 1 ? colspan : undefined}
               rowSpan={rowspan > 1 ? rowspan : undefined} style={{ border: borderStyle,
                 padding: cell.padding ?? '1px 5px', verticalAlign: cell.vAlign ?? 'middle', wordBreak: 'break-word',
                 lineHeight: 1.55, fontFamily: cell.style?.fontname ?? 'Noto Sans SC', fontSize: cell.style?.fontsize ?? '16px',
                 backgroundColor: getCellBg(row, anchor, cell.style?.backcolor), color: getHeaderTextColor(row),
-                ...getTextStyle(cell.style) }} dangerouslySetInnerHTML={{ __html: cell.text }} />];
+                ...getTextStyle(cell.style) }} dangerouslySetInnerHTML={{ __html: cell.text ?? '' }} />];
           })}
         </tr>;
       })}</tbody>
@@ -173,7 +188,7 @@ export function StaticTable({ elementInfo }: StaticTableProps) {
                     // replacement corrupts style attributes like
                     // `margin-left: calc(42px + 0.25em)` → the title indent is
                     // lost and collides with the cell's left icon (slide 5).
-                    dangerouslySetInnerHTML={{ __html: cell.text }}
+                    dangerouslySetInnerHTML={{ __html: cell.text ?? '' }}
                   />
                 </td>
               );

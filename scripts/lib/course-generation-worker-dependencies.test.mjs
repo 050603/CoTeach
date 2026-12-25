@@ -113,6 +113,17 @@ test('an isolated real worker rejects missing package prompts despite intact app
   assert.ok(manifest.runtimeFiles.some(file => file.path === 'packages/@openmaic/generation/snippets/json-output-rules.md'));
   assert.ok(!manifest.runtimeFiles.some(file => /^packages\/[^/]+\/[^/]+\/(?:src|test|tests|\.openpbl-runtime)\//.test(file.path)));
   await materializeCourseGenerationWorkerRuntime(source, root, manifest.runtimeFiles);
+  for (const weight of [400, 700]) {
+    const fonts = path.join(root, 'node_modules/@fontsource/noto-sans-sc');
+    const css = await readFile(path.join(fonts, `${weight}.css`), 'utf8');
+    const files = [...css.matchAll(/url\(['"]?([^)'"\s]+)['"]?\)/g)];
+    assert.ok(files.length);
+    for (const [, file] of files) assert.ok((await readFile(path.join(fonts, file))).length);
+  }
+  for (const file of ['katex/dist/katex.min.css', 'three/build/three.module.js', 'three/examples/jsm/controls/OrbitControls.js',
+    'monaco-editor/min/vs/loader.js', 'codemirror/lib/codemirror.js', 'pyodide/pyodide.js']) {
+    assert.ok((await readFile(path.join(root, 'node_modules', file))).length, file);
+  }
   await mkdir(path.join(root, 'workers'), { recursive: true });
   await cp(path.join(source, 'workers/course-generation-worker.mjs'), path.join(root, 'workers/course-generation-worker.mjs'));
   const check = () => spawnSync(process.execPath, [path.join(root, 'workers/course-generation-worker.mjs'), '--self-check'], {

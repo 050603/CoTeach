@@ -565,6 +565,8 @@ export interface GeneratedInteractiveContent {
   html: string;
   executionPolicy?: 'learner-paced-v1';
   activityLifecycle?: import('./stage').InteractiveActivityLifecycle;
+  /** Last spoken cue before exploration. Present only on newly grounded designs. */
+  explorationCueId?: string;
   /** Guided-operation objects that must be visible when the iframe reports ready. */
   initialVisibleTargetIds?: string[];
   scientificModel?: ScientificModel;

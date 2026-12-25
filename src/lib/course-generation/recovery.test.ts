@@ -38,6 +38,15 @@ describe('teacher-authorized recovery orchestration', () => {
     expect(mocks.requeue.mock.calls[0][1]).toMatchObject({ expectedVersion: 8, regenerateFailedStages: true,
       generationRecovery: { current: { strategy: 'targeted-repair', artifactId: 'page' } } });
   });
+  it('refuses a stale operator selection even if the job version still matches', async () => {
+    const plan = await courseGenerationRecoveryCapability('content', mocks.job);
+    const command = { expectedJobId: mocks.job.id, expectedVersion: mocks.job.version, requestId: 'operator-1',
+      expectedCycleId: plan.cycleId, expectedStrategy: plan.strategy };
+    for (const mismatch of [{ expectedJobId: 'unrelated-job' }, { expectedCycleId: 'another-cycle' }, { expectedStrategy: 'resume' }]) {
+      await expect(recoverCourseGeneration('content', 'course', { ...command, ...mismatch })).rejects.toMatchObject({ code: 'GENERATION_JOB_CONFLICT' });
+    }
+    expect(mocks.requeue).not.toHaveBeenCalled();
+  });
   it('rejects a stale version or malformed command before replacing checkpoints', async () => {
     await expect(recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-1', expectedVersion: 7 }))
       .rejects.toMatchObject({ code: 'GENERATION_JOB_CONFLICT', status: 409 });
@@ -52,14 +61,27 @@ describe('teacher-authorized recovery orchestration', () => {
     expect(mocks.requeue).toHaveBeenCalledWith('course', expect.objectContaining({ regenerateFailedStages: false,
       generationRecovery: expect.objectContaining({ current: expect.objectContaining({ artifactId: 'page', strategy: 'recompile', automatic: true }) }) }));
   });
-  it('automatically changes method for the same failed artifact and stops after its bound', async () => {
-    await recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-1', expectedVersion: 8 });
-    mocks.job.status = 'failed'; mocks.job.version++;
+  it('allows a local replay and one specific correction of a complete invalid page, never a second rewrite', async () => {
+    mocks.saved.authoringResponses = [{ pageKey: 'page', stage: 'content', text: '{bad}', complete: true }];
+    for (let i = 0; i < 3; i++) {
+      await continueAuthorizedGenerationRecovery('content', 'course');
+      mocks.job.status = 'failed'; mocks.job.version++;
+    }
+    expect(mocks.requeue.mock.calls.map(([, request]) => request.generationRecovery.current.strategy))
+      .toEqual(['recompile', 'targeted-repair']);
+  });
+  it.each(['LLM_STREAM_INCOMPLETE', 'LLM_STREAM_TRUNCATED', 'COURSE_GENERATION_PROMPT_UNAVAILABLE',
+    'COURSE_GENERATION_INTERACTIVE_RUNTIME_INVALID', 'LLM_STREAM_NO_RESPONSE'])('does not rebuy %s', async code => {
+    mocks.saved.failureMetadata = { code, artifactId: 'page', stage: 'content' };
+    mocks.saved.authoringResponses = [{ pageKey: 'page', stage: 'content', text: 'partial', complete: false }];
     await continueAuthorizedGenerationRecovery('content', 'course');
-    expect(mocks.requeue.mock.calls[1][1].generationRecovery.current.strategy).toBe('alternate-generation');
-    mocks.job.status = 'failed'; mocks.job.version++;
+    expect(mocks.requeue).not.toHaveBeenCalled();
+  });
+  it.each(['LLM_STREAM_TRUNCATED', 'LLM_STREAM_INCOMPLETE'])('never treats an older complete draft as proof of a completed %s request', async code => {
+    mocks.saved.failureMetadata = { code, artifactId: 'page', stage: 'content' };
+    mocks.saved.authoringResponses = [{ pageKey: 'page', stage: 'content', text: 'older draft', complete: true }];
     await continueAuthorizedGenerationRecovery('content', 'course');
-    expect(mocks.requeue).toHaveBeenCalledTimes(2);
+    expect(mocks.requeue).not.toHaveBeenCalled();
   });
   it('does not extend a previous permission to a different later page failure', async () => {
     await recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-1', expectedVersion: 8 });
@@ -98,7 +120,7 @@ describe('teacher-authorized recovery orchestration', () => {
     expect(mocks.requeue.mock.lastCall![1]).toMatchObject({ regenerateFailedStages: false, generationRecovery: { current: original } });
   });
   it('retains automatic recovery in the request lifetime when no background worker exists', async () => {
-    await recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-requestbound', expectedVersion: 8 });
+    mocks.saved.authoringResponses = [{ pageKey: 'page', stage: 'content', text: 'bad', complete: true }];
     mocks.job.status = 'failed'; mocks.job.version++;
     mocks.background.mockReturnValue(false);
     await continueAuthorizedGenerationRecovery('content', 'course');

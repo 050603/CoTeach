@@ -73,6 +73,9 @@ export type CourseGenerationAuthoringResponse = {
 };
 
 export type CourseGenerationAiCallContext = {
+  /** Locally assembled reference for an equivalent, less compact request.
+   * Never sent, persisted as the request, or used for context occupancy. */
+  minimumBudgetInput?: () => { system: string; prompt: string } | undefined;
   requestFingerprint?: string;
   pageId?: string;
   sectionId?: string;
@@ -223,6 +226,10 @@ export function createCourseGenerationAiCall(options: {
     context: CourseGenerationAiCallContext = {},
   ) => {
     let maxOutputTokens = options.outputBudget?.(system, prompt) ?? options.maxOutputTokens;
+    const reference = context.minimumBudgetInput?.();
+    if (reference && options.outputBudget) {
+      maxOutputTokens = Math.max(maxOutputTokens ?? 0, options.outputBudget(reference.system, reference.prompt));
+    }
     const prepared = options.preparePrompt?.(system, prompt);
     if (prepared) {
       system = prepared.system;

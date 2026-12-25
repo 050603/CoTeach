@@ -13,6 +13,16 @@ CoTeach 将 OpenMAIC 的契约、生成、导入和渲染包保存在工作区�
 
 版本以各包 `package.json` 为准。生成来源、参考样式版本及提示词哈希保存在 [openmaic-baseline.ts](../src/lib/openmaic/generation/openmaic-baseline.ts)；其中同时区分上游与本地扩展后的动作提示词。该记录用于追溯和对应兼容测试，不将应用当前执行路径限定为旧版 classic 一键生成。
 
+## 本次选择性同步
+
+v74 对照了 OpenMAIC 的[深度交互规划](https://github.com/THU-MAIC/OpenMAIC/blob/97586b9c0f8fde1256f698d2703adb6f0a6dbc1b/skills/agent-runtime/deep-interactive/SKILL.md)、[模拟变量与预设](https://github.com/THU-MAIC/OpenMAIC/blob/97586b9c0f8fde1256f698d2703adb6f0a6dbc1b/skills/agent-runtime/stage-dsl/references/widget.md#L22-L29)和[连续控制示例](https://github.com/THU-MAIC/OpenMAIC/blob/97586b9c0f8fde1256f698d2703adb6f0a6dbc1b/lib/prompts/templates/interactive-outlines/system.md#L198-L220)。在 CoTeach 中，先确定学生能亲手改变的条件和可观察的后果，再选执行方式。预设可提供起点，学生可以继续修改。保留教师开启、教材约束、无互动配额和章节检测独立的约定。上游[分步图示](https://github.com/THU-MAIC/OpenMAIC/blob/97586b9c0f8fde1256f698d2703adb6f0a6dbc1b/packages/@openmaic/generation/templates/diagram-content/system.md#L88)可用于讲解，单纯翻步不单列为学生探索。
+
+核对 [THU-MAIC/OpenMAIC 的 e381647 快照](https://github.com/THU-MAIC/OpenMAIC/tree/e381647b94f6cca53a8b7dafba4dc1537900df04)。上表保留各工作区包的原始来源，以下改动在 CoTeach 现有的课堂和生成合同中单独适配。
+
+- [初始显示与画布重置](https://github.com/THU-MAIC/OpenMAIC/commit/2a703cc0c44770170b5808f7f3bc9f42034fdc47)、[动作共享作用域](https://github.com/THU-MAIC/OpenMAIC/commit/b941eb8a8eb2edb2747d58153fcdddf4fdeace7e)和[样式隔离](https://github.com/THU-MAIC/OpenMAIC/commit/eea56ba2f28e1faa6ac280b0d48634ed093e1389)进入 [互动生成规则](../packages/@openmaic/generation/src/interactive-exploration.ts)。适配保留教师开关、实际讲稿、原文、可用控件和课堂事件协议。
+- 参考[页面创作](https://github.com/THU-MAIC/OpenMAIC/blob/e381647b94f6cca53a8b7dafba4dc1537900df04/lib/server/agent-runtime/page-authoring.ts)及[浏览器执行](https://github.com/THU-MAIC/OpenMAIC/blob/e381647b94f6cca53a8b7dafba4dc1537900df04/render-service/src/interactive-runtime.ts)，正常首稿零复审调用。CoTeach 使用本机隔离浏览器和已有的并发池，错误必须能定位再做局部修正。保留原传输拒绝预算和持久收单规则。
+- 参考[表格结构校验](https://github.com/THU-MAIC/OpenMAIC/commit/d710d7219f5a60a845c15e6c291beb73565e8f4f)、[页面元素校验](https://github.com/THU-MAIC/OpenMAIC/blob/e381647b94f6cca53a8b7dafba4dc1537900df04/packages/@openmaic/generation/src/scene-generator.ts)和[动作校验](https://github.com/THU-MAIC/OpenMAIC/blob/e381647b94f6cca53a8b7dafba4dc1537900df04/lib/server/generation/steps/scene-actions.ts)。历史页隔离坏元素，生成时保留可执行性检查和首稿诊断，不能丢失必教表格、补造讲稿或改变教学事实。
+
 ## 包与应用的职责
 
 | 所有者 | 职责 |

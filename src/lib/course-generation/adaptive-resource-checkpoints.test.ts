@@ -40,6 +40,19 @@ beforeEach(() => {
   }));
 });
 describe('adaptive resources share durable stage identities in all production callers', () => {
+  it('carries the parent V3 opt-in only into fresh interactive branch configurations', async () => {
+    const request = { generationMode: 'deep-interaction', interactiveGenerationPolicy: 'baseline-interactive-v3' };
+    mocks.content.mockResolvedValue({ id: 'canonical-content-job', request });
+    expect((await create())!.policyPins.interactiveGenerationPolicy).toBe('baseline-interactive-v3');
+    const [key, saved] = [...mocks.checkpoints].find(([step]) => step.endsWith(':configuration'))!;
+    const old = { ...saved as Record<string, unknown> };
+    delete old.interactiveGenerationPolicy;
+    mocks.checkpoints.set(key, old);
+    expect((await create())!.policyPins.interactiveGenerationPolicy).toBeUndefined();
+    mocks.checkpoints.clear();
+    mocks.content.mockResolvedValue({ id: 'canonical-content-job', request: { ...request, generationMode: 'standard' } });
+    expect((await create())!.policyPins.interactiveGenerationPolicy).toBeUndefined();
+  });
   it.each(['standard', 'deep-interaction'] as const)('pins original course mode %s rather than repair defaults and retains it on restart', async generationMode => {
     mocks.content.mockResolvedValue({ id: 'canonical-content-job', request: { generationMode } });
     const first = (await create())!;

@@ -240,3 +240,78 @@ describe('bounded native render geometry repair', () => {
     expect(input.audit).toHaveBeenCalledOnce();
   });
 });
+
+describe('local text fitting before the section model budget', () => {
+  function caption() {
+    const input = fixture();
+    Object.assign(input.content.elements[0]!, { left: 60, top: 110, width: 350, height: 40 });
+    input.content.elements.unshift({ id: 'panel', type: 'shape', left: 50, top: 140, width: 400, height: 120,
+      path: 'M 0 0 L 1 0 L 1 1 L 0 1 Z', viewBox: [1, 1], fill: '#EDF2FA', fixedRatio: false, rotate: 0 });
+    const initial = auditResult(finding('collision-panel'));
+    const text = initial.measurements![0]!;
+    text.box = { left: 60, top: 110, width: 350, height: 40 };
+    text.textRects = [{ left: 70, top: 122, width: 320, height: 20 }];
+    initial.measurements!.push({ id: 'panel', type: 'shape', opaque: true, text: '', textRects: [],
+      box: { left: 50, top: 140, width: 400, height: 120 } });
+    const after = structuredClone(initial);
+    after.issues = [];
+    after.findings = [];
+    after.measurements![0]!.box.top -= 3;
+    after.measurements![0]!.textRects[0]!.top -= 3;
+    input.audit.mockReset().mockResolvedValueOnce(initial).mockResolvedValueOnce(after);
+    return { input, initial, after };
+  }
+
+  it('uses measured glyph penetration to clear a painted panel without spending a model attempt', async () => {
+    const { input } = caption();
+    const source = structuredClone(input.content);
+    const result = await repairNativeRenderOnce(input);
+    expect(result).toMatchObject({ attempted: false, adopted: 'patch', patch: { edits: [{ elementId: 'text', top: 107 }] } });
+    expect(input.content).toEqual(source);
+    source.elements[1]!.top = 107;
+    expect(result.content).toEqual(source);
+    expect(input.audit).toHaveBeenCalledTimes(2);
+    expect(input.claimAttempt).not.toHaveBeenCalled();
+    expect(input.aiCall).not.toHaveBeenCalled();
+  });
+
+  it('discards a candidate with new structural damage before offering the original to the normal path', async () => {
+    const { input, after } = caption();
+    after.issues.push('new structural damage');
+    input.claimAttempt.mockResolvedValue(false);
+    const result = await repairNativeRenderOnce(input);
+    expect(result.content).toBe(input.content);
+    expect(result.adopted).toBe('original');
+    expect(input.claimAttempt).toHaveBeenCalledOnce();
+    expect(input.aiCall).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original if browser verification is unavailable', async () => {
+    const { input, after } = caption();
+    after.status = 'unavailable';
+    expect((await repairNativeRenderOnce(input)).content).toBe(input.content);
+    expect(input.claimAttempt).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('only clears the orphan diagnostic when the last row actually joins, joined=%s', async (joined) => {
+    const input = fixture();
+    Object.assign(input.content.elements[0]!, { left: 140, top: 150, width: 280, height: 80 });
+    input.content.qualityDiagnostics = ['Text layout: native text text has a single-character wrapped line that cannot fit', 'other'];
+    const initial = auditResult();
+    const text = initial.measurements![0]!;
+    text.box = { left: 140, top: 150, width: 280, height: 80 };
+    text.textRects = [{ left: 150, top: 160, width: 260, height: 24 }, { left: 150, top: 186, width: 48, height: 24 }];
+    const after = structuredClone(initial);
+    after.measurements![0]!.box = { left: 116, top: 150, width: 328, height: 80 };
+    if (joined) after.measurements![0]!.textRects = [{ left: 126, top: 160, width: 308, height: 24 }];
+    input.audit.mockReset().mockResolvedValueOnce(initial).mockResolvedValueOnce(after);
+    const result = await repairNativeRenderOnce(input);
+    if (joined) {
+      expect(result.patch?.edits).toEqual([{ elementId: 'text', left: 116, width: 328 }]);
+      expect(result.content.qualityDiagnostics).toEqual(['other']);
+    } else expect(result.content).toBe(input.content);
+    expect(input.content.qualityDiagnostics).toHaveLength(2);
+    expect(input.claimAttempt).not.toHaveBeenCalled();
+    expect(input.aiCall).not.toHaveBeenCalled();
+  });
+});

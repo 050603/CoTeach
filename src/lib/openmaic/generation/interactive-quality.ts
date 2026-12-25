@@ -77,12 +77,16 @@ function attachedRendererTargets(programs: unknown[], existingIds: Set<string>):
 export function findInteractiveRuntimeContractIssues(html: string, options: {
   requiredTargetIds?: string[];
   requireReady?: boolean;
+  /** Only the classroom path with a mandatory mounted DOM audit may defer
+   * elements absent from source markup. Parsing and script checks still run. */
+  verifyAfterMount?: boolean;
   activityLifecycle?: import('../types/stage').InteractiveActivityLifecycle;
 } = {}): string[] {
   const playerManaged = options.activityLifecycle === 'player-managed-v1';
   const lifecycle = playerManaged ? undefined : inspectInteractiveLifecycle(html);
   const document = lifecycle ?? inspectInteractiveDocument(html);
   const reasons = [...document.issues];
+  if (playerManaged && options.verifyAfterMount) return reasons;
   if (playerManaged) {
     for (const action of ['reset', 'complete']) {
       const controls = document.elements.filter(element => element.attrs.some(attribute => attribute.name === `data-activity-${action}`));

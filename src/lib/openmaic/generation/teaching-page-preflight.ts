@@ -16,7 +16,7 @@ export function usesFullPageTeachingAnimation(outline: SceneOutline, input: {
 }
 
 export function nativeCapacityTypography(promptVersion: string): SemanticPageCapacityOptions {
-  return promptVersion === 'v16' || promptVersion === 'v17' ? {
+  return promptVersion === 'v16' || promptVersion === 'v17' || promptVersion === 'v18' ? {
     minimumDiagramFontSize: OBSERVATION_LED_LECTURE_TYPOGRAPHY.minimumBodyFontSize,
     referenceLectureTypography: OBSERVATION_LED_LECTURE_TYPOGRAPHY,
   } : {};

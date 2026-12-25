@@ -1,5 +1,8 @@
+import { FREE_DESIGN_ART_DIRECTION } from '@/lib/openmaic/generation/free-design';
+import { EXPERIENCE_RENDERING } from '@/lib/openmaic/generation/subject-experience';
+import { LEARNER_AGENCY_RENDERING, usesFreeDesign, usesLearnerAgency, usesSubjectExperience } from '@/lib/openmaic/generation/learner-agency';
 import { interactiveSupplementPlan } from './interactive-supplement-plan';
-import { baselineInteractiveDesignGuidance, INTERACTIVE_GENERATION_POLICY } from '@openmaic/generation';
+import { baselineInteractiveDesignGuidance, INTERACTIVE_GENERATION_POLICY, INTERACTIVE_GENERATION_POLICY_V3 } from '@openmaic/generation';
 import { createCourseGenerationAiCall, withCourseGenerationAiCallContext } from '@/lib/openmaic/server/course-generation-ai-call';
 import { createCourseOutputBudget } from '@/lib/openmaic/generation/course-output-budget';
 import { resolveModel } from '@/lib/openmaic/server/resolve-model';
@@ -17,17 +20,32 @@ export async function planInteractiveSupplement(input: {
   anchor: SceneOutline; outlineId: string; neighbours: SceneOutline[]; signal: AbortSignal;
 }) {
   const { request, anchor, outlineId, signal } = input;
-  const system = baselineInteractiveDesignGuidance(INTERACTIVE_GENERATION_POLICY)
+  // Existing supplements were authored with V2 even on lecture-only courses.
+  const interactiveGenerationPolicy = request.updateTarget?.interactiveGenerationPolicy ?? INTERACTIVE_GENERATION_POLICY;
+  const exploration = interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY_V3;
+  const agency = exploration && usesLearnerAgency(request.generationPolicyVersion);
+  const experience = agency && usesSubjectExperience(request.generationPolicyVersion);
+  const freeDesign = agency && usesFreeDesign(request.generationPolicyVersion);
+  const system = (freeDesign ? FREE_DESIGN_ART_DIRECTION : experience ? EXPERIENCE_RENDERING : agency ? LEARNER_AGENCY_RENDERING : baselineInteractiveDesignGuidance(interactiveGenerationPolicy))
+    + (exploration ? '\nThe teacher has already selected this simulation. Use the output shape below. Match each targetIds entry to a real id. Show a reading and explain its cause immediately after each change. Keep completion voluntary.' : '')
     + '\nDesign one native simulation after the selected teaching page. Preserve its named entities, evidence, causal direction and teaching language. A learner must manipulate the model and see the subject itself change between initial, intermediate and final states. Label a stable reference when motion matters. Return only the requested JSON.';
   const prompt = JSON.stringify({ course: request.courseTitle, language: request.languageDirective, anchor: {
       title: anchor.title, keyPoints: anchor.keyPoints, description: anchor.description, objective: anchor.teachingObjective,
       evidence: anchor.teachingBrief?.evidence, explanation: anchor.teachingBrief?.explanation, examples: anchor.teachingBrief?.examples },
     neighbours: input.neighbours.filter(page => page.id !== anchor.id).map(page => ({ title: page.title, keyPoints: page.keyPoints })),
     output: { title: 'page title', description: 'learning task', keyPoints: ['source fact'],
-      widgetOutline: { concept: 'subject', designIdea: 'visible model and causal relation', keyVariables: ['variable, range and unit'],
-        initialState: 'starting state', controls: ['control id and effect'], readouts: ['observable change'], reset: 'restore starting state' },
-      interactionPlan: { version: 'guided-operation-v1', estimatedOperationSec: 60, initialVisibleTargetIds: ['visible model id'],
-        stages: [{ id: 'stage id', targetIds: ['control id'], segmentIds: [], operation: 'learner action', feedback: 'visible result',
+      widgetOutline: { concept: 'subject', designIdea: 'visible model and causal relation',
+        keyVariables: exploration ? [{ name: 'variable', range: ['minimum', 'maximum'], unit: 'unit if applicable', initial: 'initial value' }] : ['variable, range and unit'],
+        ...(freeDesign ? {} : experience ? { experience: { mode: 'explore', subject: 'recognizable model', effect: 'view | structure | process | path | construction | execution',
+          before: 'visible initial subject', after: 'visible change on it', insight: 'what the change reveals' } }
+          : agency ? { experiment: { input: 'learner-created trial', rule: 'adopted relationship',
+          evidence: 'observable change', contrast: 'how to revise and compare' } } : {}),
+        initialState: 'starting state',
+        controls: exploration ? [{ id: 'control-id', label: 'control name', effect: 'what changes' }] : ['control id and effect'],
+        readouts: exploration ? [{ id: 'reading-id', label: 'observable quantity', explanation: 'why the value changes' }] : ['observable change'],
+        reset: 'restore starting state' },
+      interactionPlan: { version: 'guided-operation-v1', estimatedOperationSec: 60, initialVisibleTargetIds: exploration ? ['control-id', 'reading-id'] : ['visible model id'],
+        stages: [{ id: 'stage id', targetIds: exploration ? ['control-id'] : ['control id'], segmentIds: [], operation: 'learner action', feedback: 'visible result',
           completion: 'learner chooses to finish exploration' }] } } });
   const fingerprint = fingerprintGenerationValue({ system, prompt, model: request.generationModelString, outlineId });
   const step = `aux-authoring:interactive-supplement:${fingerprint}`;
@@ -58,7 +76,7 @@ export async function planInteractiveSupplement(input: {
     lectureSectionTitle: anchor.lectureSectionTitle, knowledgePointIds: anchor.knowledgePointIds,
     teachingUnitIds: anchor.teachingUnitIds,
     teachingObjective: anchor.teachingObjective, detailKind: 'interactive-practice', resourceTypes: ['interactive-demo'],
-    widgetType: 'simulation', widgetOutline, interactionPlan, interactiveGenerationPolicy: INTERACTIVE_GENERATION_POLICY,
+    widgetType: 'simulation', widgetOutline, interactionPlan, interactiveGenerationPolicy,
     estimatedDuration: interactionPlan.estimatedOperationSec, targetDurationSec: interactionPlan.estimatedOperationSec,
     ...(anchor.teachingBrief ? { teachingBrief: {
       ...anchor.teachingBrief, manuscript: undefined, teachingPlan: undefined, pageTask: undefined, interactionPlan,

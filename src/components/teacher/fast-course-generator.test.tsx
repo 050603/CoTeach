@@ -386,7 +386,7 @@ describe("FastCourseGenerator knowledge references", () => {
   it("offers recovery without a floating start bar until legacy requirements change", async () => {
     const mutation = vi.fn();
     const failed = { id: "legacy", version: 3, status: "failed", progress: 20, trace: [], message: "可继续",
-      recovery: { available: true, reason: "复用首稿并局部修复", remainingContentCalls: 2 },
+      recovery: { available: true, action: "recover", notice: "queue" },
       requestPreview: { teacherBrief: "旧的课程要求", generationMode: "standard", options: { enableImageGeneration: true,
         enableTTS: true, enableVideoGeneration: false }, referenceMaterials: [] } };
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -399,8 +399,8 @@ describe("FastCourseGenerator knowledge references", () => {
       return Response.json({ backgroundEnabled: true, job: failed });
     }));
     render(<FastCourseGenerator course={{ id: "legacy-course" } as Course} onOpenDetailed={vi.fn()} simplified />);
-    const recover = await screen.findByRole("button", { name: "恢复生成" });
-    expect(recover).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "继续生成" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "返回备课" }));
     expect(screen.queryByRole("button", { name: "返回核对资料" })).toBeNull();
     expect(screen.queryByRole("button", { name: "重生成失败阶段" })).toBeNull();
     fireEvent.change(screen.getByLabelText("补充课程生成要求（可选）"), { target: { value: "新的课程要求" } });
@@ -409,7 +409,8 @@ describe("FastCourseGenerator knowledge references", () => {
     fireEvent.change(screen.getByLabelText("补充课程生成要求（可选）"), { target: { value: "旧的课程要求" } });
     expect(screen.queryByRole("button", { name: "按新要求生成" })).toBeNull();
     expect(screen.queryByRole("button", { name: "返回核对资料" })).toBeNull();
-    fireEvent.click(recover);
+    fireEvent.click(screen.getByRole("button", { name: "查看生成状态" }));
+    fireEvent.click(screen.getByRole("button", { name: "继续生成" }));
     await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
     expect(mutation).toHaveBeenCalledWith({ action: "recover", requestId: expect.any(String), expectedVersion: 3 });
   });

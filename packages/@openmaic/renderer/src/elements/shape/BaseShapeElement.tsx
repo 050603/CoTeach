@@ -20,6 +20,7 @@ export interface BaseShapeElementProps {
 function pathCoordBBox(
   d: string,
 ): { minX: number; minY: number; maxX: number; maxY: number } | null {
+  if (typeof d !== 'string' || d.length > 2_000_000) return null;
   const tokens = d.match(/[a-zA-Z]|-?\d*\.?\d+(?:e[-+]?\d+)?/gi);
   if (!tokens) return null;
   let i = 0;
@@ -73,7 +74,9 @@ function pathCoordBBox(
       addX(num());
       addY(num());
     } else if (c === 'Z') {
-      // no coords
+      // Closepath takes no implicit repetitions. A stray number in a
+      // historical path would otherwise leave the cursor here forever.
+      if (i < tokens.length && !/^[a-zA-Z]$/.test(tokens[i])) return null;
     } else {
       i++; // unknown token, skip to avoid infinite loop
     }
@@ -147,8 +150,8 @@ export function BaseShapeElement({ elementInfo }: BaseShapeElementProps) {
             // exported PNG. Fix: grow the SVG viewport to contain the full path
             // bbox and offset it back, so the geometry renders in the exact same
             // place but nothing falls outside the captured viewport.
-            const sx = elementInfo.width / (elementInfo.viewBox[0] || elementInfo.width || 1);
-            const sy = elementInfo.height / (elementInfo.viewBox[1] || elementInfo.height || 1);
+            const sx = elementInfo.width / (elementInfo.viewBox?.[0] || elementInfo.width || 1);
+            const sy = elementInfo.height / (elementInfo.viewBox?.[1] || elementInfo.height || 1);
             const bbox = pathCoordBBox(elementInfo.path);
             const CAP = 4000; // guard against pathological coords blowing up the SVG
             let padL = 0;

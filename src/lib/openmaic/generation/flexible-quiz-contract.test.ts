@@ -108,10 +108,21 @@ describe('flexible section quiz generation', () => {
     ];
     const raw = JSON.stringify({ questions: authored, phaseNarration }), original = structuredClone(planned);
     const ai = vi.fn().mockResolvedValue(raw);
-    const result = await generateSceneContent(planned, ai, { singlePassQuiz: true });
+    const reference = vi.fn();
+    const result = await generateSceneContent(planned, ai, { singlePassQuiz: true, onQuizBudgetReference: reference });
     expectAuthoredQuiz(result, authored);
     expect(result && 'questions' in result ? result.phaseNarration : undefined).toEqual(phaseNarration);
     const [system, user] = ai.mock.calls[0] as [string, string];
+    expect(reference).toHaveBeenCalledOnce();
+    const full = reference.mock.calls[0][0];
+    expect(full.prompt).toBe(user);
+    expect(system.length).toBeLessThan(full.system.length);
+    for (const type of ['single', 'multiple', 'matching', 'true_false', 'fill_blank']) {
+      const title = new RegExp('^### .*\\(' + type + '\\)', 'm');
+      expect(full.system).toMatch(title);
+      expect(title.test(system)).toBe(new Set<string>(questionTypes).has(type));
+    }
+    expect(system.slice(system.indexOf('## Design Principles'))).toBe(full.system.slice(full.system.indexOf('## Design Principles')));
     expect(user).toContain(`Question Count: ${questionTypes.length}`);
     expect(user).toContain(`Use the adopted ordered format plan: ${questionTypes.map((type, index) => `question ${index + 1}: ${type}`).join('; ')}`);
     expect(user).toContain('the ordered plan fixes formats, not positional coverage');
@@ -134,7 +145,9 @@ describe('flexible section quiz generation', () => {
     const [legacySystem, legacyUser] = legacyAi.mock.calls[0] as [string, string];
     for (const options of [{}, { thinking: { effort: 'high' as const } }, { modelOutputWindow: 131072, thinking: { budgetTokens: 8192 } }]) {
       const budget = createCourseOutputBudget({ resource: 'slide', ...options });
-      expect(budget(system, user)).toBeGreaterThanOrEqual(budget(legacySystem, legacyUser));
+      const allocated = createCourseOutputBudget({ resource: 'slide', ...options, minimumInput: full })(system, user);
+      expect(allocated).toBeGreaterThanOrEqual(budget(full.system, user));
+      expect(allocated).toBeGreaterThanOrEqual(budget(legacySystem, legacyUser));
     }
     expect(legacyAi).toHaveBeenCalledTimes(1);
   });

@@ -40,7 +40,7 @@ beforeEach(() => {
   vi.stubEnv('COURSE_GENERATION_SINGLE_PASS_QUALITY_ACCEPTED', 'false');
   vi.stubEnv('COURSE_GENERATION_LOSSLESS_INPUT_QUALITY_ACCEPTED', 'false');
   mocks.managedRecover.mockReset();
-  mocks.recoveryCapability.mockResolvedValue({ available: false, action: 'wait', remainingContentCalls: 0 });
+  mocks.recoveryCapability.mockResolvedValue({ available: true, action: 'recover', category: 'infrastructure', strategy: 'resume', stage: 'provider-admission', failureCode: 'PROVIDER_ADMISSION_TIMEOUT', requestState: 'not-started', remainingContentCalls: 0 });
   mocks.authorize.mockResolvedValue("teacher-1");
   mocks.loadCourse.mockResolvedValue({ id: "course-1" });
 });
@@ -248,5 +248,26 @@ it('treats a legacy full-course POST as recovery when only the internal animatio
   expect(mocks.managedRecover).toHaveBeenCalledExactlyOnceWith('content', 'course-1', {
     requestId: 'legacy-post:job-1:35', expectedVersion: 35,
   }, 'teacher-1');
+  expect(mocks.replaceJob).not.toHaveBeenCalled();
+});
+
+it('keeps failed progress and previews while removing provider diagnostics and refusing an unchanged POST', async () => {
+  const submitted = { courseId: 'course-1', requirement: '保留课程要求', sceneOutlines: [{ id: 'page-1' }] };
+  mocks.findJob.mockResolvedValue({ id: 'job-1', status: 'failed', version: 21, request: submitted, updatedAt: new Date(),
+    error: 'PRIVATE_JSON', events: [{ message: 'PRIVATE_LOG' }], qualityReport: { checks: ['PRIVATE_DIAGNOSTIC'] },
+    scenesGenerated: 1, totalScenes: 2, activePages: [{ title: 'PRIVATE_ACTIVE' }], result: { error: 'PRIVATE_RESULT' },
+    stageProgress: [{ stage: 'content', total: 2, completedPages: [1], failedPages: [{ title: 'PRIVATE_FAILED' }] }] });
+  mocks.recoveryCapability.mockResolvedValue({ available: true, action: 'recover', category: 'invalid-output',
+    strategy: 'targeted-repair', requestState: 'complete', artifactId: 'PRIVATE_ID' });
+  const url = 'http://localhost/api/courses/course-1/generation';
+  const context = { params: Promise.resolve({ courseId: 'course-1' }) };
+  const payload = await (await GET(new NextRequest(url), context)).json();
+  expect(payload.job).toMatchObject({ recovery: { available: false, action: 'wait', notice: 'interrupted' },
+    preview: { scenesCount: 1 }, stageProgress: [{ stage: 'content', total: 2, completedPages: [1] }] });
+  expect(JSON.stringify(payload.job)).not.toMatch(/PRIVATE_|targeted-repair|invalid-output/);
+  const response = await POST(new NextRequest(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(submitted) }), context);
+  expect(response.status).toBe(409);
+  expect(mocks.managedRecover).not.toHaveBeenCalled();
   expect(mocks.replaceJob).not.toHaveBeenCalled();
 });

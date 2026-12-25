@@ -627,6 +627,9 @@ importers:
       partial-json:
         specifier: ^0.1.7
         version: 0.1.7
+      svg-pathdata:
+        specifier: 8.0.0
+        version: 8.0.0
     devDependencies:
       typescript:
         specifier: ^5

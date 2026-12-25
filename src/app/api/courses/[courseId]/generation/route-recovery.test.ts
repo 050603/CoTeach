@@ -43,7 +43,7 @@ describe("first-pass recovery API", () => {
     mocks.background.mockReturnValue(false);
     mocks.find.mockResolvedValue(failed);
     mocks.managedRecover.mockResolvedValue({ ...failed, status: 'queued', version: 13 });
-    mocks.recoveryCapability.mockResolvedValue({ available: false, action: 'wait', remainingContentCalls: 0 });
+    mocks.recoveryCapability.mockResolvedValue({ available: true, action: 'recover', category: 'infrastructure', strategy: 'resume', stage: 'provider-admission', failureCode: 'PROVIDER_ADMISSION_TIMEOUT', requestState: 'not-started', remainingContentCalls: 0 });
   });
 
   it.each([true, false])("continues saved work without authorizing source repair when background=%s", async (background) => {
@@ -100,7 +100,7 @@ describe("first-pass recovery API", () => {
     expect(mocks.after).not.toHaveBeenCalled();
   });
 
-  it('returns the specific source problem before creating a replacement request', async () => {
+  it('does not leak a compiler source diagnostic through a legacy recovery alias', async () => {
     mocks.managedRecover.mockRejectedValue(new mocks.GenerationRecoveryError('COURSE_SOURCE_EDIT_REQUIRED',
       '无法定位缺少来源的已生成页面，请先修改对应大纲。'));
     const response = await PATCH(new NextRequest('http://localhost/api/courses/course-1/generation', {
@@ -109,7 +109,7 @@ describe("first-pass recovery API", () => {
     }), { params: Promise.resolve({ courseId: 'course-1' }) });
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
-      error: 'COURSE_SOURCE_EDIT_REQUIRED', detail: '无法定位缺少来源的已生成页面，请先修改对应大纲。',
+      error: 'GENERATION_RECOVERY_UNAVAILABLE', detail: '课程生成异常中断，已保存当前进度，请联系管理员处理。',
     });
     expect(mocks.after).not.toHaveBeenCalled();
   });
@@ -117,7 +117,7 @@ describe("first-pass recovery API", () => {
 
 
 describe('legacy recovery budget guard', () => {
-  beforeEach(() => { vi.resetAllMocks(); mocks.find.mockResolvedValue(failed); mocks.background.mockReturnValue(false); });
+  beforeEach(() => { vi.resetAllMocks(); mocks.find.mockResolvedValue(failed); mocks.background.mockReturnValue(false); mocks.recoveryCapability.mockResolvedValue({ available: true, action: 'recover', category: 'infrastructure', strategy: 'resume', stage: 'provider-admission', failureCode: 'PROVIDER_ADMISSION_TIMEOUT', requestState: 'not-started', remainingContentCalls: 0 }); });
   it.each(['failed', 'cancelled'].flatMap(status => ['recover', 'resume-from-checkpoints', 'regenerate-failed-stages']
     .map(action => ({ status, action }))))(
   'keeps the exhausted server budget enforced through $status PATCH $action', async ({ status, action }) => {
@@ -136,4 +136,39 @@ describe('legacy recovery budget guard', () => {
     expect(mocks.after).not.toHaveBeenCalled();
   });
 
+});
+
+describe('teacher content recovery boundary', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.background.mockReturnValue(false);
+    mocks.find.mockResolvedValue({ ...failed, error: 'PRIVATE_API_KEY' });
+    mocks.recoveryCapability.mockResolvedValue({ available: true, action: 'recover', strategy: 'targeted-repair',
+      requestState: 'unknown', category: 'unknown-result', cycleId: 'PRIVATE_CYCLE' });
+  });
+
+  it.each(['recover', 'resume-from-checkpoints', 'regenerate-failed-stages'])('prevents %s from repurchasing an uncertain result', async action => {
+    const response = await PATCH(new NextRequest('http://localhost/api/courses/course-1/generation', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, requestId: 'teacher-request', expectedVersion: 12, recovery: { available: true, notice: 'queue' } }),
+    }), { params: Promise.resolve({ courseId: 'course-1' }) });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'GENERATION_RECOVERY_UNAVAILABLE', detail: '课程生成异常中断，已保存当前进度，请联系管理员处理。' });
+    expect(mocks.managedRecover).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it('cannot substitute a selected page for an unsent job or restart a failed handoff', async () => {
+    mocks.recoveryCapability.mockResolvedValue({ available: true, action: 'recover', strategy: 'resume', category: 'infrastructure',
+      requestState: 'not-started', stage: 'provider-admission', failureCode: 'PROVIDER_ADMISSION_TIMEOUT' });
+    for (const action of ['recover', 'start-persisted-job']) {
+      const response = await PATCH(new NextRequest('http://localhost/api/courses/course-1/generation', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, requestId: 'teacher-request', expectedVersion: 12, interruptedPageCycleId: 'a'.repeat(64) }),
+      }), { params: Promise.resolve({ courseId: 'course-1' }) });
+      expect(response.status).toBe(action === 'recover' ? 409 : 202);
+    }
+    expect(mocks.managedRecover).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
 });

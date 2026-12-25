@@ -11,6 +11,12 @@ export async function saveGenerationFailureMetadata(jobId: string, executionId: 
     for (const key of ['code', 'artifactId', 'pageId', 'stage', 'status', 'statusCode', 'generationFailureKind', 'responseFingerprint']) {
       if (typeof value[key] === 'string' || typeof value[key] === 'number') metadata[key] = value[key];
     }
+    if (Array.isArray(value.localFailures)) metadata.localFailures = value.localFailures.map(row => {
+      const { pageId, stage, code } = recoveryRecord(row);
+      return { pageId, stage, code };
+    });
+    if (Array.isArray(value.runtimeIssues)) metadata.runtimeIssues = value.runtimeIssues.slice(0, 4)
+      .filter((issue): issue is string => typeof issue === 'string').map(issue => issue.slice(0, 180));
     current = value.cause;
   }
   const contextFailure = findCourseContextCapacityFailure(error);

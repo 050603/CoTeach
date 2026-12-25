@@ -286,7 +286,7 @@ export async function generateSceneOutlinesFromRequirements(
     // Scene types and cadence are curriculum decisions made by the selected
     // outline planner. Do not manufacture interaction pages after planning:
     // that was the source of low-value "click next / view details" filler.
-    const contractOutlines = applyInteractionModeToOutlines(enforcePblOutlineContract(enriched, requirements), requirements);
+    const contractOutlines = applyInteractionModeToOutlines(enforcePblOutlineContract(enriched, requirements), requirements, true);
     const durationSafeOutlines = splitLongStudentSlides(contractOutlines);
     const parentActivities = (requirements.pblActivityCatalog ?? []).map((activity) => ({
       id: activity.activityId,

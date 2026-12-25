@@ -12,9 +12,11 @@ export const RESTORED_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v14-whole-p
 export const COHERENT_SOURCE_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v15-selected-source-and-material-contracts';
 export const OBSERVATION_LED_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v16-observation-led-composition';
 export const CONCRETE_ENTRY_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v17-concrete-learning-entry';
-export type NativeReferencePromptVersion = 'v8' | 'v9' | 'v10' | 'v11' | 'v12' | 'v13' | 'v14' | 'v15' | 'v16' | 'v17';
+export const ORDERED_EVIDENCE_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v18-ordered-evidence';
+export type NativeReferencePromptVersion = 'v8' | 'v9' | 'v10' | 'v11' | 'v12' | 'v13' | 'v14' | 'v15' | 'v16' | 'v17' | 'v18';
 
 export function referenceSlidePromptVersion(version: NativeReferencePromptVersion = 'v13'): string {
+  if (version === 'v18') return ORDERED_EVIDENCE_SLIDE_PROMPT_VERSION;
   return version === 'v8' ? ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION : version === 'v9'
     ? ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION : version === 'v10'
       ? ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION : version === 'v11'
@@ -210,10 +212,10 @@ function reservedDiagramBodySpace(prompt: string): string {
 export function prepareRestoredSlidePrompt(system: string, prompt: string): { system: string; prompt: string } {
   const headings = system.split('\n').map((line) => line.trimEnd());
   if (!headings.includes('## PPT_RESTORED_NATIVE_4615')
-    || ![CONCRETE_ENTRY_SLIDE_PROMPT_VERSION, OBSERVATION_LED_SLIDE_PROMPT_VERSION, COHERENT_SOURCE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION]
+    || ![ORDERED_EVIDENCE_SLIDE_PROMPT_VERSION, CONCRETE_ENTRY_SLIDE_PROMPT_VERSION, OBSERVATION_LED_SLIDE_PROMPT_VERSION, COHERENT_SOURCE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION]
       .some((version) => headings.includes(`## ${version}`))) return { system, prompt };
 
-  const concreteEntry = headings.includes(`## ${CONCRETE_ENTRY_SLIDE_PROMPT_VERSION}`);
+  const concreteEntry = headings.includes(`## ${ORDERED_EVIDENCE_SLIDE_PROMPT_VERSION}`) || headings.includes(`## ${CONCRETE_ENTRY_SLIDE_PROMPT_VERSION}`);
   const observationLed = concreteEntry || headings.includes(`## ${OBSERVATION_LED_SLIDE_PROMPT_VERSION}`);
   const wholePage = observationLed || headings.includes(`## ${RESTORED_SLIDE_PROMPT_VERSION}`)
     || headings.includes(`## ${COHERENT_SOURCE_SLIDE_PROMPT_VERSION}`);

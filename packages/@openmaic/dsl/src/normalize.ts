@@ -49,6 +49,7 @@ import type {
   PPTImageElement,
   PPTShapeElement,
   PPTLineElement,
+  PPTTableElement,
   LinePoint,
   LineStyleType,
 } from './slides.js';
@@ -546,12 +547,39 @@ function normalizeLinePoints(el: Raw): [LinePoint, LinePoint] {
   return v;
 }
 
+/** Validate iterable structure without reflowing merged rows or guessing missing content. */
+function normalizeTable(el: Raw): PPTTableElement {
+  if (!Array.isArray(el.data)) fail(el, 'data', 'an array of cell arrays');
+  for (const [rowIndex, row] of el.data.entries()) {
+    const path = `data[${rowIndex}]`;
+    if (!Array.isArray(row)) fail(el, path, 'an array of cells', row);
+    for (const [column, cell] of row.entries()) {
+      const cellPath = `${path}[${column}]`;
+      if (!isObject(cell)) fail(el, cellPath, 'a cell object', cell);
+      // Historical empty cells and unexpanded content references may lack text.
+      if (cell.text != null && typeof cell.text !== 'string') {
+        fail(el, `${cellPath}.text`, 'a string when present', cell.text);
+      }
+      for (const field of ['rowspan', 'colspan'] as const) {
+        const span = cell[field];
+        if (span != null && (typeof span !== 'number' || !Number.isSafeInteger(span) || span < 1)) {
+          fail(el, `${cellPath}.${field}`, 'a positive integer when present', span);
+        }
+      }
+    }
+  }
+  if (!Array.isArray(el.colWidths) || !el.colWidths.every(Number.isFinite)) {
+    fail(el, 'colWidths', 'an array of finite numbers');
+  }
+  return { ...el } as unknown as PPTTableElement;
+}
+
 /**
  * Normalize a single element: fill its required content defaults, derive
  * geometry, and fail loud on malformed content. Returns a fresh, content-
  * defaulted element; the input is never mutated. Base identity / geometry
  * (`id`, `left/top/width/height/rotate`) is out of scope (see the module note).
- * Element kinds the contract owns no defaults for yet (chart / table / latex /
+ * Element kinds the contract owns no defaults for yet (chart / latex /
  * video / audio / code) pass through unchanged.
  *
  * @throws if `el` is not an object, its `type` is not a known element type, or a
@@ -571,8 +599,9 @@ export function normalizeElement(el: unknown): PPTElement {
       return normalizeShape(el);
     case 'line':
       return normalizeLine(el);
-    case 'chart':
     case 'table':
+      return normalizeTable(el);
+    case 'chart':
     case 'latex':
     case 'video':
     case 'audio':

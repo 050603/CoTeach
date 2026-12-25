@@ -10,7 +10,7 @@
  */
 
 import type { Action, ActionType } from '@openmaic/dsl';
-import { SLIDE_ONLY_ACTIONS } from '@openmaic/dsl';
+import { isActionType, SLIDE_ONLY_ACTIONS } from '@openmaic/dsl';
 import { nanoid } from 'nanoid';
 import { parse as parsePartialJson, Allow } from 'partial-json';
 import { jsonrepair } from 'jsonrepair';
@@ -94,26 +94,39 @@ export function parseActionsFromStructuredOutput(
     const typedItem = item as Record<string, unknown>;
 
     if (typedItem.type === 'text') {
-      const text = ((typedItem.content as string) || '').trim();
+      const text = typeof typedItem.content === 'string' ? typedItem.content.trim() : '';
       if (text) {
         actions.push({
           id: `action_${nanoid(8)}`,
           type: 'speech',
           text,
         });
-      }
+      } else log.warn('Skipping empty or non-string narration');
     } else if (typedItem.type === 'action') {
       try {
         // Support both new format (name/params) and legacy format (tool_name/parameters)
         const actionName = typedItem.name || typedItem.tool_name;
-        const actionParams = (typedItem.params || typedItem.parameters || {}) as Record<
-          string,
-          unknown
-        >;
+        if (!isActionType(actionName)) {
+          log.warn(`Unknown action type, skipping: ${typeof actionName === 'string' ? actionName.slice(0, 80) : typeof actionName}`);
+          continue;
+        }
+        const params = typedItem.params ?? typedItem.parameters ?? {};
+        if (typeof params !== 'object' || Array.isArray(params)) {
+          log.warn(`Skipping invalid parameters for ${actionName}`);
+          continue;
+        }
+        const actionParams = params as Record<string, unknown>;
+        if (actionName === 'speech' && (typeof actionParams.text !== 'string' || !actionParams.text.trim())) {
+          log.warn('Skipping empty or non-string speech action');
+          continue;
+        }
+        const id = [typedItem.action_id, typedItem.tool_id, actionParams.id]
+          .find((value): value is string => typeof value === 'string' && !!value.trim());
+        // A nested parameter must never override the validated discriminator.
         const action = {
-          id: (typedItem.action_id || typedItem.tool_id || `action_${nanoid(8)}`) as string,
-          type: actionName as Action['type'],
           ...actionParams,
+          id: id ?? `action_${nanoid(8)}`,
+          type: actionName,
         } as Action;
         // `widget_setState.state` is required by the type, but the LLM may omit it.
         // The former TeacherAction→Action converter always defaulted it to `{}`;
