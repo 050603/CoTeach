@@ -37,6 +37,7 @@ export const SurveyQuestionSchema = z.object({
 });
 
 export const SurveyConfigSchema = z.object({
+  anonymous: z.boolean().optional(),
   schemaVersion: z.number().int().positive().default(1),
   content: z.string().max(20_000).default(""),
   questions: z.array(SurveyQuestionSchema).min(1).max(30),

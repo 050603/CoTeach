@@ -46,7 +46,7 @@ export function ShowcaseArtifactViewer({
   useEffect(() => { callbackRef.current = onLoadStateChange; }, [onLoadStateChange]);
   const notify = useCallback((state: ShowcaseLoadState, message?: string) => callbackRef.current?.(state, message), []);
   const retryLoad = () => { setError(undefined); setDocumentHtml(undefined); setRetry(value => value + 1); };
-  const contentUrl = `/api/courses/${encodeURIComponent(courseId)}/showcase/artifacts/${encodeURIComponent(artifact.versionId)}`;
+  const contentUrl = `/api/courses/${encodeURIComponent(courseId)}/showcase/artifacts/${encodeURIComponent(artifact.versionId)}${artifact.kind === "pdf" ? "?preview=1" : ""}`;
 
   useEffect(() => { notify("loading"); }, [contentUrl, notify, retry]);
 

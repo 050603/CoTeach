@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize, Minimize, Play, Users, X } from "lucide-react";
 import { useTeacherPresentation } from "@/hooks/use-teacher-presentation";
 import { PlatformError, PlatformLoading } from "@/components/platform/platform-feedback";
@@ -14,6 +14,7 @@ import styles from "@/components/assignments/teacher.module.css";
 export default function Presentation({ id, initial }: { id: string; initial?: AssignmentBoard }) {
   const {data,error,refresh} = useAssignmentBoard(id, "present", initial);
   const [studentId,setStudent] = useState("");
+  const [sort,setSort] = useState("number");
   const [search,setSearch] = useState("");
   const [list,setList] = useState(false);
   const [hidden,setHidden] = useState(false);
@@ -21,7 +22,15 @@ export default function Presentation({ id, initial }: { id: string; initial?: As
   const idle = useRef<number | undefined>(undefined);
   const history = useWorkHistory();
   const {active,enter,exit,notice} = useTeacherPresentation();
-  const students = data?.students.filter(student=>student.attempts.length) ?? [];
+  const students = useMemo(() => {
+    const rows = data?.students.filter(student=>student.attempts.length) ?? [];
+    // The presentation read already orders by student number without exposing it.
+    if (sort === "reverse") rows.reverse();
+    if (sort === "roster") rows.sort((a,b)=>(a.rosterOrder ?? 0) - (b.rosterOrder ?? 0));
+    if (sort === "name") rows.sort((a,b)=>a.name.localeCompare(b.name,"zh-CN",{numeric:true}));
+    if (sort === "time") rows.sort((a,b)=>b.attempts[0].submittedAt.localeCompare(a.attempts[0].submittedAt));
+    return rows;
+  }, [data,sort]);
   const index = Math.max(0,students.findIndex(row=>row.enrollmentId===studentId));
   const row = students[index];
   const visible = students.map((student, order)=>({ student, order })).filter(({student})=>matches(student,search,true));
@@ -43,13 +52,13 @@ export default function Presentation({ id, initial }: { id: string; initial?: As
     // Let the selected viewer consume a warmed PDF before replacing the adjacent set.
     const timer = window.setTimeout(()=>{
       const files = [index-1,index+1].map(i=>{
-        const adjacentAttempt = data?.students[i]?.attempts[0];
+        const adjacentAttempt = students[i]?.attempts[0];
         return adjacentAttempt && preferredFile(adjacentAttempt,history.selections[adjacentAttempt.id],true);
       }).filter((file):file is AssignmentFileInfo=>Boolean(file));
       adjacent.prepare(files);
     },350);
     return ()=>window.clearTimeout(timer);
-  },[adjacent,index,data,history.selections]);
+  },[adjacent,index,students,history.selections]);
   useEffect(()=>()=>adjacent.prepare([]),[adjacent]);
   function choose(value:string) {setStudent(value);setList(false);setHidden(false);}
   function toggle() {setList(false); if (active) void exit(); else void enter();}
@@ -83,8 +92,18 @@ export default function Presentation({ id, initial }: { id: string; initial?: As
         <aside className={styles.roster} aria-label="学生作品">
           <div className={styles.tools}><StudentSearch search={search} setSearch={setSearch} namesOnly/>
             {list && <button type="button" className={styles.icon} onClick={()=>setList(false)} aria-label="关闭学生列表"><X size={18}/></button>}
+            <select aria-label="讲评顺序" value={sort} onChange={event=>{
+              setStudent(row.enrollmentId);
+              setSort(event.target.value);
+            }}>
+              <option value="number">学号升序</option>
+              <option value="reverse">学号降序</option>
+              <option value="name">按姓名</option>
+              <option value="time">最新提交</option>
+              <option value="roster">入班顺序</option>
+            </select>
           </div>
-          <div className={styles.rows}>
+          <div className={styles.rows} key={sort}>
             {!visible.length && <p className={styles.empty}>没有匹配的作品</p>}
             {visible.map(({student:item, order})=><div key={item.enrollmentId} className={styles.row} data-active={row===item} ref={row===item && (!active || list) ? revealSelectedRow : undefined}>
               <button type="button" className={styles.student} aria-pressed={row===item} onClick={()=>choose(item.enrollmentId)}>

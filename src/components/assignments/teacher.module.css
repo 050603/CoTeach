@@ -154,7 +154,8 @@
 .listToggle,.backdrop { display:none; }
 .presentBody { flex:1; grid-template-columns:clamp(224px,17vw,320px) minmax(0,1fr); }
 .presentBody .roster { padding:4px 12px 12px; }
-.presentBody .tools { padding:12px 0; }
+.presentBody .tools { padding:12px 0; flex-wrap:wrap; }
+.presentBody .tools select { width:100%; }
 .presentBody .search input::placeholder { color:var(--pbl-text-muted); }
 .presentBody .row { border:none; border-radius:8px; margin-bottom:4px; }
 .presentBody .student { justify-content:flex-start; min-height:52px; gap:12px; padding:12px; }

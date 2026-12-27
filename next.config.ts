@@ -134,6 +134,8 @@ const nextConfig: NextConfig = {
   // same-origin route. They are read with fs at request time, so explicitly
   // retain them in the standalone image.
   outputFileTracingIncludes: {
+    "/api/uploads": ["./scripts/prepare-pptx-preview.py"],
+    "/api/platform/assignment-files": ["./scripts/prepare-pptx-preview.py"],
     // Local playback encoder is invoked as a subprocess at request time.
     "/api/openmaic/classroom-media/**": ["./scripts/encode-classroom-audio.py"],
     // file-type loads strtok3's Node entry dynamically when detecting staged

@@ -23,6 +23,7 @@
  *                                 └────────────────────┘
  */
 
+import { estimatedSpeechMediaDurationMs } from '@openmaic/lib/progress/playback-coverage';
 import type { Scene } from '@openmaic/lib/types/stage';
 import type {
   Action,
@@ -217,16 +218,6 @@ function findVisualCueForSpeech(
   return null;
 }
 
-function estimatedSpeechMediaDurationMs(text: string): number {
-  const cjkCount = (
-    text.match(/[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/g) || []
-  ).length;
-  const isCJK = cjkCount > text.length * 0.3;
-  return isCJK
-    ? Math.max(2000, text.length * 150)
-    : Math.max(2000, text.split(/\s+/).filter(Boolean).length * 240);
-}
-
 function findQuoteRange(
   text: string,
   anchor: { quote: string; occurrence?: number },
@@ -303,6 +294,7 @@ export class PlaybackEngine {
   private browserTTSBaseChars: number = 0;
   private browserTTSPausedBaseChars: number = 0;
   private speechTimerRemaining: number = 0; // remaining ms (set on pause)
+  private readingDurationMs = 0;
   private speechTimerIsActivityPause: boolean = false;
   private speechTimerIsTimelinePause: boolean = false;
   private activeActivity: ActivityGate | null = null;
@@ -480,11 +472,30 @@ export class PlaybackEngine {
     return true;
   }
 
+  /** Sample synchronously before a lifecycle change can discard the last clock tick. */
+  captureSpeechProgress(): void {
+    if (this.mode !== 'playing' || !this.callbacks.onSpeechProgress) return;
+    if (this.speechTimer) this.reportReadingProgress();
+    else if (this.currentSpeechAction && this.audioPlayer.isPlaying()) {
+      this.reportMediaProgress(this.audioPlayer.getCurrentTime?.() ?? 0);
+    }
+  }
+
+  private reportMediaProgress(currentMs: number): void {
+    const duration = this.audioPlayer.getDuration?.() ?? 0;
+    if (duration > 0) this.speechClockDurationMs = duration;
+    if (this.speechClockDurationMs > 0) {
+      this.callbacks.onSpeechProgress?.(Math.max(0, Math.min(1, currentMs / this.speechClockDurationMs)));
+    }
+  }
+
   /** playing → paused | live → paused (abort SSE, truncate, topic pending) */
   pause(): void {
     if (this.mode === 'playing') {
       if (this.currentSpeechAction && this.audioPlayer.isPlaying()) {
-        this.reconcileSpeechCuesAtMediaTime(this.audioPlayer.getCurrentTime?.() ?? 0);
+        const currentMs = this.audioPlayer.getCurrentTime?.() ?? 0;
+        this.reportMediaProgress(currentMs);
+        this.reconcileSpeechCuesAtMediaTime(currentMs);
       }
       // Cancel pending timers
       if (this.triggerDelayTimer) {
@@ -495,6 +506,7 @@ export class PlaybackEngine {
         this.actionIndex = Math.max(0, this.actionIndex - 1);
       }
       if (this.speechTimer) {
+        this.reportReadingProgress();
         // Save remaining time so resume() can reschedule
         this.speechTimerRemaining = Math.max(
           0,
@@ -573,6 +585,7 @@ export class PlaybackEngine {
       } else if (this.speechTimerRemaining > 0) {
         // Reading timer was paused — reschedule with remaining time
         this.speechTimerStart = Date.now();
+        this.startReadingClock();
         this.speechTimer = setTimeout(() => {
           if (this.speechTimerIsActivityPause) {
             this.finishActivity('timeout');
@@ -599,6 +612,7 @@ export class PlaybackEngine {
 
   /** → idle */
   stop(): void {
+    this.captureSpeechProgress();
     this.seekVersion++;
     this.interactiveReadinessCleanup?.();
     // Set mode BEFORE stopping audio to prevent spurious processNext from
@@ -741,6 +755,7 @@ export class PlaybackEngine {
     // onend callback synchronously, and the processNext guard checks
     // `this.mode === 'playing'`.  Setting mode first prevents a spurious
     // processNext that would advance actionIndex past the interrupted speech.
+    this.captureSpeechProgress();
     this.currentTopicState = 'active';
     this.setMode('live');
     this.actionEngine.clearEffects();
@@ -787,6 +802,7 @@ export class PlaybackEngine {
     if (this.speechClockTimer) clearInterval(this.speechClockTimer);
     this.speechClockTimer = null;
     this.speechClockDurationMs = 0;
+    this.readingDurationMs = 0;
     this.speechCuePoints = [];
     this.activeSpeechCuePointKey = null;
     if (this.speechCueTimer) clearTimeout(this.speechCueTimer);
@@ -1059,6 +1075,17 @@ export class PlaybackEngine {
     if (scene) useRelationshipPresentationStore.getState().clear(relationshipPageScope(scene.stageId, scene.id), this.relationshipOwner);
   }
 
+  private reportReadingProgress(): void {
+    if (!this.readingDurationMs || this.mode !== 'playing') return;
+    const remaining = this.speechTimerRemaining - (Date.now() - this.speechTimerStart);
+    this.callbacks.onSpeechProgress?.(Math.max(0, Math.min(1, 1 - remaining / this.readingDurationMs)));
+  }
+
+  private startReadingClock(): void {
+    if (!this.readingDurationMs || !this.callbacks.onSpeechProgress) return;
+    this.speechClockTimer = setInterval(() => this.reportReadingProgress(), 100);
+  }
+
   private startAudioSpeechClock(speech: AlignedSpeechAction): void {
     if (this.currentSpeechActionId !== speech.id || !this.audioPlayer.hasActiveAudio()) return;
     if (this.speechClockTimer) clearInterval(this.speechClockTimer);
@@ -1074,13 +1101,7 @@ export class PlaybackEngine {
       if (this.mode !== 'playing' || this.currentSpeechActionId !== speech.id) return;
       if (!this.audioPlayer.isPlaying()) return;
       const currentMs = this.audioPlayer.getCurrentTime?.() ?? 0;
-      const liveDuration = this.audioPlayer.getDuration?.() ?? 0;
-      if (liveDuration > 0) this.speechClockDurationMs = liveDuration;
-      if (this.speechClockDurationMs > 0) {
-        this.callbacks.onSpeechProgress?.(
-          Math.max(0, Math.min(1, currentMs / this.speechClockDurationMs)),
-        );
-      }
+      this.reportMediaProgress(currentMs);
       this.reconcileSpeechCuesAtMediaTime(currentMs);
     };
     update();
@@ -1475,7 +1496,9 @@ export class PlaybackEngine {
           this.startSpeechCueSchedule(speechAction, speechStartRatio, rawMs);
           this.updateTeachingAnimation(0, 'character', true);
           this.speechTimerStart = Date.now();
-          this.speechTimerRemaining = readingMs;
+          this.readingDurationMs = readingMs;
+          this.speechTimerRemaining = readingMs * (1 - speechStartRatio);
+          this.startReadingClock();
           this.speechTimerIsActivityPause = false;
           this.speechTimerIsTimelinePause = false;
           this.speechTimer = setTimeout(() => {
@@ -1485,7 +1508,7 @@ export class PlaybackEngine {
             this.finishSpeechEffect(speechAction.id);
             this.callbacks.onSpeechEnd?.();
             if (this.mode === 'playing') this.processNext();
-          }, readingMs);
+          }, this.speechTimerRemaining);
         };
 
         // A speech line with no text (e.g. a freshly inserted blank slide's

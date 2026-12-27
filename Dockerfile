@@ -34,12 +34,10 @@ COPY THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
 COPY LICENSE NOTICE ./
 COPY licenses/ ./licenses/
 
-# `postinstall` builds the workspace packages (mathml2omml, pptxgenjs,
-# @openmaic/*) and runs `prisma generate`. The latter requires the schema, so
-# copy the prisma directory too. `scripts/sync-maic-importer.mjs` and
-# `scripts/run-prisma.mjs` are invoked by postinstall and must also be present.
+# The install stage builds workspace packages, syncs browser assets and
+# generates the Prisma client before the full application tree is available.
 COPY prisma ./prisma
-COPY scripts/sync-maic-importer.mjs scripts/run-prisma.mjs ./scripts/
+COPY scripts/sync-maic-importer.mjs scripts/sync-openmaic-interactive-assets.mjs scripts/run-prisma.mjs ./scripts/
 COPY src/lib/browser/pdf-runtime-version.json ./src/lib/browser/pdf-runtime-version.json
 
 # Install with the frozen lockfile. `--ignore-scripts` is NOT used because

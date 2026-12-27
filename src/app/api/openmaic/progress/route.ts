@@ -23,6 +23,7 @@ import { coalesceProgressWrite, progressBodyFingerprint } from '@/lib/courses/pr
 import { readReadonlyClassroom } from '@openmaic/lib/server/classroom-response-cache';
 import { selectStudentLearningScenes } from '@openmaic/lib/pbl/scene-routing';
 import { isPlayerManagedExploration } from '@openmaic/lib/playback/activity-continuation';
+import { mergePlaybackCoverage, narrationTimeline, playbackPercent, PLAYBACK_COMPLETION_PERCENT } from '@openmaic/lib/progress/playback-coverage';
 import { normalizeProgressUpdate } from '@openmaic/lib/progress/normalize-progress';
 import {
   AI_PROGRESS_COMPLETION_MODEL_VERSION,
@@ -56,6 +57,7 @@ type ProgressRequestBody = {
   currentSceneIndex?: number;
   totalScenes?: number;
   completedScenes?: string[];
+  playbackCoverage?: unknown;
   completionModelVersion?: number;
 };
 
@@ -231,7 +233,7 @@ async function postProgress(request: NextRequest) {
     // Fixed field order hashes the original accepted body, not mutable merged state or server time.
     const fingerprint = createHash('sha256').update(JSON.stringify({ courseId, studentId, classroomId,
       currentSceneIndex, totalScenes, completedScenes, completionModelVersion: body.completionModelVersion,
-      studentName, quizScore: body.quizScore })).digest('hex');
+      studentName, quizScore: body.quizScore, playbackCoverage: body.playbackCoverage })).digest('hex');
     const requestId = body.requestId ?? `legacy-${fingerprint}`;
     const course = await timeProgress("progress-context", () => loadAiProgressContext(courseId, studentId ?? undefined));
     if (!course) {
@@ -258,10 +260,19 @@ async function postProgress(request: NextRequest) {
     const currentProgress = storedProgress?.classroomId === classroomId ? storedProgress : undefined;
 
     const updatedEntry = timeProgressSync("progress-normalize", () => {
+      const coverageIds = new Set(learningScenes.filter(scene =>
+        body.playbackCoverage && Object.hasOwn(body.playbackCoverage, scene.id) && narrationTimeline(scene).size
+      ).map(scene => scene.id));
+      const playbackCoverage = mergePlaybackCoverage(undefined, body.playbackCoverage, coverageIds);
+      const credited = Object.entries(playbackCoverage)
+        .filter(([, ranges]) => playbackPercent(ranges) >= PLAYBACK_COMPLETION_PERCENT).map(([id]) => id);
       const normalized = normalizeProgressUpdate({
         validSceneIds: learningScenes.map((scene) => scene.id),
         requestedCurrentSceneIndex: currentSceneIndex,
-        requestedCompletedScenes: Array.isArray(completedScenes) ? completedScenes : [],
+        requestedCompletedScenes: [
+          ...(Array.isArray(completedScenes) ? completedScenes.filter(id => !coverageIds.has(id)) : []),
+          ...credited,
+        ],
         previousCompletedScenes: isReliableAiProgress(currentProgress)
           ? currentProgress?.completedScenes ?? []
           : [],
@@ -282,6 +293,7 @@ async function postProgress(request: NextRequest) {
 
       const updatedEntry: StudentAiProgress = {
         ...currentProgress,
+        playbackCoverage: Object.keys(playbackCoverage).length ? playbackCoverage : undefined,
         classroomId,
         studentId,
         currentSceneIndex: normalized.currentSceneIndex,
@@ -327,6 +339,7 @@ async function postProgress(request: NextRequest) {
       classroomId: savedProgress.classroomId, studentId: savedProgress.studentId,
       currentSceneIndex: savedProgress.currentSceneIndex, totalScenes: savedProgress.totalScenes,
       completedScenes: savedProgress.completedScenes, completedOutlineIds: savedProgress.completedOutlineIds,
+      playbackCoverage: savedProgress.playbackCoverage,
       completionModelVersion: savedProgress.completionModelVersion, masteryLevel: savedProgress.masteryLevel,
       lastActiveAt: savedProgress.lastActiveAt,
     } } });

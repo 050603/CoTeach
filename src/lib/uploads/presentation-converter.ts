@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { preparePptxPreview } from "./pptx-preview";
 import { createImagePdf } from "../assignments/image-pdf";
 
 const DEFAULT_TIMEOUT_MS = 90_000;
@@ -31,6 +32,7 @@ export class PresentationConversionError extends Error {
     readonly code: PresentationConversionErrorCode,
     message: string,
     readonly diagnostic?: string,
+    readonly crashed = false,
   ) {
     super(message);
     this.name = "PresentationConversionError";
@@ -65,10 +67,12 @@ export async function convertPresentationToPdf({
 }): Promise<PresentationConversionResult> {
   signal?.throwIfAborted();
   const workDir = await mkdtemp(path.join(tmpdir(), "openpbl-presentation-"));
-  const profileDir = path.join(workDir, "profile");
-  const outputDir = path.join(workDir, "output");
-  const generatedPath = path.join(outputDir, assignment ? "assignment.pdf" : `${path.parse(sourcePath).name}.pdf`);
+  const pptx = /\.pptx$/i.test(sourcePath);
   const converter = process.env.OPENPBL_PRESENTATION_CONVERTER_BIN?.trim() || "libreoffice";
+  // The built-in Linux renderer uses the same offline Office environment
+  // for classroom resources, package imports, recovery and private submissions.
+  // A configured external classroom converter retains its own CLI contract.
+  const isolated = assignment || (process.platform === "linux" && /^(?:\/usr\/bin\/)?(?:libreoffice|soffice)$/.test(converter));
   const timeoutMs = readBoundedInteger(
     process.env.OPENPBL_PRESENTATION_CONVERSION_TIMEOUT_MS,
     DEFAULT_TIMEOUT_MS,
@@ -84,19 +88,31 @@ export async function convertPresentationToPdf({
 
   let copied = false;
   try {
-    await mkdir(profileDir, { mode: 0o700 });
-    await mkdir(outputDir, { mode: 0o700 });
-    const diagnostic = await runConverter({
-      converter,
-      sourcePath,
-      outputDir,
-      profileDir,
-      timeoutMs,
-      signal,
-      assignment,
+    // Share one deadline across preparation and both Office attempts. A
+    // crashed importer must not leave a partial PDF or profile for its retry.
+    const expires = Date.now() + timeoutMs;
+    const attempt = async (input: string, name: string) => {
+      const profileDir = path.join(workDir, name + "-profile");
+      const outputDir = path.join(workDir, name + "-output");
+      await mkdir(profileDir, { mode: 0o700 });
+      await mkdir(outputDir, { mode: 0o700 });
+      const remaining = expires - Date.now();
+      if (remaining <= 0) throw new PresentationConversionError("CONVERSION_TIMEOUT", "PPT 转换超时。");
+      const diagnostic = await runConverter({
+        converter, sourcePath: input, outputDir, profileDir, timeoutMs: remaining, signal, isolated,
+      });
+      const generatedPath = path.join(outputDir, isolated ? "preview.pdf" : `${path.parse(input).name}.pdf`);
+      const info = await lstat(generatedPath).catch(() => null);
+      return { generatedPath, diagnostic, info };
+    };
+    const prepared = pptx ? await preparePptxPreview(sourcePath, path.join(workDir, "input"), false, signal) : undefined;
+    const { generatedPath, diagnostic, info } = await attempt(prepared ?? sourcePath, "main").catch(async error => {
+      if (!pptx || !(error instanceof PresentationConversionError) || error.code !== "CONVERSION_FAILED"
+          || !error.crashed || Date.now() >= expires) throw error;
+      const fallback = await preparePptxPreview(sourcePath, path.join(workDir, "fallback"), true, signal);
+      if (!fallback) throw error;
+      return attempt(fallback, "retry");
     });
-
-    const info = await lstat(generatedPath).catch(() => null);
     if (!info?.isFile() || info.size <= 0 || info.size > maxPreviewBytes) {
       throw new PresentationConversionError(
         "INVALID_PDF_OUTPUT",
@@ -137,14 +153,15 @@ export async function convertPresentationToPdf({
 
 // Keep installed or embedded typefaces first. Only the isolated Office
 // process sees these fallbacks, including the Simplified Chinese TTC faces.
-const assignmentFontFamilies = [
+const presentationFontFamilies = [
   {
     requested: ["Microsoft YaHei", "Microsoft YaHei UI", "微软雅黑", "SimHei", "黑体", "DengXian", "等线",
       "Source Han Sans SC", "思源黑体", "Noto Sans SC", "PingFang SC", "苹方-简"],
     fallback: ["Noto Sans CJK SC", "WenQuanYi Micro Hei"],
   },
   {
-    requested: ["SimSun", "宋体", "NSimSun", "新宋体", "FangSong", "仿宋", "Source Han Serif SC", "思源宋体"],
+    requested: ["SimSun", "宋体", "NSimSun", "新宋体", "FangSong", "仿宋", "Source Han Serif SC", "思源宋体",
+      "SimSong", "华文中宋", "STZhongsong", "Noto Serif SC", "Source Han Serif CN"],
     fallback: ["Noto Serif CJK SC", "AR PL UMing CN"],
   },
   { requested: ["KaiTi", "楷体", "楷体_GB2312"], fallback: ["AR PL UKai CN", "Noto Serif CJK SC"] },
@@ -152,8 +169,8 @@ const assignmentFontFamilies = [
   { requested: ["Cambria"], fallback: ["Caladea", "Liberation Serif"] },
 ];
 
-const assignmentFontConfig = `<fontconfig>
-${assignmentFontFamilies.flatMap(({ requested, fallback }) => requested.map(family =>
+const presentationFontConfig = `<fontconfig>
+${presentationFontFamilies.flatMap(({ requested, fallback }) => requested.map(family =>
   `<alias binding="strong"><family>${family}</family><accept>${fallback.map(name => `<family>${name}</family>`).join("")}</accept></alias>`
 )).join("\n")}
 <include>/etc/fonts/fonts.conf</include>
@@ -166,7 +183,7 @@ async function runConverter({
   profileDir,
   timeoutMs,
   signal,
-  assignment,
+  isolated,
 }: {
   converter: string;
   sourcePath: string;
@@ -174,24 +191,31 @@ async function runConverter({
   profileDir: string;
   timeoutMs: number;
   signal?: AbortSignal;
-  assignment: boolean;
+  isolated: boolean;
 }): Promise<string> {
   const extension = path.extname(sourcePath).toLowerCase();
-  if (assignment && ![".doc", ".docx", ".ppt", ".pptx"].includes(extension)) {
+  if (isolated && ![".doc", ".docx", ".ppt", ".pptx"].includes(extension)) {
     throw new PresentationConversionError("CONVERSION_FAILED", "不支持该作业文件格式。");
   }
   const fontConfig = path.join(profileDir, "fonts.conf");
-  if (assignment) await writeFile(fontConfig, assignmentFontConfig, { mode: 0o600 });
-  const input = assignment ? `/tmp/assignment${extension}` : sourcePath;
+  if (isolated) await writeFile(fontConfig, presentationFontConfig, { mode: 0o600 });
+  const slides = extension.startsWith(".ppt");
+  const office = slides && process.env.OPENPBL_ASSIGNMENT_OFFICE_ROOT?.trim();
+  const input = isolated ? `/tmp/preview${extension}` : sourcePath;
   // Fail closed if the host cannot isolate an Office process. Only this source
   // and a fresh output directory cross the boundary, never the uploads tree.
   const args = [
-    ...(assignment ? [
+    ...(isolated ? [
       "--die-with-parent", "--new-session", "--unshare-all", "--clearenv",
       "--ro-bind", "/usr", "/usr", "--ro-bind", "/bin", "/bin",
       "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64",
       "--ro-bind", "/etc/fonts", "/etc/fonts",
-      "--ro-bind-try", "/etc/libreoffice", "/etc/libreoffice",
+      ...(office ? [
+        "--ro-bind", path.join(office, "usr/lib/libreoffice"), "/usr/lib/libreoffice",
+        "--ro-bind", path.join(office, "usr/share/libreoffice"), "/usr/share/libreoffice",
+        "--ro-bind", path.join(office, "etc/libreoffice"), "/etc/libreoffice",
+        "--ro-bind-try", path.join(office, "usr/share/fonts/truetype/crosextra"), "/usr/local/share/fonts",
+      ] : ["--ro-bind-try", "/etc/libreoffice", "/etc/libreoffice"]),
       "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
       "--ro-bind-try", "/var/cache/fontconfig", "/var/cache/fontconfig",
       "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
@@ -200,13 +224,13 @@ async function runConverter({
       "--ro-bind", path.resolve(sourcePath), input,
       "--bind", outputDir, "/out", "--chdir", "/tmp",
       "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin:/bin",
-      "--setenv", "LANG", "C.UTF-8", "--setenv", "SAL_USE_VCLPLUGIN", "svp",
+      "--setenv", "LANG", slides ? "zh_CN.UTF-8" : "C.UTF-8", "--setenv", "SAL_USE_VCLPLUGIN", "svp",
       // Bound LibreOffice thread stacks within the sandbox address space on many-core hosts.
       "--setenv", "MAX_CONCURRENCY", "2", "--setenv", "SAL_DISABLE_OPENCL", "1",
       "/usr/bin/prlimit", "--cpu=90", "--as=4294967296", "--fsize=209715200",
       "--nofile=512", "--core=0", "--", converter,
     ] : []),
-    `-env:UserInstallation=${assignment ? "file:///tmp/profile" : pathToFileURL(profileDir).href}`,
+    `-env:UserInstallation=${isolated ? "file:///tmp/profile" : pathToFileURL(profileDir).href}`,
     "--headless",
     "--nologo",
     "--nodefault",
@@ -214,17 +238,17 @@ async function runConverter({
     "--nolockcheck",
     "--norestore",
     "--convert-to",
-    assignment && extension.startsWith(".doc") ? "pdf:writer_pdf_Export" : "pdf:impress_pdf_Export",
+    isolated && extension.startsWith(".doc") ? "pdf:writer_pdf_Export" : "pdf:impress_pdf_Export",
     "--outdir",
-    assignment ? "/out" : outputDir,
+    isolated ? "/out" : outputDir,
     input,
   ];
 
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const separateGroup = (assignment || Boolean(signal)) && process.platform !== "win32";
-    const child = spawn(assignment ? "/usr/bin/bwrap" : converter, args, {
-      env: assignment ? { NODE_ENV: process.env.NODE_ENV, PATH: "/usr/bin:/bin" } : { ...process.env, SAL_USE_VCLPLUGIN: "svp" },
+    const separateGroup = (isolated || Boolean(signal)) && process.platform !== "win32";
+    const child = spawn(isolated ? "/usr/bin/bwrap" : converter, args, {
+      env: isolated ? { NODE_ENV: process.env.NODE_ENV, PATH: "/usr/bin:/bin" } : { ...process.env, SAL_USE_VCLPLUGIN: "svp" },
       stdio: ["ignore", "pipe", "pipe"],
       detached: separateGroup,
     });
@@ -280,6 +304,7 @@ async function runConverter({
           "CONVERSION_FAILED",
           "PPT 转换器返回失败状态。",
           `${output}\nexit=${code ?? "null"} signal=${exitSignal ?? "none"}`.trim(),
+          code === 139 || exitSignal === "SIGSEGV",
         ));
         return;
       }

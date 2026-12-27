@@ -1,5 +1,6 @@
 "use client";
 
+import { saveStudentPlaybackBeforeExit } from "@/lib/browser/student-playback-exit";
 import { browserAppPathname, browserAppUrl } from "@/lib/browser/campus-path";
 import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
 import Link from "next/link";
@@ -76,6 +77,7 @@ export function WorkspaceAccountMenu({
     setLoggingOut(true);
     setAccountError("");
     try {
+      if (!teacher) await saveStudentPlaybackBeforeExit();
       const response = await fetch("/api/auth/logout", {
         method: "POST",
         headers: { "X-OpenPBL-Role": role },

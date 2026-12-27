@@ -85,13 +85,15 @@ export function buildSurveyAnalytics(configInput: unknown, rows: SurveyAnalytics
     });
     return { ...question, type: "short-text" as const, responseCount: responses.length, responses, terms: [], keywordStatus: responses.length ? "processing" as const : "ready" as const };
   });
-  const submittedCount = rows.length;
+  return { ...surveyCompletion(rows.length, totalStudents), questions };
+}
+
+export function surveyCompletion(submittedCount: number, totalStudents: number) {
   return {
     submittedCount,
     totalStudents,
     completionRate: totalStudents > 0 && submittedCount <= totalStudents
       ? Math.round((submittedCount / totalStudents) * 1000) / 10
       : null,
-    questions,
   };
 }

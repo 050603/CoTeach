@@ -1,5 +1,6 @@
 "use client";
 
+import { saveStudentPlaybackBeforeExit } from "@/lib/browser/student-playback-exit";
 import { useRouter } from "next/navigation";
 import { LogOut } from "lucide-react";
 import { useSession } from "@/lib/session/store";
@@ -18,6 +19,7 @@ export function StudentLeaveButton({
   const { joinedCourseId } = useSession();
 
   function handleClick() {
+    void saveStudentPlaybackBeforeExit();
     if (joinedCourseId) {
       void fetch(`/api/courses/${encodeURIComponent(joinedCourseId)}/presence`, {
         method: "DELETE",

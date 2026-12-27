@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const MAX_PAGES = 200;
+const MAX_RENDER_MS = 240_000;
 const MAX_PAGE_BYTES = 24 * 1024 * 1024;
 const MAX_DECK_BYTES = 120 * 1024 * 1024;
 const LONG_EDGE = 2560;
@@ -55,14 +56,16 @@ function slideSizes(info: string): SlideSize[] {
 
 /** The caller owns a fresh private staging directory and publishes only on success. */
 export async function renderSlideImages(pdfPath: string, directory: string, signal: AbortSignal): Promise<SlideSize[]> {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(150_000)]);
+  const stop = new AbortController();
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(MAX_RENDER_MS), stop.signal]);
   const info = await poppler(pdfPath, [
     "/usr/bin/pdfinfo", "-f", "1", "-l", String(MAX_PAGES), INPUT,
   ], 128 * 1024, deadline);
   const sizes = slideSizes(info.toString());
 
   let remaining = MAX_DECK_BYTES;
-  for (let page = 1; page <= sizes.length; page++) {
+  let nextPage = 1;
+  async function renderPage(page: number) {
     const png = await poppler(pdfPath, [
       "/usr/bin/pdftocairo", "-png", "-singlefile", "-f", String(page), "-l", String(page),
       "-scale-to", String(LONG_EDGE), INPUT, "-",
@@ -71,8 +74,25 @@ export async function renderSlideImages(pdfPath: string, directory: string, sign
         || !png.subarray(24, 29).equals(RGB_8) || !png.subarray(-12).equals(PNG_END)) {
       throw new Error("Incomplete or incompatible slide image");
     }
+    // The other renderer may have consumed the rest of the budget while
+    // Poppler was running. Reserve the bytes before either write can begin.
+    if (png.length > remaining) throw new Error("Slide deck exceeds the raster size limit");
     remaining -= png.length;
     await writeFile(path.join(directory, `${page}.png`), png, { signal: deadline, flag: "wx", mode: 0o600 });
+  }
+  // Some vector-heavy slides take several seconds each. Keep the original
+  // resolution and page order with at most two isolated processes per deck.
+  async function renderPages() {
+    while (nextPage <= sizes.length) await renderPage(nextPage++);
+  }
+  const workers = [renderPages(), renderPages()];
+  try {
+    await Promise.all(workers);
+  } catch (error) {
+    stop.abort();
+    // Do not let a sibling write into the staging directory during cleanup.
+    await Promise.allSettled(workers);
+    throw error;
   }
   deadline.throwIfAborted();
   return sizes;

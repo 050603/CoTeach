@@ -48,6 +48,7 @@ output
 workers
 public/vendor/maic-importer
 public/vendor/pdfjs
+public/vendor/interactive
 
 # ---- Version control / IDE ----
 .git

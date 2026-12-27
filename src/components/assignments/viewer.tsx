@@ -162,6 +162,12 @@ function FilePreview({ file, role, positions, adjacent, presenting, canRegenerat
         </div> :
         kind === "video" || kind === "audio" ? <MediaViewer kind={kind} url={url} title={presenting ? "作品媒体" : file.name} time={saved.time} remember={remember} onError={mediaError}/> :
         <TextFile url={url} remember={remember} top={saved.scrollTop} scale={scale} onRetry={reload}/>}
+      {presenting && slides && count > 1 && <>
+        <button type="button" className={styles.pageTurn} data-page-turn="left" aria-label="左侧上一页"
+          disabled={page <= 1} onClick={()=>go(page - 1)}><ChevronLeft size={24} strokeWidth={1.5}/></button>
+        <button type="button" className={styles.pageTurn} data-page-turn="right" aria-label="右侧下一页"
+          disabled={page >= count} onClick={()=>go(page + 1)}><ChevronRight size={24} strokeWidth={1.5}/></button>
+      </>}
     </div>
     {kind !== "video" && kind !== "audio" && <div className={styles.controls} data-viewer-tools="">
       {slides && <div className={styles.group}>

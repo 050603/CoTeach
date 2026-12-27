@@ -1,5 +1,6 @@
 "use client";
 
+import { saveStudentPlaybackBeforeExit } from "@/lib/browser/student-playback-exit";
 import { browserAppPathname, browserAppUrl } from "@/lib/browser/campus-path";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -228,6 +229,7 @@ export function DashboardTopBar({
   }
 
   async function logout() {
+    if (!isTeacher) await saveStudentPlaybackBeforeExit();
     const response = await fetch("/api/auth/logout", {
       method: "POST",
       headers: { "X-OpenPBL-Role": role },

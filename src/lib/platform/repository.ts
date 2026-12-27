@@ -17,7 +17,8 @@ import { applyDirectoryMove, insertChapterBefore, type DirectoryMove } from "./d
 import { SurveyConfigSchema } from "./survey";
 import { PostTestConfigSchema } from "./posttest";
 import { ExperimentConfigSchema, ExperimentQuestionSchema, evaluationContractVersion, experimentConfigFromActivity, initialClassroomRuntimeConfig, hasCompletedClassroomLearning, isPosttestOpen, publicActivityConfig, publicExperimentQuestions } from "./experiment";
-import { buildSurveyAnalytics } from "./survey-analytics";
+import { buildSurveyAnalytics, surveyCompletion } from "./survey-analytics";
+import { countAnonymousResponses, listAnonymousResponses } from "./anonymous-survey";
 import { classroomCoverImageUrl } from "./classroom-cover";
 import { readClassroomVersionCovers } from "./classroom-version-covers";
 import { studentCourseCardCounts } from "./student-course-card";
@@ -447,7 +448,9 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string,
     type: activityTypeForApi(activity.type),
     title: activity.title,
     description: !open && activity.type.toUpperCase() === "ASSIGNMENT" ? null : activity.description,
-    config: open ? publicActivityConfig(activity.config) : null,
+    config: open ? publicActivityConfig(activity.config)
+      : activity.type.toUpperCase() === "FORM" && SurveyConfigSchema.safeParse(activity.config).data?.anonymous
+        ? { anonymous: true } : null,
     experiment: instances[0]?.experiment ?? null,
     isOpen: open,
     chapter: { id: activity.chapter.id, title: activity.chapter.title, position: activity.chapter.position },
@@ -757,6 +760,9 @@ export async function updateActivity(claims: AuthClaims, activityId: string, dat
     if (["FORM", "POSTTEST"].includes(activity.type.toUpperCase()) && config !== undefined) {
       const posttest = activity.type.toUpperCase() === "POSTTEST";
       const previous = posttest ? PostTestConfigSchema.safeParse(activity.config) : SurveyConfigSchema.safeParse(activity.config);
+      if (!posttest && Boolean(SurveyConfigSchema.safeParse(activity.config).data?.anonymous) !== Boolean(config.anonymous)) {
+        throw new PlatformError("SURVEY_MODE_LOCKED", "问卷创建后不可切换匿名方式，请新建问卷", 409);
+      }
       const questionnaireChanged = !previous.success || JSON.stringify(previous.data.questions) !== JSON.stringify(config.questions);
       if (questionnaireChanged) {
         const [submittedCount, legacyResponse] = await Promise.all([
@@ -825,19 +831,22 @@ export async function getSurveyAnalytics(claims: AuthClaims, activityId: string)
   if (activity.type.toUpperCase() !== "FORM") throw new PlatformError("INVALID_ACTIVITY", "该活动不是问卷", 400);
   const config = SurveyConfigSchema.safeParse(activity.config);
   if (!config.success) throw new PlatformError("INVALID_ACTIVITY_CONFIG", "问卷配置不完整，请先编辑问卷", 400);
+  const anonymous = config.data.anonymous === true;
   const [totalStudents, rows] = await Promise.all([
     prisma.enrollment.count({
       where: { offeringId: activity.chapter.offeringId, status: { in: ACTIVE_ENROLLMENT_STATUSES } },
     }),
-    prisma.activityProgress.findMany({
-      where: { activityId, status: { in: ["COMPLETED", "completed"] }, enrollment: { status: { in: ACTIVE_ENROLLMENT_STATUSES } } },
-      select: {
-        progressData: true,
-        completedAt: true,
-        enrollment: { select: { user: { select: { id: true, displayName: true } } } },
-      },
-      orderBy: { completedAt: "desc" },
-    }),
+    // During collection, even a single new response could be matched to a change in attendance.
+    anonymous
+      ? activity.isOpen ? countAnonymousResponses(activityId) : listAnonymousResponses(activityId)
+      : prisma.activityProgress.findMany({
+          where: { activityId, status: { in: ["COMPLETED", "completed"] }, enrollment: { status: { in: ACTIVE_ENROLLMENT_STATUSES } } },
+          select: {
+            progressData: true,
+            enrollment: { select: { user: { select: { id: true, displayName: true } } } },
+          },
+          orderBy: { completedAt: "desc" },
+        }),
   ]);
   return {
     activity: {
@@ -845,14 +854,19 @@ export async function getSurveyAnalytics(claims: AuthClaims, activityId: string)
       title: activity.title,
       description: activity.description,
       isOpen: activity.isOpen,
+      anonymous,
+      questionCount: config.data.questions.length,
       chapter: { id: activity.chapter.id, title: activity.chapter.title },
       offering: { id: activity.chapter.offering.id, name: activity.chapter.offering.name },
     },
-    analytics: buildSurveyAnalytics(config.data, rows.map((row) => ({
-      progressData: row.progressData,
-      completedAt: row.completedAt,
-      respondent: { studentId: row.enrollment.user.id, displayName: row.enrollment.user.displayName },
-    })), totalStudents),
+    analytics: typeof rows === "number"
+      ? { ...surveyCompletion(rows, totalStudents), questions: [] }
+      : buildSurveyAnalytics(config.data, rows.map((row) => ({
+        progressData: row.progressData,
+        respondent: "enrollment" in row
+          ? { studentId: row.enrollment.user.id, displayName: row.enrollment.user.displayName }
+          : { studentId: row.id, displayName: "匿名回答" },
+      })), totalStudents),
     updatedAt: new Date().toISOString(),
   };
 }

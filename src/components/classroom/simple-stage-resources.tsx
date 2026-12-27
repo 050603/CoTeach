@@ -57,7 +57,7 @@ import { TeacherOperationDrawer, teacherOperationStyles as operationStyles } fro
 import resourceStyles from "./simple-stage-resources.module.css";
 
 const UPLOAD_ACCEPT = [
-  ".pdf", ".mp4", ".mov", ".webm", ".docx", ".xlsx",
+  ".pdf", ".pptx", ".mp4", ".mov", ".webm", ".docx", ".xlsx",
   ".mp3", ".wav", ".m4a", ".ogg", ".png", ".jpg", ".jpeg",
   ".webp", ".gif", ".txt", ".md", ".csv",
 ].join(",");
@@ -294,7 +294,7 @@ export function SimplifiedTeacherStageView({
   const launchPresentation = teaching && stageKey === "launch";
   const stage = course.stages?.find((item) => item.key === stageKey);
   const resources = resourcesForStage(course.resources, stageKey);
-  const [uploading, setUploading] = useState(false);
+  const [uploading, setUploading] = useState<"pptx" | "file">();
   const [uploadProgress, setUploadProgress] = useState<number>();
   const [pendingPdf, setPendingPdf] = useState<File>();
   const [deletingId, setDeletingId] = useState<string>();
@@ -345,7 +345,7 @@ export function SimplifiedTeacherStageView({
     file: File,
     pdfDisplayMode?: "document" | "slides",
   ) {
-    setUploading(true);
+    setUploading(file.name.toLowerCase().endsWith(".pptx") ? "pptx" : "file");
     setUploadProgress(isStreamedVideo(file) ? 0 : undefined);
     try {
       let payload: UploadResponse | null;
@@ -372,7 +372,9 @@ export function SimplifiedTeacherStageView({
       await session.refresh("teacher");
       if (payload?.id) setSelectedId(payload.id);
       toast.success("学习资料上传成功", {
-        description: `“${payload?.title || file.name}”已加入本阶段学习资料。`,
+        description: payload?.convertedToPdf
+          ? `“${payload.title || file.name}”已生成课堂预览，原始 PPTX 已保留。`
+          : `“${payload?.title || file.name}”已加入本阶段学习资料。`,
         duration: 3_500,
       });
     } catch (error) {
@@ -381,7 +383,7 @@ export function SimplifiedTeacherStageView({
         duration: 5_000,
       });
     } finally {
-      setUploading(false);
+      setUploading(undefined);
       setUploadProgress(undefined);
     }
   }
@@ -505,12 +507,14 @@ export function SimplifiedTeacherStageView({
   const uploadControl = (
     <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-teacher)] px-4 text-sm font-semibold text-white transition hover:bg-[var(--pbl-teacher-hover)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">
       {uploading ? <LoaderCircle className="animate-spin" size={16} /> : <Upload size={16} />}
-      {uploading ? uploadProgressLabel(uploadProgress) : "上传资料"}
+      <span aria-live="polite">{uploading === "pptx" && uploadProgress === 100
+        ? "正在生成预览…"
+        : uploading ? uploadProgressLabel(uploadProgress) : "上传资料"}</span>
       <input
         aria-label="上传资料"
         accept={UPLOAD_ACCEPT}
         className="sr-only"
-        disabled={uploading}
+        disabled={Boolean(uploading)}
         onChange={(event) => {
           const file = event.target.files?.[0];
           if (file?.name.toLowerCase().endsWith(".pdf")) {
@@ -575,7 +579,6 @@ export function SimplifiedTeacherStageView({
               <div hidden={teaching} className="shrink-0 border-b border-[var(--pbl-border)] pb-4">
                 <div className={cn("flex min-w-0 items-center gap-3", teaching && "flex-wrap")}>
                   <h3 className={cn("min-w-0 flex-1 font-bold leading-7 text-[var(--pbl-text-strong)]", teaching ? "break-words text-[clamp(20px,1.5vw,28px)]" : "truncate")}>{selected.title}</h3>
-                  {isConvertedPresentation(selected) && selected.id !== course.content?.resourcePackage?.launchResourceId ? <Pill className="shrink-0 whitespace-nowrap" size="sm" tone="amber">建议改传PDF</Pill> : null}
                   {projectionIsActive(course, selected) ? <Pill className="shrink-0 gap-1.5 whitespace-nowrap" size="sm" tone="green"><MonitorUp size={12} />{teaching ? "学生同步中" : "投屏中"}</Pill> : null}
                   <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
                     {!teaching && !previewExpanded ? <PrimaryButton onClick={() => setDialogResource(selected)} size="sm" tone="slate" variant="outline"><Maximize2 size={14} />全屏预览</PrimaryButton> : null}
@@ -643,9 +646,9 @@ export function SimplifiedTeacherStageView({
         {!launchPresentation && needsTakeover && selected ? <button onClick={() => startProjection(selected)} type="button"><MonitorUp size={20} />接管并投屏</button> : null}
         {activeResource && controlsProjection ? <button data-tone="danger" onClick={stopProjection} type="button"><MonitorOff size={20} />{launchPresentation ? "停止同步" : "结束投屏"}</button> : null}
       </TeacherPresentationActions>
-      <div hidden={teaching}><StagePageHeader
+      <div className={resourceStyles.uploadHeader} hidden={teaching}><StagePageHeader
         action={<div className="flex flex-wrap items-center gap-2"><button className={operationStyles.button} onClick={() => setResourceListOpen(true)} type="button"><BookOpen size={18} />选择与管理资料</button>{uploadControl}</div>}
-        description="整理可讲授、可投屏的学习资料；视频支持 MP4、MOV、WebM（最大 500 MiB）并显示上传进度，PPT 请先导出为 PDF。"
+        description="课件支持 PPTX、PDF（最大 50 MiB），视频支持 MP4、MOV、WebM（最大 500 MiB）。"
         title="学习资料"
       /></div>
       {!teaching ? <details className={operationStyles.requirements}><summary>本阶段教学要求</summary><CourseStageRequirements course={course} stageKey={stageKey} teacher /></details> : null}
@@ -683,7 +686,7 @@ export function SimplifiedTeacherStageView({
         />
       )}
 
-      <TeacherOperationDrawer open={(!teaching || launchPresentation) && resourceListOpen} onOpenChange={setResourceListOpen} title={launchPresentation ? "资料管理" : "选择与管理资料"} description={launchPresentation ? "选择、上传或删除本阶段资料；切换预览不会自动同步给学生。PPT 请先导出为 PDF。" : "选择当前授课资料，或删除不再使用的资料。"}>
+      <TeacherOperationDrawer open={(!teaching || launchPresentation) && resourceListOpen} onOpenChange={setResourceListOpen} title={launchPresentation ? "资料管理" : "选择与管理资料"} description={launchPresentation ? "可上传 PPTX、PDF 等资料。切换预览不会自动同步给学生。" : "选择当前授课资料，或删除不再使用的资料。"}>
         {launchPresentation ? <div className="mb-4">{uploadControl}</div> : null}
         {resourceList}
         {launchPresentation && selected?.type.toUpperCase() === "PDF" ? <fieldset className="mt-4 flex flex-wrap gap-2" aria-label="PDF 展示方式"><legend className="mb-2 text-sm font-semibold">当前资料展示方式</legend>

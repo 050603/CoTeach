@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useContext, useEffect, useId, useReducer, useRef, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useReducer, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { useKnowledgeLectureQuizAttempts } from '@/components/openmaic-bridge/knowledge-lecture-quiz-lock';
 import { StudentLearningCompletionContext, useStudentCourseReview } from '@/components/openmaic-bridge/student-course-review-context';
@@ -9,6 +9,7 @@ import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { useStageStore } from '@openmaic/lib/store';
 import type { Scene } from '@openmaic/lib/types/stage';
 import { summarizeScenes, type SubmissionReader } from '@openmaic/lib/classroom/complete-summary';
+import { PLAYBACK_COMPLETION_PERCENT } from '@openmaic/lib/progress/playback-coverage';
 import { readSubmittedState } from '@openmaic/lib/quiz/persistence';
 import type { QuestionResult } from '@openmaic/lib/quiz/grading';
 import styles from './classroom-complete.module.css';
@@ -103,17 +104,21 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
     : !fullyGraded ? 'reviewAnswers' : assessment?.reviewCount ? 'reviewMistakes' : 'reviewQuiz';
   const guidance = assessment?.unsubmittedCount ? 'unfinishedGuidance'
     : !fullyGraded ? 'pendingGuidance' : assessment?.reviewCount ? 'mistakesGuidance' : 'allCorrectGuidance';
-  const mainScenes = learningCompletion?.mainScenes ?? [];
-  const unfinished = mainScenes.filter(scene => !learningCompletion?.completedSceneIds.has(scene.id));
-  const awaitingSave = mainScenes.filter(scene => learningCompletion?.completedSceneIds.has(scene.id)
-    && !learningCompletion.savedSceneIds.has(scene.id));
-  const followUp = mainScenes.flatMap((scene, index) => {
-    if (!learningCompletion?.completedSceneIds.has(scene.id)) return [{ scene, index, needsQuizReceipt: false }];
-    if (unsavedQuizIds?.has(scene.id)) return [{ scene, index, needsQuizReceipt: true }];
-    return [];
-  });
-  const hasRemainingLearning = followUp.length > 0 || awaitingSave.length > 0
+  const [showAllPages, setShowAllPages] = useState(false);
+  const pages = learningCompletion?.mainScenes.map((scene, index) => {
+    const completed = learningCompletion.completedSceneIds.has(scene.id);
+    const awaitingSave = completed && !learningCompletion.savedSceneIds.has(scene.id);
+    const needsQuizReceipt = !readOnly && completed && unsavedQuizIds?.has(scene.id);
+    const percent = learningCompletion.playbackPercentByScene?.get(scene.id);
+    const status = needsQuizReceipt ? '小测待保存' : awaitingSave ? '待同步' : completed ? '已完成'
+      : readOnly ? '未完成' : scene.type === 'quiz' ? '继续小测' : scene.type === 'interactive' ? '继续互动' : '待补学';
+    return { scene, index, completed, awaitingSave, percent, status, needsReview: !completed || needsQuizReceipt };
+  }) ?? [];
+  const followUp = pages.filter(page => page.needsReview || page.awaitingSave);
+  const awaitingSaveCount = pages.filter(page => page.awaitingSave).length;
+  const hasRemainingLearning = followUp.length > 0
     || Boolean(learningCompletion && assessment?.unsubmittedCount);
+  const visiblePages = showAllPages ? pages : followUp;
   const heading = readOnly && scenes.length ? '本课回看'
     : hasRemainingLearning ? t('classroomComplete.reviewTitle')
       : t(`classroomComplete.${scenes.length ? 'headline' : 'emptyHeadline'}`);
@@ -129,28 +134,41 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
           {scenes.length === 0 && <p className={styles.emptyDescription}>{t('classroomComplete.emptyDescription')}</p>}
         </header>
 
-        {(followUp.length > 0 || awaitingSave.length > 0) && (
+        {pages.length > 0 && (
           <div className={styles.followUp}>
-            <p className="text-sm font-semibold" role="status">
-              已完成 {mainScenes.length - unfinished.length} / {mainScenes.length} 页
-              {awaitingSave.length > 0 && ` · ${awaitingSave.length} 页待同步`}
-            </p>
-            {followUp.length > 0 && onReviewScene && <>
-              <p className="mt-1 text-sm text-[var(--pbl-text-muted)]">选择页面继续学习或确认小测保存情况。</p>
-              <ul className="mt-2 max-h-40 divide-y divide-[var(--pbl-border)] overflow-y-auto" aria-label="待完成页面">
-                {followUp.map(({ scene, index, needsQuizReceipt }) => (
+            <div className={styles.progressHeader}>
+              <p role="status">
+                已完成 {pages.filter(page => page.completed).length} / {pages.length} 页
+                {awaitingSaveCount > 0 && ` · ${awaitingSaveCount} 页待同步`}
+              </p>
+              {followUp.length < pages.length && (
+                <button type="button" aria-expanded={showAllPages} onClick={() => setShowAllPages(value => !value)}>
+                  {!showAllPages ? '查看全部页面' : followUp.length ? '只看待完成' : '收起详情'}
+                </button>
+              )}
+            </div>
+            {visiblePages.length > 0 && <>
+              {pages.some(page => page.percent !== undefined) && (
+                <p className={styles.progressHint}>{readOnly ? '以下为课堂结束时的记录，回看不会更新进度。'
+                  : <>每页讲解累计播放 {PLAYBACK_COMPLETION_PERCENT}% 即可完成，倍速播放也计入进度。</>}</p>
+              )}
+              <ul key={showAllPages ? 'all' : 'pending'} className={styles.pageList} aria-label={showAllPages ? '全部页面' : '待完成页面'}>
+                {visiblePages.map(({ scene, index, percent, status, needsReview }) => (
                   <li key={scene.id}>
-                    <button type="button" className="flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-[var(--pbl-surface-soft)]" onClick={() => onReviewScene(scene.id)}>
-                      <span className="shrink-0 font-semibold tabular-nums">第 {index + 1} 页</span>
-                      <span className="min-w-0 flex-1">{scene.title}</span>
-                      {needsQuizReceipt && <span className="text-xs text-[var(--pbl-text-muted)]">小测待保存</span>}
-                      <ArrowRight size={16} className="shrink-0" aria-hidden="true" />
+                    <button type="button" disabled={!onReviewScene} onClick={() => onReviewScene?.(scene.id)}>
+                      <span className={styles.pageNumber}>第 {index + 1} 页</span>
+                      <span className={styles.pageTitle}>{scene.title}</span>
+                      <span className={styles.pageStatus} data-pending={needsReview || undefined}>
+                        {percent !== undefined && <span>{percent}%</span>}
+                        {status}
+                      </span>
+                      {onReviewScene && <ArrowRight size={16} className="shrink-0" aria-hidden="true" />}
                     </button>
                   </li>
                 ))}
               </ul>
             </>}
-            {awaitingSave.length > 0 && <p className="mt-1 text-sm text-[var(--pbl-text-muted)]">保持页面打开，进度会自动重试同步。</p>}
+            {awaitingSaveCount > 0 && <p className={styles.progressHint}>保持页面打开，进度会自动重试同步。</p>}
           </div>
         )}
 
@@ -201,12 +219,14 @@ export function ClassroomCompletePageConnected({ onReviewScene, completionSlot }
   const stage = useStageStore((state) => state.stage);
   const scenes = useStageStore((state) => state.scenes);
   const attempts = useKnowledgeLectureQuizAttempts();
+  const attemptForScene = useCallback((scene: Scene) =>
+    (scene.outlineId ? attempts.get(scene.outlineId) : undefined) ?? attempts.get(scene.id), [attempts]);
   const unsavedQuizIds = new Set(scenes
-    .filter(scene => scene.type === 'quiz' && scene.lectureSectionId && !attempts.get(scene.id)?.submittedAt)
+    .filter(scene => scene.type === 'quiz' && scene.lectureSectionId && !attemptForScene(scene)?.submittedAt)
     .map(scene => scene.id));
   const readSubmission = useCallback<SubmissionReader>((sceneId) => {
     const scene = scenes.find((item) => item.id === sceneId);
-    const attempt = (scene?.outlineId ? attempts.get(scene.outlineId) : undefined) ?? attempts.get(sceneId);
+    const attempt = scene && attemptForScene(scene);
     if (!attempt) return readOnly ? null : readSubmittedState(quizStorageSceneId(sceneId));
     return {
       kind: 'reviewing',
@@ -218,6 +238,6 @@ export function ClassroomCompletePageConnected({ onReviewScene, completionSlot }
         earned: question.earned,
       })),
     };
-  }, [attempts, scenes, readOnly, quizStorageSceneId]);
+  }, [attemptForScene, scenes, readOnly, quizStorageSceneId]);
   return <ClassroomCompletePage scenes={scenes} title={stage?.name ?? ''} onReviewScene={onReviewScene} readSubmission={readSubmission} unsavedQuizIds={unsavedQuizIds} completionSlot={completionSlot} />;
 }

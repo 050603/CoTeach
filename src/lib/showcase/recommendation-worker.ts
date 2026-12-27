@@ -1,4 +1,6 @@
 import "server-only";
+import { SHOWCASE_PREVIEW_QUEUE } from "./presentation-preview";
+import { processShowcasePreview } from "./presentation-preview-worker";
 import { prisma, isDatabaseConfigured } from "@/lib/db/client";
 import { isBackgroundAiCapacityError } from "@/lib/llm/classroom-capacity";
 import { LlmJsonModeUnsupportedError } from "@/lib/llm/errors";
@@ -148,6 +150,10 @@ export function startShowcaseRecommendationWorker(): void {
   const startLane = (queue: string, index: number) => {
     const tick = async () => {
       try {
+        if (queue === SHOWCASE_PREVIEW_QUEUE) {
+          await processShowcasePreview(controller.signal);
+          return;
+        }
         if (queue === SHOWCASE_PREPARATION_QUEUE && Date.now() - (state.repairedAt ?? 0) > 60_000) {
           state.repairedAt = Date.now(); await reconcileShowcaseRecommendations();
         }
@@ -160,6 +166,7 @@ export function startShowcaseRecommendationWorker(): void {
   };
   // Local preparation/recovery keeps running even while a provider response is slow.
   startLane(SHOWCASE_PREPARATION_QUEUE, 0); startLane(SHOWCASE_RECOMMENDATION_QUEUE, 1);
+  startLane(SHOWCASE_PREVIEW_QUEUE, 2);
 }
 export async function stopShowcaseRecommendationWorker(): Promise<void> {
   state.controller?.abort(); state.timers.forEach(clearTimeout);

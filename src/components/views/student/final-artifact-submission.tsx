@@ -77,7 +77,7 @@ export function FinalArtifactSubmission({
       }
     >
       <div className="flex flex-col items-start gap-4">
-        <div><p className="text-sm leading-6 text-[var(--pbl-text-muted)]">{variant === "showcase" ? "上传准备在课堂展示的项目材料。轮到你时，教师会在教师端打开材料并发起投屏。" : "上传在本机制作的演示稿、图片、视频等其他成果，作为文档之外的补充材料供教师查看或下载。"}</p><p className="mt-2 text-xs leading-6 text-[var(--pbl-text-muted)]">支持 PDF、Word、PPTX、表格、图片、音视频、压缩包、代码和文本文件，单个文件不超过 100 MiB。PDF 可直接预览和投屏；其他格式供教师下载查看。</p></div>
+        <div><p className="text-sm leading-6 text-[var(--pbl-text-muted)]">{variant === "showcase" ? "上传准备在课堂展示的项目材料。轮到你时，教师会在教师端打开材料并发起投屏。" : "上传在本机制作的演示稿、图片、视频等其他成果，作为文档之外的补充材料供教师查看或下载。"}</p><p className="mt-2 text-xs leading-6 text-[var(--pbl-text-muted)]">支持 PDF、Word、PPTX、表格、图片、音视频、压缩包、代码和文本文件，单个文件不超过 100 MiB。PDF 可直接投屏，PPTX 会自动生成投屏预览。其他格式供教师下载查看。</p></div>
         {uploadControl}
       </div>
       {message ? <div className="mt-3 flex items-center gap-2 text-sm" role={message.tone === "error" ? "alert" : "status"}><Pill tone={message.tone === "ok" ? "green" : "red"}>{message.tone === "ok" ? "已保存" : "提交失败"}</Pill><span className={message.tone === "ok" ? "text-emerald-700" : "text-rose-700"}>{message.text}</span></div> : null}

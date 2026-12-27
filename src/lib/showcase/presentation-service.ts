@@ -135,6 +135,7 @@ function pdfSummary(version: ProjectPdfVersion): FinalArtifactSummary {
     sequence: version.sequence,
     submittedAt: version.submittedAt,
     displayModes: kind === "pdf" ? ["continuous", "slides"] : [],
+    presentationPreview: version.presentationPreview,
     mimeType: version.mimeType,
     size: version.size,
     downloadUrl: `/api/courses/${encodeURIComponent(version.courseId)}/showcase/artifacts/${encodeURIComponent(version.id)}?download=1`,
@@ -266,7 +267,7 @@ async function loadFinalVersions(courseId: string, studentId?: string, includeSo
   const where = studentId ? { courseId, studentId } : { courseId };
   const [documents, pdfs] = await Promise.all([
     store.listDocuments({ where: { ...where, stageKey: "make" }, orderBy: { sequence: "desc" }, select: { sourceHtml: includeSourceHtml } }),
-    store.listFiles({ where: { ...where, stageKey: "make" }, orderBy: { sequence: "desc" } }),
+    store.listFiles({ presentation: true, where: { ...where, stageKey: "make" }, orderBy: { sequence: "desc" } }),
   ]);
   return {
     documents: documents.map((version) => ({
@@ -298,6 +299,7 @@ async function loadFinalVersions(courseId: string, studentId?: string, includeSo
       title: version.title,
       uploadId: version.uploadId,
       kind: version.kind === "file" ? "file" : "pdf",
+      presentationPreview: version.presentationPreview,
       mimeType: version.mimeType,
       sha256: version.sha256 ?? undefined,
       size: version.size ?? undefined,
@@ -346,7 +348,7 @@ async function findLatestArtifact(
     return latest?.id === version.id ? { kind: "document" as const, version, title: version.title } : null;
   }
   const version = await store.findFile({
-    where: { id: artifactVersionId, courseId, studentId, stageKey: "make", status: "submitted", kind: "pdf" },
+    presentation: true, where: { id: artifactVersionId, courseId, studentId, stageKey: "make", status: "submitted", kind: "pdf" },
   });
   return version ? { kind: "pdf" as const, version, title: version.title } : null;
 }
@@ -694,7 +696,7 @@ async function startPresentation(courseId: string, action: Extract<ShowcaseActio
     groupId = lockedMember.groupId;
     studentName = lockedMember.studentName;
     const latestLocked = action.artifactKind === "pdf"
-      ? await tx.findFile({ where: { id: action.artifactVersionId, courseId, studentId: action.studentId, stageKey: "make", status: "submitted", kind: "pdf" }, select: { id: true } })
+      ? await tx.findFile({ presentation: true, where: { id: action.artifactVersionId, courseId, studentId: action.studentId, stageKey: "make", status: "submitted", kind: "pdf" }, select: { id: true } })
       : await tx.findDocument({ where: { id: action.artifactVersionId, courseId, studentId: action.studentId, stageKey: "make", status: "submitted" }, select: { id: true } });
     if (!latestLocked) throw new ShowcasePresentationError("ARTIFACT_NOT_LATEST", "只能投屏该学生最新的已提交成果。", 409);
     const latestForStudent = action.artifactKind === "pdf"
@@ -822,7 +824,7 @@ async function completePresentation(courseId: string, presentationId: string, cl
       tx.listStudents({ where: { courseId }, orderBy: { createdAt: "asc" }, select: { id: true, name: true } }),
       tx.listMembers({ where: { courseId }, orderBy: { joinedAt: "asc" }, select: { groupId: true, studentId: true, studentName: true, joinedAt: true } }),
       tx.listDocuments({ where: { courseId, stageKey: "make", status: "submitted" }, orderBy: { sequence: "desc" }, select: { id: true, studentId: true, title: true, sequence: true, submittedAt: true, createdAt: true } }),
-      tx.listFiles({ where: { courseId, stageKey: "make", status: "submitted", kind: "pdf" }, orderBy: { sequence: "desc" }, select: { id: true, studentId: true, title: true, sequence: true, submittedAt: true, createdAt: true } }),
+      tx.listFiles({ presentation: true, where: { courseId, stageKey: "make", status: "submitted", kind: "pdf" }, orderBy: { sequence: "desc" }, select: { id: true, studentId: true, title: true, sequence: true, submittedAt: true, createdAt: true } }),
       tx.listPresentations({ where: { courseId, status: { in: ["pending", "active", "rejected", "evaluating", "ended"] } } }),
     ]);
     const updatedIndex = rows.findIndex((row) => row.id === updated.id);

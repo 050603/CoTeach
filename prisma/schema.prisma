@@ -303,6 +303,7 @@ model Activity {
 
   chapter            Chapter              @relation(fields: [chapterId], references: [id], onDelete: Cascade)
   submissions        ActivitySubmission[]
+  anonymousResponses AnonymousSurveyResponse[]
   progress           ActivityProgress[]
   classroomInstances ClassroomInstance[]
   evaluations        Evaluation[]
@@ -317,6 +318,17 @@ model Activity {
 
   @@unique([chapterId, position])
   @@index([chapterId, type, isOpen])
+}
+
+// No enrollment, research key, submission time or link to individual progress.
+model AnonymousSurveyResponse {
+  id           String @id @default(uuid())
+  activityId   String
+  progressData Json
+
+  activity Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+
+  @@index([activityId])
 }
 
 model ActivityProgress {

@@ -1,3 +1,4 @@
+import { mergePlaybackCoverage, playbackPercent, PLAYBACK_COMPLETION_PERCENT } from "@openmaic/lib/progress/playback-coverage";
 import { prisma } from "@/lib/db/client";
 import { timeProgress, timeProgressSync } from "@/lib/observability/progress-request-timing";
 import { PlatformError } from "@/lib/platform/repository";
@@ -10,6 +11,7 @@ import { runMutationTransaction } from "@/lib/db/transaction-retry";
 export function playbackProgress(progress: StudentAiProgress): StudentAiProgress {
   return { classroomId: progress.classroomId, studentId: progress.studentId,
     currentSceneIndex: progress.currentSceneIndex, totalScenes: progress.totalScenes,
+    playbackCoverage: progress.playbackCoverage,
     completedScenes: progress.completedScenes, completedOutlineIds: progress.completedOutlineIds,
     completionModelVersion: progress.completionModelVersion, masteryLevel: progress.masteryLevel,
     lastActiveAt: progress.lastActiveAt };
@@ -118,17 +120,26 @@ export async function persistStudentAiProgress(
       const projectState = (participation.projectState ?? {}) as Record<string, unknown>;
       const previous = projectState.aiLearningProgress as StudentAiProgress | undefined;
       const matchingPrevious = previous?.classroomId === progress.classroomId ? previous : undefined;
+      // The route sends only changed slides. Union them under the workspace
+      // lock so retries and concurrent devices can only add played intervals.
+      const playbackCoverage = mergePlaybackCoverage(matchingPrevious?.playbackCoverage, progress.playbackCoverage,
+        validIds ?? new Set(Object.keys(progress.playbackCoverage ?? {})));
+      const credited = new Set(Object.entries(playbackCoverage)
+        .filter(([, ranges]) => playbackPercent(ranges) >= PLAYBACK_COMPLETION_PERCENT).map(([id]) => id));
       const completedScenes = Array.from(new Set([
         ...(matchingPrevious?.completedScenes ?? []),
         ...progress.completedScenes,
+        ...credited,
       ])).filter(id => !validIds || validIds.has(id));
       const completedOutlineIds = Array.from(new Set([
         ...(matchingPrevious?.completedOutlineIds ?? []),
         ...(progress.completedOutlineIds ?? []),
+        ...(allowedScenes ?? []).filter(scene => credited.has(scene.id)).map(scene => scene.outlineId?.trim() || scene.id),
       ])).filter(id => !validOutlines || validOutlines.has(id));
       const mergedProgress: StudentAiProgress = {
         ...matchingPrevious,
         ...progress,
+        playbackCoverage: Object.keys(playbackCoverage).length ? playbackCoverage : undefined,
         completedScenes,
         completedOutlineIds,
         // The playback update may have been built before a concurrent quiz/tutor
@@ -139,12 +150,14 @@ export async function persistStudentAiProgress(
         ...(matchingPrevious?.adaptiveLearning ? { adaptiveLearning: matchingPrevious.adaptiveLearning } : {}),
         masteryLevel: completedScenes.length >= progress.totalScenes && progress.totalScenes > 0
           ? "completed"
-          : completedScenes.length > 0 || progress.currentSceneIndex > 0 || (matchingPrevious?.knowledgeLectureAttempts?.length ?? 0) > 0
+          : completedScenes.length > 0 || Object.keys(playbackCoverage).length > 0 || progress.currentSceneIndex > 0 || (matchingPrevious?.knowledgeLectureAttempts?.length ?? 0) > 0
             ? "in-progress"
             : "not-started",
         quizScore: undefined,
       };
-      const response = playbackProgress(mergedProgress);
+      // Return only the affected ranges in receipts. GET restores the full set.
+      const response = playbackProgress({ ...mergedProgress, playbackCoverage: progress.playbackCoverage
+        && Object.fromEntries(Object.keys(progress.playbackCoverage).map(id => [id, playbackCoverage[id]])) });
       const stageProgress = Math.min(100, Math.round(completedScenes.length / Math.max(1, progress.totalScenes) * 100));
       const stageState = (participation.stageProgress ?? {}) as Record<string, unknown>;
       const values = (stageState.progress ?? {}) as Record<string, number>;

@@ -21,7 +21,7 @@
 | --- | --- | --- |
 | 通用 MAIC Pro 切换 | [功能开关](../src/lib/openmaic/config/feature-flags.ts)读取 `NEXT_PUBLIC_MAIC_EDITOR_ENABLED`，仅 `true` 或 `1` 开启；缺省关闭 | 保留编辑组件、跨标签锁与播放切换。教师备课编辑有独立入口。启用需在对应构建中验证切换、锁与保存，不由当前 shell 变量推断已发布前端状态 |
 | 职业任务引擎 | 服务端 `OPENMAIC_ENABLE_VOCATIONAL` 为 `true` 或 `1`，且本次请求 `taskEngineMode=true` 才采用；缺省走普通生成路径 | 保留生成原语和任务标记。启用需验证大纲、页面、动作与教学顺序；现有源码和开关不构成这条路径的课堂验收结论 |
-| 新课堂 PPTX 转 PDF 兼容路径 | [上传接口](../src/app/api/uploads/route.ts)读取 `OPENPBL_PPTX_CLASSROOM_CONVERSION_ENABLED`；缺省要求教师上传 PDF，显式开启才转换相应 PPTX | 保留转换器、字体和运行依赖。启用需验证真实中文、公式、布局及转换失败恢复；不影响现有 PPTX 导入器和课件导出 |
+| 新课堂 PPTX 转 PDF 兼容路径 | [上传接口](../src/app/api/uploads/route.ts)读取 `OPENPBL_PPTX_CLASSROOM_CONVERSION_ENABLED`；未显式指定时，配置了独立 Office 目录的站点自动转换教师课程资料中的 PPTX | 保留转换器、字体和运行依赖。启用需验证真实中文、公式、布局及转换失败恢复；不影响现有 PPTX 导入器和课件导出 |
 | classic、flow、Workbench 与专用 PBL 生成原语 | 工作区与应用仍保留明确调用方，当前教师默认生成流程以[生成合同](course-generation.md)为准 | 不因非默认路径删除。差异、历史响应与恢复政策见 [OpenMAIC 适配](openmaic-upstream.md)；重新接入应另行验证输出合同与实际渲染 |
 | 隔离运维验收工具 | [容量验收工具](../tests/load/README.md)通过真实平台接口和限定身份验证主系统，不提供产品内压测 API | 仅使用明确归属的合成账号、隔离数据和运行记录；真实模型调用、重启及容量验证遵循对应维护窗口，执行产物不纳入 Git |
 

@@ -88,7 +88,7 @@ export async function getBoard(claims: AuthClaims, id: string, mode: AssignmentB
     where: {offeringId:activity.chapter.offeringId, status:{in:memberStatuses},
       ...(latestOnly ? {submissions:{some:{activityId:id}}} : {})},
     orderBy:[{joinedAt:"asc"},{id:"asc"}],
-    select:{id:true, user:{select:{displayName:true,username:!present}},
+    select:{id:true, user:{select:{displayName:true,username:true}},
       assignmentStates:{where:{activityId:id},select:{extendedUntil:true}},
       _count: mode === "grading" ? {select:{submissions:{where:{activityId:id}}}} : false,
       submissions:{where:{activityId:id}, orderBy, ...(latestOnly ? {take:1} : {}),
@@ -97,10 +97,17 @@ export async function getBoard(claims: AuthClaims, id: string, mode: AssignmentB
   });
   const locked = members.some(row => row.submissions.length) || Boolean(await prisma.activitySubmission.findFirst({where:{activityId:id},select:{id:true}}));
   const info = await activityInfo(activity, role, locked);
-  return {activity:info, students:members.map(row => {
+  // Sort before redaction. Only the original roster position may accompany the projected work.
+  const ordered = members.map((row, rosterOrder) => ({row, rosterOrder}));
+  if (present) {
+    const numbers = new Intl.Collator("zh-CN", {numeric:true});
+    ordered.sort((a,b) => numbers.compare(a.row.user.username, b.row.user.username));
+  }
+  return {activity:info, students:ordered.map(({row, rosterOrder}) => {
     const {dueAt, extended} = assignmentWindow(info.config.dueAt, row.assignmentStates[0]?.extendedUntil);
     return {
       enrollmentId:row.id, name:row.user.displayName, username:present ? "" : row.user.username,
+      ...(present ? {rosterOrder} : {}),
       dueAt:present ? null : dueAt, extended: !present && extended,
       attempts:row.submissions.map((entry,index) => attempt(entry, (row._count?.submissions ?? row.submissions.length) - index, role)),
     };

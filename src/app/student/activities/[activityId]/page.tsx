@@ -17,7 +17,7 @@ import type { StudentAssignment } from "@/lib/assignments/contract";
 import { StudentAssignmentPage } from "@/components/assignments/student";
 import { StudentSurveyExperience } from "@/components/platform/student-survey-experience";
 import { StudentPdfResourceViewer } from "@/components/classroom/simple-stage-resources";
-type Activity = StudentClassroomActivity & { type: string; assignment?: StudentAssignment; description: string | null; config?: { content?: string; url?: string; resourceKind?: "link" | "file"; fileName?: string; questions?: SurveyQuestion[] }; progress: { status: string; progressData?: { answer?: string; answers?: Record<string, SurveyAnswer> } } };
+type Activity = StudentClassroomActivity & { type: string; assignment?: StudentAssignment; description: string | null; config?: { anonymous?: boolean; content?: string; url?: string; resourceKind?: "link" | "file"; fileName?: string; questions?: SurveyQuestion[] }; progress: { status: string; progressData?: { answer?: string; answers?: Record<string, SurveyAnswer> } } };
 
 async function fetchActivity(activityId: string, signal: AbortSignal): Promise<Activity> {
   recordWorkspaceRequest("student.activity");
@@ -48,6 +48,7 @@ function StudentActivityContent({ activityId }: { activityId: string }) {
     fetchActivity(activityId, controller.signal).then((data) => {
       if (controller.signal.aborted) return;
       setActivity(data);
+      if (data.type === "Form" && data.config?.anonymous === true) return;
       setAnswer(data.progress?.progressData?.answer ?? "");
       setAnswers(data.progress?.progressData?.answers ?? {});
     }).catch((reason) => {
@@ -59,12 +60,18 @@ function StudentActivityContent({ activityId }: { activityId: string }) {
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (busy || !activity?.isOpen) return;
-    const submitted = { answer, answers };
+    const anonymous = activity.type === "Form" && activity.config?.anonymous === true;
+    const submitted = { answer, answers, ...(anonymous ? { anonymous: true } : {}) };
     setBusy(true); setError(null);
     try {
       const response = await fetch(`/api/platform/activities/${activity.id}/submit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(submitted) });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.message ?? "提交失败");
+      if (!response.ok && !(anonymous && data.code === "ALREADY_SUBMITTED")) throw new Error(data.message ?? "提交失败");
+      if (anonymous) {
+        setAnswers({});
+        setActivity({ ...activity, progress: { status: "completed" } });
+        return;
+      }
       setActivity({ ...activity, progress: { status: "completed", progressData: data.progress.progressData } });
       setLastSubmission(submitted);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "提交失败，请重试"); }

@@ -53,6 +53,7 @@ type Activity = {
         fileId?: string;
         fileName?: string;
         fileSize?: string;
+        anonymous?: boolean;
         questions?: SurveyQuestion[];
         experiment?: ExperimentConfig;
     };
@@ -421,7 +422,7 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
                 }
                 const config = activity.type === "PostTest" ? preparedPostTest : activity.type === "Form" && editActivity?.hasResponses
                     ? { ...editActivity.config, content: activity.content }
-                    : { ...(activity.type === "Classroom" ? editActivity?.config ?? {} : {}), schemaVersion: activity.type === "Form" ? 2 : 1, content: activity.content, ...(activity.type === "Resource" && activity.resourceKind !== "text" ? { resourceKind: activity.resourceKind, ...resource } : editActivity && activity.type !== "Resource" && activity.url ? { url: activity.url } : {}), ...(activity.type === "Form" ? { questions: activity.surveyQuestions } : activity.type === "Quiz" ? { questions: activity.questions.split("\n").map((title) => title.trim()).filter(Boolean).map((title, index) => ({ id: editActivity?.config?.questions?.[index]?.id ?? `q${index + 1}`, title, required: true })) } : {}) };
+                    : { ...(activity.type === "Classroom" ? editActivity?.config ?? {} : {}), schemaVersion: activity.type === "Form" ? 2 : 1, content: activity.content, ...(activity.type === "Resource" && activity.resourceKind !== "text" ? { resourceKind: activity.resourceKind, ...resource } : editActivity && activity.type !== "Resource" && activity.url ? { url: activity.url } : {}), ...(activity.type === "Form" ? { questions: activity.surveyQuestions, ...(editActivity?.config?.anonymous ? { anonymous: true } : {}) } : activity.type === "Quiz" ? { questions: activity.questions.split("\n").map((title) => title.trim()).filter(Boolean).map((title, index) => ({ id: editActivity?.config?.questions?.[index]?.id ?? `q${index + 1}`, title, required: true })) } : {}) };
                 await mutate(editActivity ? `/api/platform/activities/${editActivity.id}/manage` : `/api/platform/offerings/${offeringId}/chapters/${chapterId}/activities`, { title: activity.title.trim(), description: activity.type === "Resource" && activity.resourceKind === "text" ? "" : activity.content, config, ...(editActivity ? { version: editActivity.version } : { type: activity.type }), ...(activity.type === "Classroom" ? { templateVersionId: activity.templateVersionId || undefined } : {}) }, editActivity ? "PATCH" : "POST");
                 if (arranging) clearArrangement();
             }
@@ -734,7 +735,9 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
                               <DropdownMenuContent align="end" className="pbl-platform-theme pbl-platform-dialog">
                                 <DropdownMenuItem onSelect={() => openActivity(chapter, item)}>{item.type === "Classroom" ? "编辑课堂设置" : assignment ? "作业设置" : "编辑内容"}</DropdownMenuItem>
                                 {item.type === "Classroom" ? <DropdownMenuItem asChild><Link href={`/teacher/classes/${offeringId}/activities/${item.id}/experiment`}>设置实验前后测</Link></DropdownMenuItem> : null}
-                                {item.type === "Form" ? (
+                                {item.type === "Form" && item.config?.anonymous && item.isOpen ? (
+                                  <DropdownMenuItem disabled><Download size={15} />锁定问卷后可导出匿名回答</DropdownMenuItem>
+                                ) : item.type === "Form" ? (
                                   <DropdownMenuItem asChild>
                                     <a href={`/api/platform/activities/${item.id}/survey-export`}>
                                       <Download size={15} />导出问卷数据（CSV）
@@ -926,6 +929,7 @@ export default function TeacherClassEditor({ initialOffering }: { initialOfferin
                     <>
                       <label className="pbl-dialog-field"><span>{activity.type === "Form" ? "问卷说明（可选）" : activity.type === "PostTest" ? "后测说明（可选）" : "内容说明"}</span><textarea maxLength={activity.type === "PostTest" ? 1000 : undefined} className={`${field} min-h-24`} value={activity.content} onChange={(event) => setActivity({ ...activity, content: event.target.value })} placeholder={activity.type === "Form" ? "向学生说明本次问卷的目的，鼓励真实表达。" : "说明学习目标、完成要求或使用方式"}/></label>
                       {activity.type === "PostTest" ? <fieldset className="min-w-0" disabled={Boolean(editActivity?.hasResponses)}>{editActivity?.hasResponses ? <p className="mb-3 text-sm text-[var(--pbl-text-muted)]">已有学生提交此后测，题目和选项已锁定；可以修改标题、说明或开放状态。新题目请创建新后测。</p> : null}<PostTestBuilder value={{ ...activity.posttest, content: activity.content }} onChange={(posttest) => setActivity({ ...activity, posttest, content: posttest.content })}/></fieldset> : null}
+                      {activity.type === "Form" && editActivity?.config?.anonymous ? <p className="text-sm text-[var(--pbl-text-muted)]">匿名问卷，锁定问卷后可查看和导出回答。</p> : null}
                       {activity.type === "Form" ? <fieldset disabled={Boolean(editActivity?.hasResponses)}>{editActivity?.hasResponses ? <p className="mb-3 text-sm text-[var(--pbl-text-muted)]">已有学生提交此问卷，题目和选项已锁定；可以修改标题、说明或开放状态。新题目请创建新问卷。</p> : null}<SurveyBuilder questions={activity.surveyQuestions} onChange={(surveyQuestions) => setActivity({ ...activity, surveyQuestions })}/></fieldset> : activity.type === "Quiz" ? <label className="pbl-dialog-field"><span>测验题目 <small>每行一题</small></span><textarea required className={`${field} min-h-32`} value={activity.questions} onChange={(event) => setActivity({ ...activity, questions: event.target.value })} placeholder="请写出本节课的核心概念。"/></label> : null}
                     </>
                   )}

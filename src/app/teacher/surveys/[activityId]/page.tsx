@@ -15,7 +15,7 @@ type Respondent = { studentId: string; displayName: string; detail?: string };
 type ChoiceQuestion = { id: string; title: string; type: "single-choice" | "multiple-choice"; chartType: "donut" | "bar" | "column"; required: boolean; responseCount: number; options: Array<{ id: string; label: string; count: number; percentage: number; respondents: Respondent[] }> };
 type TextQuestion = { id: string; title: string; type: "short-text"; required: boolean; responseCount: number; responses: Array<Respondent & { content: string }>; terms: Array<{ label: string; value: number; studentIds?: string[] }>; keywordStatus?: "processing" | "ready" | "unavailable"; keywordAggregation?: "semantic" | "exact-fallback"; keywordAnalyzedCount?: number; keywordMode?: "local" | "llm"; keywordRepresentedCount?: number; keywordUnrepresentedResponses?: Array<{ studentId: string; reason: "pending" | "analysis-unavailable" | "no-keywords" | "no-theme" }> };
 type SurveyResult = {
-  activity: { id: string; title: string; description?: string | null; isOpen: boolean; chapter: { id: string; title: string }; offering: { id: string; name: string } };
+  activity: { id: string; title: string; description?: string | null; isOpen: boolean; anonymous?: boolean; questionCount?: number; chapter: { id: string; title: string }; offering: { id: string; name: string } };
   analytics: { submittedCount: number; totalStudents: number; completionRate: number | null; questions: Array<ChoiceQuestion | TextQuestion> };
   updatedAt: string;
 };
@@ -70,7 +70,7 @@ function ChoiceChart({ question, selectedOptionId, onSelect }: { question: Choic
       </svg>
       <div className="survey-donut-center"><strong>{selectedOption ? `${selectedOption.percentage}%` : question.responseCount}</strong><span title={selectedOption?.label}>{selectedOption?.label ?? "有效回答"}</span></div>
     </div>
-    <small className="survey-chart-hint">点击图形或右侧选项查看对应学生</small>
+    <small className="survey-chart-hint">点击图形或右侧选项查看对应回答</small>
   </div>;
 }
 
@@ -158,7 +158,7 @@ function SurveyDashboard({ activityId }: { activityId: string }) {
         <header className="survey-board-heading">
           <div className="min-w-0">
             <div className="survey-board-kicker">
-              <span>课堂问卷 · 实名数据简报</span>
+              <span>课堂问卷{result ? result.activity.anonymous ? " · 匿名数据简报" : " · 实名数据简报" : ""}</span>
               <span className={`survey-collection-state ${result?.activity.isOpen ? "is-live" : ""}`}>
                 <i aria-hidden="true" />
                 {result?.activity.isOpen ? "正在收集" : "已暂停收集"}
@@ -208,7 +208,7 @@ function SurveyDashboard({ activityId }: { activityId: string }) {
               <div className="survey-overview-item">
                 <ClipboardList size={18} />
                 <span>问卷题目</span>
-                <strong>{loading ? "—" : questions.length}<small> 题</small></strong>
+                <strong>{loading ? "—" : result?.activity.questionCount ?? questions.length}<small> 题</small></strong>
               </div>
               <div className="survey-overview-item">
                 <Clock3 size={18} />
@@ -217,7 +217,12 @@ function SurveyDashboard({ activityId }: { activityId: string }) {
               </div>
             </section>
 
-            {questions.length ? (
+            {result?.activity.anonymous && result.activity.isOpen ? (
+              <div className="survey-board-empty">
+                <p>匿名问卷收集期间仅显示提交人数</p>
+                <span>在课程目录中锁定这份问卷后，即可查看和导出匿名回答。</span>
+              </div>
+            ) : questions.length ? (
               <div className="survey-workbench">
                 <aside className="survey-question-rail">
                   <div className="survey-question-rail-heading">
@@ -278,7 +283,7 @@ function SurveyDashboard({ activityId }: { activityId: string }) {
                           {selectedOption ? <>
                             <div className="survey-choice-respondents-heading"><div><UsersRound size={16} /><span>选择“{selectedOption.label}”的学生</span></div><strong>{selectedOption.respondents.length} 人</strong></div>
                             {selectedOption.respondents.length ? <div className="survey-student-name-list">{selectedOption.respondents.map((student) => <div className="survey-choice-response" key={student.studentId}><span><UserRound size={14} />{student.displayName}</span>{student.detail ? <p>{student.detail}</p> : null}</div>)}</div> : <p>当前没有学生选择此项。</p>}
-                          </> : <p>点击任一选项，查看选择该答案的实名学生名单。</p>}
+                          </> : <p>{result?.activity.anonymous ? "点击任一选项，查看对应的匿名回答。" : "点击任一选项，查看选择该答案的实名学生名单。"}</p>}
                         </section>
                       </div>
                     </div>

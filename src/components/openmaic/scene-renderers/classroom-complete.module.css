@@ -44,7 +44,22 @@
 .copy h2 { margin: 0; color: var(--pbl-text-strong); font-size: clamp(32px, 4.2cqw, 50px); font-weight: 700; letter-spacing: -.04em; line-height: 1.4; text-wrap: balance; }
 .courseTitle { max-width: 640px; margin: 12px auto 0; color: var(--pbl-text-muted); font-size: 18px; line-height: 1.7; overflow-wrap: anywhere; text-wrap: pretty; }
 .emptyDescription { margin: 16px 0 0; color: var(--pbl-text-muted); font-size: 18px; line-height: 1.7; }
-.followUp { width: 100%; max-width: 600px; margin-top: 20px; padding: 12px; text-align: left; border: 1px solid var(--pbl-border); border-radius: var(--radius-md); background: var(--pbl-surface); }
+.followUp { width: 100%; max-width: 600px; margin-top: 20px; padding: 0 12px; text-align: left; font-size: 14px; border: 1px solid var(--pbl-border); border-radius: var(--radius-md); background: var(--pbl-surface); }
+.progressHeader { display: flex; align-items: center; justify-content: space-between; gap: 0 8px; min-height: 44px; flex-wrap: wrap; font-weight: 600; }
+.progressHeader p { margin: 0; padding-block: 8px; }
+.progressHeader button { min-height: 44px; color: var(--pbl-student); cursor: pointer; }
+.progressHeader button:hover { text-decoration: underline; }
+.progressHint { margin: 0 0 10px; font-size: 13px; line-height: 1.5; color: var(--pbl-text-muted); }
+.pageList { margin: 0 0 6px; padding: 0; list-style: none; max-height: clamp(132px, 27cqh, 264px); overflow-y: auto; scrollbar-width: thin; }
+.pageList li { border-top: 1px solid var(--pbl-border); }
+.pageList button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; text-align: left; padding-block: 6px; border-radius: var(--radius-sm); font-variant-numeric: tabular-nums; }
+.pageList button:enabled { cursor: pointer; }
+.pageList button:enabled:hover { background: var(--pbl-student-soft); }
+.followUp button:focus-visible { outline: 2px solid var(--pbl-student); outline-offset: -2px; }
+.pageNumber { flex-shrink: 0; color: var(--pbl-text-muted); }
+.pageTitle { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pageStatus { display: flex; flex-shrink: 0; align-items: flex-end; gap: 6px; color: var(--pbl-student); font-size: 13px; font-weight: 600; }
+.pageStatus[data-pending] { color: var(--pbl-warning); }
 .recap { width: 100%; max-width: 600px; margin-top: 28px; }
 .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding-block: 20px; border-block: 1px solid var(--pbl-border); }
 .stats > div { min-width: 0; padding-inline: 12px; }
@@ -70,6 +85,7 @@
   .mark { width: 172px; margin-bottom: 16px; }
   .copy h2 { font-size: clamp(28px, 8cqw, 34px); }
   .courseTitle { margin-top: 12px; font-size: 16px; }
+  .pageStatus { flex-direction: column; gap: 0; }
   .recap { margin-top: 24px; }
   .stats { padding-block: 16px; }
   .stats > div { padding-inline: 6px; }
@@ -98,6 +114,7 @@
   .actions { grid-column: 2; grid-row: 3; justify-content: flex-start; margin: 0; }
   .completionSlot { grid-column: 2; grid-row: 3; margin: 0; }
   .content:has(.completionSlot:not(:empty)) .actions { grid-row: 4; }
+  .content:has(.followUp) > :is(.followUp, .recap, .completionSlot, .actions) { grid-column: 2; grid-row: auto; margin: 0; }
   .content[data-learning-incomplete] { display: flex; align-items: center; text-align: center; }
   .primaryAction, .secondaryAction { padding: 10px 16px; font-size: 14px; }
 }

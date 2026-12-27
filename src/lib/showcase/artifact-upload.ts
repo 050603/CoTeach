@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { SHOWCASE_PPTX, SHOWCASE_PREVIEW_QUEUE, showcasePreviewTaskId } from './presentation-preview';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
 import { lockCourseMutation } from '@/lib/db/course-mutation-lock';
@@ -217,6 +218,13 @@ export async function persistArtifactUpload(input: ArtifactUploadInput & { uploa
           ${receiptKey(input)}, 'file_artifact_submitted', ${JSON.stringify(payload)}::jsonb FROM course CROSS JOIN version
         RETURNING id, "createdAt"`;
     if (!event) throw new Error('Artifact transaction did not produce a durable receipt');
+    if (input.kind === 'file' && input.mimeType === SHOWCASE_PPTX) {
+      await tx.aiTask.create({ data: {
+        id: showcasePreviewTaskId(input.versionId), createdById: input.studentId, offeringId: scope.offeringId,
+        taskType: 'SHOWCASE_PRESENTATION_PREVIEW', queueKey: SHOWCASE_PREVIEW_QUEUE,
+        input: { courseId: input.courseId, versionId: input.versionId },
+      } });
+    }
     if (design.processEvaluationEnabled && design.makeArtifactMode === 'other' && (activeStage === 'make' || earlyProject)) {
       const submissionKey = createHash('sha256').update(JSON.stringify(['external-practice', input.kind, input.mimeType, input.sha256])).digest('hex');
       await recordProcessCheckpoint(tx, {

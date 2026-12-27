@@ -66,7 +66,7 @@ export function ExternalArtifactSubmission({ course, studentId }: { course: Cour
   const [localVersions, setLocalVersions] = useState<ProjectPdfVersion[]>([]);
   const versions = useMemo(() => {
     const byId = new Map<string, ProjectPdfVersion>();
-    [...(course.projectPdfVersions ?? []), ...localVersions]
+    [...localVersions, ...(course.projectPdfVersions ?? [])]
       .filter((version) => version.stageKey === "make" && version.studentId === studentId)
       .forEach((version) => byId.set(version.id, version));
     return [...byId.values()].sort((left, right) => right.sequence - left.sequence);
@@ -115,6 +115,7 @@ export function ExternalArtifactSubmission({ course, studentId }: { course: Cour
         title: file.name,
         uploadId: payload.uploadId!,
         kind: payload.kind ?? "file",
+        presentationPreview: extension === ".pptx" ? "pending" : undefined,
         mimeType: payload.mimeType,
         size: file.size,
         status: "submitted",
@@ -164,12 +165,14 @@ export function ExternalArtifactSubmission({ course, studentId }: { course: Cour
           <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-bold text-[var(--pbl-text-strong)]">已上传成果版本</h3><span className="text-xs text-[var(--pbl-text-muted)]">共 {versions.length} 个版本</span></div>
           <ul className="mt-2 space-y-2">
             {versions.map((version) => {
-              const openable = canOpen(version.title);
+              const ready = version.presentationPreview === "ready";
+              const openable = ready || canOpen(version.title);
+              const previewUrl = `/api/courses/${encodeURIComponent(course.id)}/showcase/artifacts/${encodeURIComponent(version.id)}?preview=1`;
               const fileUrl = `/api/uploads/${encodeURIComponent(version.uploadId)}`;
               return (
                 <li className="flex flex-col gap-2 rounded-xl border border-[var(--pbl-border)] bg-white px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between" key={version.id}>
                   <div className="flex min-w-0 items-center gap-2"><span className="grid size-8 shrink-0 place-items-center rounded-lg bg-stone-100 text-stone-600"><FileKindIcon name={version.title} /></span><div className="min-w-0"><p className="truncate text-xs font-semibold text-stone-900">第 {version.sequence} 版 · {version.title}</p><p className="mt-0.5 text-[10px] text-stone-500">{version.mimeType || "成果文件"} · {formatBytes(version.size)} · {versionTime(version)}</p></div></div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2 pl-10 sm:pl-0"><span className="text-[10px] text-stone-500">{openable ? "可打开查看" : "暂不支持在线预览"}</span>{openable ? <a className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-[var(--pbl-student-border)] px-2.5 text-xs font-semibold text-[var(--pbl-student)] hover:bg-[var(--pbl-student-soft)]" href={fileUrl} rel="noreferrer" target="_blank">打开</a> : null}<a className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-[var(--pbl-student)] px-2.5 text-xs font-semibold text-white hover:bg-[var(--pbl-student-hover)]" download href={`${fileUrl}?download=1`}><Download size={13} />下载</a></div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 pl-10 sm:pl-0"><span className="text-[10px] text-stone-500">{openable ? "可打开查看" : version.presentationPreview === "pending" ? "正在生成预览" : "暂不支持在线预览"}</span>{openable ? <a className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-[var(--pbl-student-border)] px-2.5 text-xs font-semibold text-[var(--pbl-student)] hover:bg-[var(--pbl-student-soft)]" href={ready ? previewUrl : fileUrl} rel="noreferrer" target="_blank">打开</a> : null}<a className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-[var(--pbl-student)] px-2.5 text-xs font-semibold text-white hover:bg-[var(--pbl-student-hover)]" download href={`${fileUrl}?download=1`}><Download size={13} />下载</a></div>
                 </li>
               );
             })}

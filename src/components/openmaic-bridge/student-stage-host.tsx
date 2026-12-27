@@ -1,4 +1,6 @@
 'use client';
+import { PlaybackDraft } from '@/lib/browser/playback-draft';
+import { registerStudentPlaybackExit } from '@/lib/browser/student-playback-exit';
 import { browserRandomUUID } from '@/lib/browser/random-uuid';
 
 /**
@@ -57,6 +59,7 @@ import { cn } from '@/lib/utils';
 import { selectStudentLearningScenes } from '@openmaic/lib/pbl/scene-routing';
 import { estimateSpeechDurationSec } from '@openmaic/lib/audio/tts-timing';
 import type { PlaybackSyncState } from '@openmaic/components/stage-experience';
+import { coversPlayback, PlaybackTracker, PLAYBACK_COMPLETION_PERCENT, type PlaybackCoverage, type RecordSpeechRange } from '@openmaic/lib/progress/playback-coverage';
 import { sceneAutoAdvanceDelayMs } from '@openmaic/lib/playback/scene-completion';
 import { isPlaybackActivityComplete } from '@openmaic/lib/playback/activity-events';
 import { readSubmittedState } from '@openmaic/lib/quiz/persistence';
@@ -227,6 +230,7 @@ interface ProgressEntry {
   quizScore?: number;
   lastActiveAt?: string;
   completionModelVersion?: number;
+  playbackCoverage?: PlaybackCoverage;
 }
 
 interface ProgressResponse {
@@ -499,6 +503,10 @@ export function StudentStageHost({
   useEffect(() => { requestedPreviewSceneRef.current = requestedInitialSceneId; }, [requestedInitialSceneId]);
 
   // 已完成的场景 ID 集合（在内存中维护，避免重复上报）
+  const playbackRef = useRef<PlaybackTracker | null>(null);
+  const playbackCaptureRef = useRef<((pause?: boolean) => void) | null>(null);
+  const leavingSceneRef = useRef<string | null>(null);
+  const draftRef = useRef<PlaybackDraft | null>(null);
   const completedRef = useRef<Set<string>>(new Set());
   const [learningCompletion, setLearningCompletion] = useState<(StudentLearningCompletion & { scope: string })>();
   const lastMainSceneIdRef = useRef<string | null>(null);
@@ -540,15 +548,19 @@ export function StudentStageHost({
   const progressScope = `progress:${courseId}:${studentId}:${classroomId}`;
   const enqueueProgress = useCallback((currentSceneIndex: number, totalScenes: number, completedScenes: string[], quizScore?: number) => {
     const requestId = browserRandomUUID();
+    const tracker = playbackRef.current;
     enqueueLearningWrite(progressScope, {
       requestId, courseId, studentId, studentName, classroomId, currentSceneIndex, totalScenes, completedScenes,
       completionModelVersion: AI_PROGRESS_COMPLETION_MODEL_VERSION,
+      ...(tracker?.hasChanges ? { playbackCoverage: tracker.changes() } : {}),
       ...(quizScore !== undefined ? { quizScore } : {}),
     }, requestId);
+    tracker?.markQueued();
+    draftRef.current?.clearQueued();
   }, [courseId, studentId, studentName, classroomId, progressScope]);
   const flushProgress = useCallback(async () => {
     if (!trackingEnabled) return;
-    await drainLearningWrites<Record<string, unknown>>(progressScope, async (body, entryId) => {
+    await drainLearningWrites<ProgressEntry & { requestId?: string; studentId: string }>(progressScope, async (body, entryId) => {
       const response = await boundedFetch('/api/openmaic/progress', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-OpenPBL-Role': 'student' },
@@ -563,21 +575,44 @@ export function StudentStageHost({
       const saved = receipt?.data?.progress;
       if (response.status !== 200 || receipt?.success !== true
         || saved?.studentId !== body.studentId || saved?.classroomId !== body.classroomId
-        || !Array.isArray(saved?.completedScenes)) {
+        || !Array.isArray(saved?.completedScenes)
+        || body.completedScenes?.some(id => !saved.completedScenes.includes(id))
+        || !coversPlayback(body.playbackCoverage, saved.playbackCoverage)) {
         throw Object.assign(new Error('学习进度尚未收到有效保存回执，将自动重试。'), { retryable: true });
       }
-      const acknowledged = saved.completedScenes as string[];
+      window.dispatchEvent(new CustomEvent('openpbl:learning-progress-saved', {
+        detail: { courseId, studentId, progressScope, saved },
+      }));
+    });
+  }, [courseId, progressScope, studentId, trackingEnabled]);
+
+  // A previous player may still own the shared drain after quick re-entry.
+  // Deliver its verified receipt to the current player for this exact scope.
+  useEffect(() => {
+    if (!trackingEnabled) return;
+    const onSaved = (event: Event) => {
+      const detail = (event as CustomEvent<{ progressScope: string; saved: ProgressEntry }>).detail;
+      const tracker = playbackRef.current;
+      if (!tracker || detail?.progressScope !== progressScope) return;
+      const saved = detail.saved;
+      const acknowledged = saved.completedScenes;
+      tracker.restore(saved.playbackCoverage);
+      for (const id of acknowledged) completedRef.current.add(id);
+      const percentages = tracker.percentages(completedRef.current);
       setLearningCompletion(current => {
-        if (current?.scope !== progressScope || acknowledged.every(id => current.savedSceneIds.has(id))) return current;
+        if (current?.scope !== progressScope || (!saved.playbackCoverage
+          && acknowledged.every(id => current.savedSceneIds.has(id)))) return current;
         return {
           ...current,
+          playbackPercentByScene: percentages,
           savedSceneIds: new Set([...current.savedSceneIds, ...acknowledged]),
           completedSceneIds: new Set([...current.completedSceneIds, ...acknowledged]),
         };
       });
-      window.dispatchEvent(new CustomEvent('openpbl:learning-progress-saved', { detail: { courseId, studentId } }));
-    });
-  }, [courseId, progressScope, studentId, trackingEnabled]);
+    };
+    window.addEventListener('openpbl:learning-progress-saved', onSaved);
+    return () => window.removeEventListener('openpbl:learning-progress-saved', onSaved);
+  }, [progressScope, trackingEnabled]);
   const prefetchClassroomKey = prefetchClassroomIds.join('|');
 
   useEffect(() => {
@@ -799,6 +834,10 @@ export function StudentStageHost({
           return response;
         } finally { release(); }
       })();
+      // A POST from the previous mount can finish while the classroom loads.
+      // Keep its snapshot even if this GET predates the commit and the queue
+      // entry has already been acknowledged by the time hydration finishes.
+      const beforeRead = trackingEnabled ? readLearningWrites<ProgressEntry>(progressScope) : [];
       const progressRead = !standalone && mode === 'student' && courseId && studentId
         ? readClassroomResource(
           `/api/openmaic/progress?courseId=${encodeURIComponent(courseId)}&studentId=${encodeURIComponent(studentId)}${trackingEnabled ? '&recoverExploration=1' : ''}`,
@@ -850,6 +889,7 @@ export function StudentStageHost({
 
       // 2. 拉取已有进度（用于恢复 currentSceneIndex）
       let restoredIndex = 0;
+      let tracker = trackingEnabled ? new PlaybackTracker(studentScenes) : null;
       let restoredCompleted: string[] = [];
       let recoveredCompleted: string[] = [];
       let serverCompletedIds = new Set<string>();
@@ -879,6 +919,9 @@ export function StudentStageHost({
               entry.currentSceneIndex ?? 0,
               Math.max(0, studentScenes.length - 1),
             );
+            // Historical review may display the saved snapshot, never record a new one.
+            tracker ??= new PlaybackTracker(studentScenes);
+            tracker.restore(entry.playbackCoverage);
             restoredCompleted = entry.completedScenes ?? [];
             serverCompletedIds = new Set(restoredCompleted);
             serverCompleted = studentScenes.every(scene => serverCompletedIds.has(scene.id));
@@ -895,15 +938,30 @@ export function StudentStageHost({
         }
       }
       if (loadController.signal.aborted) return;
+      playbackRef.current = trackingEnabled ? tracker : null;
       if (trackingEnabled) {
-        const pending = readLearningWrites<{ currentSceneIndex: number; completedScenes: string[] }>(progressScope);
-        for (const { value } of pending) {
+        const pending = readLearningWrites<ProgressEntry>(progressScope);
+        const pendingIds = new Set(pending.map(entry => entry.id));
+        const acknowledged = beforeRead.filter(entry => !pendingIds.has(entry.id));
+        for (const { value } of acknowledged) {
+          for (const id of value.completedScenes) serverCompletedIds.add(id);
+        }
+        for (const { value } of [...acknowledged, ...pending]) {
+          tracker?.restore(value.playbackCoverage);
           restoredCompleted = [...new Set([...restoredCompleted, ...value.completedScenes])];
           restoredIndex = Math.min(Math.max(0, value.currentSceneIndex), studentScenes.length - 1);
         }
+        serverCompleted = studentScenes.every(scene => serverCompletedIds.has(scene.id));
         const recoveredIds = new Set(recoveredCompleted);
+        if (tracker) {
+          draftRef.current = new PlaybackDraft(progressScope);
+          draftRef.current.recover(tracker);
+          for (const [id, percent] of tracker.percentages(new Set(restoredCompleted))) {
+            if (percent >= PLAYBACK_COMPLETION_PERCENT) recoveredIds.add(id);
+          }
+        }
         const missing = studentScenes.filter(scene => recoveredIds.has(scene.id) && !restoredCompleted.includes(scene.id));
-        if (missing.length) {
+        if (missing.length || tracker?.hasChanges) {
           restoredCompleted = [...restoredCompleted, ...missing.map(scene => scene.id)];
           try {
             enqueueProgress(restoredIndex, studentScenes.length, restoredCompleted);
@@ -913,8 +971,9 @@ export function StudentStageHost({
         }
       }
       completedRef.current = new Set(restoredCompleted);
-      setLearningCompletion(trackingEnabled ? {
+      setLearningCompletion(tracker ? {
         scope: progressScope, mainScenes: studentScenes,
+        playbackPercentByScene: tracker.percentages(completedRef.current),
         completedSceneIds: new Set(restoredCompleted), savedSceneIds: serverCompletedIds,
       } : undefined);
       lastMainSceneIdRef.current = studentScenes[restoredIndex]?.id ?? null;
@@ -1265,12 +1324,18 @@ export function StudentStageHost({
       const isAllComplete = completedScenes.length >= scenes.length;
 
       // 已上报过完成且状态未变化则跳过
-      if (isAllComplete && completionReportedRef.current) return;
+      const tracker = playbackRef.current;
+      if (isAllComplete && completionReportedRef.current && !tracker?.hasChanges) return;
+      if (tracker?.hasChanges) {
+        const percentages = tracker.percentages(completedRef.current);
+        setLearningCompletion(current => current?.scope === progressScope
+          ? { ...current, playbackPercentByScene: percentages } : current);
+      }
 
       try {
         enqueueProgress(currentIdx, scenes.length, completedScenes, quizScore);
         await flushProgress();
-        if (isAllComplete) completionReportedRef.current = true;
+        if (tracker === playbackRef.current && isAllComplete) completionReportedRef.current = true;
       } catch (error) {
         log.error('AI learning progress synchronization failed:', error);
         toast.error('学习进度尚未同步', {
@@ -1279,7 +1344,7 @@ export function StudentStageHost({
         });
       }
     },
-    [courseId, studentId, classroomId, trackingEnabled, enqueueProgress, flushProgress],
+    [courseId, studentId, classroomId, trackingEnabled, enqueueProgress, flushProgress, progressScope],
   );
 
   const settleScene = useCallback(
@@ -1318,15 +1383,50 @@ export function StudentStageHost({
     [flushTelemetry, onSceneComplete, queueTelemetry, readOnly, reportProgress],
   );
 
+  const savePartialPlayback = useCallback(() => {
+    if (!hydratedRef.current) return;
+    playbackCaptureRef.current?.();
+    if (playbackRef.current?.hasChanges) {
+      void reportProgress(useStageStore.getState().currentSceneId);
+    }
+  }, [reportProgress]);
+
+  useEffect(() => {
+    if (!trackingEnabled || state !== 'ready') return;
+    return registerStudentPlaybackExit(async () => {
+      playbackCaptureRef.current?.(true);
+      savePartialPlayback();
+      await Promise.allSettled([flushProgress(), flushTelemetry()]);
+    });
+  }, [flushProgress, flushTelemetry, savePartialPlayback, state, trackingEnabled]);
+
+  const handleSpeechRange = useCallback<RecordSpeechRange>((sceneId, index, from, to) => {
+    const tracker = playbackRef.current;
+    const store = useStageStore.getState();
+    if (!tracker || !hydratedRef.current
+      || (store.currentSceneId !== sceneId && leavingSceneRef.current !== sceneId)) return;
+    // Earlier releases recorded only the completion flag. Replaying a few
+    // seconds must not replace that historical credit with a tiny percentage.
+    if (completedRef.current.has(sceneId) && !tracker.hasCoverage(sceneId)) return;
+    const percent = tracker.record(sceneId, index, from, to);
+    if (percent === undefined) return;
+    draftRef.current?.checkpoint(tracker);
+    if (percent < PLAYBACK_COMPLETION_PERCENT || completedRef.current.has(sceneId)) return;
+    const scene = store.scenes.find(item => item.id === sceneId);
+    // Credit now. Only the engine's natural end can auto-advance the page.
+    if (scene) settleScene(scene, store.scenes);
+  }, [settleScene]);
+
   const handlePlaybackStateChange = useCallback(
     (playbackState: Omit<PlaybackSyncState, 'version'>) => {
       previewPlaybackModeRef.current = playbackState.engineMode;
+      if (playbackState.engineMode === 'paused') savePartialPlayback();
       if (playbackState.engineMode === 'playing' && adaptiveReturnTimerRef.current !== null) {
         clearTimeout(adaptiveReturnTimerRef.current);
         adaptiveReturnTimerRef.current = null;
       }
     },
-    [],
+    [savePartialPlayback],
   );
 
   const handleLearningSceneComplete = useCallback(
@@ -1336,6 +1436,11 @@ export function StudentStageHost({
       if (storeState.currentSceneId !== sceneId) return;
       const scene = storeState.scenes.find(item => item.id === sceneId);
       if (!scene) return;
+      // Seeking to the last sentence can exhaust the cursor with large gaps.
+      if (playbackRef.current?.tracks(sceneId)) {
+        savePartialPlayback();
+        return;
+      }
       if (scene.type === 'quiz' && !isPlaybackActivityComplete({ sceneId: scene.id, purpose: 'quiz' })) return;
       if (!settleScene(scene, storeState.scenes)) return;
       const adaptiveScene = scene as AdaptiveScene;
@@ -1356,7 +1461,7 @@ export function StudentStageHost({
         }
       }
     },
-    [mode, readOnly, settleScene],
+    [mode, readOnly, settleScene, savePartialPlayback],
   );
 
   useEffect(() => () => {
@@ -1407,7 +1512,13 @@ export function StudentStageHost({
         const previousScene = previous.scenes.find(
           (scene) => scene.id === previous.currentSceneId,
         );
-        if (previousScene) {
+        if (previousScene && playbackRef.current?.tracks(previousScene.id)) {
+          // The store has already advanced. Accept the old engine only for
+          // this synchronous sample, never for a delayed playback callback.
+          leavingSceneRef.current = previousScene.id;
+          try { playbackCaptureRef.current?.(); }
+          finally { leavingSceneRef.current = null; }
+        } else if (previousScene) {
           settleScene(previousScene, previous.scenes, {
             requireSubmittedAssessment: true,
           });
@@ -1467,18 +1578,22 @@ export function StudentStageHost({
     }, 10_000);
     const handleVisibility = () => {
       lastHeartbeatAtRef.current = Date.now();
-      if (document.visibilityState === 'hidden') void flushTelemetry();
+      if (document.visibilityState === 'hidden') {
+        savePartialPlayback();
+        void flushTelemetry();
+      }
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [flushScheduledTelemetry, flushTelemetry, queueTelemetry, state, trackingEnabled]);
+  }, [flushScheduledTelemetry, flushTelemetry, queueTelemetry, savePartialPlayback, state, trackingEnabled]);
 
   useEffect(() => {
     if (!trackingEnabled || state !== 'ready') return;
     const replay = (event?: Event) => {
+      if (!event || event.type === 'pagehide') savePartialPlayback();
       if (event?.type === 'pagehide') void flushTelemetry();
       else void flushScheduledTelemetry();
       void flushProgress().catch((error) => {
@@ -1496,7 +1611,7 @@ export function StudentStageHost({
       window.removeEventListener('focus', replay);
       window.removeEventListener('pagehide', replay);
     };
-  }, [flushProgress, flushScheduledTelemetry, flushTelemetry, state, trackingEnabled]);
+  }, [flushProgress, flushScheduledTelemetry, flushTelemetry, savePartialPlayback, state, trackingEnabled]);
 
   // 初次加载
   useEffect(() => {
@@ -1522,7 +1637,10 @@ export function StudentStageHost({
         visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
       });
       void flushTelemetry();
+      savePartialPlayback();
       hydratedRef.current = false;
+      playbackRef.current = null;
+      draftRef.current = null;
       useStageStore.getState().clearStore();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1617,7 +1735,7 @@ export function StudentStageHost({
                   <TeacherPreviewLearningProvider enabled={mode === 'teacher-preview'} courseId={courseId} classroomId={classroomId}
                     teacherId={previewTeacherId ?? previewStorageId}>
                   <StudentCourseReviewContext.Provider value={readOnly}>
-                  <StudentLearningCompletionContext.Provider value={learningCompletion?.scope === progressScope && trackingEnabled ? learningCompletion : undefined}>
+                  <StudentLearningCompletionContext.Provider value={learningCompletion?.scope === progressScope && mode === 'student' && !standalone ? learningCompletion : undefined}>
                   <LectureChatProvider scope={mode === 'teacher-preview' && courseId && previewTeacherId
                     ? { courseId, classroomId, studentId: `teacher-preview:${previewTeacherId}`, teacherPreview: true }
                     : mode === 'student' && !standalone && courseId && studentId ? { courseId, classroomId, studentId, readOnly } : null}>
@@ -1632,6 +1750,8 @@ export function StudentStageHost({
                     onCourseReviewStart={beginCourseReview}
                     completionSlot={mode === 'student' && !readOnly && !standalone ? completionSlot : undefined}
                     onPlaybackStateChange={handlePlaybackStateChange}
+                    onSpeechRange={trackingEnabled ? handleSpeechRange : undefined}
+                    playbackCaptureRef={trackingEnabled ? playbackCaptureRef : undefined}
                     onLearningSceneComplete={handleLearningSceneComplete}
                     sidebarCollapsed={mode === 'student' ? reviewSidebarCollapsed : sidebarCollapsed}
                     onSidebarCollapsedChange={mode === 'student' ? setReviewSidebarCollapsed : onSidebarCollapsedChange}

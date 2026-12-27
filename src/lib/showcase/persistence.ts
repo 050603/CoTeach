@@ -1,3 +1,4 @@
+import { SHOWCASE_PPTX, SHOWCASE_PREVIEW_QUEUE, showcasePreviewFilter, showcasePreviewTaskId } from './presentation-preview';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
@@ -9,7 +10,7 @@ import { projectGroupViewId, resolveProjectGroupId } from '@/lib/platform/group-
 import { PlatformError } from '@/lib/platform/platform-error';
 
 type Row = Record<string, unknown>;
-type Query = { where?: Row; orderBy?: Row | Row[]; select?: Row; data?: Row };
+type Query = { presentation?: boolean; where?: Row; orderBy?: Row | Row[]; select?: Row; data?: Row };
 const object = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
 const json = (value: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const str = (value: unknown): string => typeof value === 'string' ? value : '';
@@ -101,11 +102,31 @@ export function createShowcaseStore(db: Prisma.TransactionClient = prisma) {
   const listFiles = async (query: Query) => {
     const rows = await db.artifactVersion.findMany({ where: { fileAssetId: { not: null }, artifact: { type: { in: ['PDF_ARCHIVE', 'FILE_ARCHIVE'] }, participation: { instanceId: str(query.where?.courseId), ...(typeof query.where?.studentId === 'string' ? { enrollment: { userId: query.where.studentId } } : {}) } } }, select: {
       id: true, fileAssetId: true, sequence: true, mimeType: true, sha256: true, size: true, status: true, submittedAt: true, createdAt: true,
-      artifact: { select: { groupId: true, title: true, type: true, ...presentationInclude } }, fileAsset: { select: { mimeType: true } },
+      artifact: { select: { groupId: true, title: true, type: true, ...presentationInclude } }, fileAsset: { select: { mimeType: true, deletedAt: true, uploadedById: true, offeringId: true,
+        derivedAssets: { where: showcasePreviewFilter, select: { uploadedById: true, offeringId: true }, take: 1 } } },
     } });
+    const previews = new Map<string, 'ready' | 'pending' | 'failed'>();
+    const missing = new Map<string, string>();
+    for (const row of rows) {
+      const source = row.fileAsset;
+      if (row.artifact.type !== 'FILE_ARCHIVE' || !source || source.mimeType !== SHOWCASE_PPTX || source.deletedAt) continue;
+      const { userId, offeringId } = row.artifact.participation.enrollment;
+      if (source.uploadedById !== userId || source.offeringId !== offeringId) continue;
+      if (source.derivedAssets.some(p => p.uploadedById === userId && p.offeringId === offeringId)) previews.set(row.id, 'ready');
+      else missing.set(showcasePreviewTaskId(row.id), row.id);
+    }
+    if (missing.size) {
+      const tasks = await db.aiTask.findMany({ where: { queueKey: SHOWCASE_PREVIEW_QUEUE, id: { in: [...missing.keys()] } },
+        select: { id: true, status: true } });
+      for (const task of tasks) previews.set(missing.get(task.id)!, ['PENDING', 'RUNNING'].includes(task.status) ? 'pending' : 'failed');
+    }
     return selectRows(rows.map((row) => ({ id: row.id, courseId: row.artifact.participation.instanceId, studentId: row.artifact.participation.enrollment.userId,
       groupId: row.artifact.groupId ? projectGroupViewId(row.artifact.participation.enrollment.offeringId, row.artifact.groupId) : null, stageKey: 'make', sequence: row.sequence, title: row.artifact.title, uploadId: row.fileAssetId!,
-      kind: row.artifact.type === 'PDF_ARCHIVE' ? 'pdf' : 'file', mimeType: row.mimeType ?? row.fileAsset?.mimeType ?? "application/octet-stream", requestId: undefined as string | undefined,
+      // Only the presentation projection gets the PDF kind. Export, grading,
+      // the submission ledger and original downloads remain FILE_ARCHIVE.
+      presentationPreview: previews.get(row.id),
+      kind: row.artifact.type === 'PDF_ARCHIVE' || (query.presentation && previews.get(row.id) === 'ready') ? 'pdf' : 'file',
+      mimeType: row.mimeType ?? row.fileAsset?.mimeType ?? "application/octet-stream", requestId: undefined as string | undefined,
       sha256: row.sha256, size: row.size == null ? null : Number(row.size), status: row.status.toLowerCase(), submittedAt: row.submittedAt ?? row.createdAt, createdAt: row.createdAt })), query);
   };
   const toPresentation = (row: PresentationRow) => {

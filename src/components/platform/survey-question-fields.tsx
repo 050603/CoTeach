@@ -14,7 +14,8 @@ function choiceAnswer(question: SurveyQuestion, selected: string[], details: Rec
   return { selected: value, ...(Object.keys(filteredDetails).length ? { optionText: filteredDetails } : {}) } satisfies SurveyChoiceAnswer;
 }
 
-export function SurveyQuestionFields({ questions, answers, onChange }: {
+export function SurveyQuestionFields({ questions, answers, onChange, brief = false }: {
+  brief?: boolean;
   questions: SurveyQuestion[];
   answers: Record<string, SurveyAnswer>;
   onChange: (answers: Record<string, SurveyAnswer>) => void;
@@ -28,7 +29,7 @@ export function SurveyQuestionFields({ questions, answers, onChange }: {
             <h2>{question.title}</h2>
             <span className={`survey-sheet-question-kind is-${question.type}`}>{question.type === "single-choice" ? <><CircleDot size={13} />单选题</> : question.type === "multiple-choice" ? <><ListChecks size={13} />多选题</> : <><AlignLeft size={13} />简答题</>}</span>
           </div>
-          <p>{question.type === "short-text" ? <>{question.required ? "必答" : "选答"}<span>·</span>用关键词或一两句话写下真实想法</> : <>{question.required ? "必答" : "选答"}{question.type === "multiple-choice" && question.maxSelections ? <><span>·</span><span>最多选 {question.maxSelections} 项</span></> : null}</>}</p>
+          {!(brief && question.type === "short-text") && <p>{question.type === "short-text" ? <>{question.required ? "必答" : "选答"}<span>·</span>用关键词或一两句话写下真实想法</> : <>{question.required ? "必答" : "选答"}{question.type === "multiple-choice" && question.maxSelections ? <><span>·</span><span>最多选 {question.maxSelections} 项</span></> : null}</>}</p>}
         </div>
       </div>
 
@@ -59,7 +60,7 @@ export function SurveyQuestionFields({ questions, answers, onChange }: {
       })}</div> : <label className="survey-writing-wrap">
         <span className="sr-only">{question.title}</span>
         <AlignLeft aria-hidden="true" className="survey-writing-icon" size={16} />
-        <textarea aria-label={question.title} className="survey-writing-area" maxLength={10000} placeholder="从这里开始写…" required={question.required} value={surveyTextAnswer(answers[question.id])} onChange={(event) => onChange({ ...answers, [question.id]: event.target.value })} />
+        <textarea aria-label={question.title} className="survey-writing-area" rows={brief ? 2 : undefined} maxLength={10000} placeholder={brief ? "选答" : "从这里开始写…"} required={question.required} value={surveyTextAnswer(answers[question.id])} onChange={(event) => onChange({ ...answers, [question.id]: event.target.value })} />
       </label>}
     </section>
   ))}</div>;

@@ -19,6 +19,7 @@ const surveyChoiceAnswerSchema = z.object({
 });
 
 export const submissionSchema = z.object({
+  anonymous: z.boolean().optional(),
   answer: z.string().trim().max(30000).optional(),
   answers: z.record(z.string(), z.union([
     z.string().trim().max(10000),
@@ -43,6 +44,10 @@ export async function submitActivity(claims: AuthClaims, activityId: string, inp
   if (type === "CLASSROOM") throw new PlatformError("INVALID_ACTIVITY", "课堂进度由课堂记录更新", 400);
   if (type === "POSTTEST") throw new PlatformError("INVALID_ACTIVITY", "请通过后测界面提交作答", 400);
   const config = activity.config && typeof activity.config === "object" ? activity.config as Record<string, unknown> : {};
+  const anonymous = type === "FORM" && config.anonymous === true;
+  if (anonymous !== Boolean(input.anonymous)) {
+    throw new PlatformError("VERSION_CONFLICT", "问卷提交方式已变更，请刷新页面", 409);
+  }
   if (type === "ASSIGNMENT" && (config.schemaVersion === 2 || "fields" in config)) {
     throw new PlatformError("INVALID_ACTIVITY", "请在新版作业页面核对后提交", 409);
   }
@@ -52,9 +57,16 @@ export async function submitActivity(claims: AuthClaims, activityId: string, inp
     if (!questions.length && !input.answer) throw new PlatformError("ANSWER_REQUIRED", "请填写回答", 400);
     if (questions.some((question) => question.required !== false && !hasAnswer(input.answers?.[question.id]))) throw new PlatformError("ANSWER_REQUIRED", "请完成所有必答题", 400);
   }
+  let anonymousAnswers: Record<string, SurveyAnswer> | undefined;
   if (type === "FORM") {
     const survey = SurveyConfigSchema.safeParse(config);
     if (!survey.success) throw new PlatformError("INVALID_ACTIVITY_CONFIG", "问卷配置不完整，请联系教师", 400);
+    if (anonymous) {
+      const answers = input.answers ?? {};
+      anonymousAnswers = Object.fromEntries(Object.entries(answers).filter(([id, value]) =>
+        survey.data.questions.some(question => question.id === id) && hasAnswer(value)));
+      if (!Object.keys(anonymousAnswers).length) throw new PlatformError("ANSWER_REQUIRED", "请至少回答一题", 400);
+    }
     const invalidChoice = survey.data.questions.find((question) => {
       const answer = input.answers?.[question.id];
       if (answer === undefined) return false;
@@ -98,6 +110,21 @@ export async function submitActivity(claims: AuthClaims, activityId: string, inp
     }
     // A directory move keeps the question version, but the new chapter may be closed.
     if (!isActivityOpen(current.chapter, activity)) throw new PlatformError("ACTIVITY_LOCKED", "当前任务未开放提交", 403);
+    if (anonymousAnswers) {
+      // The activity lock serializes retries. Never store the response id or
+      // any answer in personal progress, attempt history or the API receipt.
+      const key = { enrollmentId: enrollment.id, activityId };
+      const where = { enrollmentId_activityId: key };
+      const prior = await tx.activityProgress.findUnique({ where, select: { status: true } });
+      if (prior?.status.toUpperCase() === "COMPLETED") {
+        throw new PlatformError("ALREADY_SUBMITTED", "匿名问卷已经提交，无法重复提交", 409);
+      }
+      await tx.anonymousSurveyResponse.create({
+        data: { activityId, progressData: { answers: anonymousAnswers } },
+      });
+      const receipt = { status: "COMPLETED", progressData: {} };
+      return tx.activityProgress.upsert({ where, create: { ...key, ...receipt }, update: receipt });
+    }
     await tx.activitySubmission.create({
       data: {
         enrollmentId: enrollment.id,

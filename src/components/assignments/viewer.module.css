@@ -19,3 +19,14 @@
 .viewer[data-presenting=true],
 .viewer[data-presenting=true] :is([data-pdf-surface],video) { background:#fff; }
 .viewer[data-presenting=true][data-slides=true] canvas { box-shadow:none; }
+.viewer[data-presenting=true][data-slides=true] .content { position:relative; }
+.pageTurn {
+  position:absolute; top:50%; transform:translateY(-50%);
+  display:grid; place-items:center; width:clamp(44px,4vw,56px); aspect-ratio:1;
+  border:0; border-radius:8px; color:#8492a6; background:transparent;
+  opacity:.65; touch-action:manipulation;
+}
+.pageTurn[data-page-turn=left] { left:clamp(6px,1vw,16px); }
+.pageTurn[data-page-turn=right] { right:clamp(6px,1vw,16px); }
+.pageTurn:is(:hover,:focus-visible,:active):not(:disabled) { background:#ffffffe6; color:#29394f; opacity:1; }
+.pageTurn:disabled { opacity:.25; }

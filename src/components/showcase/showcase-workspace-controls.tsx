@@ -7,11 +7,17 @@ import { useAutoHidingControls } from "@/components/classroom/use-auto-hiding-co
 import styles from "./showcase-workspace.module.css";
 
 export function artifactLabel(artifact: FinalArtifactSummary): string {
+  if (artifact.presentationPreview) return "PPT 演示稿";
   if (artifact.kind === "pdf") return "PDF / 演示稿";
   if (artifact.kind === "document") return "Word 文档";
   if (artifact.mimeType?.includes("zip") || artifact.mimeType?.includes("compressed")) return "压缩包";
   if (artifact.mimeType?.startsWith("text/") || artifact.mimeType?.includes("javascript") || artifact.mimeType?.includes("json")) return "代码或文本";
   return "额外成果";
+}
+
+export function presentationPreviewMessage(artifact: FinalArtifactSummary) {
+  if (artifact.presentationPreview === "pending") return "原件已保存，正在生成预览。完成后可直接投屏。";
+  if (artifact.presentationPreview === "failed") return "暂时无法生成预览，可下载原件查看或另交 PDF。";
 }
 
 export function ShowcaseZoomControls({ scale, onChange, disabled = false, compact = false }: {

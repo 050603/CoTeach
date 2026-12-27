@@ -9,6 +9,7 @@ export const StudentCourseReviewContext = createContext(false);
 export type StudentLearningCompletion = {
   mainScenes: readonly Scene[];
   completedSceneIds: ReadonlySet<string>;
+  playbackPercentByScene?: ReadonlyMap<string, number>;
   savedSceneIds: ReadonlySet<string>;
 };
 

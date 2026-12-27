@@ -1,3 +1,11 @@
+.uploadHeader :global(.classroom-stage-header) {
+  flex-wrap: wrap;
+}
+
+.uploadHeader :global(.classroom-stage-header) > div {
+  max-width: 100%;
+}
+
 .studentWorkspace {
   position: relative;
   min-width: 0;

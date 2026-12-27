@@ -40,8 +40,12 @@ systemd 用户服务模板使用 `%h/OpenPBL/openPBL`，其中 `%h` 由 systemd 
 | Python / C 代码运行 | bubblewrap（默认 `/usr/bin/bwrap`）、`/usr/bin/python3`、`/usr/bin/gcc`、`/usr/bin/prlimit`；沙箱绑定 `/usr`、`/bin`、`/lib`、`/lib64`，宿主须允许服务用户创建隔离 user namespace。运行器 `/health` 只证明进程存活，部署后分别运行带标准输入的 Python 与 C 项目。 |
 | 音频时长与紧凑播放 | FFmpeg 提供的 `ffprobe` 用于读取讲解音频时长；Python 3 和系统 `libmp3lame.so.0` 用于紧凑播放转码。缺少转码库时回退原 WAV，不能据此认为紧凑播放已生效。 |
 | 页面容量和渲染检查 | Playwright Chromium 及其系统库，按[课程计量与预览](#课程计量与预览)安装并验证。 |
-| 独立作业 Office 预览 | Linux 上安装 LibreOffice Impress、Writer、poppler-utils（pdfinfo、pdftocairo）、bubblewrap 和 util-linux，确保 worker 用户能运行隔离命名空间。建议安装 Noto CJK、文鼎楷体、Carlito 与 Caladea。作业 PPT、PPTX 在独立队列中逐页生成长边 2560 像素的纯图片 PDF，Word 保留文本 PDF。仅预览使用转换结果，单件下载与整班导出使用原件。 |
-| 可选 PPTX 自动转 PDF | LibreOffice Impress 及所需字体；默认关闭，启用条件见[课程计量与预览](#课程计量与预览)。 |
+| 上传文件 Office 预览 | Linux 上安装 LibreOffice Impress、Writer、/usr/bin/python3（含标准库）、poppler-utils（pdfinfo、pdftocairo）、bubblewrap 和 util-linux，确保 worker 用户能运行隔离命名空间。建议安装 Noto CJK、文鼎楷体、Carlito 与 Caladea。作业 PPT、PPTX 和汇报 PPTX 在各自的后台队列中逐页生成长边 2560 像素的纯图片 PDF，Word 保留文本 PDF。仅预览使用转换结果，单件下载与整班导出使用原件。 |
+| 可选 PPTX 自动转 PDF | 课程资料上传在配置了 `OPENPBL_ASSIGNMENT_OFFICE_ROOT` 时自动启用，也可用 `OPENPBL_PPTX_CLASSROOM_CONVERSION_ENABLED=true` 启用宿主 Office 或设为 `false` 关闭。此开关不影响作业、汇报、启动课件替换和资源包。 |
+
+上传 PPTX 的兼容处理在无网络沙箱内读取单份原件，只改临时副本。确保运行目录包含 `scripts/prepare-pptx-preview.py`。作业、项目汇报、课堂资料、启动课件和预览恢复使用同一转换器。用含中文嵌入字体、行内换行、跨页边界的居中标题、紧邻表格的文本框和多页背景图的样本验收。对照源文件核查首次导出的 PDF 和最终预览，检查标题的居中位置、可见范围和行数，并确认原件校验值不变。
+
+默认使用宿主的 LibreOffice。若旧版不能使用 PPTX 内嵌字体，可在 Web 和课程生成 worker 的服务环境配置 `OPENPBL_ASSIGNMENT_OFFICE_ROOT` 指向只读的独立安装根目录，供各入口的 PPT/PPTX 共享。校园环境验证过 Ubuntu 22.04 的 LibreOffice 26.2.5.2 backports。用同一来源和版本的 Impress、Draw、Math、core、common、uiconfig、URE 和 UNO 依赖解包至独立目录，保留 `usr/lib/libreoffice`、`usr/share/libreoffice`、`etc/libreoffice`，将 `usr/lib/libreoffice/share/.registry/main.xcd` 复制到 `etc/libreoffice/registry/main.xcd`。可在同一根目录的 `usr/share/fonts/truetype/crosextra` 部署 Carlito 和 Caladea。迁移时重新安装并验证，或取消该变量使用宿主版。字体仅供本次转换使用，不从学生文件向系统安装字体。
 
 ### 从源码克隆与迁移现有站点
 

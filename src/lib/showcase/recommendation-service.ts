@@ -140,7 +140,7 @@ export async function getShowcaseRecommendations(courseId: string, claims: AuthC
   const context = showcaseAnalysisContext(course.content);
   const completed = new Set(showcase.queue.filter(q => q.status === "completed" || q.status === "evaluating").map(q => q.studentId));
   const candidates: ShowcaseRecommendationCandidate[] = showcase.students.filter(s => !completed.has(s.studentId)).flatMap(s => {
-    const artifact = s.artifacts.filter(a => a.kind === "document" || a.kind === "pdf").sort((a, b) => b.submittedAt.localeCompare(a.submittedAt) || b.versionId.localeCompare(a.versionId))[0];
+    const artifact = s.artifacts.filter(a => a.kind === "document" || (a.kind === "pdf" && !a.presentationPreview)).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt) || b.versionId.localeCompare(a.versionId))[0];
     return artifact ? [{ studentId: s.studentId, studentName: s.name, artifactVersionId: artifact.versionId, artifactKind: artifact.kind as "document" | "pdf",
       analysisStatus: "pending", analysisFreshness: "none", reasons: [], firstSubmittedAt: s.firstPresentableSubmissionAt, aiRequestCount: 0 }] : [];
   });

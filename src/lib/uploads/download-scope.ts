@@ -1,6 +1,11 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
 
+/** Only activity and showcase routes can authorize these assets. */
+export function requiresScopedDownload(role?: string) {
+  return role?.startsWith('ASSIGNMENT') || role === 'SHOWCASE_PREVIEW';
+}
+
 export type DownloadFile = {
   id: string; offeringId: string | null; uploadedById: string;
   assetRole?: string;
@@ -32,7 +37,7 @@ export async function readStudentOfferingDownload(
           WHERE v."fileAssetId" = f.id AND e."userId" <> ${studentId})) AS allowed
     FROM "FileAsset" f LEFT JOIN "Resource" r ON r."fileAssetId" = f.id
     WHERE f.id = ${fileId} AND f."deletedAt" IS NULL`;
-  if (!row || row.assetRole?.startsWith('ASSIGNMENT')) return { kind: 'denied' };
+  if (!row || requiresScopedDownload(row.assetRole)) return { kind: 'denied' };
   if (!row.offeringId) return { kind: 'legacy' };
   if (!row.allowed) return { kind: 'denied' };
   return { kind: 'allowed', file: {

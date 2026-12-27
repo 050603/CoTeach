@@ -9,6 +9,7 @@ import {
   type SurveyAnswer,
   type SurveyQuestion,
 } from "./survey";
+import { listAnonymousResponses } from "./anonymous-survey";
 import { surveyResponseAnswers } from "./survey-analytics";
 
 const ACTIVE_ENROLLMENT_STATUSES = ["ACTIVE", "active", "COMPLETED", "completed"];
@@ -62,6 +63,7 @@ export async function createSurveyCsvExport(
       title: true,
       type: true,
       config: true,
+      isOpen: true,
       chapter: {
         select: {
           id: true,
@@ -88,32 +90,42 @@ export async function createSurveyCsvExport(
     throw new PlatformError("INVALID_ACTIVITY_CONFIG", "问卷配置不完整，请先编辑问卷", 400);
   }
 
-  // ActivityProgress is the same latest-response projection used by the
-  // dashboard, so a student's resubmission replaces their earlier answer.
-  const responses = await db.activityProgress.findMany({
-    where: {
-      activityId,
-      status: { in: ["COMPLETED", "completed"] },
-      enrollment: {
-        offeringId: activity.chapter.offeringId,
-        status: { in: ACTIVE_ENROLLMENT_STATUSES },
-      },
-    },
-    select: {
-      id: true,
-      progressData: true,
-      completedAt: true,
-      updatedAt: true,
-      enrollment: {
+  const anonymous = config.data.anonymous === true;
+  if (anonymous && activity.isOpen) {
+    throw new PlatformError("SURVEY_OPEN", "请先在课程目录锁定匿名问卷，再导出回答", 409);
+  }
+  const responses = anonymous
+    ? (await listAnonymousResponses(activityId)).map(({ progressData }) => ({ progressData, identity: [] }))
+    : (await db.activityProgress.findMany({
+        where: {
+          activityId,
+          status: { in: ["COMPLETED", "completed"] },
+          enrollment: {
+            offeringId: activity.chapter.offeringId,
+            status: { in: ACTIVE_ENROLLMENT_STATUSES },
+          },
+        },
         select: {
           id: true,
-          researchKey: true,
-          user: { select: { id: true, username: true, displayName: true } },
+          progressData: true,
+          completedAt: true,
+          updatedAt: true,
+          enrollment: {
+            select: {
+              id: true,
+              researchKey: true,
+              user: { select: { id: true, username: true, displayName: true } },
+            },
+          },
         },
-      },
-    },
-    orderBy: [{ completedAt: "asc" }, { id: "asc" }],
-  });
+        orderBy: [{ completedAt: "asc" }, { id: "asc" }],
+      })).map(({ progressData, enrollment, completedAt, updatedAt }) => ({
+        progressData,
+        identity: [
+          enrollment.id, enrollment.researchKey, enrollment.user.id, enrollment.user.username,
+          enrollment.user.displayName, (completedAt ?? updatedAt).toISOString(),
+        ],
+      }));
 
   const headers = [
     "offering_id",
@@ -122,12 +134,7 @@ export async function createSurveyCsvExport(
     "chapter_title",
     "activity_id",
     "activity_title",
-    "enrollment_id",
-    "research_key",
-    "student_id",
-    "student_username",
-    "student_name",
-    "submitted_at",
+    ...(anonymous ? [] : ["enrollment_id", "research_key", "student_id", "student_username", "student_name", "submitted_at"]),
     ...config.data.questions.flatMap(questionHeaders),
   ];
   const rows = responses.map((response) => {
@@ -139,12 +146,7 @@ export async function createSurveyCsvExport(
       activity.chapter.title,
       activity.id,
       activity.title,
-      response.enrollment.id,
-      response.enrollment.researchKey,
-      response.enrollment.user.id,
-      response.enrollment.user.username,
-      response.enrollment.user.displayName,
-      (response.completedAt ?? response.updatedAt).toISOString(),
+      ...response.identity,
       ...config.data.questions.flatMap((question) => answerCells(question, answers[question.id])),
     ];
   });

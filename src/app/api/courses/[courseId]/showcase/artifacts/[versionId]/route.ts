@@ -1,3 +1,4 @@
+import { SHOWCASE_PPTX, showcasePreviewFilter } from "@/lib/showcase/presentation-preview";
 import { canReadPblPeerArtifact } from "@/lib/evaluation/pbl-artifact-access";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -32,15 +33,29 @@ async function getMeasured(
   const version = await prisma.artifactVersion.findFirst({ where: { id: versionId, status: 'SUBMITTED', artifact: { participation: { instanceId: courseId } } },
     include: { artifact: { include: { participation: { include: { enrollment: true } } } }, fileAsset: true } });
   if (!version) return new Response(null, { status: 404 });
+  const params = new URL(request.url).searchParams;
+  const download = params.get("download") === "1";
+  const source = version.fileAsset;
+  const preview = !download && params.get("preview") === "1" && version.artifact.type === "FILE_ARCHIVE";
+  // A projected PPTX reveals only rendered pages. The original may also
+  // contain private notes, hidden slides and embedded files.
+  const projectionEligible = version.artifact.type !== "FILE_ARCHIVE" || preview;
   if (auth.claims.role === 'student' && version.artifact.participation.enrollment.userId !== auth.claims.sub
-    && !(await canReadActiveShowcaseArtifact(auth.claims, courseId, version.id))
+    && !(projectionEligible && await canReadActiveShowcaseArtifact(auth.claims, courseId, version.id))
     && !(await canReadPblPeerArtifact(auth.claims, courseId, version.id))) {
     return new Response(null, { status: 404 });
   }
   if (version.artifact.type === 'DOCUMENT_ARCHIVE') return Response.json({ kind: 'document', versionId: version.id,
     title: version.artifact.title, sequence: version.sequence, submittedAt: version.submittedAt?.toISOString(), html: version.sourceHtml ?? '' },
     { headers: { 'Cache-Control': 'private, no-store' } });
-  const file = version.fileAsset;
+  let file = source;
+  if (preview) {
+    const owner = version.artifact.participation.enrollment;
+    if (!source || source.deletedAt || source.mimeType !== SHOWCASE_PPTX ||
+        source.offeringId !== owner.offeringId || source.uploadedById !== owner.userId) return new Response(null, { status: 404 });
+    file = await prisma.fileAsset.findFirst({ where: { ...showcasePreviewFilter, sourceAssetId: source.id,
+      uploadedById: owner.userId, offeringId: owner.offeringId } });
+  }
   if (!file || file.deletedAt || path.basename(file.storageKey) !== file.storageKey) return new Response(null, { status: 404 });
   const dataDir = process.env.UPLOAD_DIR?.trim() || path.resolve(".openpbl-data", "uploads");
   const target = path.join(dataDir, file.storageKey);
@@ -57,8 +72,7 @@ async function getMeasured(
   const start = range?.start ?? 0;
   const end = range?.end ?? info.size - 1;
   const stream = createReadStream(target, { start, end });
-  const download = new URL(request.url).searchParams.get("download") === "1";
-  const disposition = download || version.artifact.type === "FILE_ARCHIVE" ? "attachment" : "inline";
+  const disposition = download || (!preview && version.artifact.type === "FILE_ARCHIVE") ? "attachment" : "inline";
   return new Response(Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>, {
     status: range ? 206 : 200,
     headers: {

@@ -14,6 +14,7 @@ import { useEditModeLock } from '@openmaic/components/edit/use-edit-mode-lock';
 import { MultiTabEditConflictPrompt } from '@openmaic/components/edit/MultiTabEditConflictPrompt';
 import { InteractiveIframeHost } from '@openmaic/components/scene-renderers/InteractiveIframeHost';
 import { CHROME_EASE } from '@openmaic/lib/edit/transitions';
+import type { RecordSpeechRange } from '@openmaic/lib/progress/playback-coverage';
 import type { PlaybackSyncState, StageExperience } from '@openmaic/components/stage-experience';
 
 /**
@@ -38,6 +39,8 @@ export function Stage({
   playbackState,
   onPlaybackStateChange,
   onLearningSceneComplete,
+  onSpeechRange,
+  playbackCaptureRef,
   interactionState,
   allowSceneDirectory = false,
   onCourseReviewStart,
@@ -53,6 +56,8 @@ export function Stage({
   autoplaySceneId?: string;
   playbackState?: PlaybackSyncState;
   onPlaybackStateChange?: (state: Omit<PlaybackSyncState, 'version'>) => void;
+  onSpeechRange?: RecordSpeechRange;
+  playbackCaptureRef?: React.RefObject<((pause?: boolean) => void) | null>;
   onLearningSceneComplete?: (sceneId: string) => void;
   /**
    * Teacher-side interaction state to apply to the student's interactive
@@ -202,6 +207,8 @@ export function Stage({
               playbackState={playbackState}
               onPlaybackStateChange={onPlaybackStateChange}
               onLearningSceneComplete={onLearningSceneComplete}
+              onSpeechRange={onSpeechRange}
+              playbackCaptureRef={playbackCaptureRef}
               interactionState={interactionState}
               allowSceneDirectory={allowSceneDirectory}
               onCourseReviewStart={onCourseReviewStart}

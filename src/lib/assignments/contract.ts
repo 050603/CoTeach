@@ -32,6 +32,7 @@ export type AssignmentInfo = {
 };
 export type AssignmentRow = {
   enrollmentId: string; name: string; username: string; dueAt: string | null; extended: boolean;
+  rosterOrder?: number;
   attempts: AssignmentAttempt[];
 };
 export type AssignmentBoardMode = "board" | "grading" | "present";

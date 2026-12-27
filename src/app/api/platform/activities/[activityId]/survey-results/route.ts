@@ -15,7 +15,7 @@ export async function GET(request: Request, context: { params: Promise<{ activit
   try {
     const result = await getSurveyAnalytics(auth.claims, (await context.params).activityId);
     try {
-      const { mode } = await getSurveyKeywordSettings(auth.claims.sub!);
+      const mode = result.activity.anonymous ? "local" : (await getSurveyKeywordSettings(auth.claims.sub!)).mode;
       await withTeacherOrganizationAi(mode === "llm" && auth.claims.role === "teacher" ? auth.claims.sub : undefined,
         () => populateSurveyTerms(result.activity.id, result.analytics.questions, after, 500, mode));
     } catch {

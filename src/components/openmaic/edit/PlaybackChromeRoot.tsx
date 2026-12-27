@@ -9,6 +9,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useId,
   useMemo,
   useRef,
@@ -56,6 +57,7 @@ import {
 import { AlertTriangle, PanelLeftOpen } from 'lucide-react';
 import { VisuallyHidden } from 'radix-ui';
 import { getStageExperienceCapabilities } from '@openmaic/components/stage-experience';
+import type { RecordSpeechRange } from '@openmaic/lib/progress/playback-coverage';
 import type { PlaybackSyncState, StageExperience } from '@openmaic/components/stage-experience';
 import {
   PLAYBACK_ACTIVITY_COMPLETE_EVENT,
@@ -95,6 +97,8 @@ interface PlaybackChromeRootProps {
   readonly autoplaySceneId?: string;
   readonly playbackState?: PlaybackSyncState;
   readonly onPlaybackStateChange?: (state: Omit<PlaybackSyncState, 'version'>) => void;
+  readonly onSpeechRange?: RecordSpeechRange;
+  readonly playbackCaptureRef?: React.RefObject<((pause?: boolean) => void) | null>;
   readonly onLearningSceneComplete?: (sceneId: string) => void;
   /**
    * Teacher-side interaction state for projected-readonly experience.
@@ -128,6 +132,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     playbackState,
     onPlaybackStateChange,
     onLearningSceneComplete,
+    onSpeechRange,
+    playbackCaptureRef,
     interactionState,
     allowSceneDirectory = false,
     onCourseReviewStart,
@@ -161,11 +167,13 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const isTeacherResource = capabilities.showMinimalControls;
     const isProjectedReadonly = capabilities.readOnly;
     const onPlaybackStateChangeRef = useRef(onPlaybackStateChange);
+    const onSpeechRangeRef = useRef(onSpeechRange);
     const onLearningSceneCompleteRef = useRef(onLearningSceneComplete);
     useEffect(() => {
       onPlaybackStateChangeRef.current = onPlaybackStateChange;
+      onSpeechRangeRef.current = onSpeechRange;
       onLearningSceneCompleteRef.current = onLearningSceneComplete;
-    }, [onPlaybackStateChange, onLearningSceneComplete]);
+    }, [onPlaybackStateChange, onLearningSceneComplete, onSpeechRange]);
 
     // Layout state from settings store (persisted via localStorage)
     const persistedSidebarCollapsed = useSettingsStore((s) => s.sidebarCollapsed);
@@ -302,6 +310,20 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     }, [selectedAgentIds]);
 
     const engineRef = useRef<PlaybackEngine | null>(null);
+    useLayoutEffect(() => {
+      if (!playbackCaptureRef) return;
+      const capture = (pause = false) => {
+        const engine = engineRef.current;
+        if (pause && engine?.getMode() === 'playing') engine.pause();
+        else engine?.captureSpeechProgress();
+      };
+      playbackCaptureRef.current = capture;
+      return () => {
+        // The parent persists this sample in its passive unmount cleanup.
+        capture();
+        playbackCaptureRef.current = null;
+      };
+    }, [playbackCaptureRef]);
     const activeRef = useRef(active);
     activeRef.current = active;
     const appliedProjectionRef = useRef<AppliedProjectedPlayback | null>(null);
@@ -751,6 +773,18 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         widgetSendMessage,
       );
 
+      // The first position after each speech start is the seek origin. Never
+      // connect samples across a subtitle jump, replay or engine replacement.
+      let speechIndex = -1;
+      let previousPosition: number | undefined;
+      const recordPosition = (position: number) => {
+        if (speechIndex < 0 || engineRef.current !== engine) return;
+        if (previousPosition !== undefined && position > previousPosition) {
+          onSpeechRangeRef.current?.(currentScene.id, speechIndex, previousPosition, position);
+        }
+        previousPosition = position;
+      };
+
       // Create new PlaybackEngine
       const engine = new PlaybackEngine([currentScene], actionEngine, audioPlayerRef.current, {
         onModeChange: (mode) => {
@@ -767,6 +801,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           // Scene change handled by engine
         },
         onSpeechStart: (text, cue) => {
+          speechIndex = cue?.actionIndex ?? -1;
+          previousPosition = undefined;
           setPlaybackError(null);
           setLectureSpeech(text);
           setLectureCueIndex(cue?.actionIndex ?? -1);
@@ -788,6 +824,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           }
         },
         onSpeechProgress: (progress) => {
+          recordPosition(progress);
           setLectureSpeechProgress(progress);
           const player = audioPlayerRef.current;
           if (player.hasActiveAudio()) {
@@ -798,6 +835,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           }
         },
         onSpeechEnd: () => {
+          recordPosition(1);
+          speechIndex = -1;
           const finalMediaTime = audioPlayerRef.current.getCurrentTime();
           setLectureMediaTimeMs(previous => previous === null ? null : finalMediaTime);
           // Don't clear lectureSpeech — let it persist until the next

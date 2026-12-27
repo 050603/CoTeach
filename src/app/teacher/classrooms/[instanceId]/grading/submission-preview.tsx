@@ -34,10 +34,11 @@ function TextPreview({ url }: { url: string }) {
   return content === null ? <p role="status">正在读取文件…</p> : <pre className={styles.source}>{content}</pre>;
 }
 
-function PresentationText({ url }: { url: string }) {
-  const { data, error, retry } = useGradingRead<{ text: string | null; message?: string }>(url);
+function PresentationPreview({ url, title }: { url: string; title: string }) {
+  const { data, error, retry } = useGradingRead<{ previewUrl?: string; text?: string | null; message?: string }>(url);
   if (error) return <p role="alert">{error} <button type="button" className={styles.action} onClick={retry}>重试</button></p>;
-  if (!data) return <p role="status">正在读取幻灯片文字…</p>;
+  if (!data) return <p role="status">正在打开演示文稿…</p>;
+  if (data.previewUrl) return <div className={styles.pdf}><PdfViewer url={browserAppUrl(data.previewUrl)} title={title} progressKey={url} onReady={ready}/></div>;
   return <><h3>幻灯片文字</h3>{data.text ? <pre className={styles.source}>{data.text}</pre> : <p>{data.message}</p>}</>;
 }
 
@@ -52,7 +53,7 @@ export function SubmissionPreview({ artifact, previewEndpoint }: { artifact: Pro
   }
   if (!url) return <p className={styles.muted}>这个版本没有可预览的正文或附件。</p>;
   if (mime === "application/pdf" || extension === "pdf") return <div className={styles.pdf}><PdfViewer url={url} title={title} progressKey={artifact.versionId} onReady={ready}/></div>;
-  if (extension === "pptx") return <PresentationText url={`${previewEndpoint}?${new URLSearchParams({ artifactVersionId: artifact.versionId })}`}/>;
+  if (extension === "pptx") return <PresentationPreview title={title} url={`${previewEndpoint}?${new URLSearchParams({ artifactVersionId: artifact.versionId })}`}/>;
   if (extension === "docx" || mime.endsWith(".wordprocessingml.document")) return <DocxViewer url={url}/>;
   if (["jpg", "jpeg", "png", "gif", "webp"].includes(extension) || /^image\/(?:jpeg|png|gif|webp)$/.test(mime)) {
     // Signed-in uploads are served directly by the same-origin media handler.

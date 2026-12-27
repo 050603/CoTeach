@@ -6,7 +6,7 @@
 | --- | --- | --- | --- | --- |
 | 教学班、已进入、在线人数 | `Enrollment`、本场 `ClassroomParticipation`、presence | 教学班过滤退班；本场按参与者计一次；在线只计当前 presence | 教学班接口、课堂投影、presence 轮询 | `student-records.test.ts`、`ai-learning-timing.test.ts` |
 | 资料打开与完成 | 本场参与者、启动资料、学习事件及旧版 `downloadedBy` | 每人每资料取有效事件；完成按完成事件或达到阅读边界；旧下载只代表打开 | 课堂事件刷新投影 | `teacher-dashboard-metrics.test.ts` |
-| AI 学习进度与分布 | 本场参与者、与当前课堂场景标识匹配的可信 `StudentAiProgress` | 已完成主课场景数／有效主课场景数；旧场景记录待核验单列；每人只落入一个 10% 区间 | 进度上报后课堂投影刷新 | `teacher-dashboard-metrics.test.ts`、`teacher-presentation-analytics.test.tsx` |
+| AI 学习进度与分布 | 本场参与者、与当前课堂场景标识匹配的可信 `StudentAiProgress` | 已完成主课场景数／有效主课场景数；讲解页按播放片段去重，累计达到 80% 即完成，倍速有效；小测和互动页按各自完成条件统计；旧场景记录待核验单列；每人只落入一个 10% 区间 | 进度上报后课堂投影刷新 | `teacher-dashboard-metrics.test.ts`、`teacher-presentation-analytics.test.tsx` |
 | 小测提交覆盖 | 本场参与者、各节首次有效提交 | 已提交的学生与章节组合／学生数×配置章节数；首次提交按 quiz outline 去重；待批阅仍计提交 | 小测提交后课堂投影刷新 | `knowledge-lecture.test.ts`、`teacher-dashboard-metrics.test.ts` |
 | 小测正确率、得分率、章节均分 | 服务端核验并保存的逐题评分 | 客观正确率＝答对客观题／已批阅客观题；得分率＝有效得分／对应满分；章节均分＝该节学生有效得分率的算术平均。待批阅和旧版未核验分数不计 | 评分完成或重试后刷新 | `route.test.ts`、`teacher-dashboard-metrics.test.ts` |
 | 知识点未达标率 | 服务端核验评分、知识点映射 | 本知识点任一关联题低于 80% 的去重学生／有效作答学生；当前课堂首次作答、题目去重，排除待评、失败、未核验及非法分数；不等于确定未掌握 | 小测评分刷新 | `knowledge-lecture.test.ts` |

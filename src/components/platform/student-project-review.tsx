@@ -48,9 +48,10 @@ function archivesFor(course: Course, studentId: string): ArchiveRecord[] {
       downloadUrl: version.docxUploadId ? `/api/uploads/${encodeURIComponent(version.docxUploadId)}?download=1` : undefined }));
   const files: ArchiveRecord[] = (course.projectPdfVersions ?? []).filter(version => version.courseId === course.id
     && version.studentId === studentId && version.status === 'submitted' && projectStages.has(version.stageKey))
-    .map<ArchiveRecord>(version => ({ selectionId: `file:${version.id}`, kind: version.kind === 'file' ? 'file' : 'pdf', versionId: version.id,
+    .map<ArchiveRecord>(version => ({ selectionId: `file:${version.id}`, kind: version.kind === 'file' && version.presentationPreview !== 'ready' ? 'file' : 'pdf', versionId: version.id,
+      presentationPreview: version.presentationPreview,
       title: version.title, sequence: version.sequence, submittedAt: version.submittedAt,
-      displayModes: version.kind === 'file' ? [] : ['continuous', 'slides'], mimeType: version.mimeType, size: version.size,
+      displayModes: version.kind === 'file' && version.presentationPreview !== 'ready' ? [] : ['continuous', 'slides'], mimeType: version.mimeType, size: version.size,
       downloadUrl: `/api/courses/${encodeURIComponent(course.id)}/showcase/artifacts/${encodeURIComponent(version.id)}?download=1` }));
   return [...documents, ...files].sort((left, right) => right.submittedAt.localeCompare(left.submittedAt) || right.sequence - left.sequence);
 }
@@ -70,6 +71,7 @@ function recordStatus(submission: ClassroomSubmission) {
 }
 
 function archiveLabel(archive: ArchiveRecord) {
+  if (archive.presentationPreview) return 'PPT 成果';
   return archive.kind === 'document' ? '项目文档' : archive.kind === 'pdf' ? 'PDF 成果' : '课堂附件';
 }
 
@@ -129,7 +131,7 @@ function ProjectReviewContent({ records, archives, courseId, role }: { records: 
         <header className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--pbl-border)] p-4">
           <div className="min-w-0"><h3 className="break-words font-semibold text-[var(--pbl-text)]">{archive.title || archiveLabel(archive)}</h3>
             <p className="mt-1 text-xs leading-6 text-[var(--pbl-text-muted)]">{archiveLabel(archive)} · 第 {archive.sequence} 版{dateLabel(archive.submittedAt) ? ` · ${dateLabel(archive.submittedAt)}` : ''}</p></div>
-          {archive.downloadUrl ? <a className={download} download href={archive.downloadUrl}><Download aria-hidden size={15} />{archive.kind === 'document' ? '下载 Word' : archive.kind === 'pdf' ? '下载 PDF' : '下载附件'}</a> : null}
+          {archive.downloadUrl ? <a className={download} download href={archive.downloadUrl}><Download aria-hidden size={15} />{archive.kind === 'document' ? '下载 Word' : archive.presentationPreview ? '下载 PPT 原件' : archive.kind === 'pdf' ? '下载 PDF' : '下载附件'}</a> : null}
         </header>
         {archive.kind === 'file' ? <div className="flex items-start gap-3 p-5 sm:p-6"><FileText aria-hidden className="shrink-0 text-[var(--pbl-student)]" size={22} /><p className="min-w-0 break-words text-sm leading-7 text-[var(--pbl-text-muted)]">{archive.title || '课堂附件'}已提交，可下载查看原文件。</p></div>
           : <div className="h-[min(65dvh,48rem)] min-h-72"><ShowcaseArtifactViewer artifact={archive} courseId={courseId} displayMode="continuous" key={archive.selectionId} mode={role === 'teacher' ? 'teacher' : 'self'} teacherFollowing={false} /></div>}

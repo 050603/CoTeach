@@ -223,9 +223,8 @@ export async function POST(request: Request) {
     if (isLaunchReplacement && !storageScope?.templateId) {
       throw new UploadHttpError("LAUNCH_PRESENTATION_TEMPLATE_REQUIRED", "请在课程库的课程编辑页面替换启动课件。", 400);
     }
-    const isNewClassroomPptx = extension === ".pptx"
-      && bindAsCourseResource
-      && Boolean(parsedFields.data.stageKey);
+    // Resources without a stage key are displayed in the launch stage too.
+    const isNewClassroomPptx = extension === ".pptx" && bindAsCourseResource;
     if (isNewClassroomPptx && !isPresentationConversionEnabled()) {
       throw new UploadHttpError(
         "PPTX_CLASSROOM_REQUIRES_PDF",
@@ -284,7 +283,7 @@ export async function POST(request: Request) {
     let previewSha256: string | null = null;
     let previewUrl: string | null = null;
     let previewType: string | null = null;
-    const needsClassroomPdf = isLaunchReplacement || (isNewClassroomPptx && isPresentationConversionEnabled());
+    const needsClassroomPdf = isLaunchReplacement || isNewClassroomPptx;
     if (needsClassroomPdf) {
       failureStage = "convert-presentation";
       previewStoredName = `${id}.classroom.pdf`;
@@ -624,7 +623,6 @@ function formatSize(size: number): string {
 }
 
 function isPresentationConversionEnabled(): boolean {
-  return /^(?:1|true|yes|on)$/i.test(
-    process.env.OPENPBL_PPTX_CLASSROOM_CONVERSION_ENABLED?.trim() ?? "",
-  );
+  const override = process.env.OPENPBL_PPTX_CLASSROOM_CONVERSION_ENABLED?.trim();
+  return override ? /^(?:1|true|yes|on)$/i.test(override) : Boolean(process.env.OPENPBL_ASSIGNMENT_OFFICE_ROOT?.trim());
 }

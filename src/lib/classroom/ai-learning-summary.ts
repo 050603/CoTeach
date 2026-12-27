@@ -8,7 +8,7 @@ export function computeAiLearningProgress(entry?: StudentAiProgress): number {
   return Math.round(preciseAiLearningProgress(entry) ?? 0);
 }
 
-/** Completion is evidenced by exhausted scenes, never by the player's cursor. */
+/** Completion is evidenced by credited scenes, never by the player's cursor. */
 export function preciseAiLearningProgress(entry?: StudentAiProgress): number | undefined {
   if (!entry) return 0;
   if (!isReliableAiProgress(entry) || !Number.isSafeInteger(entry.totalScenes) || entry.totalScenes <= 0) return undefined;

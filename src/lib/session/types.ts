@@ -608,6 +608,7 @@ export type ProjectDocumentVersion = {
 
 /** Immutable local-artifact outcome version submitted from project practice. */
 export type ProjectPdfVersion = {
+  presentationPreview?: "pending" | "ready" | "failed";
   id: string;
   courseId: string;
   studentId: string;
@@ -631,6 +632,7 @@ export type ShowcaseDisplayMode = "continuous" | "slides";
 
 /** Public metadata for a student's latest submitted outcome. */
 export type FinalArtifactSummary = {
+  presentationPreview?: "pending" | "ready" | "failed";
   kind: FinalArtifactKind;
   versionId: string;
   title: string;
@@ -890,7 +892,9 @@ export type StudentAiProgress = {
    * adaptive triggers must use these stable teaching-node identities instead.
    */
   completedOutlineIds?: string[];
-  /** v2 means scenes were completed by an exhausted PlaybackEngine cursor. */
+  /** Non-overlapping narration ranges in millionths of each main slide. */
+  playbackCoverage?: import('@openmaic/lib/progress/playback-coverage').PlaybackCoverage;
+  /** v2 records explicit completions independently of navigation. */
   completionModelVersion?: number;
   quizScore?: number;
   lastActiveAt: string;
