@@ -397,6 +397,24 @@ describe('native diagrams in the original single-response generation path', () =
     expect(content.qualityDiagnostics ?? []).toEqual([]);
   });
 
+  it('certifies a real gap below the smallest sampled height without shrinking the font or moving the panel', async () => {
+    // The heading leaves y=126..230 (104px) after the 8px peer clearance.
+    const panel = { id: 'lower-panel', type: 'shape', left: 50, top: 238, width: 900, height: 274.5,
+      fill: '#E2E8F0', path: 'M0 0H1V1H0Z', viewBox: [1, 1], fixedRatio: false };
+    const ai = vi.fn<AICallFn>(async () => JSON.stringify({ elements: [panel] }));
+    const content = await generateSceneContent(ownedOutline, ai, ownedOptions);
+    expect(ai).toHaveBeenCalledOnce();
+    if (!content || !('elements' in content)) throw new Error('Expected graph above the fixed panel');
+    expect(content.elements.find(element => element.id === panel.id)).toMatchObject(panel);
+    expect(content.relationshipPresentation?.regions[0]?.nodes).toEqual(ownedPlan.nodes);
+    for (const element of content.elements) if (element.type !== 'line' && element.id !== panel.id) {
+      expect(element.top).toBeGreaterThanOrEqual(126);
+      expect(element.top + element.height).toBeLessThanOrEqual(panel.top - 8);
+      if (element.type === 'shape') expect(element.text?.content).toContain('font-size:18px');
+    }
+    expect(content.qualityDiagnostics ?? []).toEqual([]);
+  });
+
   it('keeps an existing graph owner and does not add a second copy in reference mode', async () => {
     const content = await generateSceneContent(ownedOutline, async () => JSON.stringify({ elements: [ownedBody],
       components: [{ type: 'diagram', left: 510, top: 150, width: 440, height: 280 }] }), ownedOptions);

@@ -1,8 +1,21 @@
 // @vitest-environment node
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFile, unlink } from "node:fs/promises";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
+
+const uploadDir = await vi.hoisted(async () => {
+  const { mkdtemp } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const directory = await mkdtemp(join(tmpdir(), 'coteach-uploads-'));
+  vi.stubEnv('UPLOAD_DIR', directory);
+  return directory;
+});
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await rm(uploadDir, { recursive: true, force: true });
+});
 
 const mocks = vi.hoisted(() => ({
   storedNames: [] as string[],
@@ -192,10 +205,13 @@ describe("teacher course resource upload", () => {
     expect(mocks.uploadFileCreate).not.toHaveBeenCalled();
   });
 
-  it("stores a teacher knowledge file as a private generation reference", async () => {
-    mocks.fileTypeFromBuffer.mockResolvedValueOnce(null);
+  it.each([
+    ["课程资料.md", "text/markdown", null],
+    ["课程资料.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"],
+  ] as const)("stores %s as a private generation reference without a classroom preview", async (name, mime, ext) => {
+    mocks.fileTypeFromBuffer.mockResolvedValueOnce(ext ? { ext, mime } : null);
     const form = new FormData();
-    form.append("file", new File(["核心概念与课程边界"], "课程资料.md", { type: "text/markdown" }));
+    form.append("file", new File(["核心概念与课程边界"], name, { type: mime }));
     form.append("courseId", courseId);
     form.append("purpose", "generation-reference");
 
@@ -208,7 +224,8 @@ describe("teacher course resource upload", () => {
 
     expect(response.status).toBe(201);
     expect(payload).toMatchObject({
-      fileName: "课程资料.md",
+      fileName: name,
+      convertedToPdf: false,
       purpose: "generation-reference",
       boundToCourse: false,
     });
@@ -218,12 +235,7 @@ describe("teacher course resource upload", () => {
       }),
     });
     expect(mocks.courseResourceCreate).not.toHaveBeenCalled();
-  });
-
-  afterEach(async () => {
-    await Promise.all(mocks.storedNames.map((storedName) =>
-      unlink(path.resolve(".openpbl-data", "uploads", storedName)).catch(() => undefined),
-    ));
+    expect(mocks.convertPresentationToPdf).not.toHaveBeenCalled();
   });
 
   it("accepts a legacy string course id and atomically binds the file to the course", async () => {
@@ -314,7 +326,11 @@ describe("teacher course resource upload", () => {
     expect(mocks.uploadFileCreate).not.toHaveBeenCalled();
   });
 
-  it("preserves a PPTX source and binds its generated PDF classroom preview", async () => {
+  it.each(["showcase", undefined])("preserves the PPTX and binds its PDF preview for stage %s", async stage => {
+    if (!stage) {
+      vi.stubEnv("OPENPBL_PPTX_CLASSROOM_CONVERSION_ENABLED", undefined);
+      vi.stubEnv("OPENPBL_ASSIGNMENT_OFFICE_ROOT", "/configured/office");
+    }
     mocks.fileTypeFromBuffer.mockResolvedValueOnce({
       ext: "pptx",
       mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -325,7 +341,7 @@ describe("teacher course resource upload", () => {
     }));
     form.append("courseId", courseId);
     form.append("bindAsCourseResource", "true");
-    form.append("stageKey", "showcase");
+    if (stage) form.append("stageKey", stage);
 
     const response = await POST(new Request("http://localhost:3000/api/uploads", {
       method: "POST",
@@ -337,10 +353,12 @@ describe("teacher course resource upload", () => {
     expect(response.status).toBe(201);
     expect(payload).toMatchObject({
       fileType: "PPTX",
+      displayMode: "slides",
       convertedToPdf: true,
       previewType: "PDF",
       previewUrl: expect.stringContaining("?variant=classroom"),
     });
+    expect(await readFile(path.join(uploadDir, `${payload.id}.pptx`), "utf8")).toBe("pptx-package");
     expect(mocks.convertPresentationToPdf).toHaveBeenCalledWith({
       sourcePath: expect.stringMatching(/\.pptx$/),
       targetPath: expect.stringMatching(/\.classroom\.pdf$/),
@@ -362,7 +380,7 @@ describe("teacher course resource upload", () => {
       data: expect.objectContaining({
         type: "PPTX",
         fileAssetId: payload.id,
-        metadata: expect.objectContaining({ previewType: "PDF", previewAssetId: expect.any(String), previewUrl: `/api/uploads/${payload.id}?variant=classroom` }),
+        metadata: { ...(stage ? { stageKey: stage } : {}), displayMode: "slides", previewType: "PDF", previewAssetId: expect.any(String), previewUrl: `/api/uploads/${payload.id}?variant=classroom` },
       }),
     });
   });
@@ -415,8 +433,9 @@ describe("teacher course resource upload", () => {
     });
   });
 
-  it("requires a teacher-exported PDF when automatic PPTX conversion is disabled", async () => {
-    process.env.OPENPBL_PPTX_CLASSROOM_CONVERSION_ENABLED = "false";
+  it.each([["false", "/configured/office"], [undefined, undefined]])("respects disabled or unconfigured classroom conversion (%s, %s)", async (override, office) => {
+    vi.stubEnv("OPENPBL_PPTX_CLASSROOM_CONVERSION_ENABLED", override);
+    vi.stubEnv("OPENPBL_ASSIGNMENT_OFFICE_ROOT", office);
     const form = new FormData();
     form.append("file", new File(["pptx-package"], "需要保真.pptx", {
       type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -512,7 +531,7 @@ describe("teacher course resource upload", () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       expect((await POST(uploadRequest('lost-commit-ack'))).status).toBe(500);
-      expect(await readFile(path.resolve('.openpbl-data/uploads', mocks.storedNames[0]), 'utf8')).toBe('first contents');
+      expect(await readFile(path.join(uploadDir, mocks.storedNames[0]), 'utf8')).toBe('first contents');
       expect((await POST(uploadRequest('lost-commit-ack'))).status).toBe(201);
       expect(mocks.uploadFileCreate).toHaveBeenCalledTimes(1);
     } finally { errorSpy.mockRestore(); }

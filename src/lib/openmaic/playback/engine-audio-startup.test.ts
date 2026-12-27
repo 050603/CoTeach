@@ -140,6 +140,55 @@ describe('PlaybackEngine audio startup', () => {
     engine.stop();
   });
 
+  it('samples the actual media clock on hide, stop and seek without advancing a pending clip', async () => {
+    const { engine, startAudio, advanceAudio, onSpeechProgress } = createPendingNarration();
+    engine.start();
+    engine.captureSpeechProgress();
+    expect(onSpeechProgress.mock.calls).toEqual([[0]]);
+    startAudio();
+    await vi.advanceTimersByTimeAsync(0);
+    advanceAudio(7999);
+    engine.captureSpeechProgress();
+    expect(onSpeechProgress).toHaveBeenLastCalledWith(0.7999);
+    advanceAudio(8000);
+    engine.playSpeechAt(1, 0.5);
+    expect(onSpeechProgress.mock.calls).toContainEqual([0.8]);
+    await vi.advanceTimersByTimeAsync(0);
+    advanceAudio(8500);
+    engine.stop();
+    expect(onSpeechProgress).toHaveBeenLastCalledWith(0.85);
+    advanceAudio(9500);
+    engine.captureSpeechProgress();
+    expect(onSpeechProgress).toHaveBeenLastCalledWith(0.85);
+  });
+
+  it('captures the final media position when paused between clock ticks', async () => {
+    const { engine, startAudio, advanceAudio, onSpeechProgress } = createPendingNarration();
+    engine.start();
+    startAudio();
+    await vi.advanceTimersByTimeAsync(0);
+    advanceAudio(8000);
+    engine.pause();
+    expect(onSpeechProgress).toHaveBeenLastCalledWith(0.8);
+    engine.stop();
+  });
+
+  it('tracks reading fallback progress without counting paused time', async () => {
+    const { engine, fail, onSpeechProgress } = createPendingNarration([
+      { id: 'reading', type: 'slide', actions: [{ id: 'a', type: 'speech', text: '先读题' }] },
+    ]);
+    engine.start();
+    fail(null);
+    await vi.advanceTimersByTimeAsync(600);
+    engine.pause();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(onSpeechProgress.mock.lastCall?.[0]).toBeCloseTo(0.3);
+    engine.resume();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onSpeechProgress.mock.lastCall?.[0]).toBeCloseTo(0.8);
+    engine.stop();
+  });
+
   it('waits for delayed playback before advancing subtitles or the next speech', async () => {
     const {
       engine, play, startAudio, advanceAudio, endAudio,

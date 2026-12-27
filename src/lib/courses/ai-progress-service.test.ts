@@ -124,6 +124,20 @@ describe("persistStudentAiProgress", () => {
     expect(spans[0].outcome).toBe("ok"); expect(mocks.transaction).not.toHaveBeenCalled();
   });
 
+  it("credits disjoint device ranges only after merging the current locked workspace", async () => {
+    setParticipation({ id: "participation-1", workspace: { projectState: { aiLearningProgress: progress({
+      playbackCoverage: { "scene-2": [[0, 500000]], "scene-3": [[0, 200000]] },
+    }) } } });
+    const saved = await persistStudentAiProgress("course", "student-1", progress({
+      playbackCoverage: { "scene-2": [[700000, 1000000]] },
+    }), [{ id: "scene-1" }, { id: "scene-2", outlineId: "outline-2" }, { id: "scene-3" }]);
+    expect(saved.completedScenes).toEqual(["scene-1", "scene-2"]);
+    expect(saved.completedOutlineIds).toContain("outline-2");
+    expect(saved.playbackCoverage).toEqual({ "scene-2": [[0, 500000], [700000, 1000000]] });
+    expect(committedJson().find(row => row.aiLearningProgress).aiLearningProgress.playbackCoverage)
+      .toEqual({ ...saved.playbackCoverage, "scene-3": [[0, 200000]] });
+  });
+
   it("merges a stale playback report without losing concurrent quiz and tutor records", async () => {
     const attempts = Array.from({ length: 45 }, (_, index) => ({ id: `quiz-${index}` }));
     setParticipation({

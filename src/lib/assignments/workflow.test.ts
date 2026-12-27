@@ -141,6 +141,21 @@ describe("versioned hand-in and review",()=>{
     expect(board.students[0].attempts.map(a => a.sequence)).toEqual([2, 1]);
     expect(mocks.db.enrollment.findMany.mock.calls[1][0].select.submissions.take).toBeUndefined();
   });
+  it("orders only the presentation by numeric student number and redacts the numbers", async () => {
+    const members = ["S10", "S02", "S1"].map((username, i) => ({
+      id: "e" + i, user: {displayName: "学生" + i, username}, submissions: [record], assignmentStates: [],
+    }));
+    mocks.db.enrollment.findMany.mockResolvedValue(members);
+    const result = await getBoard(teacher, "a", "present");
+    expect(mocks.db.enrollment.findMany.mock.calls[0][0].select.user.select.username).toBe(true);
+    expect(result.students.map(row => [row.enrollmentId,row.rosterOrder])).toEqual([["e2",2],["e1",1],["e0",0]]);
+    expect(JSON.stringify(result)).not.toMatch(/S10|S02|S1/);
+    for (const mode of ["board","grading"] as const) {
+      const board = await getBoard(teacher, "a", mode);
+      expect(board.students.map(row => row.username)).toEqual(["S10","S02","S1"]);
+      expect(board.students[0]).not.toHaveProperty("rosterOrder");
+    }
+  });
   it("never projects usernames, scores, comments or teaching materials on the big screen",async()=>{
     const file = { id: "f", status: "ready", asset: { originalName: "private-id.pptx", size: 45, mimeType: "application/pdf" } };
     mocks.db.enrollment.findMany.mockResolvedValue([{id:"e",user:{displayName:"学生",username:"private-id"},

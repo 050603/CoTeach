@@ -1,10 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthClaims } from "@/lib/auth/session";
 
-const mocks = vi.hoisted(() => ({ teacher: vi.fn() }));
-vi.mock("@/lib/db/client", () => ({ prisma: {} }));
+const mocks = vi.hoisted(() => ({
+  teacher: vi.fn(), count: vi.fn(), list: vi.fn(), activity: vi.fn(), progress: vi.fn(),
+}));
+vi.mock("./anonymous-survey", () => ({ countAnonymousResponses: mocks.count, listAnonymousResponses: mocks.list }));
+vi.mock("@/lib/db/client", () => ({ prisma: {
+  activity: { findUnique: mocks.activity },
+  courseTeacher: { findFirst: async () => ({ id: "link" }) },
+  enrollment: { count: async () => 4 },
+  activityProgress: { findMany: mocks.progress },
+} }));
 vi.mock("./access", () => ({ requireTeacherUser: mocks.teacher }));
 
+import { getSurveyAnalytics } from "./repository";
 import { createSurveyCsvExport } from "./survey-export";
 
 const claims = { sub: "teacher", role: "teacher" } as AuthClaims;
@@ -131,5 +140,33 @@ describe("survey CSV export", () => {
       status: 400,
     });
     expect(db.activityProgress.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("anonymous survey reports", () => {
+  const anonymous = { ...activity, config: { ...activity.config, anonymous: true } };
+
+  it("only counts submissions while collecting, without reading any answers or student records", async () => {
+    mocks.activity.mockResolvedValue({ ...anonymous, isOpen: true });
+    mocks.count.mockResolvedValue(2);
+    const result = await getSurveyAnalytics(claims, activity.id);
+    expect(result.activity).toMatchObject({ anonymous: true, questionCount: 3 });
+    expect(result.analytics).toEqual({ totalStudents: 4, submittedCount: 2, completionRate: 50, questions: [] });
+    await expect(createSurveyCsvExport(claims, activity.id)).rejects.toMatchObject({ code: "SURVEY_OPEN" });
+    expect(mocks.list).not.toHaveBeenCalled();
+    expect(mocks.progress).not.toHaveBeenCalled();
+  });
+
+  it("uses only unlinked responses in reports and omits identifiers and timestamps from CSV", async () => {
+    mocks.activity.mockResolvedValue({ ...anonymous, isOpen: false });
+    mocks.list.mockResolvedValue([{ id: "random-response", progressData: { answers: { reflection: "多一些示例" } } }]);
+    const result = await getSurveyAnalytics(claims, activity.id);
+    expect(result.analytics.questions[2]).toMatchObject({
+      responses: [{ displayName: "匿名回答", studentId: "random-response", content: "多一些示例" }],
+    });
+    const exported = await createSurveyCsvExport(claims, activity.id);
+    expect(exported.csv).toContain("多一些示例");
+    expect(exported.csv).not.toMatch(/student_|research_key|enrollment_id|submitted_at|random-response/);
+    expect(mocks.progress).not.toHaveBeenCalled();
   });
 });

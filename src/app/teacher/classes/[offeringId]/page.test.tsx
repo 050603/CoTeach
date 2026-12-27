@@ -332,6 +332,19 @@ describe("课程章节管理", () => {
     const request = fetcher.mock.calls.find(([url, options]) => url === "/api/platform/activities/classroom-1/manage" && options?.method === "PATCH");
     expect(JSON.parse(String(request?.[1]?.body)).config).toMatchObject({ customSetting: { sample: "keep" }, experiment });
   });
+  it("preserves anonymous collection when editing and disables export while open", async () => {
+    const survey = { id: "survey-1", title: "课堂反馈", type: "Form", isOpen: true, version: 1,
+      config: { anonymous: true, questions: [{ id: "q1", type: "short-text" as const, required: true, title: "建议", chartType: "donut" as const, options: [] }] } };
+    render(<Page initialOffering={{ ...offering, chapters: [{ ...offering.chapters[0], activities: [survey] }] }} />);
+    fireEvent.pointerDown(await screen.findByRole("button", { name: "课堂反馈更多操作" }), { button: 0, ctrlKey: false });
+    expect(await screen.findByRole("menuitem", { name: "锁定问卷后可导出匿名回答" })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑内容" }));
+    fireEvent.click(await screen.findByRole("button", { name: "保存内容修改" }));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/platform/activities/survey-1/manage", expect.objectContaining({ method: "PATCH" })));
+    const request = fetcher.mock.calls.find(([, options]) => options?.method === "PATCH");
+    expect(JSON.parse(String(request?.[1]?.body)).config.anonymous).toBe(true);
+  });
+
   it("offers questionnaire CSV export from the resource more menu", async () => {
     fetcher.mockImplementation(async (url: string) => new Response(JSON.stringify(
       url === "/api/platform/templates?view=picker"

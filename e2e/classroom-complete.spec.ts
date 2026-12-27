@@ -291,6 +291,34 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   });
 }
 
+test('credits a sped-up lecture before it ends and lists the skipped page for catch-up', async ({ page, baseURL }) => {
+  const { review, errors } = await openReview(page, baseURL!, 'none', {}, true);
+  await review.getByRole('button', { name: /第 1 页.*观察与记录.*0%.*待补学/ }).click();
+  await reviewDirectory(page).getByRole('button', { name: '收起页面目录', exact: true }).click();
+  const speed = page.getByRole('button', { name: '切换播放倍速', exact: true });
+  await speed.click();
+  await speed.click();
+  await expect(speed).toHaveText('1.5x');
+  const credit = page.waitForRequest(request =>
+    new URL(request.url()).pathname === '/api/openmaic/progress' && request.method() === 'POST'
+    && request.postDataJSON().completedScenes.includes('intro'), { timeout: 15_000 });
+  await page.getByRole('button', { name: '继续讲解', exact: true }).click();
+  const { playbackCoverage } = (await credit).postDataJSON();
+  expect(playbackCoverage.intro[0][1]).toBeGreaterThanOrEqual(800000);
+  expect(playbackCoverage.intro[0][1]).toBeLessThan(1000000);
+  await page.getByRole('button', { name: '暂停讲解', exact: true }).click();
+  const next = page.getByRole('button', { name: '下一页', exact: true });
+  await next.click();
+  await expect(page.locator('[data-stage-host-mode="student"]')).toHaveAttribute('data-active-scene-id', 'evidence');
+  await next.click();
+  const pending = review.getByRole('list', { name: '待完成页面' });
+  await expect(pending.getByRole('button')).toHaveCount(1);
+  await expect(pending.getByRole('button', { name: /比较证据.*0%.*待补学/ })).toBeVisible();
+  await review.getByRole('button', { name: '查看全部页面' }).click();
+  await expect(review.getByRole('button', { name: /观察与记录.*[89]\d%.*已完成/ })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('late server grades replace pending feedback on the open ending page', async ({ page, baseURL }) => {
   const { review, errors } = await openReview(page, baseURL!, 'pending');
   await expect(review.getByText('待批阅', { exact: true })).toBeVisible();

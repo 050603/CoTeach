@@ -12,6 +12,7 @@ import type { SlideSpatialBudget } from '../generation/slide-spatial-types';
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
 import type { SlidePresentationItem } from '@openmaic/dsl';
+import { OPENMAIC_AGENCY_INTERACTIVE_POLICY, OPENMAIC_COHERENCE_INTERACTIVE_POLICY } from '@openmaic/generation';
 import { runWithGenerationPerformance, type GenerationPerformanceSnapshot } from '@/lib/course-generation/performance';
 import { createGenerationSchedulingController } from '@/lib/course-generation/scheduling-controller';
 import { runWithGenerationExecution } from '@/lib/course-generation/execution-context';
@@ -765,6 +766,88 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(restored.scenes[0].content).toEqual(first.scenes[0].content);
     expect(restored.scenes[0].actions?.find(action => action.type === 'speech' && action.activityCompletionPolicy === 'explicit-completion'))
       .toMatchObject({ activityCompletionPolicy: 'explicit-completion', activityPauseSec: gate && 'activityPauseSec' in gate ? gate.activityPauseSec : 0 });
+  });
+
+  it.for([
+    OPENMAIC_AGENCY_INTERACTIVE_POLICY, OPENMAIC_COHERENCE_INTERACTIVE_POLICY,
+  ] as const)('authors native OpenMAIC HTML once and preserves browser audits on restore (%s)', async (interactiveGenerationPolicy, { onTestFinished }) => {
+    // Exercise the browser itself in interactive-mount-audit.test.ts. Here a
+    // runtime failure must reach teacher diagnostics without repurchasing HTML.
+    const audit = vi.spyOn(await import('./interactive-mount-audit'), 'auditNativeInteractivePage')
+      .mockResolvedValue({ status: 'runtime-error', probes: [], warnings: ['操作时出现运行错误'] });
+    onTestFinished(() => { audit.mockRestore(); });
+    const config = { ...input, generationMode: 'deep-interaction' as const, pageGuidancePolicy: 'bound-page-guidance-v1' as const,
+      interactiveGenerationPolicy };
+    const page: SceneOutline = { ...structuredClone(outline), id: 'native-widget', type: 'interactive',
+      title: '观察比例变化', description: '调整两个量，观察比值曲线', keyPoints: ['分母为正'], knowledgePointIds: ['evidence'],
+      widgetType: 'simulation', widgetOutline: { concept: '比值', keyVariables: [{ name: '分母', range: [1, 8] }] },
+      targetDurationSec: 80, estimatedDuration: 80,
+      plannedTiming: { role: 'teaching', narrationSec: 20, learnerActivitySec: 60, transitionSec: 0,
+        completionPolicy: 'explicit-completion' },
+      teachingBrief: { ...structuredClone(outline.teachingBrief!),
+        sourceBindings: [{ evidenceItemId: 'original-evidence', sourceBlockIds: ['ratio-condition'],
+          textbookId: 'book', revisionId: 'book-revision' }],
+        manuscript: { sectionId: 'ratio', segmentIds: ['start', 'end'] } } };
+    const segments = [{ id: 'start', text: '先调节分母，观察曲线怎样变化。' }, { id: 'end', text: '现在来归纳刚才的现象。' }];
+    const html = '<!doctype html><html><body><input type="range" min="1" max="8"><output>1</output>'
+      + '<script>document.querySelector("input").oninput=e=>document.querySelector("output").value=1/e.target.value</script></body></html>';
+    mocks.ai.mockResolvedValue(html);
+    const stages = capacityStageStore();
+    const { sourceEvidence, sourceKnowledgePoints } = sourceFixture().sourceOptions;
+    const original = '分母取正整数，分子固定为一。';
+    const evidence = sourceEvidence.items[0]!;
+    evidence.source.sourceBlockId = 'ratio-condition';
+    evidence.content = original;
+    evidence.source.quote = original;
+    const options: GenerateClassroomOptions = { preparedOutlines: [page], ...stages.callbacks, sourceEvidence, sourceKnowledgePoints,
+      teachingManuscripts: [{ sectionId: 'ratio', segments }] };
+    const result = await generateClassroom(config, options);
+    expect(mocks.ai).toHaveBeenCalledOnce();
+    const [, prompt] = mocks.ai.mock.calls[0]!;
+    if (interactiveGenerationPolicy === OPENMAIC_COHERENCE_INTERACTIVE_POLICY) {
+      expect(prompt).toContain(original);
+      for (const segment of segments) expect(prompt).toContain(segment.text);
+    } else {
+      expect(prompt).not.toContain(original);
+      expect(prompt).not.toContain(segments[1]!.text);
+    }
+    expect(mocks.createAiCall.mock.calls.find(([o]) => o.source === 'generate-classroom-interactive')?.[0].maxRetries).toBe(0);
+    const scene = result.scenes[0]!;
+    expect(scene.content).toMatchObject({ type: 'interactive', html: html.slice(html.indexOf('<html>')), activityLifecycle: 'openmaic-native-v1', executionPolicy: 'learner-paced-v1' });
+    expect(scene.actions).toMatchObject([segments[0], { activityPauseSec: 60, activityCompletionPolicy: 'explicit-completion' }, segments[1]]);
+    const restored = await generateClassroom(config, options);
+    expect(restored.scenes[0]!.content).toEqual(scene.content);
+    expect(restored.scenes[0]!.actions).toEqual(scene.actions);
+    const expectReview = ({ qualityReport, scenes }: typeof result) => {
+      expect(qualityReport).toMatchObject({ ok: false, disposition: 'needs-review',
+        interactiveAudit: [{ sceneId: scenes[0]!.id, status: 'runtime-error' }],
+        warnings: expect.arrayContaining(['观察比例变化：操作时出现运行错误']) });
+    };
+    if (interactiveGenerationPolicy === OPENMAIC_COHERENCE_INTERACTIVE_POLICY) {
+      expect(audit).not.toHaveBeenCalled();
+      for (const { qualityReport } of [result, restored]) {
+        expect(qualityReport.status).toBe('not-checked');
+        expect(qualityReport).not.toHaveProperty('interactiveAudit');
+      }
+      const checked = await generateClassroom(config, { ...options, auditNativeInteractions: true });
+      expectReview(checked);
+      expect(audit).toHaveBeenCalledOnce();
+    } else {
+      expectReview(result);
+      expectReview(restored);
+      expect(audit).toHaveBeenCalledTimes(2);
+    }
+    expect(mocks.ai).toHaveBeenCalledOnce();
+    // Only v3 consumes the adopted passage. A changed source must invalidate
+    // the matching content checkpoint without reauthoring a historical page.
+    const revision = '分母取正整数，分子固定为二。';
+    evidence.content = revision;
+    evidence.source.quote = revision;
+    await generateClassroom(config, options);
+    if (interactiveGenerationPolicy === OPENMAIC_COHERENCE_INTERACTIVE_POLICY) {
+      expect(mocks.ai).toHaveBeenCalledTimes(2);
+      expect(mocks.ai.mock.calls[1]![1]).toContain(revision);
+    } else expect(mocks.ai).toHaveBeenCalledOnce();
   });
 
   it('authors free HTML with the adopted manuscript before sibling assembly and restores its learner gate', async () => {

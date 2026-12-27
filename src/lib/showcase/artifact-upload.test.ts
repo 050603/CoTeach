@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
-  admitted: true, stagePlan: undefined as CourseStagePlan | undefined, receipt: vi.fn(), event: vi.fn(), version: vi.fn(), scope: vi.fn(), row: vi.fn(), query: vi.fn(), execute: vi.fn(),
+  job: vi.fn(), admitted: true, stagePlan: undefined as CourseStagePlan | undefined, receipt: vi.fn(), event: vi.fn(), version: vi.fn(), scope: vi.fn(), row: vi.fn(), query: vi.fn(), execute: vi.fn(),
   processEvaluationEnabled: false, makeArtifactMode: 'document', checkpoint: vi.fn(),
 }));
 const earlyGuard = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/courses/early-project-write-scope', () => ({ assertEarlyProjectWriteAccess: earlyGuard }));
 vi.mock('@/lib/evaluation/process-checkpoints', () => ({ recordProcessCheckpoint: mocks.checkpoint }));
 vi.mock('@/lib/db/client', () => {
-  const db = { domainEvent: { findUnique: mocks.receipt }, artifactVersion: { findUnique: mocks.version },
+  const db = { aiTask: { create: mocks.job }, domainEvent: { findUnique: mocks.receipt }, artifactVersion: { findUnique: mocks.version },
     $queryRaw: mocks.query, $executeRaw: mocks.execute };
   return { prisma: { ...db, $transaction: async (callback: (tx: unknown) => unknown) => callback(db) } };
 });
@@ -85,6 +85,15 @@ describe('local artifact upload persistence', () => {
     expect(mocks.query.mock.calls[3][0].join('?')).toContain('jsonb_set(');
     expect(mocks.receipt).not.toHaveBeenCalled();
     expect(mocks.execute).not.toHaveBeenCalled(); // Admission already owns this exact transaction's advisory lock.
+  });
+  it('queues a private preview in the same transaction while keeping the PPTX file receipt', async () => {
+    const result = await persistArtifactUpload({ ...input, originalName: 'work.pptx', storageKey: 'file.pptx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
+    expect(result.response).toMatchObject({ kind: 'file', uploadId: 'file', versionId: 'version' });
+    expect(mocks.job).toHaveBeenCalledWith({ data: expect.objectContaining({
+      taskType: 'SHOWCASE_PRESENTATION_PREVIEW', createdById: 'student', offeringId: 'offering',
+      input: { courseId: 'course', versionId: 'version' },
+    }) });
   });
   it('replays verified historical receipts even after classroom and membership closure', async () => {
     legacyReceipt();

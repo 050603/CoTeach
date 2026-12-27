@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { generateSceneContent } from '@openmaic/generation';
+import { OPENMAIC_AGENCY_INTERACTIVE_POLICY, OPENMAIC_ADAPTIVE_INTERACTIVE_POLICY, generateSceneContent } from '@openmaic/generation';
 import { normalizeInteractiveWidgetContract } from './interactive-widget-contract';
 import { withInteractiveActivityContract, generateSceneContent as generateAppSceneContent } from './scene-generator';
 import { createCourseOutputBudget } from './course-output-budget';
@@ -251,4 +251,49 @@ describe('interactive author/executor contract', () => {
         code: 'COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID', artifactId: 'p1', stage: 'content', isRetryable: false,
       }));
     });
+});
+
+describe('native learner task ownership', () => {
+  const widgetOutline = { concept: '调色' };
+  const decision = { selected: true, learnerTask: '自选配色观察变化', reason: '内部选材依据' };
+  const data = { widgetType: 'simulation', widgetOutline, pageId: 'a', interactionDecision: decision,
+    interactiveGenerationPolicy: OPENMAIC_AGENCY_INTERACTIVE_POLICY, sectionInteractivePageCount: 1 } as const;
+
+  it.each([
+    ['simulation', { concept: '颜色混合', keyVariables: [{ name: '亮度' }] }],
+    ['game', { gameType: 'puzzle', challenge: '重新排列', playerControls: ['拖动'] }],
+    ['diagram', { diagramType: 'hierarchy', nodes: ['父', '子'] }],
+    ['visualization3d', { visualizationType: 'geometry', objects: ['圆锥'], interactions: ['旋转'] }],
+    ['code', { language: 'python', starterCode: 'print(1)' }],
+  ] as const)('recognises one complete %s outline only when its discriminator was omitted', (widgetType, config) => {
+    const outline = { ...config, learnerTask: '自由操作并观察结果' };
+    const page = { ...data, widgetType: undefined, widgetOutline: outline };
+    expect(normalizeInteractiveWidgetContract(page)).toEqual({ widgetType, widgetOutline: outline });
+  });
+
+  it('rejects conflicting, incomplete and ambiguous declarations and never reinterprets saved outlines', () => {
+    const outline = { gameType: 'puzzle', challenge: '排序', playerControls: ['拖动'], learnerTask: '重新排列' };
+    const page = { ...data, widgetType: undefined, widgetOutline: outline };
+    expect(() => normalizeInteractiveWidgetContract({ ...page, widgetType: 'invalid' })).toThrow(/未知/);
+    expect(() => normalizeInteractiveWidgetContract({ ...page, widgetOutline: { ...outline, learnerTask: undefined } })).toThrow(/未知/);
+    expect(() => normalizeInteractiveWidgetContract({ ...page, widgetOutline: { ...outline, language: 'python', starterCode: 'print(1)' } })).toThrow(/未知/);
+    expect(() => normalizeInteractiveWidgetContract({ ...page, interactiveGenerationPolicy: OPENMAIC_ADAPTIVE_INTERACTIVE_POLICY })).toThrow(/未知/);
+    const nested = { ...widgetOutline, widgetType: 'simulation', learnerTask: '试调亮度' };
+    expect(normalizeInteractiveWidgetContract({ ...page, widgetOutline: nested })).toEqual({ widgetType: 'simulation', widgetOutline: nested });
+    expect(() => normalizeInteractiveWidgetContract({ ...page, widgetOutline: nested, widgetType: 'diagram' })).toThrow(/声明冲突/);
+    expect(() => normalizeInteractiveWidgetContract({ ...page, widgetOutline: { widgetType: 'game' } })).toThrow(/缺少设计/);
+  });
+
+  it('keeps the adopted task separate from private rationale and only on the intended page', () => {
+    const bind = (options: Partial<Parameters<typeof normalizeInteractiveWidgetContract>[0]>) =>
+      normalizeInteractiveWidgetContract({ ...data, ...options }).widgetOutline;
+    expect(bind({})).toEqual({ ...widgetOutline, learnerTask: decision.learnerTask });
+    expect(bind({ sectionInteractivePageCount: 2 })).toEqual(widgetOutline);
+    expect(bind({ sectionInteractivePageCount: 2, interactionDecision: { ...decision, pageId: 'a' } }).learnerTask).toEqual(decision.learnerTask);
+    expect(bind({ interactionDecision: { ...decision, pageId: 'b' } })).toEqual(widgetOutline);
+    expect(bind({ interactionDecision: { ...decision, selected: false } })).toEqual(widgetOutline);
+    expect(bind({ widgetOutline: { ...widgetOutline, learnerTask: '观察第一步' } }).learnerTask).toBe('观察第一步');
+    expect(bind({ interactiveGenerationPolicy: OPENMAIC_ADAPTIVE_INTERACTIVE_POLICY })).toEqual(widgetOutline);
+    expect(widgetOutline).toEqual({ concept: '调色' });
+  });
 });

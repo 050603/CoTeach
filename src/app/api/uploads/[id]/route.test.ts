@@ -29,7 +29,9 @@ vi.mock('@/lib/db/client', () => {
   return { prisma: { ...tx, $transaction: async (fn: (db: typeof tx) => unknown) => fn(tx) } };
 });
 vi.mock("@/lib/uploads/scope", () => ({ canReadTemplateAsset: mocks.templateAccess }));
-vi.mock('@/lib/uploads/download-scope', () => ({ readStudentOfferingDownload: mocks.downloadScope }));
+vi.mock('@/lib/uploads/download-scope', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/uploads/download-scope')>(), readStudentOfferingDownload: mocks.downloadScope,
+}));
 import { DELETE, GET, PATCH } from './route';
 const id = '11111111-1111-4111-8111-111111111111';
 const context = { params: Promise.resolve({ id }) };
@@ -39,7 +41,7 @@ const target = path.join(uploadDir, file.storageKey);
 beforeEach(() => { vi.clearAllMocks(); mocks.claims = { sub: 'teacher-1', role: 'teacher' }; mocks.downloadScope.mockResolvedValue({ kind: 'legacy' }); mocks.access.mockResolvedValue(true); mocks.templateAccess.mockResolvedValue(false); mocks.libraryAccess.mockResolvedValue(false); mocks.peerAccess.mockResolvedValue(false); mocks.file.mockResolvedValue(file); mocks.resource.mockResolvedValue(resource); mocks.count.mockResolvedValue(0); mocks.event.mockResolvedValue({ id: 'event' }); mocks.query.mockResolvedValue([{ referenced: false }]); });
 afterEach(async () => { await rm(target, { force: true }); });
 describe('V2 FileAsset routes', () => {
-  it.each(['ASSIGNMENT', 'ASSIGNMENT_PREVIEW'])('keeps %s out of generic downloads, previews and deletion', async assetRole => {
+  it.each(['ASSIGNMENT', 'ASSIGNMENT_PREVIEW', 'SHOWCASE_PREVIEW'])('keeps %s out of generic downloads, previews and deletion', async assetRole => {
     mocks.claims = { sub: 'admin', role: 'admin' };
     mocks.file.mockResolvedValue({ ...file, assetRole });
     await mkdir(path.dirname(target), { recursive: true }); await writeFile(target, '%PDF private');

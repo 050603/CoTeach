@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Scene } from "@openmaic/lib/types/stage";
 import type { KnowledgeLectureAttempt } from "@/lib/session/types";
@@ -52,6 +52,61 @@ afterEach(() => {
 });
 
 describe("classroom completion review", () => {
+  it("shows incomplete pages first and lets students check actual playback on every lesson page", () => {
+    const pages = [
+      { id: "done", type: "slide", title: "观察方法" },
+      { id: "partial", type: "slide", title: "观察环境" },
+      { id: "activity", type: "interactive", title: "找出变量" },
+      { id: "syncing", type: "slide", title: "记录方法" },
+      { id: "skipped", type: "slide", title: "比较证据" },
+    ] as Scene[];
+    const onReviewScene = vi.fn();
+    render(<I18nProvider locale="zh-CN"><StudentLearningCompletionContext.Provider value={{
+      mainScenes: pages, completedSceneIds: new Set(["done", "syncing"]), savedSceneIds: new Set(["done"]),
+      playbackPercentByScene: new Map([["done", 80], ["partial", 79], ["syncing", 96], ["skipped", 0]]),
+    }}>
+      <ClassroomCompletePage scenes={pages} title="课程" onReviewScene={onReviewScene} />
+    </StudentLearningCompletionContext.Provider></I18nProvider>);
+    expect(screen.getByText(/已完成 2 \/ 5 页 · 1 页待同步/)).toBeVisible();
+    expect(screen.getByText(/累计播放 80%.*倍速/)).toBeVisible();
+    const pending = within(screen.getByRole("list", { name: "待完成页面" }));
+    expect(pending.getAllByRole("button")).toHaveLength(4);
+    expect(pending.getByRole("button", { name: /第 3 页.*找出变量.*继续互动/ })).not.toHaveTextContent("%");
+    expect(pending.getByRole("button", { name: /第 4 页.*96%.*待同步/ })).toBeVisible();
+    expect(pending.getByRole("button", { name: /第 5 页.*0%.*待补学/ })).toBeVisible();
+    fireEvent.click(pending.getByRole("button", { name: /第 2 页.*79%.*待补学/ }));
+    expect(onReviewScene).toHaveBeenCalledExactlyOnceWith("partial");
+    fireEvent.click(screen.getByRole("button", { name: "查看全部页面" }));
+    const all = within(screen.getByRole("list", { name: "全部页面" }));
+    expect(all.getAllByRole("button")).toHaveLength(5);
+    expect(all.getByRole("button", { name: /第 1 页.*80%.*已完成/ })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "只看待完成" }));
+    expect(screen.queryByRole("button", { name: /第 1 页/ })).toBeNull();
+  });
+
+  it("keeps page details after completion without inventing percentages or losing outline-based quiz receipts", () => {
+    const pages = [
+      { id: "legacy", type: "slide", title: "旧版记录" } as Scene,
+      { ...scene, title: "观察小测", lectureSectionId: "section" },
+    ];
+    const completed = new Set(pages.map(page => page.id));
+    useStageStore.setState({ scenes: pages });
+    render(<I18nProvider locale="zh-CN"><StudentLearningCompletionContext.Provider value={{
+      mainScenes: pages, completedSceneIds: completed, savedSceneIds: completed,
+    }}>
+      <KnowledgeLectureQuizLockProvider attemptsBySceneId={new Map([[scene.outlineId!, serverAttempt()]])}>
+        <ClassroomCompletePageConnected onReviewScene={vi.fn()} />
+      </KnowledgeLectureQuizLockProvider>
+    </StudentLearningCompletionContext.Provider></I18nProvider>);
+    expect(screen.getByRole("heading", { name: "本课学习完成" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "查看全部页面" }));
+    const all = within(screen.getByRole("list", { name: "全部页面" }));
+    expect(all.getByRole("button", { name: /旧版记录.*已完成/ })).not.toHaveTextContent("%");
+    expect(all.getByRole("button", { name: /观察小测.*已完成/ })).not.toHaveTextContent("%");
+    fireEvent.click(screen.getByRole("button", { name: "收起详情" }));
+    expect(screen.queryByRole("list")).toBeNull();
+  });
+
   it("locates the quiz with a missing submission receipt even when every page is complete", () => {
     saveQuiz();
     const onReviewScene = vi.fn();
@@ -79,6 +134,18 @@ describe("classroom completion review", () => {
     view.rerender(<I18nProvider locale="zh-CN"><StudentCourseReviewContext.Provider value={true}><ClassroomCompletePage scenes={[scene]} title="课程" completionSlot={<button>提前开始项目</button>} /></StudentCourseReviewContext.Provider></I18nProvider>);
     expect(screen.queryByRole("button", { name: "提前开始项目" })).toBeNull();
   });
+  it("shows the frozen classroom percentage without offering to update it during review", () => {
+    const pages = [{ id: "partial", type: "slide", title: "观察方法" }] as Scene[];
+    render(<I18nProvider locale="zh-CN"><StudentCourseReviewContext.Provider value={true}>
+      <StudentLearningCompletionContext.Provider value={{ mainScenes: pages, completedSceneIds: new Set(),
+        savedSceneIds: new Set(), playbackPercentByScene: new Map([["partial", 62]]) }}>
+        <ClassroomCompletePage scenes={pages} title="已结束的课" onReviewScene={vi.fn()} />
+      </StudentLearningCompletionContext.Provider>
+    </StudentCourseReviewContext.Provider></I18nProvider>);
+    expect(screen.getByRole("button", { name: /观察方法.*62%.*未完成/ })).toBeVisible();
+    expect(screen.getByText(/回看不会更新进度/)).toBeVisible();
+  });
+
   it("keeps ended-course summaries independent of browser answers and grading events", () => {
     saveQuiz();
     useStageStore.setState({ scenes: [scene], stage: { id: "course", name: "科学观察", createdAt: 1, updatedAt: 1 } });

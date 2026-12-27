@@ -35,6 +35,24 @@ it("flips slides using a presenter keyboard, restores page after switching, and 
   expect(screen.getByText("slides 7")).toBeVisible();
 });
 
+it("shares page position and limits with the side arrows only during slide presentation",()=>{
+  const {rerender}=render(<AssignmentFileViewer file={file} role="teacher"/>);
+  expect(screen.queryByLabelText("右侧下一页")).toBeNull();
+  rerender(<AssignmentFileViewer file={file} role="teacher" presenting/>);
+  const left=screen.getByLabelText("左侧上一页");
+  const right=screen.getByLabelText("右侧下一页");
+  expect(left).toBeDisabled();
+  fireEvent.click(right);
+  expect(screen.getByLabelText("跳转页码")).toHaveValue("2");
+  fireEvent.click(left);
+  expect(screen.getByText("slides 1")).toBeVisible();
+  fireEvent.blur(screen.getByLabelText("跳转页码"),{target:{value:"8"}});
+  expect(right).toBeDisabled();
+  fireEvent.click(screen.getByRole("button",{name:"连续阅读"}));
+  expect(screen.queryByLabelText("左侧上一页")).toBeNull();
+  expect(screen.queryByLabelText("右侧下一页")).toBeNull();
+});
+
 it("hides conversion writes for teacher material and retains retries for a student's own upload",async()=>{
   const fetcher=vi.fn().mockResolvedValue(Response.json({file}));
   vi.stubGlobal("fetch",fetcher);

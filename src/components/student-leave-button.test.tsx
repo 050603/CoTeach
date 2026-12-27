@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerStudentPlaybackExit } from "@/lib/browser/student-playback-exit";
 import { DEFAULT_STAGES, type Course } from "@/lib/session/types";
 
 const mocks = vi.hoisted(() => ({
@@ -55,6 +56,27 @@ describe("student classroom exit", () => {
     expect(mocks.fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ method: "DELETE", keepalive: true }));
   });
 
+  it.each(["saved", "offline"])("gives playback a bounded chance to save before student logout (%s)", async result => {
+    vi.useFakeTimers();
+    let finish!: () => void;
+    const save = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const unregister = registerStudentPlaybackExit(save);
+    mocks.fetch.mockResolvedValue(new Response("{}", { status: 500 }));
+    try {
+      render(<DashboardShell role="student">课堂</DashboardShell>);
+      fireEvent.click(screen.getByRole("button", { name: "个人信息" }));
+      fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
+      expect(save).toHaveBeenCalledOnce();
+      expect(mocks.fetch).not.toHaveBeenCalled();
+      if (result === "saved") await act(async () => { finish(); });
+      else await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(mocks.fetch).toHaveBeenCalledWith("/api/auth/logout", expect.objectContaining({ method: "POST" }));
+    } finally {
+      unregister();
+      vi.useRealTimers();
+    }
+  });
+
   it("continues learning when the student cancels leaving", () => {
     render(<StudentLeaveButton redirectTo="/student/courses/offering-1" />);
     fireEvent.click(screen.getByRole("button", { name: "离开课堂" }));
@@ -65,10 +87,14 @@ describe("student classroom exit", () => {
   });
 
   it("returns immediately even when the presence request is still pending", () => {
+    const save = vi.fn(async () => {});
+    const unregister = registerStudentPlaybackExit(save);
     mocks.fetch.mockReturnValue(new Promise(() => {}));
     render(<StudentLeaveButton redirectTo="/student/courses/offering-1" />);
     fireEvent.click(screen.getByRole("button", { name: "离开课堂" }));
     fireEvent.click(screen.getByRole("button", { name: "确认离开" }));
+    unregister();
+    expect(save).toHaveBeenCalledBefore(mocks.replace);
     expect(mocks.replace).toHaveBeenCalledWith("/student/courses/offering-1");
   });
 

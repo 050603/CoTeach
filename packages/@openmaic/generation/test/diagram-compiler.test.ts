@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PPTLineElement, PPTShapeElement, PPTTextElement } from '@openmaic/dsl';
-import { compileDiagramComponent, compileMeasuredDiagramComponent, measureDiagramAllocations, resolveDiagramSequenceGroups, normalizeDiagramComponent, projectExplicitBranchDiagram, diagramOutputIds, isDiagramComponent, DiagramAllocationError, DiagramValidationError, normalizeDiagramPlan, validateDiagramPlan, validateDiagramRepair, type DiagramComponent } from '../src/diagram-compiler.js';
+import { compileDiagramComponent, compileMeasuredDiagramComponent, diagramHorizontalAxis, measureDiagramAllocations, resolveDiagramSequenceGroups, normalizeDiagramComponent, projectExplicitBranchDiagram, diagramOutputIds, isDiagramComponent, DiagramAllocationError, DiagramValidationError, normalizeDiagramPlan, validateDiagramPlan, validateDiagramRepair, type DiagramComponent } from '../src/diagram-compiler.js';
 import { compileNativeTextLayout, type TextMeasure } from '../src/text-layout-compiler.js';
 import { nativeSlideCollisions } from '../src/native-slide-collision.js';
 
@@ -1835,4 +1835,53 @@ it('retains group membership and equal canonical endpoint spellings while removi
   const normalized = normalizeDiagramPlan(diagram);
   expect(normalized.graphGroups).toEqual(diagram.graphGroups);
   expect(normalized.edges).toEqual([{ from: 'a', to: 'b', label: '过程一' }, { from: 'c', to: 'd', label: '过程二' }]);
+});
+
+describe('independent graph allocations', () => {
+  const groups = [['a', 'b', 'c', 'd', 'e', 'f'], ['g', 'h', 'i', 'j', 'k', 'l'], ['m']];
+  const graph: DiagramComponent = {
+    type: 'diagram', id: 'groups', topology: 'graph', left: 50, top: 140, width: 900, height: 320,
+    nodes: groups.flat().map(id => ({ id, label: '节点' + id })),
+    graphGroups: groups.map((nodeIds, i) => ({ id: 'group-' + i, label: '区域' + i, nodeIds })),
+    edges: [
+      { from: 'a', to: 'c' }, { from: 'b', to: 'c' }, { from: 'c', to: 'd', label: '向西' },
+      { from: 'd', to: 'e' }, { from: 'e', to: 'f' },
+      { from: 'g', to: 'h' }, { from: 'h', to: 'i' }, { from: 'i', to: 'j', label: '向东' },
+      { from: 'j', to: 'k' }, { from: 'k', to: 'l' },
+    ],
+  };
+
+  it('fits more than twelve nodes across independent groups without losing isolated nodes or misconnecting edges', async () => {
+    const elements = await compileMeasuredDiagramComponent(graph, fontMeasure, { nodeFontSize: 18, preserveNativeComposition: true });
+    expect(nativeSlideCollisions(elements)).toEqual([]);
+    const nodes = elements.filter((element): element is PPTShapeElement => element.type === 'shape');
+    const lines = elements.filter((element): element is PPTLineElement => element.type === 'line');
+    expect(nodes).toHaveLength(graph.nodes.length);
+    expect(lines).toHaveLength(graph.edges!.length);
+    const node = (id: string) => nodes.find(item => item.id === graph.id + '-node-' + id)!;
+    for (const [i, edge] of graph.edges!.entries()) {
+      expect(atConnectorClearance(absoluteStart(lines[i]!), node(edge.from))).toBe(true);
+      expect(atConnectorClearance(absoluteEnd(lines[i]!), node(edge.to))).toBe(true);
+    }
+  });
+
+  it('only reverses the appropriate group when the axis legend is unambiguous', () => {
+    const directions = (...keyPoints: string[]) => {
+      const elements = compileDiagramComponent({ ...graph, horizontalAxis: diagramHorizontalAxis(keyPoints) },
+        { nodeFontSize: 18, measureText: (value, size) => [...value].length * size });
+      const x = (id: string) => elements.find(element => element.id === graph.id + '-node-' + id)!.left;
+      return [Math.sign(x('d') - x('c')), Math.sign(x('j') - x('i'))];
+    };
+    expect(directions('向西行进')).toEqual([1, 1]);
+    expect(directions('左西右东', '左东右西')).toEqual([1, 1]);
+    expect(directions('左西右东')).toEqual([-1, 1]);
+    expect(directions('左东右西')).toEqual([1, -1]);
+  });
+
+  it('rejects oversized, overlapping or linked groups before allocation', () => {
+    expect(() => validateDiagramPlan({ ...graph, graphGroups: undefined })).toThrow(/at most 12/);
+    expect(() => validateDiagramPlan({ ...graph, graphGroups: [{ id: 'all', nodeIds: groups.flat() }] })).toThrow(/12 nodes per independent group/);
+    expect(() => validateDiagramPlan({ ...graph, graphGroups: [...graph.graphGroups!, { id: 'again', nodeIds: ['a'] }] })).toThrow(/exactly one/);
+    expect(() => validateDiagramPlan({ ...graph, edges: [...graph.edges!, { from: 'f', to: 'g' }] })).toThrow(/cross-group/);
+  });
 });

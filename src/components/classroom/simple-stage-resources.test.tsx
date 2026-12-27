@@ -224,7 +224,7 @@ describe("simplified stage resources", () => {
     expect(screen.getAllByRole("heading", { name: "学习资料" })).toHaveLength(1);
     expect(screen.queryByText("轻量授课阶段")).toBeNull();
     expect(screen.queryByText(/会自动生成稳定/)).toBeNull();
-    expect(screen.getByText(/PPT 请先导出为 PDF/)).toBeTruthy();
+    expect(screen.getByText(/课件支持 PPTX、PDF/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "删除学习资料 反思提示.pdf" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "选择与管理资料" }));
     const resources = screen.getByRole("dialog", { name: "选择与管理资料" });
@@ -408,6 +408,29 @@ describe("simplified stage resources", () => {
     />);
     await waitFor(() => expect(pause).toHaveBeenCalled());
     expect(screen.queryByRole("button", { name: "点击开启同步声音" })).toBeNull();
+  });
+
+  it("uploads a PPTX as a classroom resource without asking for a PDF mode and keeps the original link", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => (
+      init?.method === "POST"
+        ? Response.json({ id: "deck", title: "课堂演示.PPTX", url: "/api/uploads/deck", convertedToPdf: true })
+        : new Response(null, { status: 404 })
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+    const view = render(<SimplifiedTeacherStageView course={{ ...course, resources: [] }} stageKey="launch" />);
+    const input = screen.getByLabelText("上传资料");
+    expect(input.getAttribute("accept")?.split(",")).toContain(".pptx");
+    fireEvent.change(input, { target: { files: [new File(["presentation"], "课堂演示.PPTX")] } });
+    expect(screen.queryByRole("dialog", { name: "这份 PDF 如何用于课堂？" })).toBeNull();
+    await waitFor(() => expect(session.refresh).toHaveBeenCalledWith("teacher"));
+    const request = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")?.[1] as { body: FormData };
+    expect(request.body.get("bindAsCourseResource")).toBe("true");
+    expect(request.body.get("stageKey")).toBe("launch");
+    const deck = { id: "deck", type: "PPTX", title: "课堂演示.PPTX", size: "1 MB", url: "/api/uploads/deck",
+      previewType: "PDF", previewUrl: "/api/uploads/deck?variant=classroom", downloadedBy: [] };
+    view.rerender(<SimplifiedTeacherStageView course={{ ...course, resources: [deck] }} stageKey="launch" />);
+    expect(screen.getByRole("link", { name: "原始PPT" })).toHaveAttribute("href", deck.url);
+    expect(screen.queryByText("建议改传PDF")).toBeNull();
   });
 
   it("asks whether an uploaded PDF is a slide deck and submits slide mode", async () => {

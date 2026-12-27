@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PDFDocument, PDFName, PDFStream, degrees, rgb } from "pdf-lib";
 import sharp from "sharp";
+import JSZip from "jszip";
 import pptxgen from "pptxgenjs";
 import { convertPresentationToPdf } from "../uploads/presentation-converter";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -54,6 +55,20 @@ it.skipIf(!available)("renders full-size private pages in order, preserving page
   const title = await sharp(path.join(root, "1.png")).extract({ left: 200, top: 360, width: 600, height: 140 }).raw().toBuffer();
   expect(title.includes(Buffer.from([255, 255, 255]))).toBe(true);
 });
+
+it.skipIf(!available)("preserves page order across concurrent renders and rejects overwrites", async () => {
+  const pdf = await PDFDocument.create();
+  for (let index = 1; index <= 4; index++) pdf.addPage([640, index * 100]);
+  await writeFile(input, await pdf.save());
+  const signal = new AbortController().signal;
+  const pages = await renderSlideImages(input, root, signal);
+  expect(pages.map(page => page.height)).toEqual([100, 200, 300, 400]);
+  for (const [index, page] of pages.entries()) {
+    const { height } = await sharp(path.join(root, `${index + 1}.png`)).metadata();
+    expect(height).toBe(page.height * 4);
+  }
+  await expect(renderSlideImages(input, root, signal)).rejects.toMatchObject({ code: "EEXIST" });
+}, 15000);
 
 it.skipIf(!available)("rejects an oversized deck before rendering a partial preview", async () => {
   const pdf = await PDFDocument.create();
@@ -107,4 +122,41 @@ it.skipIf(!available || !existsSync("/usr/bin/libreoffice"))("keeps the PPTX int
   expect(page.getWidth() / page.getHeight()).toBeCloseTo(4 / 3);
   expect(page.node.normalizedEntries().Font.keys()).toHaveLength(0);
   expect(page.node.normalizedEntries().XObject.keys()).toHaveLength(1);
+}, 30000);
+
+// Check the first Office PDF, before rasterization can freeze a wrong line position.
+it.skipIf(!available || !existsSync("/usr/bin/libreoffice"))("centres both lines of a classroom PPTX inside the visible slide", async () => {
+  const deck = new pptxgen();
+  deck.layout = "LAYOUT_16x9";
+  const slide = deck.addSlide();
+  slide.addText("placeholder", { x: 3, y: 1, w: 8, h: 2, align: "center", fontFace: "Liberation Sans", fontSize: 36 });
+  const archive = await JSZip.loadAsync(await deck.write({ outputType: "nodebuffer" }) as Buffer);
+  const entry = "ppt/slides/slide1.xml";
+  const xml = await archive.file(entry)!.async("string");
+  archive.file(entry, xml.replace("placeholder", "HHHH&#10;HHHHHHHHHHHHHHHHH"));
+  const original = await archive.generateAsync({ type: "nodebuffer" });
+  const sourcePath = path.join(root, "lesson.pptx");
+  await writeFile(sourcePath, original);
+  await convertPresentationToPdf({ sourcePath, targetPath: input });
+  expect(await readFile(sourcePath)).toEqual(original);
+  await renderSlideImages(input, root, new AbortController().signal);
+  const { data, info } = await sharp(path.join(root, "1.png")).greyscale().raw().toBuffer({ resolveWithObject: true });
+  const lines: { left: number; right: number }[] = [];
+  let previous = -2;
+  for (let y = 0; y < info.height; y++) {
+    const row = data.subarray(y * info.width, (y + 1) * info.width);
+    const left = row.findIndex(value => value < 100);
+    if (left < 0) continue;
+    if (previous !== y - 1) lines.push({ left, right: 0 });
+    const line = lines.at(-1)!;
+    line.left = Math.min(line.left, left);
+    line.right = Math.max(line.right, row.findLastIndex(value => value < 100));
+    previous = y;
+  }
+  expect(lines).toHaveLength(2);
+  for (const line of lines) {
+    expect((line.left + line.right) / 2 / info.width).toBeCloseTo(0.7, 1);
+    expect(line.right).toBeLessThan(0.99 * info.width);
+  }
+  expect(lines[1].right - lines[1].left).toBeGreaterThan(0.36 * info.width);
 }, 30000);

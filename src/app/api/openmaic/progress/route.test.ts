@@ -110,6 +110,20 @@ describe('progress route integrity', () => {
     expect(canAccessLegacyCourse).not.toHaveBeenCalled();
   });
 
+  it.each([799999, 800000])('checks narrated page completion against %i millionths and ignores foreign ranges', async end => {
+    Object.assign(classroomStore.classroom!.scenes[1], {
+      type: 'slide', actions: [{ type: 'speech', text: '讲解内容', audioDurationSec: 12 }],
+    });
+    const response = await POST(request({
+      courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1', currentSceneIndex: 1,
+      totalScenes: 2, completedScenes: end < 800000 ? ['s2'] : [],
+      playbackCoverage: { s2: [[0, end]], foreign: [[0, 1000000]], s1: [[0, 1000000]] },
+    }));
+    const saved = (await response.json()).data.progress;
+    expect(saved.playbackCoverage).toEqual({ s2: [[0, end]] });
+    expect(saved.completedScenes).toEqual(end < 800000 ? ['s1'] : ['s1', 's2']);
+  });
+
   it('returns previously recorded completion only for missing learner-paced pages of the linked classroom', async () => {
     const exploration = { type: 'interactive', executionPolicy: 'learner-paced-v1', activityLifecycle: 'player-managed-v1' };
     classroomStore.classroom!.scenes = [

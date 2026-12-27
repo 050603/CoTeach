@@ -22,6 +22,48 @@ describe('patchHtmlForIframe activity bridge', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it('retains upstream library versions and maps the code template behind WebVPN', () => {
+    const prefix = '/https/77726476706e69737468656265737421abc123';
+    const template = '<script type="importmap">{"imports":{"three":"/vendor/interactive/three@0.160.0/build/three.module.js"}}</script>'
+      + '<script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.20/mode/python/python.js"></script>'
+      + '<script src="https://cdn.jsdelivr.net/pyodide/v0.26.2/full/pyodide.js"></script>'
+      + '<script src="/vendor/interactive/@tailwindcss/browser@4.1.18/dist/index.global.js"></script>'
+      + '<img src="https://other.example/vendor/interactive/logo.png">';
+    const options = { executionPolicy: 'learner-paced-v1', activityLifecycle: 'openmaic-native-v1' } as const;
+    vi.stubGlobal('location', new URL('https://webvpn.bnu.edu.cn' + prefix + '/student/ai-learning/example'));
+    try {
+      const html = patchHtmlForIframe(template, options);
+      expect(html).toContain(prefix + '/vendor/interactive/three@0.160.0/build/three.module.js');
+      expect(html).toContain(prefix + '/vendor/interactive/@tailwindcss/browser@4.1.18/dist/index.global.js');
+      expect(html).toContain(prefix + '/api/openmaic/interactive-runtime/codemirror/5.65.16/mode/python/python.js');
+      expect(html).toContain(prefix + '/api/openmaic/interactive-runtime/pyodide/0.25.0/pyodide.js');
+      expect(html).toContain('https://other.example/vendor/interactive/logo.png');
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('waits for the upstream drawing promise, applies the latest projected values, and leaves page steps alone', async () => {
+    const page = runPage('<input id="amount" type="range" value="5"><button id="finish-btn">Next step</button>'
+      + '<script>window.__openmaicWaitForStaticRuntime(new Promise(done => window.finishDraw = done))</script>',
+    { executionPolicy: 'learner-paced-v1', activityLifecycle: 'openmaic-native-v1', documentRevision: 'native' });
+    const frame = page.document.defaultView!;
+    vi.spyOn(frame, 'requestAnimationFrame').mockImplementation(callback => { callback(0); return 1; });
+    const events = () => vi.mocked(frame.parent.postMessage).mock.calls.map(([m]) => m);
+    frame.dispatchEvent(new Event('load'));
+    expect(events().some(m => m.kind === 'activity-ready')).toBe(false);
+    for (const value of ['32', '68']) {
+      frame.dispatchEvent(new MessageEvent('message', { source: frame.parent, data: {
+        __maicInteractive: true, kind: 'apply-state', state: { amount: { value } },
+      } }));
+    }
+    (frame as unknown as { finishDraw: () => void }).finishDraw();
+    await vi.runAllTimersAsync();
+    expect(events()).toContainEqual(expect.objectContaining({ kind: 'activity-ready', documentRevision: 'native' }));
+    expect(page.document.querySelector('input')?.value).toBe('68');
+    page.document.querySelector('button')!.click();
+    expect(page.signals()).toEqual([]);
+    expect(events().some(m => m.kind === 'state-broadcast')).toBe(false);
+  });
+
   function runPage(html: string, options?: Parameters<typeof patchHtmlForIframe>[1]) {
     vi.useFakeTimers();
     const iframe = document.createElement('iframe');
@@ -202,6 +244,36 @@ describe('patchHtmlForIframe activity bridge', () => {
     });
     activity.ready();
     expect(post.mock.calls.filter(([message]) => message?.kind === 'activity-ready')).toHaveLength(1);
+  });
+
+  it('samples sparse SVG marks in screen coordinates and requires an unobstructed paint hit', () => {
+    const page = runPage('<svg><g id="orbit"><path/><ellipse style="fill:none;stroke:blue;stroke-width:2"/></g><rect/></svg>', {
+      initialVisibleTargetIds: ['orbit'],
+    });
+    const frame = page.document.defaultView!;
+    const group = page.document.querySelector('g')!, mark = page.document.querySelector('ellipse')!;
+    const emptyPath = page.document.querySelector('path')!, mask = page.document.querySelector('rect')!;
+    const rect = new frame.DOMRect(20, 20, 180, 120);
+    for (const node of [group, emptyPath, mark]) vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(rect);
+    Object.assign(emptyPath, { getScreenCTM: () => ({}), getTotalLength: () => { throw Error('empty path'); }, getPointAtLength: vi.fn() });
+    const matrix = { a: 2, d: 2, e: 10, f: 5 };
+    const project = vi.fn(() => ({ x: 20, y: 80 }));
+    Object.assign(mark, { getScreenCTM: () => matrix, getTotalLength: () => 50, getPointAtLength: () => ({ matrixTransform: project }) });
+    let covered = true;
+    Object.defineProperty(page.document, 'elementsFromPoint', { value: (x: number, y: number) =>
+      x === 20 && y === 80 ? (covered ? [mask, mark] : [mark]) : [group.parentElement] });
+    const activity = (frame as unknown as { __maicActivity: { ready: () => void } }).__maicActivity;
+    const ready = () => vi.mocked(frame.parent.postMessage).mock.calls.filter(([m]) => m.kind === 'activity-ready');
+    activity.ready();
+    expect(project).toHaveBeenCalledWith(matrix);
+    expect(ready()).toHaveLength(0);
+    covered = false;
+    mark.style.opacity = '0';
+    activity.ready();
+    expect(ready()).toHaveLength(0);
+    mark.style.opacity = '1';
+    activity.ready();
+    expect(ready()).toHaveLength(1);
   });
 
   it('keeps declarative completion and reset controls as compatibility fallbacks', () => {

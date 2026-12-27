@@ -6,6 +6,24 @@ const submission = { sceneId: 'quiz-1', purpose: 'quiz-submit' as const };
 const exploration = { sceneId: 'exploration-1', purpose: 'interaction' as const };
 
 describe('player-managed exploration navigation', () => {
+  it.each(['playing', 'paused'] as const)('leaves the native debrief to the %s engine', mode => {
+    const engine = { completeActivity: vi.fn(() => true), getMode: () => mode, resume: vi.fn() };
+    const advance = vi.fn();
+    continueAfterActivityConfirmation(engine, exploration, exploration.sceneId, false, vi.fn(), advance, true);
+    expect(engine.completeActivity).toHaveBeenCalledWith(exploration.sceneId, 'interaction');
+    expect(engine.resume).toHaveBeenCalledTimes(mode === 'paused' ? 1 : 0);
+    expect(advance).not.toHaveBeenCalled();
+  });
+
+  it('preserves the native introduction on early confirmation and allows manual continuation without playback', () => {
+    const advance = vi.fn();
+    const engine = { completeActivity: vi.fn(() => false), getMode: () => 'playing' as const, resume: vi.fn() };
+    continueAfterActivityConfirmation(engine, exploration, exploration.sceneId, false, vi.fn(), advance, true);
+    expect(advance).not.toHaveBeenCalled();
+    continueAfterActivityConfirmation(null, exploration, exploration.sceneId, false, vi.fn(), advance, true);
+    expect(advance).toHaveBeenCalledExactlyOnceWith(exploration.sceneId);
+  });
+
   it.each(['idle', 'playing', 'paused'] as const)(
     'continues from the current exploration during %s playback',
     (mode) => {

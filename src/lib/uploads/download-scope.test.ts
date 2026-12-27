@@ -6,7 +6,7 @@ const row = { id: 'file', offeringId: 'offering', uploadedById: 'student', origi
   resourceId: null, resourceMetadata: null, allowed: true };
 describe('student download scope result', () => {
   beforeEach(() => { vi.resetAllMocks(); });
-  it.each(['ASSIGNMENT', 'ASSIGNMENT_PREVIEW'])('reserves %s for activity-scoped downloads even for the uploader', async assetRole => {
+  it.each(['ASSIGNMENT', 'ASSIGNMENT_PREVIEW', 'SHOWCASE_PREVIEW'])('reserves %s for activity-scoped downloads even for the uploader', async assetRole => {
     mocks.query.mockResolvedValue([{ ...row, assetRole }]);
     expect(await readStudentOfferingDownload('student', 'file')).toEqual({ kind: 'denied' });
   });

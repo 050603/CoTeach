@@ -51,6 +51,48 @@ describe("student assignment entry", () => {
 });
 
 describe("student questionnaire", () => {
+  const anonymousSurvey = {
+    id: "activity", type: "Form", title: "学期反馈", isOpen: true,
+    offering: { id: "offering", name: "课程", status: "open" }, chapter: { title: "章节" },
+    config: { anonymous: true, questions: [
+      { id: "teaching", title: "教学方式怎么改？", type: "short-text", required: false },
+      { id: "features", title: "想改进哪个功能？", type: "short-text", required: false },
+    ] },
+    progress: { status: "in_progress" },
+  };
+
+  it("accepts one short anonymous answer without requiring the rest and clears the form after submission", async () => {
+    fetcher.mockResolvedValueOnce(Response.json({ activity: anonymousSurvey }))
+      .mockResolvedValueOnce(Response.json({ progress: { status: "completed" } }));
+    render(<Page />);
+    expect(await screen.findByText("匿名提交")).toBeVisible();
+    expect(screen.queryByText(/实名/)).toBeNull();
+    expect(screen.getByText(/任选一题.*提交后无法查看或修改/)).toBeVisible();
+    const submitButton = screen.getByRole("button", { name: "提交匿名反馈" });
+    const input = screen.getByRole("textbox", { name: "想改进哪个功能？" });
+    expect(input.closest("form")).toHaveAttribute("autocomplete", "off");
+    fireEvent.change(input, { target: { value: "  " } });
+    expect(submitButton).toBeDisabled();
+    fireEvent.change(input, { target: { value: "字幕" } });
+    fireEvent.click(submitButton);
+    expect(await screen.findByText(/已匿名提交/)).toHaveAttribute("role", "status");
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ anonymous: true, answer: "", answers: { features: "字幕" } });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("link", { name: "返回课程" })).toHaveAttribute("href", "/student/courses/offering");
+  });
+
+  it("never restores a completed anonymous response on revisit", async () => {
+    fetcher.mockResolvedValueOnce(Response.json({ activity: { ...anonymousSurvey,
+      progress: { status: "completed", progressData: { answers: { features: "不应展示" } } },
+    } }));
+    render(<Page />);
+    expect(await screen.findByText(/已匿名提交/)).toHaveAttribute("role", "status");
+    expect(screen.queryByText("不应展示")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("keeps edits made during a questionnaire submission visibly pending until their own acknowledgement", async () => {
     const writes: unknown[] = [];
     let release: () => void = () => {};

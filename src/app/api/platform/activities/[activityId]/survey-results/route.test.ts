@@ -24,6 +24,15 @@ describe("survey results keyword preference", () => {
     expect(response.headers.get("Cache-Control")).toContain("no-store");
   });
 
+  it("keeps anonymous responses local even when the teacher prefers an external model", async () => {
+    mocks.analytics.mockResolvedValue({ activity: { id: "activity", anonymous: true }, analytics: { questions: [] } });
+    mocks.settings.mockResolvedValue({ mode: "llm" });
+    const response = await GET(new Request("http://localhost/api"), { params: Promise.resolve({ activityId: "activity" }) });
+    expect(response.status).toBe(200);
+    expect(mocks.settings).not.toHaveBeenCalled();
+    expect(mocks.populate).toHaveBeenCalledWith("activity", [], mocks.after, 500, "local");
+  });
+
   it("does not resolve settings or schedule analysis before authentication", async () => {
     mocks.auth.mockResolvedValue({ response: new Response(null, { status: 401 }) });
     const response = await GET(new Request("http://localhost/api"), { params: Promise.resolve({ activityId: "activity" }) });

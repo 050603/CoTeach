@@ -56,6 +56,17 @@ const result = {
 afterEach(() => vi.clearAllMocks());
 
 describe("teacher survey dashboard", () => {
+  it("explains when anonymous responses become available without showing an empty questionnaire", async () => {
+    mocks.fetch.mockResolvedValueOnce(Response.json({
+      ...result, activity: { ...result.activity, anonymous: true, questionCount: 2 },
+      analytics: { ...result.analytics, questions: [] },
+    }));
+    render(<SurveyDashboardPage />);
+    expect(await screen.findByText("课堂问卷 · 匿名数据简报")).toBeVisible();
+    expect(screen.getByText(/锁定这份问卷后/)).toBeVisible();
+    expect(screen.queryByText("问卷还没有可统计的题目")).toBeNull();
+  });
+
   it("accepts a slow first read across a refresh interval and a window focus", async () => {
     vi.useFakeTimers();
     try {

@@ -35,6 +35,12 @@ function course(patch: Partial<Course> = {}): Course {
 beforeEach(() => { vi.clearAllMocks(); window.history.replaceState(null, '', '/student/participations/participation'); });
 
 describe('student project review', () => {
+  it('shows the ready PPTX as slides while retaining the original version download', () => {
+    const version = fileVersion({ title: '汇报.pptx', presentationPreview: 'ready' });
+    render(<StudentProjectReview studentId="student" course={course({ projectPdfVersions: [version] })} />);
+    expect(viewer.mock.lastCall?.[0].artifact).toMatchObject({ kind: 'pdf', versionId: version.id });
+    expect(screen.getByRole('link', { name: '下载 PPT 原件' })).toHaveAttribute('href', '/api/courses/course/showcase/artifacts/file-v1?download=1');
+  });
   it('opens the exact owned archive version from a learning timeline link', () => {
     window.history.replaceState(null, '', '/student/participations/participation?tab=project&versionId=older');
     render(<StudentProjectReview studentId="student" course={course({ projectDocumentVersions: [documentVersion({ id: 'older', sequence: 1, title: '较早的正式版本', submittedAt: '2026-10-19T00:00:00Z' }), documentVersion({ id: 'newer', sequence: 2, title: '最新正式版本' })] })} />);

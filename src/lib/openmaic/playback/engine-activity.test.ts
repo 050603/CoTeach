@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlaybackEngine } from './engine';
+import { addPageTimingPauses } from '../generation/activity-gate';
+import type { SceneOutline } from '../types/generation';
 import type { Scene } from '@openmaic/lib/types/stage';
 import type { Action } from '@openmaic/lib/types/action';
 import type { ActionEngine } from '@openmaic/lib/action/engine';
@@ -407,6 +409,35 @@ describe('PlaybackEngine activity gates', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(events).toEqual(['先观察结果。', '保持其余条件不变。', '现在调整参数。', 'activity']);
     expect(engine.completeActivity('interactive-scene', 'interaction')).toBe(true);
+    engine.stop();
+  });
+
+  it('opens the planned exploration before feedback and waits for an explicit continuation', async () => {
+    const events: string[] = [];
+    const outline = { id: 'page', type: 'interactive', interactionPlan: {
+      version: 'guided-operation-v1', stages: [{ segmentIds: ['guide'] }], estimatedOperationSec: 10,
+    } } as unknown as SceneOutline;
+    const scene: Scene = { ...legacyInteractiveScene(), type: 'interactive',
+      content: { type: 'interactive', url: '', html: '<html></html>', executionPolicy: 'learner-paced-v1' },
+      actions: addPageTimingPauses(outline, [
+        { id: 'guide', type: 'speech', text: '请先操作。' },
+        { id: 'focus', type: 'widget_highlight', target: '#output' },
+        { id: 'result', type: 'speech', text: '现在解释现象。' },
+      ], 'learner-paced-v1'),
+    };
+    const { engine, actionEngine } = createEngine({
+      onSpeechStart: text => { events.push(text); },
+      onActivityStart: () => { events.push('wait'); },
+    }, JSON.parse(JSON.stringify(scene)));
+    engine.start();
+    useSceneRuntimeErrors.getState().markReady(scene.id);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(events).toEqual(['请先操作。', 'wait']);
+    expect(actionEngine.execute).not.toHaveBeenCalled();
+    expect(engine.completeActivity(scene.id, 'interaction')).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(actionEngine.execute).toHaveBeenCalledWith(expect.objectContaining({ id: 'focus' }));
+    expect(events).toEqual(['请先操作。', 'wait', '现在解释现象。']);
     engine.stop();
   });
 

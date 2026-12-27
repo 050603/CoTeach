@@ -1,3 +1,4 @@
+import { OPENMAIC_COHERENCE_INTERACTIVE_POLICY } from '@openmaic/generation';
 import { describe, expect, it } from "vitest";
 import {
   applyOutlineFallbacks,
@@ -293,5 +294,26 @@ describe("PBL outline fallbacks", () => {
     const result = applyOutlineFallbacks(legacyPblOutline, true);
 
     expect(result.type).toBe("pbl");
+  });
+});
+
+describe('OpenMAIC native outline planning', () => {
+  it.each([false, true])('preserves native widget data through outline fallbacks (PBL %s)', async (pbl) => {
+    const requirements: UserRequirements = { requirement: '比较 Python 包的依赖层级', generationMode: 'deep-interaction',
+      interactiveGenerationPolicy: OPENMAIC_COHERENCE_INTERACTIVE_POLICY,
+      ...(pbl ? { pblProfile: { ...DEFAULT_PBL_COURSE_CONFIG, generationTemplate: 'pbl-six-stage' } } : {}) };
+    const planned = { id: 'inspect', type: 'interactive', title: '沿 Python 包向下查找依赖', stageKey: 'ai-learning',
+      description: '展开依赖树', keyPoints: ['直接与间接依赖'], audience: 'student', widgetType: 'diagram',
+      widgetOutline: { concept: '包依赖', nodes: [{ id: 'root', label: '包' }] } };
+    let calls = 0;
+    const result = await generateSceneOutlinesFromRequirements(requirements, undefined, undefined, async () => {
+      calls++;
+      return JSON.stringify({ languageDirective: '中文', outlines: [planned] });
+    });
+    expect(result.error).toBeUndefined();
+    expect(calls).toBe(1);
+    const page = result.data!.outlines[0]!;
+    expect(page).toMatchObject({ type: 'interactive', widgetType: 'diagram', interactiveGenerationPolicy: OPENMAIC_COHERENCE_INTERACTIVE_POLICY });
+    expect(applyOutlineFallbacks(page, true).widgetOutline).toEqual(planned.widgetOutline);
   });
 });

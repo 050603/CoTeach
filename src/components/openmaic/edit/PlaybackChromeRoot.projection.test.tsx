@@ -5,13 +5,13 @@ import type { Scene } from '@openmaic/lib/types/stage';
 import type { PlaybackEngineCallbacks } from '@openmaic/lib/playback/types';
 import { useSettingsStore } from '@openmaic/lib/store/settings';
 import { useStageStore } from '@openmaic/lib/store';
-import { dispatchPlaybackModalBlock } from '@openmaic/lib/playback/activity-events';
+import { dispatchPlaybackActivityComplete, dispatchPlaybackActivityReset, dispatchPlaybackModalBlock } from '@openmaic/lib/playback/activity-events';
 import { useWidgetIframeStore } from '@openmaic/lib/store/widget-iframe';
 import { LearningActionContext } from '@/components/openmaic-bridge/learning-action-context';
 import { StudentResourceCacheProvider } from '@/components/classroom/student-resource-cache-context';
 
 const playback = vi.hoisted(() => ({ engines: [] as Array<{
-  mode: string; cursor: number; complete: () => void; pause: ReturnType<typeof vi.fn>; resume: ReturnType<typeof vi.fn>;
+  mode: string; cursor: number; complete: () => void; completeActivity: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn>; resume: ReturnType<typeof vi.fn>;
   continuePlayback: ReturnType<typeof vi.fn>; restoreFromSnapshot: ReturnType<typeof vi.fn>;
 }>, audioScopes: [] as Array<(() => unknown) | undefined>, resourceWindow: vi.fn(), tts: { pause: vi.fn(), resume: vi.fn(), cleanup: vi.fn() } }));
 vi.mock('@/lib/browser/classroom-resource-cache', () => ({ setClassroomResourceWindow: playback.resourceWindow }));
@@ -30,6 +30,7 @@ vi.mock('@openmaic/lib/playback', () => ({
     getSnapshot = () => ({ sceneId: 'one', sceneIndex: 0, actionIndex: this.cursor, consumedDiscussions: [] });
     start = vi.fn(() => { this.mode = 'playing'; });
     complete = () => { this.mode = 'idle'; this.callbacks.onComplete?.(); };
+    completeActivity = vi.fn(() => true);
     constructor(_scenes: unknown, _actions: unknown, _audio: unknown, private callbacks: PlaybackEngineCallbacks) { playback.engines.push(this); }
   },
 }));
@@ -83,6 +84,35 @@ const state = (version: number, actionIndex: number): PlaybackSyncState => ({ ve
   snapshot: { sceneId: 'one', sceneIndex: 0, actionIndex, consumedDiscussions: [] } });
 
 describe('projected resource display interruption', () => {
+  it('waits for the native widget debrief to finish before honoring explicit continuation', async () => {
+    vi.useFakeTimers();
+    const activity = { sceneId: 'native', purpose: 'interaction' } as const;
+    const autoPlayLecture = useSettingsStore.getState().autoPlayLecture;
+    try {
+      const following = useStageStore.getState().scenes[0]!;
+      const scene: Scene = {
+        ...following, id: activity.sceneId, type: 'interactive',
+        content: { type: 'interactive', url: '', html: '<main>实验</main>', activityLifecycle: 'openmaic-native-v1', executionPolicy: 'learner-paced-v1' },
+      };
+      useStageStore.setState({ scenes: [scene, following], currentSceneId: scene.id });
+      useSettingsStore.setState({ autoPlayLecture: false });
+      render(<PlaybackChromeRoot experience="student-course" />);
+      const engine = playback.engines.at(-1)!;
+      engine.mode = 'playing';
+      act(() => dispatchPlaybackActivityComplete(activity));
+      expect(engine.completeActivity).toHaveBeenCalledExactlyOnceWith('native', 'interaction');
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(useStageStore.getState().currentSceneId).toBe('native');
+      act(() => engine.complete());
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(useStageStore.getState().currentSceneId).toBe('one');
+    } finally {
+      act(() => dispatchPlaybackActivityReset(activity));
+      useSettingsStore.setState({ autoPlayLecture });
+      vi.useRealTimers();
+    }
+  });
+
   it('records successful student pause/resume controls without counting background modal pauses', async () => {
     const record = vi.fn();
     const view = render(<LearningActionContext.Provider value={record}><PlaybackChromeRoot experience="student-course" /></LearningActionContext.Provider>);

@@ -29,6 +29,7 @@ describe("showcase storage read projections", () => {
   let presentationRows: Row[];
   let db: {
     classroomInstance: { findUnique: ReturnType<typeof vi.fn> };
+    aiTask: { findMany: ReturnType<typeof vi.fn> };
     artifactVersion: { findMany: ReturnType<typeof vi.fn> };
     showcasePresentation: { findMany: ReturnType<typeof vi.fn> };
   };
@@ -42,6 +43,7 @@ describe("showcase storage read projections", () => {
     presentationRows = [];
     db = {
       classroomInstance: { findUnique: vi.fn(async ({ select }) => instance ? selected(instance, select) : null) },
+      aiTask: { findMany: vi.fn().mockResolvedValue([]) },
       artifactVersion: { findMany: vi.fn(async ({ select }) => fileRows.map((row) => selected(row, select))) },
       showcasePresentation: { findMany: vi.fn(async ({ include }) => presentationRows.map((row) => ({ ...row, participation: selected(row.participation as Row, include.participation.select) }))) },
     };
@@ -81,6 +83,22 @@ describe("showcase storage read projections", () => {
     expect(await store.loadCourse({ where: { id: "course" }, select: { name: true, content: true } })).toEqual({ name: "未命名课程", content: { legacy: true } });
     db.classroomInstance.findUnique.mockResolvedValueOnce(null);
     expect(await store.loadCourse({ where: { id: "missing" }, select: { id: true } })).toBeNull();
+  });
+
+  it("offers PPTX projection only once the same owner's preview is ready, keeping the archive kind and keys", async () => {
+    const owner = { uploadedById: "student", offeringId: "class" };
+    const source = { ...owner, mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", deletedAt: null,
+      derivedAssets: [{ ...owner, uploadedById: "someone" }] };
+    const row = { id: "v", fileAssetId: "original", fileAsset: source, status: "SUBMITTED", createdAt: at,
+      artifact: { type: "FILE_ARCHIVE", participation: { instanceId: "course", enrollment: { offeringId: "class", userId: "student" } } } };
+    db.artifactVersion.findMany.mockResolvedValue([row]);
+    const query = { presentation: true, where: { courseId: "course", kind: "pdf" } };
+    expect(await store.findFile(query)).toBeNull();
+    db.aiTask.findMany.mockResolvedValue([{ id: "showcase-presentation-preview:v", status: "RUNNING" }]);
+    expect(await store.findFile({ presentation: true })).toMatchObject({ kind: "file", presentationPreview: "pending" });
+    source.derivedAssets = [owner];
+    expect(await store.findFile(query)).toMatchObject({ kind: "pdf", uploadId: "original", presentationPreview: "ready" });
+    expect(await store.findFile({})).toMatchObject({ kind: "file", uploadId: "original", presentationPreview: "ready" });
   });
 
   it("keeps every file version, null fallback, alias, kind and ordering without bodies or broad ownership rows", async () => {

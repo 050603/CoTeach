@@ -141,6 +141,28 @@ it("presents only submitted works without grading controls or student numbers, k
   expect(updateBoard).not.toHaveBeenCalled();
 });
 
+it("keeps the displayed work while changing the presentation order and navigates in the new order", () => {
+  const board = fixture();
+  board.students[0].rosterOrder = 1;
+  board.students[1].rosterOrder = 0;
+  board.students[1].attempts[0].submittedAt = "2026-09-16T12:10:00.000Z";
+  render(<AssignmentPresentationPage id="a" initial={board}/>);
+  const sort = screen.getByRole("combobox",{name:"讲评顺序"});
+  expect(sort).toHaveDisplayValue("学号升序");
+  for (const value of ["reverse","name","time","roster","number"]) {
+    fireEvent.change(sort,{target:{value}});
+    expect(screen.getByText("李明的作品")).toBeVisible();
+    expect(screen.getByText(value === "number" || value === "name" ? "1 / 2" : "2 / 2")).toBeVisible();
+  }
+  fireEvent.change(sort,{target:{value:"reverse"}});
+  fireEvent.click(screen.getByRole("button",{name:"上一位"}));
+  expect(screen.getByText("张华的作品")).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"下一位"}));
+  expect(screen.getByText("李明的作品")).toBeVisible();
+  expect(readBoard).not.toHaveBeenCalled();
+  expect(updateBoard).not.toHaveBeenCalled();
+});
+
 it("uses only the material type and stable class order when searching during a presentation", async () => {
   const board=fixture();
   board.students[0].attempts[0].files = [{id:"asset",name:"202601-李明.pptx",size:200,mimeType:"application/octet-stream",status:"pending"}];

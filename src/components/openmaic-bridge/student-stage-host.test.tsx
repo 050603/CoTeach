@@ -1,4 +1,6 @@
 import { clearLearningWriteRetry, learningWriteScopes, enqueueLearningWrite, readLearningWrites } from "@/lib/browser/learning-outbox";
+import { StudentLearningCompletionContext, type StudentLearningCompletion } from "./student-course-review-context";
+import { saveStudentPlaybackBeforeExit } from "@/lib/browser/student-playback-exit";
 import { Blob as NodeBlob } from 'node:buffer';
 import { useContext } from "react";
 import { useLearningActionRecorder, type LearningActionRecorder } from "./learning-action-context";
@@ -72,6 +74,7 @@ const settingsMock = vi.hoisted(() => ({
 
 const renderedStage = vi.hoisted(() => ({
   recorder: undefined as LearningActionRecorder | undefined,
+  completion: undefined as StudentLearningCompletion | undefined,
   cacheScope: null as unknown,
   chatScope: null as LectureChatScope | null,
   prepare: undefined as ((sceneId: string) => Promise<boolean>) | undefined,
@@ -81,6 +84,8 @@ const renderedStage = vi.hoisted(() => ({
     onCourseReviewStart?: () => void;
     sidebarCollapsed?: boolean;
     onSidebarCollapsedChange?: (collapsed: boolean) => void;
+    playbackCaptureRef?: React.RefObject<((pause?: boolean) => void) | null>;
+    onSpeechRange?: (sceneId: string, index: number, from: number, to: number) => void;
     onLearningSceneComplete?: (sceneId: string) => void;
     onPlaybackStateChange?: (state: {
       engineMode: "idle" | "playing" | "paused" | "live";
@@ -92,6 +97,7 @@ const renderedStage = vi.hoisted(() => ({
 vi.mock("@openmaic/components/stage", () => ({
   Stage: (props: typeof renderedStage.props) => {
     renderedStage.props = props;
+    renderedStage.completion = useContext(StudentLearningCompletionContext);
     renderedStage.recorder = useLearningActionRecorder();
     renderedStage.prepare = useContext(PlaybackPreparationContext);
     renderedStage.chatScope = useLectureChatScope();
@@ -1456,10 +1462,11 @@ describe("StudentStageHost reporting modes", () => {
     await waitFor(() => expect(readLearningWrites('progress:course-1:student-1:classroom-1')).toHaveLength(0));
   });
 
-  it.each(['accepted-only', 'missing-body', 'foreign-student', 'foreign-classroom', 'broken-json'])(
+  it.each(['accepted-only', 'missing-body', 'foreign-student', 'foreign-classroom', 'broken-json', 'short-coverage', 'empty-coverage', 'missing-credit'])(
     'retains a progress write with a %s receipt and recovers after the player leaves', async failure => {
       const scope = 'progress:course-1:student-1:classroom-1';
-      const body = { courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1', completedScenes: ['scene-1'] };
+      const body = { courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1',
+        completedScenes: ['scene-1'], playbackCoverage: { 'scene-1': [[0, 800000]] } };
       enqueueLearningWrite(scope, body, 'receipt-test');
       let recovered = false;
       const sent: unknown[] = [];
@@ -1473,7 +1480,10 @@ describe("StudentStageHost reporting modes", () => {
         if (recovered) return Response.json({ success: true, data: { progress: request } });
         if (failure === 'broken-json') return new Response('{');
         const progress = failure === 'foreign-student' ? { ...request, studentId: 'other' }
-          : failure === 'foreign-classroom' ? { ...request, classroomId: 'other' } : request;
+          : failure === 'foreign-classroom' ? { ...request, classroomId: 'other' }
+          : failure === 'missing-credit' ? { ...request, completedScenes: [] }
+          : failure === 'empty-coverage' ? { ...request, playbackCoverage: { 'scene-1': [] } }
+          : failure === 'short-coverage' ? { ...request, playbackCoverage: { 'scene-1': [[0, 799999]] } } : request;
         return Response.json(failure === 'missing-body' ? {} : { success: true, data: { progress } },
           { status: failure === 'accepted-only' ? 202 : 200 });
       });
@@ -1506,6 +1516,147 @@ describe("StudentStageHost reporting modes", () => {
     render(<StudentStageHost backHref="/student" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({ ...body, requestId: 'old-entry-id' });
+  });
+
+  it.each(["pagehide", "exit", "navigation", "unmount"])("captures the 80% boundary before %s", async reason => {
+    const scenes = [{ id: "a", type: "slide", title: "教学页", actions: [
+      { id: "audio", type: "speech", text: "示例", audioDurationSec: 10 },
+    ] }, { id: "b", type: "slide", title: "第二页", actions: [] }];
+    const posts: { completedScenes: string[]; playbackCoverage?: unknown }[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes("/classroom?")) return Response.json({
+        success: true, classroom: { stage: { id: "classroom-1" }, scenes },
+      });
+      if (init?.method !== "POST") return Response.json({ data: { progress: {} } });
+      const body = JSON.parse(String(init.body));
+      posts.push(body);
+      return Response.json({ success: true, data: { progress: body } });
+    });
+    const view = render(<StudentStageHost backHref="/student" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await view.findByText("stage-ready");
+    const stage = renderedStage.props!;
+    const capture = vi.fn<(pause?: boolean) => void>(() => stage.onSpeechRange?.("a", 0, 0.7999, 0.8));
+    stage.playbackCaptureRef!.current = capture;
+    await act(async () => {
+      stage.onSpeechRange?.("a", 0, 0, 0.7999);
+      expect(posts).toHaveLength(0);
+      if (reason === "pagehide") window.dispatchEvent(new Event("pagehide"));
+      else if (reason === "exit") await saveStudentPlaybackBeforeExit();
+      else if (reason === "navigation") stageMock.setState({ currentSceneId: "b" });
+      else view.unmount();
+    });
+    if (reason === "exit") expect(capture).toHaveBeenCalledWith(true);
+    await waitFor(() => expect(posts[0]).toMatchObject({ completedScenes: ["a"], playbackCoverage: { a: [[0, 800000]] } }));
+    expect(Object.keys(localStorage).some(key => key.startsWith("openpbl.playback-draft."))).toBe(false);
+  });
+
+  it("combines a crash checkpoint with saved intervals and credits the recovered page precisely once", async () => {
+    const scope = "progress:course-1:student-1:classroom-1";
+    const draftKey = `openpbl.playback-draft.v1:${encodeURIComponent(scope)}:crash`;
+    localStorage.setItem(draftKey, JSON.stringify({ a: [[300000, 800000]], unknown: [[0, 1000000]] }));
+    const posts: unknown[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes("/classroom?")) return Response.json({ success: true,
+        classroom: { stage: { id: "classroom-1" }, scenes: [
+          { id: "a", type: "slide", title: "教学页", actions: [{ id: "audio", type: "speech", text: "讲解" }] },
+          { id: "b", type: "slide", title: "下一页", actions: [] },
+        ] },
+      });
+      if (init?.method !== "POST") return Response.json({ data: { progress: { "student-1": {
+        classroomId: "classroom-1", completionModelVersion: 2, completedScenes: [], currentSceneIndex: 1,
+        playbackCoverage: { a: [[0, 400000]] },
+      } } } });
+      const body = JSON.parse(String(init.body));
+      posts.push(body);
+      return Response.json({ success: true, data: { progress: body } });
+    });
+    const view = render(<StudentStageHost backHref="/student" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await view.findByText("stage-ready");
+    await waitFor(() => expect(renderedStage.completion?.savedSceneIds.has("a")).toBe(true));
+    expect(renderedStage.completion?.playbackPercentByScene?.get("a")).toBe(80);
+    expect(posts).toEqual([expect.objectContaining({
+      currentSceneIndex: 1, completedScenes: ["a"], playbackCoverage: { a: [[0, 800000]] },
+    })]);
+    expect(localStorage.getItem(draftKey)).toBeNull();
+    expect(readLearningWrites(scope)).toHaveLength(0);
+  });
+
+  it.each(["loading", "ready"])("applies an earlier player's delayed ACK to a %s replacement", async phase => {
+    const scope = "progress:course-1:student-1:classroom-1";
+    const body = { courseId: "course-1", studentId: "student-1", classroomId: "classroom-1",
+      currentSceneIndex: 0, totalScenes: 1, completedScenes: ["scene-1"] };
+    enqueueLearningWrite(scope, body, "in-flight");
+    let finishPost!: () => void;
+    let releaseRead!: () => void;
+    let reads = 0;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes("/classroom?")) return classroomResponse();
+      if (init?.method === "POST") {
+        await new Promise<void>(resolve => { finishPost = resolve; });
+        return Response.json({ success: true, data: { progress: body } });
+      }
+      if (++reads === 2 && phase === "loading") await new Promise<void>(resolve => { releaseRead = resolve; });
+      return Response.json({ data: { progress: {} } });
+    });
+    const host = <StudentStageHost backHref="/student" classroomId="classroom-1" courseId="course-1" studentId="student-1" />;
+    const first = render(host);
+    await first.findByText("stage-ready");
+    await waitFor(() => expect(finishPost).toBeDefined());
+    first.unmount();
+    const second = render(host);
+    await waitFor(() => expect(reads).toBe(2));
+    if (phase === "ready") {
+      await second.findByText("stage-ready");
+      expect(renderedStage.completion?.savedSceneIds.size).toBe(0);
+    }
+    await act(async () => { finishPost(); });
+    await waitFor(() => expect(readLearningWrites(scope)).toHaveLength(0));
+    if (phase === "loading") await act(async () => { releaseRead(); });
+    await second.findByText("stage-ready");
+    await waitFor(() => expect(renderedStage.completion?.savedSceneIds.has("scene-1")).toBe(true));
+  });
+
+  it("persists partial playback on leave, restores gaps, and credits 80% before the engine ends", async () => {
+    const onSceneComplete = vi.fn();
+    const posts: Array<{ completedScenes: string[]; playbackCoverage?: unknown }> = [];
+    const scenes = [{ id: "a", type: "slide", title: "教学页", actions: [
+      { id: "audio", type: "speech", text: "请观察", audioDurationSec: 10 },
+    ] }, { id: "b", type: "slide", title: "第二页", actions: [] }];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes("/api/openmaic/classroom")) {
+        return Response.json({ success: true, classroom: { stage: { id: "classroom-1" }, scenes } });
+      }
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        posts.push(body);
+        return Response.json({ success: true, data: { progress: body } });
+      }
+      return Response.json({ data: { progress: { "student-1": posts.at(-1) } } });
+    });
+    const host = <StudentStageHost backHref="/student" classroomId="classroom-1" courseId="course-1"
+      studentId="student-1" onSceneComplete={onSceneComplete} />;
+    const view = render(host);
+    await view.findByText("stage-ready");
+    act(() => {
+      renderedStage.props?.onSpeechRange?.("a", 0, 0, 0.4);
+      renderedStage.props?.onSpeechRange?.("a", 0, 0.9, 1);
+      renderedStage.props?.onLearningSceneComplete?.("a");
+    });
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({ completedScenes: [], playbackCoverage: { a: [[0, 400000], [900000, 1000000]] } });
+    view.unmount();
+    await render(host).findByText("stage-ready");
+    act(() => {
+      renderedStage.props?.onSpeechRange?.("a", 0, 0.2, 0.699);
+      renderedStage.props?.onSpeechRange?.("b", 0, 0, 1);
+    });
+    expect(onSceneComplete).not.toHaveBeenCalled();
+    act(() => renderedStage.props?.onSpeechRange?.("a", 0, 0.699, 0.7));
+    expect(onSceneComplete).toHaveBeenCalledOnce();
+    expect(stageMock.state.currentSceneId).toBe("a");
+    await waitFor(() => expect(posts.at(-1)?.completedScenes).toEqual(["a"]));
+    act(() => renderedStage.props?.onLearningSceneComplete?.("a"));
+    expect(onSceneComplete).toHaveBeenCalledOnce();
   });
 
   it("reports completion from the active scene's completion signal, even when the idle cursor already points past its last action", async () => {

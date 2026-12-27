@@ -1,3 +1,4 @@
+import { OPENMAIC_COHERENCE_INTERACTIVE_POLICY, OPENMAIC_AGENCY_INTERACTIVE_POLICY } from '@openmaic/generation';
 import { SHORT_LECTURE_ASSESSMENT_POLICY, usesLectureEndAssessment } from './lecture-assessment';
 import { bindTeachingManuscript, teachingManuscripts } from './teaching-manuscript';
 import { PRIOR_TEACHING_EVIDENCE_POLICY } from './prior-teaching-evidence';
@@ -2269,6 +2270,24 @@ describe('source-first spoken sections', () => {
     expect(replay.blueprint!.sections[0]!.pages[0]!.displayGroups).toEqual(displayGroups);
     expect(replay.blueprint!.sections[0]!.units).toEqual(units);
     expect(teachingBlueprintToOutlines(replay.blueprint!, '中文')[0]!.keyPoints).toEqual(page.keyPoints);
+  });
+
+  it('projects all named readouts without leaking their renderer instructions into the teaching copy', () => {
+    const source: TeachingBlueprintInput = { ...input(), generationMode: 'deep-interaction', interactiveGenerationPolicy: 'baseline-interactive-v2' };
+    const raw = JSON.parse(response(0)), request = buildSpokenSectionRequest(source, 0);
+    const readouts = ['速度', { id: 'distance', label: ' 位移 ', content: '根据当前时间和速度即时重算。' }];
+    raw.pages[0].segmentIds = ['s1'];
+    raw.pages.push({ ...raw.pages[0], title: '速度与位移', type: 'interactive', widgetType: 'simulation',
+      segmentIds: ['s2'], learningTask: '改变速度，比较相同时间内的位移', keyPoints: [],
+      widgetOutline: { controls: ['速度'], readouts } });
+    raw.interactionDecision = { selected: true, reason: '观察同一时间内位移随速度的变化' };
+    const compile = () => compileSpokenSection(JSON.stringify(raw), source, 0, request).pages[1]!;
+    expect(compile()).toMatchObject({ keyPoints: ['速度', '位移'], widgetOutline: { readouts },
+      displayGroups: [{ kind: 'statement', text: '速度' }, { kind: 'statement', text: '位移' }] });
+    raw.pages[1].widgetOutline.readouts = ['速度', { id: 'distance', content: '内部绘图指令' }];
+    expect(compile).toThrow('可执行显示内容');
+    raw.pages[1].keyPoints = ['已明确给出的读数'];
+    expect(compile().keyPoints).toEqual(['已明确给出的读数']);
   });
 
   it('binds actual interactive paragraphs and reserves operation separately from page transitions', async () => {
@@ -5084,3 +5103,28 @@ it.each(['no-originals', 'teacher-only', 'mixed-originals', 'textbook-only'] as 
     expect(archived.system).toContain('use only the supplied course facts in the actual script');
     expect(source).toEqual(originalInput);
   });
+
+it('preserves the chosen student task and talk order without forcing interaction into the next section', async () => {
+  const source: TeachingBlueprintInput = { ...input(), generationMode: 'deep-interaction',
+    interactiveGenerationPolicy: OPENMAIC_COHERENCE_INTERACTIVE_POLICY, manuscriptPptCues: 'native-targets-v1',
+    firstPassMicrocourse: {}, sectionLecturePolicy: 'progressive-explanation-v4' };
+  const saved = { ...source, interactiveGenerationPolicy: OPENMAIC_AGENCY_INTERACTIVE_POLICY } as const;
+  expect(buildSpokenSectionRequest(source, 0).fingerprint).not.toEqual(buildSpokenSectionRequest(saved, 0).fingerprint);
+  const raw = JSON.parse(response(0));
+  raw.interactionDecision = { selected: true, learnerTask: '自选样本，检验新的分类方案', reason: '比较自己提出的方案' };
+  raw.pages[0].segmentIds = ['s1'];
+  raw.segments.push({ ...raw.segments[1], id: 's3', text: '看过归类结果后，我们来讨论原因。' });
+  raw.pages.push({ ...raw.pages[0], type: 'interactive', title: '试着归类', segmentIds: ['s2', 's3'],
+    widgetType: 'simulation', widgetOutline: { concept: '样本分类', designIdea: '先观察一组现有样本' }, estimatedOperationSec: 43 });
+  const author = vi.fn(async (_request, index: number) => index ? response(index) : JSON.stringify(raw));
+  const blueprint = await generateSpokenTeachingBlueprint(source, 'learner-choice', author);
+  expect(author).toHaveBeenCalledTimes(2);
+  expect(blueprint.sections[0]!.pages[1]!.introducesNodeIds).toEqual(['teaching-section-1:s2', 'teaching-section-1:s3']);
+  expect(blueprint.sections[1]!.interactionDecision).toMatchObject({ selected: false });
+  const pages = teachingBlueprintToOutlines(blueprint, '中文');
+  const widgets = pages.filter(page => page.type === 'interactive');
+  expect(widgets).toMatchObject([{ widgetOutline: { learnerTask: raw.interactionDecision.learnerTask,
+    designIdea: '先观察一组现有样本' }, plannedTiming: { learnerActivitySec: 43, completionPolicy: 'explicit-completion' } }]);
+  expect(JSON.stringify(widgets[0])).not.toContain(raw.interactionDecision.reason);
+  expect(pages.filter(page => page.type === 'quiz')).toHaveLength(2);
+});

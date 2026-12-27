@@ -6,10 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "@/lib/observability/logger";
 import { ACTION_PROXY_STARTED_HEADER, ACTION_PROXY_ENDED_HEADER, NODE_HTTP_RECEIVED_HEADER } from "@/lib/observability/action-entry-timing";
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), access: vi.fn(), configured: vi.fn(), version: vi.fn(), projectionAccess: vi.fn(), peerAccess: vi.fn() }));
+const mocks = vi.hoisted(() => ({ preview: vi.fn(), auth: vi.fn(), access: vi.fn(), configured: vi.fn(), version: vi.fn(), projectionAccess: vi.fn(), peerAccess: vi.fn() }));
 vi.mock("@/lib/auth/request-guards", () => ({ authenticateRequest: mocks.auth }));
 vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.access }));
-vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: mocks.configured, prisma: { artifactVersion: { findFirst: mocks.version } } }));
+vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: mocks.configured, prisma: { fileAsset: { findFirst: mocks.preview }, artifactVersion: { findFirst: mocks.version } } }));
 vi.mock("@/lib/evaluation/pbl-artifact-access", () => ({ canReadPblPeerArtifact: mocks.peerAccess }));
 vi.mock("@/lib/showcase/artifact-access", () => ({ canReadActiveShowcaseArtifact: mocks.projectionAccess }));
 vi.mock("@/lib/observability/logger", () => ({ logger: { info: vi.fn() } }));
@@ -83,6 +83,36 @@ describe("showcase artifact GET timing and access", () => {
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes.subarray(6));
     expect((await GET(new Request(`http://localhost${pathname}`, { headers: { range: "bytes=20-30" } }), context)).status).toBe(416);
+  });
+
+  it("serves a PPTX preview only to viewers authorized for this exact version and always downloads the original", async () => {
+    const source = { id: "upload", storageKey: "source.pptx", mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      originalName: "source.pptx", uploadedById: "author", offeringId: "class" };
+    await writeFile(path.join(directory, source.storageKey), "original");
+    await writeFile(path.join(directory, "preview.pdf"), "%PDF");
+    mocks.version.mockResolvedValue({ id: versionId, artifact: { type: "FILE_ARCHIVE",
+      participation: { enrollment: { userId: "author", offeringId: "class" } } }, fileAsset: source });
+    mocks.preview.mockResolvedValue({ storageKey: "preview.pdf", originalName: "preview.pdf", mimeType: "application/pdf" });
+    const url = `http://localhost${pathname}?preview=1`;
+    expect((await GET(new Request(url), context)).status).toBe(404);
+    expect(mocks.preview).not.toHaveBeenCalled();
+    mocks.projectionAccess.mockResolvedValueOnce(true);
+    expect((await GET(new Request(url + "&download=1"), context)).status).toBe(404);
+    expect((await GET(new Request(`http://localhost${pathname}`), context)).status).toBe(404);
+    const projected = await GET(new Request(url, { headers: { range: "bytes=0-2" } }), context);
+    expect(projected.status).toBe(206);
+    expect(projected.headers.get("content-type")).toBe("application/pdf");
+    expect(projected.headers.get("content-disposition")).toMatch(/^inline;/);
+    expect(await projected.text()).toBe("%PD");
+    expect(mocks.preview.mock.calls[0][0].where).toMatchObject({ sourceAssetId: "upload", assetRole: "SHOWCASE_PREVIEW",
+      uploadedById: "author", offeringId: "class", deletedAt: null });
+    expect((await GET(new Request(url), context)).status).toBe(404);
+    mocks.auth.mockResolvedValue({ claims: { sub: "author", role: "student" } });
+    const download = await GET(new Request(url + "&download=1"), context);
+    expect(download.headers.get("content-disposition")).toMatch(/^attachment;/);
+    expect(await download.text()).toBe("original");
+    mocks.preview.mockResolvedValueOnce(null);
+    expect((await GET(new Request(url), context)).status).toBe(404);
   });
 
   it("allows another student's exact currently projected document and revokes it after ending", async () => {

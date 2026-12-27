@@ -93,6 +93,41 @@ describe('addStudentActivityPause', () => {
     expect(restored[3]).toMatchObject({ activityPausePurpose: 'interaction', activityPauseSec: 60, activityPausePosition: 'after-narration' });
   });
 
+  it('uses the entire first operation in manuscript order, keeping the next highlight with its explanation', () => {
+    const outline = { id: 'page', type: 'interactive', timingPlan: { studentActivitySec: 50, transitionSec: 2 },
+      teachingBrief: { interactionPlan: { version: 'guided-operation-v1', stages: [
+        { segmentIds: ['guide', 'setup'] }, { segmentIds: ['guide', 'result'] },
+      ] } },
+    } as unknown as SceneOutline;
+    const actions: Action[] = [
+      { id: 'setup', type: 'speech', text: '只改变一个条件。' },
+      { id: 'guide', type: 'speech', text: '请操作，再观察变化。' },
+      { id: 'focus', type: 'widget_highlight', target: '#observation' },
+      { id: 'result', type: 'speech', text: '一起解释刚才观察到的现象。' },
+    ];
+    const timed = addPageTimingPauses(outline, actions, 'learner-paced-v1');
+    expect(timed.map(a => a.id)).toEqual(['setup', 'guide', 'page:activity-pause', 'focus', 'result',
+      expect.stringMatching(/^page_transition_/)]);
+    expect(timed[2]).toMatchObject({ explorationCueId: 'guide', activityCompletionPolicy: 'explicit-completion',
+      activityPauseSec: 50 });
+    const reloaded = JSON.parse(JSON.stringify(timed)) as Action[];
+    expect(normalizeStudentActivityPause(reloaded)).toBe(reloaded);
+    const edited = [reloaded[0], reloaded[1], reloaded[3], reloaded[4], reloaded[2], reloaded[5]];
+    expect(normalizeStudentActivityPause(edited)).toEqual(timed);
+    expect(normalizeStudentActivityPause(edited.filter(a => a.id !== 'guide')).map(a => a.id))
+      .toEqual(['setup', 'focus', 'result', 'page:activity-pause', reloaded[5].id]);
+  });
+
+  it.each([{ ids: [] }, { ids: ['missing'] }, { ids: ['guide', 'missing'] }])('does not guess a first operation cue from $ids', ({ ids }) => {
+    const outline = { id: 'page', type: 'interactive', interactionPlan: { version: 'guided-operation-v1',
+      stages: [{ segmentIds: ids }] } } as unknown as SceneOutline;
+    const timed = addStudentActivityPause(outline, [
+      { id: 'guide', type: 'speech', text: '先观察。' },
+      { id: 'next', type: 'speech', text: '接着操作。' },
+    ]);
+    expect(timed.at(-1)).toMatchObject({ activityPausePosition: 'after-narration' });
+  });
+
   it('adds a closing feedback line when the generated script only has an introduction', () => {
     const outline = {
       type: 'quiz',

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ activity: vi.fn(), enrollment: vi.fn(), save: vi.fn(), history: vi.fn(), transaction: vi.fn(), student: vi.fn(), lock: vi.fn() }));
+const mocks = vi.hoisted(() => ({ anonymous: vi.fn(), prior: vi.fn(), activity: vi.fn(), enrollment: vi.fn(), save: vi.fn(), history: vi.fn(), transaction: vi.fn(), student: vi.fn(), lock: vi.fn() }));
 vi.mock("@/lib/db/client", () => ({ prisma: { activity: { findUnique: mocks.activity }, enrollment: { findUnique: mocks.enrollment }, $transaction: mocks.transaction } }));
 vi.mock("./access", () => ({ requireStudentUser: mocks.student }));
 import { submitActivity, submissionSchema } from "./submissions";
@@ -18,10 +18,32 @@ beforeEach(() => {
     $queryRaw: mocks.lock,
     activity: { findUnique: mocks.activity },
     activitySubmission: { create: mocks.history },
-    activityProgress: { upsert: mocks.save },
+    anonymousSurveyResponse: { create: mocks.anonymous },
+    activityProgress: { upsert: mocks.save, findUnique: mocks.prior },
   }));
 });
 describe("learning task submission", () => {
+  it("keeps anonymous feedback separate from enrollment and prevents a second response", async () => {
+    mocks.activity.mockResolvedValue({ ...activity, type: "FORM", config: { anonymous: true, questions: [
+      { id: "q", title: "建议", required: false }, { id: "other", title: "体验", required: false },
+    ] } });
+    await expect(submitActivity(claims, "task", { answers: { q: "old client" } })).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    await expect(submitActivity(claims, "task", { anonymous: true, answers: { q: " ", extra: "x" } })).rejects.toMatchObject({ code: "ANSWER_REQUIRED" });
+    const input = { anonymous: true, answers: { q: "更简洁", extra: "student" }, answer: "discard" };
+    await submitActivity(claims, "task", input);
+    expect(mocks.anonymous).toHaveBeenCalledWith({ data: { activityId: "task", progressData: { answers: { q: "更简洁" } } } });
+    expect(mocks.save.mock.calls[0][0].create).toEqual({ enrollmentId: "enrollment", activityId: "task", status: "COMPLETED", progressData: {} });
+    expect(mocks.save.mock.calls[0][0].update).toEqual({ status: "COMPLETED", progressData: {} });
+    mocks.prior.mockResolvedValue({ status: "COMPLETED" });
+    await expect(submitActivity(claims, "task", input)).rejects.toMatchObject({ code: "ALREADY_SUBMITTED" });
+    expect(mocks.anonymous).toHaveBeenCalledOnce();
+    expect(mocks.history).not.toHaveBeenCalled();
+  });
+  it("never saves an anonymous request to a named form", async () => {
+    mocks.activity.mockResolvedValue({ ...activity, type: "FORM" });
+    await expect(submitActivity(claims, "task", { anonymous: true, answers: { q: "feedback" } })).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    expect(mocks.history).not.toHaveBeenCalled();
+  });
   it("persists assignment answer and completion for the enrolled student", async () => {
     await submitActivity(claims, "task", { answer: "My project" });
     expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ where: { enrollmentId_activityId: { enrollmentId: "enrollment", activityId: "task" } }, update: expect.objectContaining({ status: "COMPLETED", progressData: expect.objectContaining({ answer: "My project" }) }) }));

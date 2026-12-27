@@ -72,6 +72,22 @@ describe('streamed interaction opt-in', () => {
     }
   });
 
+  it('returns one failure event for an empty native draft and never asks the model a second time', async () => {
+    mocks.baseline = true;
+    mocks.stream.mockImplementation(() => ({ textStream: (async function* () {
+      yield JSON.stringify({ languageDirective: '中文', outlines: [] });
+    })() }));
+    const response = await POST(new NextRequest('http://localhost/api/openmaic/generate/scene-outlines-stream', {
+      method: 'POST', body: JSON.stringify({ requirements: { requirement: '讨论机械运动', generationMode: 'deep-interaction' } }),
+    }));
+    const events = (await response.text()).split('\n\n').filter(part => part.startsWith('data: '))
+      .map(part => JSON.parse(part.slice(6)));
+    expect(events.filter(event => event.type === 'error')).toHaveLength(1);
+    expect(events.some(event => event.type === 'retry')).toBe(false);
+    expect(mocks.stream).toHaveBeenCalledOnce();
+    expect(mocks.stream.mock.calls[0]![0]).toMatchObject({ maxRetries: 0 });
+  });
+
   it.each([false, true])('never emits an unselected interactive page, including incremental events (baseline=%s)', async (baseline) => {
     mocks.baseline = baseline;
     const response = await POST(new NextRequest('http://localhost/api/openmaic/generate/scene-outlines-stream', {

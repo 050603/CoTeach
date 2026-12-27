@@ -23,6 +23,62 @@ function activate(sceneId: string) {
 }
 
 describe('interactive iframe stable local host', () => {
+  const nativePage = {
+    html: '<main><button id="next">显示下一步</button></main>',
+    activityLifecycle: 'openmaic-native-v1', executionPolicy: 'learner-paced-v1',
+  } as const;
+
+  it('keeps course navigation outside native widgets and reloads an isolated document on reset', () => {
+    const record = vi.fn();
+    const view = render(<LearningActionContext.Provider value={record}><InteractiveIframeHost /></LearningActionContext.Provider>);
+    const pool = useInteractiveIframePool.getState();
+    act(() => { activate('native'); pool.mount('native', nativePage); });
+    const frame = view.container.querySelector('iframe')!;
+    const revision = () => useInteractiveIframePool.getState().entries.native.documentRevision;
+    const first = revision();
+    const emit = (kind: string, documentRevision = first) => window.dispatchEvent(new MessageEvent('message', {
+      source: frame.contentWindow, data: { __maicInteractive: true, kind, documentRevision },
+    }));
+    expect(frame.srcdoc).toContain(nativePage.html);
+    act(() => { emit('activity-ready'); emit('activity-complete'); emit('activity-reset'); });
+    expect(record).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole('button', { name: '完成探索' }));
+    expect(record).toHaveBeenCalledExactlyOnceWith('interaction-result', 'native', { action: 'complete', source: 'iframe-runtime' });
+    fireEvent.click(view.getByRole('button', { name: '重置探索' }));
+    expect(record).toHaveBeenLastCalledWith('interaction-action', 'native', { action: 'reset', source: 'iframe-runtime' });
+    expect(revision()).not.toBe(first);
+    act(() => emit('activity-ready'));
+    expect(useSceneRuntimeErrors.getState().ready.native).toBeUndefined();
+    act(() => emit('activity-ready', revision()));
+    expect(useInteractionSyncStore.getState().getState('native')).toEqual({ __maicNativeDocument: revision() });
+    expect(view.getByRole('button', { name: '完成探索' })).toBeEnabled();
+  });
+
+  it('resets a projected native document once per teacher restart and keeps its latest capture', () => {
+    const view = render(<InteractiveIframeHost readOnly />);
+    act(() => { activate('mirror'); useInteractiveIframePool.getState().mount('mirror', nativePage); });
+    expect(view.queryByRole('group', { name: '课堂探索' })).toBeNull();
+    const frame = view.container.querySelector('iframe')!;
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    const revision = () => useInteractiveIframePool.getState().entries.mirror.documentRevision;
+    const original = revision();
+    const apply = (doc: string, value: string) => useWidgetIframeStore.getState().getSendMessage('mirror')!('apply-state', {
+      __maicInteractive: true, kind: 'apply-state', state: { __maicNativeDocument: doc, n: { value } },
+    });
+    act(() => { apply('a', '1'); apply('a', '2'); });
+    expect(revision()).toBe(original);
+    act(() => apply('b', '3'));
+    const restarted = revision();
+    expect(restarted).not.toBe(original);
+    act(() => apply('b', '4'));
+    expect(revision()).toBe(restarted);
+    post.mockClear();
+    fireEvent.load(frame);
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ kind: 'apply-state', state: {
+      __maicNativeDocument: 'b', n: { value: '4' },
+    } }), '*');
+  });
+
   it('replays only the latest projected interaction when a slow document finishes loading', () => {
     const { container } = render(<InteractiveIframeHost readOnly />);
     act(() => activate('projection'));
@@ -182,6 +238,61 @@ describe('interactive iframe stable local host', () => {
     expect(frame.style.top).toBe('40px');
     expect(frame.style.width).toBe('800px');
     expect(frame.style.height).toBe('400px');
+  });
+
+  it('fits only the visible current srcDoc and keeps its DOM across resizes', () => {
+    const { container } = render(<InteractiveIframeHost />);
+    const pool = useInteractiveIframePool.getState();
+    act(() => {
+      activate('fit');
+      pool.mount('fit', { html: '<main>场景</main>' });
+      pool.setRect('fit', { left: 0, top: 0, width: 1200, height: 720 });
+    });
+    const frame = container.querySelector('iframe')!;
+    const revision = useInteractiveIframePool.getState().entries.fit.documentRevision;
+    const emit = (documentRevision = revision, source = frame.contentWindow) =>
+      window.dispatchEvent(new MessageEvent('message', {
+        source, data: { __maicInteractive: true, kind: 'content-extent', documentRevision,
+          viewportWidth: 1200, viewportHeight: 720, contentWidth: 1200, contentHeight: 800, scrollRemaining: 80 },
+      }));
+    act(() => { emit('stale'); emit(revision, window); });
+    expect(frame.style.width).toBe('1200px');
+    act(() => pool.release('fit', 'owner-fit'));
+    act(() => emit());
+    expect(frame.style.width).toBe('1200px');
+    act(() => pool.claim('fit', 'owner-fit'));
+    act(() => emit());
+    expect(frame.style.transform).toBe('scale(0.9)');
+    expect(frame.style.height).toBe('800px');
+    act(() => pool.setRect('fit', { left: 0, top: 0, width: 390, height: 650 }));
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(frame.style.width).toBe('390px');
+    expect(frame.style.transform).toBe('');
+  });
+
+  it('shows a scroll cue while content remains without granting control on a projection', () => {
+    const { container, getByRole, rerender } = render(<InteractiveIframeHost />);
+    act(() => {
+      activate('phone');
+      useInteractiveIframePool.getState().mount('phone', { html: '<main style="height:600px">长页面</main>' });
+    });
+    const frame = container.querySelector('iframe')!;
+    const revision = useInteractiveIframePool.getState().entries.phone.documentRevision;
+    const source = frame.contentWindow!;
+    const post = vi.spyOn(source, 'postMessage');
+    const emit = (scrollRemaining: number) => window.dispatchEvent(new MessageEvent('message', {
+      source, data: { __maicInteractive: true, kind: 'content-extent', documentRevision: revision,
+        viewportWidth: 400, viewportHeight: 200, contentWidth: 400, contentHeight: 600, scrollRemaining },
+    }));
+    act(() => emit(400));
+    fireEvent.click(getByRole('button', { name: '下方还有内容' }));
+    expect(post).toHaveBeenCalledWith({ __maicFitScrollBy: true, documentRevision: revision }, '*');
+    act(() => emit(0));
+    expect(container.querySelector('button')).toBeNull();
+    act(() => emit(200));
+    rerender(<InteractiveIframeHost readOnly />);
+    expect(container.querySelector('button')).toBeNull();
+    expect(frame.hasAttribute('inert')).toBe(true);
   });
 
   it('records authored readiness and runtime errors only from its own document', () => {
