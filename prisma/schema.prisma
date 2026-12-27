@@ -301,7 +301,7 @@ model Activity {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  chapter            Chapter              @relation(fields: [chapterId], references: [id], onDelete: Cascade)
+  chapter            Chapter                   @relation(fields: [chapterId], references: [id], onDelete: Cascade)
   submissions        ActivitySubmission[]
   anonymousResponses AnonymousSurveyResponse[]
   progress           ActivityProgress[]
