@@ -1,5 +1,6 @@
-import { interactiveSupplementPlan } from './interactive-supplement-plan';
-import { baselineInteractiveDesignGuidance, INTERACTIVE_GENERATION_POLICY } from '@openmaic/generation';
+import { interactiveSupplementPlan, openMaicSupplementPlan } from './interactive-supplement-plan';
+import { baselineInteractiveDesignGuidance, INTERACTIVE_GENERATION_POLICY, isOpenMaicInteractivePolicy,
+  openMaicInteractionPlanningPrompt } from '@openmaic/generation';
 import { createCourseGenerationAiCall, withCourseGenerationAiCallContext } from '@/lib/openmaic/server/course-generation-ai-call';
 import { createCourseOutputBudget } from '@/lib/openmaic/generation/course-output-budget';
 import { resolveModel } from '@/lib/openmaic/server/resolve-model';
@@ -17,13 +18,18 @@ export async function planInteractiveSupplement(input: {
   anchor: SceneOutline; outlineId: string; neighbours: SceneOutline[]; signal: AbortSignal;
 }) {
   const { request, anchor, outlineId, signal } = input;
-  const system = baselineInteractiveDesignGuidance(INTERACTIVE_GENERATION_POLICY)
+  const native = isOpenMaicInteractivePolicy(request.interactiveGenerationPolicy);
+  const system = native ? openMaicInteractionPlanningPrompt('widget', request.interactiveGenerationPolicy)
+    : baselineInteractiveDesignGuidance(INTERACTIVE_GENERATION_POLICY)
     + '\nDesign one native simulation after the selected teaching page. Preserve its named entities, evidence, causal direction and teaching language. A learner must manipulate the model and see the subject itself change between initial, intermediate and final states. Label a stable reference when motion matters. Return only the requested JSON.';
   const prompt = JSON.stringify({ course: request.courseTitle, language: request.languageDirective, anchor: {
       title: anchor.title, keyPoints: anchor.keyPoints, description: anchor.description, objective: anchor.teachingObjective,
       evidence: anchor.teachingBrief?.evidence, explanation: anchor.teachingBrief?.explanation, examples: anchor.teachingBrief?.examples },
     neighbours: input.neighbours.filter(page => page.id !== anchor.id).map(page => ({ title: page.title, keyPoints: page.keyPoints })),
-    output: { title: 'page title', description: 'learning task', keyPoints: ['source fact'],
+    ...(native ? { task: 'Return one interactive scene after the anchor as JSON.' } : {}),
+    output: native ? { type: 'interactive', title: 'page title', description: 'interaction and what it reveals',
+      keyPoints: ['source fact'], widgetType: 'chosen widget type', widgetOutline: 'object for the chosen widget type',
+    } : { title: 'page title', description: 'learning task', keyPoints: ['source fact'],
       widgetOutline: { concept: 'subject', designIdea: 'visible model and causal relation', keyVariables: ['variable, range and unit'],
         initialState: 'starting state', controls: ['control id and effect'], readouts: ['observable change'], reset: 'restore starting state' },
       interactionPlan: { version: 'guided-operation-v1', estimatedOperationSec: 60, initialVisibleTargetIds: ['visible model id'],
@@ -49,15 +55,29 @@ export async function planInteractiveSupplement(input: {
     });
     raw = await call(system, prompt);
   } else if (!saved?.complete) throw new Error('互动设计响应中断，已保留首稿。');
-  const parsed = interactiveSupplementPlan.safeParse(parseJsonResponse(raw));
-  if (!parsed.success) throw new Error('互动设计首稿缺少模型、可操作变量或可观察变化。');
-  const { title, description, keyPoints, widgetOutline, interactionPlan } = parsed.data;
-  return { id: outlineId, order: 0, type: 'interactive', title, description, keyPoints,
+  const response = parseJsonResponse(raw);
+  const shared = {
+    id: outlineId, order: 0, type: 'interactive' as const,
     stageKey: anchor.stageKey, stageLabel: anchor.stageLabel, audience: anchor.audience,
     generationPurpose: anchor.generationPurpose, lectureSectionId: anchor.lectureSectionId,
     lectureSectionTitle: anchor.lectureSectionTitle, knowledgePointIds: anchor.knowledgePointIds,
-    teachingUnitIds: anchor.teachingUnitIds,
-    teachingObjective: anchor.teachingObjective, detailKind: 'interactive-practice', resourceTypes: ['interactive-demo'],
+    teachingUnitIds: anchor.teachingUnitIds, teachingObjective: anchor.teachingObjective,
+    detailKind: 'interactive-practice' as const, resourceTypes: ['interactive-demo' as const],
+  };
+  if (native) {
+    const page = openMaicSupplementPlan.safeParse(response);
+    if (!page.success) throw new Error('互动设计首稿缺少 OpenMAIC 页面类型或场景配置。');
+    const duration = Math.round(page.data.estimatedDuration ?? 60);
+    return { ...shared, ...page.data, interactiveGenerationPolicy: request.interactiveGenerationPolicy,
+      estimatedDuration: duration, targetDurationSec: duration, courseVisualDirection: anchor.courseVisualDirection,
+      ...(anchor.teachingBrief ? { teachingBrief: {
+        ...anchor.teachingBrief, manuscript: undefined, teachingPlan: undefined, pageTask: undefined, interactionPlan: undefined,
+      } } : {}) } satisfies SceneOutline & OpenMaicSceneOutlineSnapshot;
+  }
+  const parsed = interactiveSupplementPlan.safeParse(response);
+  if (!parsed.success) throw new Error('互动设计首稿缺少模型、可操作变量或可观察变化。');
+  const { title, description, keyPoints, widgetOutline, interactionPlan } = parsed.data;
+  return { ...shared, title, description, keyPoints,
     widgetType: 'simulation', widgetOutline, interactionPlan, interactiveGenerationPolicy: INTERACTIVE_GENERATION_POLICY,
     estimatedDuration: interactionPlan.estimatedOperationSec, targetDurationSec: interactionPlan.estimatedOperationSec,
     ...(anchor.teachingBrief ? { teachingBrief: {

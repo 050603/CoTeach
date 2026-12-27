@@ -1,7 +1,7 @@
 import { isWidgetType } from '@openmaic/dsl';
 import type { WidgetType } from '../types/widgets';
 import type { WidgetOutline } from '../types/generation';
-import { INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, type InteractiveGenerationPolicy } from '@openmaic/generation';
+import { isAgencyOpenMaicPolicy, isOpenMaicInteractivePolicy, OPENMAIC_INTERACTIVE_OUTLINE_CONSTRAINTS, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, type InteractiveGenerationPolicy } from '@openmaic/generation';
 
 /** Only the pinned source envelope may supply a missing task. An existing
  * page-level task stays authoritative; natural language is never compared. */
@@ -9,6 +9,7 @@ export function resolveInteractiveLearningTaskAlias(input: {
   learningTask: unknown; widgetOutline: unknown;
   interactiveGenerationPolicy?: InteractiveGenerationPolicy;
 }): unknown {
+  if (isOpenMaicInteractivePolicy(input.interactiveGenerationPolicy)) return undefined;
   if (input.learningTask !== undefined || !isInteractiveGenerationPolicy(input.interactiveGenerationPolicy)) {
     return input.learningTask;
   }
@@ -24,6 +25,32 @@ export function resolveInteractiveLearningTaskAlias(input: {
       && typeof exploration.expectedOutput === 'string' && exploration.expectedOutput.trim()) return exploration.operation;
   }
   return typeof task === 'string' && task.trim() ? task : undefined;
+}
+
+/** Native authors can return the typed outline without repeating its discriminator.
+ * Accept one complete widget family only. No text matching, default renderer,
+ * or substitution when the page supplies an invalid or ambiguous declaration. */
+function singleNativeWidgetFamily(config: Record<string, unknown>): WidgetType | undefined {
+  const text = (value: unknown) => typeof value === 'string' && !!value.trim();
+  if (!text(config.learnerTask) || 'procedureType' in config) return;
+  const families = ['keyVariables', 'gameType', 'diagramType', 'visualizationType', 'language']
+    .filter(key => Object.hasOwn(config, key));
+  if (families.length !== 1) return;
+  const list = (value: unknown) => Array.isArray(value) && value.length > 0;
+  switch (families[0]) {
+    case 'keyVariables':
+      return text(config.concept) && Array.isArray(config.keyVariables) && config.keyVariables.length > 0
+        && config.keyVariables.every(v => text(v) || (v && typeof v === 'object' && (text(v.name) || text(v.label))))
+        ? 'simulation' : undefined;
+    case 'gameType':
+      return text(config.gameType) && text(config.challenge) && list(config.playerControls) ? 'game' : undefined;
+    case 'diagramType':
+      return text(config.diagramType) && list(config.nodes) ? 'diagram' : undefined;
+    case 'visualizationType':
+      return text(config.visualizationType) && list(config.objects) && list(config.interactions) ? 'visualization3d' : undefined;
+    case 'language':
+      return text(config.language) && text(config.starterCode) ? 'code' : undefined;
+  }
 }
 
 /** The renderer's widget identities are authoritative. Historical choice names
@@ -44,6 +71,38 @@ export function normalizeInteractiveWidgetContract(input: {
   }
   const config = input.widgetOutline as Record<string, unknown>;
   if (!Object.keys(config).length) return invalid('widgetOutline 不能为空');
+  // OpenMAIC plans its own widget. No task aliases or quiz conversion.
+  if (isOpenMaicInteractivePolicy(input.interactiveGenerationPolicy)) {
+    // Both locations describe this page. Adopt an explicit nested discriminator
+    // without guessing a renderer from the subject or another page's decision.
+    let type = input.widgetType;
+    if (isAgencyOpenMaicPolicy(input.interactiveGenerationPolicy) && config.widgetType !== undefined) {
+      if (type !== undefined && type !== config.widgetType) return invalid('页级与 widgetOutline.widgetType 声明冲突');
+      if (!Object.keys(config).some(key => key !== 'widgetType')) return invalid('widgetOutline 缺少设计内容');
+      type = config.widgetType;
+    }
+    if (isAgencyOpenMaicPolicy(input.interactiveGenerationPolicy) && type === undefined) {
+      type = singleNativeWidgetFamily(config);
+    }
+    if (!isWidgetType(type) || !OPENMAIC_INTERACTIVE_OUTLINE_CONSTRAINTS.allowedWidgetTypes.some(kind => kind === type)) {
+      return invalid(`未知 widgetType ${String(type)}`);
+    }
+    // Keep the adopted learner task distinct from the author's worked example.
+    // A section-level choice belongs to one unambiguous page only. Never forward
+    // teacher notes, selection rationale or a sibling's task to a widget writer.
+    if (isAgencyOpenMaicPolicy(input.interactiveGenerationPolicy)
+      && config.learnerTask === undefined && input.interactionDecision
+      && typeof input.interactionDecision === 'object' && !Array.isArray(input.interactionDecision)) {
+      const choice = input.interactionDecision as Record<string, unknown>;
+      const matches = choice.pageId === undefined ? input.sectionInteractivePageCount === 1
+        : typeof choice.pageId === 'string' && !!choice.pageId.trim()
+          && [input.pageId, ...(input.sourcePageIds ?? [])].includes(choice.pageId);
+      if (matches && choice.selected === true && typeof choice.learnerTask === 'string' && choice.learnerTask.trim()) {
+        return { widgetType: type, widgetOutline: { ...config, learnerTask: choice.learnerTask.trim() } };
+      }
+    }
+    return { widgetType: type, widgetOutline: config as WidgetOutline };
+  }
   let widgetType = input.widgetType;
   if (isInteractiveGenerationPolicy(input.interactiveGenerationPolicy) && config.widgetType !== undefined) {
     if (!isWidgetType(config.widgetType)) return invalid(`未知嵌套 widgetType ${String(config.widgetType)}`);

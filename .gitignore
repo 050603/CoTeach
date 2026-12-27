@@ -41,6 +41,7 @@ node_modules/
 # generated browser bundles (rebuilt by postinstall)
 /public/vendor/maic-importer/
 /public/vendor/pdfjs/
+/public/vendor/interactive/
 
 # misc
 .DS_Store

@@ -43,6 +43,8 @@ type _SceneContentKeys = Assert<
     | 'targetLanguage'
     | 'userRequirements'
     | 'allowProceduralSkill'
+    | 'playerManagedNavigation'
+    | 'design'
     | 'editDirective'
     | 'baselineContent'
     | 'pblLoopFallback'

@@ -418,6 +418,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             if (!isStagedQuiz) advanceCompletedScene(sceneId, 'confirmed');
           },
           playerManagedExploration ? (sceneId) => advanceCompletedScene(sceneId, 'exploration') : undefined,
+          matchingScene?.content.type === 'interactive' && matchingScene.content.activityLifecycle === 'openmaic-native-v1',
         );
       };
       const onReset = (event: Event) => {
@@ -922,9 +923,12 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             lectureSessionIdRef.current = null;
           }
           if (currentScene) {
+            const confirmedExploration = currentScene.content.type === 'interactive'
+              && currentScene.content.activityLifecycle === 'openmaic-native-v1'
+              && isPlaybackActivityComplete({ sceneId: currentScene.id, purpose: 'interaction' });
             advanceCompletedScene(
               currentScene.id,
-              currentScene.type === 'quiz' && completedActivitySceneIdsRef.current.has(currentScene.id)
+              confirmedExploration || (currentScene.type === 'quiz' && completedActivitySceneIdsRef.current.has(currentScene.id))
                 ? 'confirmed' : 'automatic',
             );
           }

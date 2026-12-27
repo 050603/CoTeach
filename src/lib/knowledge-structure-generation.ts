@@ -30,7 +30,7 @@ import { normalizeKnowledgeAuthoring, type KnowledgeAuthoring } from '@/lib/cour
 import { lectureSectionGroupId, type TeacherLectureSection } from '@/lib/resource-package/types';
 
 import { upfrontInteractionPlanningPrompt, type teachingInteractionCapabilities } from '@/lib/openmaic/generation/interaction-mode-policy';
-import { INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, baselineInteractiveDesignGuidance, type InteractiveGenerationPolicy } from '@openmaic/generation';
+import { isOpenMaicInteractivePolicy, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, baselineInteractiveDesignGuidance, type InteractiveGenerationPolicy } from '@openmaic/generation';
 
 type ModelCall = typeof callLLM;
 
@@ -833,7 +833,11 @@ export async function generateKnowledgeStructureOnce(
     const prompt = buildKnowledgeGraphPrompt(input, context);
     const existingPlanningMode = context.teachingCapabilities
       ? upfrontInteractionPlanningPrompt({ generationMode: context.teachingCapabilities.mode }) : '';
+    // OpenMAIC chooses widgets from the adopted subject matter when it plans
+    // scenes. Knowledge extraction does not pre-assign controls or tasks.
     const planningMode = context.teachingCapabilities?.mode === 'deep-interaction'
+      && isOpenMaicInteractivePolicy(context.interactiveGenerationPolicy) ? ''
+      : context.teachingCapabilities?.mode === 'deep-interaction'
       && isInteractiveGenerationPolicy(context.interactiveGenerationPolicy)
       ? [existingPlanningMode, baselineInteractiveDesignGuidance(context.interactiveGenerationPolicy),
         context.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY

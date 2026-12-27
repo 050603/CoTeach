@@ -60,7 +60,7 @@ export type { SceneContent as SceneContentBase } from '@openmaic/dsl';
 // callers (e.g. read-only renderers) that want the feature-free skeleton.
 export type { Scene as SceneShape } from '@openmaic/dsl';
 
-export type InteractiveActivityLifecycle = 'player-managed-v1';
+export type InteractiveActivityLifecycle = 'player-managed-v1' | 'openmaic-native-v1';
 
 /**
  * Interactive content - Interactive web page (iframe).

@@ -21,6 +21,7 @@ import { patchHtmlForIframe } from '@openmaic/lib/utils/iframe';
 import { useSceneRuntimeErrors } from './scene-runtime-errors';
 
 export const IFRAME_POOL_CAP = 3;
+const newRevision = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 
 export interface IframeRect {
   readonly left: number;
@@ -30,6 +31,8 @@ export interface IframeRect {
 }
 
 export interface IframePoolEntry {
+  /** Upstream documents own their controls. Only the host can restart the lesson. */
+  readonly nativeHtml?: string;
   /** Identity of this document; iframe WindowProxy survives srcDoc replacement. */
   readonly documentRevision?: string;
   readonly sourceIdentity?: string;
@@ -69,6 +72,7 @@ interface InteractiveIframePoolState {
   /** Monotonic counter; each mount/touch takes the next value. */
   tick: number;
   mount: (sceneId: string, input: MountInput) => void;
+  restartNative: (sceneId: string) => void;
   setRect: (sceneId: string, rect: IframeRect) => void;
   /** A placeholder claims visibility for its scene, recording its owner id. */
   claim: (sceneId: string, owner: string) => void;
@@ -127,8 +131,7 @@ export const useInteractiveIframePool = create<InteractiveIframePoolState>((set)
       }
       // New scene, or content changed: (re)build the entry. A content change here
       // is the one intended reload path.
-      const documentRevision = input.html === undefined ? input.documentRevision
-        : globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+      const documentRevision = input.html === undefined ? input.documentRevision : newRevision();
       const srcDoc = input.html === undefined ? input.srcDoc
         : patchHtmlForIframe(input.html, { initialVisibleTargetIds: input.initialVisibleTargetIds, documentRevision,
           executionPolicy: input.executionPolicy, activityLifecycle: input.activityLifecycle });
@@ -136,6 +139,8 @@ export const useInteractiveIframePool = create<InteractiveIframePoolState>((set)
       // stale message from the previous document can arrive at the host.
       useSceneRuntimeErrors.getState().clearScene(sceneId);
       const entry: IframePoolEntry = {
+        ...(input.executionPolicy === 'learner-paced-v1' && input.activityLifecycle === 'openmaic-native-v1'
+          ? { nativeHtml: input.html } : {}),
         srcDoc,
         src: input.src,
         documentRevision,
@@ -146,6 +151,20 @@ export const useInteractiveIframePool = create<InteractiveIframePoolState>((set)
       };
       const entries = evictLru({ ...state.entries, [sceneId]: entry }, state.activeSceneId);
       return { entries, tick };
+    }),
+
+  // Recreate the isolated document instead of guessing its internal reset
+  // method. Keep ownership and layout while invalidating any late signals.
+  restartNative: (sceneId) =>
+    set((state) => {
+      const entry = state.entries[sceneId];
+      if (!entry?.nativeHtml) return state;
+      const documentRevision = newRevision();
+      const srcDoc = patchHtmlForIframe(entry.nativeHtml, {
+        documentRevision, executionPolicy: 'learner-paced-v1', activityLifecycle: 'openmaic-native-v1',
+      });
+      useSceneRuntimeErrors.getState().clearScene(sceneId);
+      return { entries: { ...state.entries, [sceneId]: { ...entry, srcDoc, documentRevision } } };
     }),
 
   setRect: (sceneId, rect) =>

@@ -22,7 +22,13 @@ CoTeach 当前页面适配使用 `nativeDesignBaseline` 与 `preserveNativeCompo
 
 包内生成模板与本地编译扩展均在本仓库维护。修改时核对实际调用方、提示词或编译政策、检查点指纹和回归；工作区版本号不表示本地扩展已经由上游发布。
 
-互动页面可显式保存 `SceneOutline.interactiveGenerationPolicy = INTERACTIVE_GENERATION_POLICY`（`baseline-interactive-v2`），采用固定上游 [b133169](https://github.com/THU-MAIC/OpenMAIC/tree/b133169d93f2471c52676bb281fd1790a203d571) 的互动选型与内容设计方法。`baselineInteractiveDesignGuidance(policy?)` 供宿主在现有统一小节规划中引用，不增加模型调用或整课规划。版本片段仅作用于 simulation、diagram、code、game、visualization3d，保留宿主运行库地址、动作桥和学习生命周期；新版以模型操作、即时观察和状态解释帮助理解，检测交给章节小测，不强制填写、提交或正确性门槛；中性完成控件只表示学生自主继续课程。`LEGACY_INTERACTIVE_GENERATION_POLICY`（`baseline-interactive-v1`）及无标记历史提示词保持不变，恢复须传原策略；`isInteractiveGenerationPolicy` 可识别两版。`WidgetOutline` 接受结构化变量与开放设计字段，已选择版本的生成器会将范围、单位和额外控制/读数要求完整传递给页面作者。
+## OpenMAIC 互动页面
+
+新任务将 `SceneOutline.interactiveGenerationPolicy` 保存为 `OPENMAIC_COHERENCE_INTERACTIVE_POLICY`（`openmaic-interactive-c8f2e91a-adaptive-v3`）。规划时 `openMaicInteractionPlanningPrompt` 使用 [THU-MAIC/OpenMAIC 的深度交互设计](https://github.com/THU-MAIC/OpenMAIC/tree/c8f2e91a32a1df865f9ccae118e756501a384313/skills/agent-runtime/deep-interactive)。选页按学习目的决定，取消正文类型、相邻类型和页数限制。宿主管理章节考核和时间。学生活动目的由 `widgetOutline.learnerTask` 传给页面作者，具名变量和有序配置按原数据传递。
+
+页面与动作移植自 [OpenMAIC 生成包](https://github.com/THU-MAIC/OpenMAIC/tree/c8f2e91a32a1df865f9ccae118e756501a384313/packages/@openmaic/generation)，采用本包 [MIT 许可](LICENSE)。`generateSceneContent` 和 `generateWidgetContent` 按该策略直接使用 `generateOpenMaicWidgetContent`。`templates/openmaic/` 和 `snippets/openmaic/` 分别保存上游专用模板与片段，按页面类型渲染，支持通过 `design` 传入课程视觉风格。HTML 抽取、经典脚本语法检查、嵌入配置读取、库地址映射、按需公式渲染使用同版本实现。解析失败时省略原始响应日志。KaTeX 沿用宿主安全版本 0.18.2。没有已确认讲稿时，`generateSceneActions` 可根据最终 HTML 的真实控件生成动作。
+
+代码页沿用作者提供的起始代码、测试输入输出和提示，直接填入原生字段。恢复已有任务时传入原标记。`OPENMAIC_AGENCY_INTERACTIVE_POLICY` 保留 adaptive-v2 的输入和格式。`OPENMAIC_ADAPTIVE_INTERACTIVE_POLICY` 保留 adaptive-v1 的选型与创作合同。`OPENMAIC_INTERACTIVE_GENERATION_POLICY`（`openmaic-interactive-c8f2e91a`）保留原始课程结构与格式化行为。旧版 `INTERACTIVE_GENERATION_POLICY`（`baseline-interactive-v2`）、`LEGACY_INTERACTIVE_GENERATION_POLICY`（`baseline-interactive-v1`）及无标记任务继续使用原有模板。切换生成方式不修改历史页面。
 
 ## 输出与失败
 

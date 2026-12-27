@@ -5,7 +5,7 @@ import { withOrganizationMediaPermissions } from "@/lib/organizations/media-poli
 import { durableAdaptiveResource, adaptiveResourceSourceFingerprint } from './adaptive-resource-checkpoints';
 import { courseWorkerScheduler } from '@/lib/course-generation/worker-scheduler';
 import { insertClassroomSupplement } from '@/lib/course-design/workspace';
-import { newInteractiveGenerationPins } from '@/lib/openmaic/generation/interactive-generation-policy';
+import { INTERACTIVE_GENERATION_POLICY, isOpenMaicInteractivePolicy } from '@openmaic/generation';
 import { deferUnsentCourseGeneration } from './admission-requeue';
 import { isExternalCourseGenerationWorkerEnabled } from './capability';
 import { createCourseGenerationUsageRecorder } from '@/lib/course-generation/usage-ledger';
@@ -2110,7 +2110,10 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     await assertGenerationCourseActive(courseId);
     const insertAfter = request.updateTarget?.insertAfterOutlineId;
     if (insertAfter) Object.assign(generationInput, { generationMode: 'deep-interaction',
-      ...newInteractiveGenerationPins({ generationMode: 'deep-interaction' }), enableTTS: true,
+      // Pre-migration supplement jobs were always authored as v2, even
+      // when the parent course itself was a lecture with no interaction pin.
+      interactiveGenerationPolicy: isOpenMaicInteractivePolicy(request.interactiveGenerationPolicy)
+        ? request.interactiveGenerationPolicy : INTERACTIVE_GENERATION_POLICY, enableTTS: true,
       enableImageGeneration: false, enableVideoGeneration: false, enableWebSearch: false });
     Object.assign(generationInput, withOrganizationMediaPermissions(generationInput));
     if (request.updateTarget?.kind === 'teaching-animation') {

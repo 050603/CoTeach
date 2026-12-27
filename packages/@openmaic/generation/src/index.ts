@@ -12,6 +12,7 @@ export {
   generateSceneActions,
   generateSceneContent,
   generateWidgetContent,
+  generateOpenMaicWidgetContent,
   PBLGenerationError,
   resolveImageIds,
 } from './scene-generator.js';
@@ -20,6 +21,7 @@ export type {
   SceneContentFailure,
   SceneContentFailureCode,
   SceneContentOptions,
+  OpenMaicWidgetContentOptions,
 } from './scene-generator.js';
 export { compileTextComponents, nativeTableCellMeasurementInput, measureNativeTableColumnLayout, TextLayoutError } from './text-layout-compiler.js';
 export type { TextMeasure, TextMeasureInput, TextMeasureResult, TextBoxComponent, LabelGridComponent } from './text-layout-compiler.js';
@@ -39,8 +41,22 @@ export {
 } from './generation-retry.js';
 export type { GenerationRetryEvent, GenerationRetryOptions } from './generation-retry.js';
 export { parseActionsFromStructuredOutput } from './action-parser.js';
+export { INTERACTIVE_LIBRARIES, interactiveLibraryUrl, isHostedInteractiveLibraryDirectory } from './interactive-libraries.js';
+export { buildOpenMaicPrompt } from './prompts/loader.js';
+export { mapInteractiveLibraryUrl, rewriteInteractiveLibraries } from './interactive-library-mapper.js';
+export { findInteractiveScriptSyntaxFailure } from './interactive-script-validator.js';
+export { postProcessInteractiveHtml as postProcessOpenMaicInteractiveHtml } from './openmaic-interactive-post-processor.js';
 export { postProcessInteractiveHtml } from './interactive-post-processor.js';
 export {
+  OPENMAIC_INTERACTIVE_COMMIT,
+  OPENMAIC_INTERACTIVE_GENERATION_POLICY,
+  OPENMAIC_ADAPTIVE_INTERACTIVE_POLICY,
+  OPENMAIC_AGENCY_INTERACTIVE_POLICY,
+  OPENMAIC_COHERENCE_INTERACTIVE_POLICY,
+  isAgencyOpenMaicPolicy,
+  isAdaptiveOpenMaicPolicy,
+  isOpenMaicInteractivePolicy,
+  OPENMAIC_INTERACTIVE_OUTLINE_CONSTRAINTS,
   INTERACTIVE_GENERATION_POLICY,
   LEGACY_INTERACTIVE_GENERATION_POLICY,
   isInteractiveGenerationPolicy,
@@ -141,3 +157,5 @@ export { previousUnmeasuredDiagramPrompt, previousMeasuredDiagramPrefixPrompts, 
 export type { DiagramValidationCode, DiagramAllocation, DiagramAllocationBounds, MeasuredDiagramCompilerOptions } from './diagram-compiler.js';
 export { RELATIONSHIP_LAYOUT_VERSION, relationshipSourceFingerprint, diagramRelationshipPresentation } from './relationship-layout.js';
 export type { RelationshipEdge } from './relationship-layout.js';
+
+export { openMaicInteractionPlanningPrompt } from './openmaic-interactive-planning.js';

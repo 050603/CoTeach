@@ -254,11 +254,12 @@ function buildCompleteSceneInner(
         html: content.html,
         ...(content.initialVisibleTargetIds ? { initialVisibleTargetIds: [...content.initialVisibleTargetIds] } : {}),
         ...(content.executionPolicy ? { executionPolicy: content.executionPolicy } : {}),
+        ...(content.activityLifecycle ? { activityLifecycle: content.activityLifecycle } : {}),
         // Ultra Mode widget fields
         widgetType: content.widgetType,
         widgetConfig: content.widgetConfig,
       },
-      actions: content.executionPolicy ? addPageTimingPauses(outline, actions, content.executionPolicy) : actions,
+      actions: content.executionPolicy ? addPageTimingPauses(outline, actions, content.executionPolicy, content.activityLifecycle) : actions,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };

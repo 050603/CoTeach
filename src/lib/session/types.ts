@@ -1042,6 +1042,8 @@ export type TeachingBlueprintPage = {
   /** Concrete material facts projected from the same spoken analysis; preserve exact display text. */
   teachingMaterialDisplayGroups?: import('@openmaic/generation').PageDisplayGroup[];
   interactionPlan?: import('@openmaic/generation').InteractiveTeachingPlan;
+  /** Learner time for OpenMAIC widgets, independent of any scripted stages. */
+  estimatedOperationSec?: number;
   /** Display wording and its teaching responsibility; legacy pages use keyPoints. */
   presentationItems?: TeachingPresentationItem[];
   teachingObjective: string;

@@ -35,6 +35,8 @@ import type { AICallFn, GenerationResult, GenerationCallbacks } from './pipeline
 import { createLogger } from '@openmaic/lib/logger';
 import { formatTeachingConstraintsForPrompt } from '@openmaic/lib/pedagogy/teaching-constraints';
 import { resolveOutlinePromptPlan } from './outline-prompt-plan';
+import { openMaicInteractionPlanningPrompt, usesOpenMaicInteractionPlanning } from './openmaic-interactive-planning';
+import { usesOpenMaicWidget, withInteractiveGenerationPolicy } from './interactive-generation-policy';
 import { applyInteractionModeToOutlines, interactionModePrompt, outlineInteractionPlanningVariables } from './interaction-mode-policy';
 import { splitLongStudentSlides } from './student-slide-duration-policy';
 import { ensureTeachingToolPlans } from './teaching-tool-plan';
@@ -191,6 +193,7 @@ export async function generateSceneOutlinesFromRequirements(
   // Use simplified prompt variables
   const isPblCourse = requirements.pblProfile?.generationTemplate === 'pbl-six-stage';
   const modeVariables = outlineInteractionPlanningVariables(requirements);
+  const openMaic = isPblCourse && usesOpenMaicInteractionPlanning(requirements);
   const promptPlan = resolveOutlinePromptPlan(
     requirements,
     requirements.taskEngineMode === true,
@@ -221,7 +224,7 @@ export async function generateSceneOutlinesFromRequirements(
     requiredTeacherResourceStages: isPblCourse
       ? PBL_REQUIRED_TEACHER_RESOURCE_STAGE_KEYS.join(', ')
       : '',
-    deepInteractionMode: promptPlan.deepInteractionMode,
+    deepInteractionMode: promptPlan.deepInteractionMode && !openMaic,
     ...modeVariables,
     standardMode: !promptPlan.deepInteractionMode && !modeVariables.lecturePlanning,
     generationMode: promptPlan.generationMode,
@@ -245,7 +248,8 @@ export async function generateSceneOutlinesFromRequirements(
       ? `${prompts.system.replace(/^- `diagram` \(optional, for a native process or relationship diagram\):.*$/mu, '')}\n${DIAGRAM_AUTHORING_CONTRACT}`
       : prompts.system;
     const current = applyContinuousLectureOutlinePrompt(requirements, { system, user: prompts.user });
-    const response = await outlineAiCall([current.system, modeVariables.lecturePlanning ? '' : interactionModePrompt(requirements)].filter(Boolean).join('\n\n'), current.user, visionImages);
+    const response = await outlineAiCall([current.system, modeVariables.lecturePlanning ? '' : interactionModePrompt(requirements),
+      openMaic ? openMaicInteractionPlanningPrompt('course', requirements.interactiveGenerationPolicy) : ''].filter(Boolean).join('\n\n'), current.user, visionImages);
     const parsed = parseJsonResponse<
       { languageDirective: string; courseTitle?: string; outlines: SceneOutline[] } | SceneOutline[]
     >(response);
@@ -286,7 +290,8 @@ export async function generateSceneOutlinesFromRequirements(
     // Scene types and cadence are curriculum decisions made by the selected
     // outline planner. Do not manufacture interaction pages after planning:
     // that was the source of low-value "click next / view details" filler.
-    const contractOutlines = applyInteractionModeToOutlines(enforcePblOutlineContract(enriched, requirements), requirements);
+    const planned = applyInteractionModeToOutlines(enforcePblOutlineContract(enriched, requirements), requirements);
+    const contractOutlines = openMaic ? planned.map(outline => withInteractiveGenerationPolicy(outline, requirements.interactiveGenerationPolicy)) : planned;
     const durationSafeOutlines = splitLongStudentSlides(contractOutlines);
     const parentActivities = (requirements.pblActivityCatalog ?? []).map((activity) => ({
       id: activity.activityId,
@@ -362,6 +367,9 @@ export function applyOutlineFallbacks(
   hasLanguageModel: boolean,
   options: { allowProceduralSkill?: boolean; personalProject?: boolean } = {},
 ): SceneOutline {
+  // Native widgets are already typed by the upstream plan. A missing widget
+  // must not become an invented simulation based on its title or vocabulary.
+  if (usesOpenMaicWidget(outline) && outline.audience !== 'teacher') return outline;
   const normalizedOutline = normalizeInteractiveIntent(outline.type === 'quiz' && outline.estimatedDuration == null
     ? { ...outline, estimatedDuration: inferQuizOutlineDurationSec(outline) }
     : outline);
@@ -413,13 +421,17 @@ export function enforcePblOutlineContract(
 ): SceneOutline[] {
   if (requirements.pblProfile?.generationTemplate !== 'pbl-six-stage') return outlines;
 
+  const openMaic = usesOpenMaicInteractionPlanning(requirements);
   const normalized = outlines.map((outline) => {
-    const next = normalizeInteractiveIntent({
+    const staged = {
       ...outline,
       ...(normalizePblStageKey(outline.stageKey)
         ? { stageKey: normalizePblStageKey(outline.stageKey) }
         : {}),
-    });
+    };
+    // In native mode the author owns the page type, even if its resources
+    // contain a code sample. PBL still owns the teacher/student boundary.
+    const next = openMaic ? staged : normalizeInteractiveIntent(staged);
     const stage = PBL_STAGE_DEFINITIONS.find((item) => item.key === next.stageKey);
     if (!stage) {
       // An unlabelled PBL outline is never allowed to become student content

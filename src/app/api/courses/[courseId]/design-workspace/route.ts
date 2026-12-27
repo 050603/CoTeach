@@ -2,6 +2,7 @@ import { isCompleteSupplementScene } from '@/lib/course-generation/interactive-s
 import { insertClassroomSupplement } from '@/lib/course-design/workspace';
 import { applyInteractionModeToOutlines } from '@/lib/openmaic/generation/interaction-mode-policy';
 import { isCourseMindMapSourceFingerprintCurrent } from '@/lib/course-mind-map/source';
+import { newInteractiveGenerationPins } from '@/lib/openmaic/generation/interactive-generation-policy';
 import { newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { IMAGE_GUIDANCE_VERSION } from '@/lib/openmaic/generation/image-grounded-guidance';
 import { animationResourceSourceFingerprint } from '@/lib/course-generation/teaching-animation-resource-state';
@@ -584,6 +585,7 @@ async function queueClassroomCandidate(
     ...previous, generationRecovery: undefined,
     generationPolicyVersion: resolveCourseGenerationPolicyPins().generationPolicyVersion,
     ...newCourseGenerationExecutionPins(),
+    ...newInteractiveGenerationPins({ generationMode: anchor ? 'deep-interaction' : previous.generationMode }),
     imageGuidanceVersion: IMAGE_GUIDANCE_VERSION,
     courseId: course.id,
     authoringRequestId: randomUUID(),

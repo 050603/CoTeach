@@ -20,6 +20,8 @@ import { calibrateGeneratedVisualCues } from '../generation/semantic-visual-cues
 import { auditSlideLayout } from '../generation/slide-layout-audit';
 import { bindRelationshipPresentationToSpeech } from '../relationship-presentation';
 import { compileManuscriptInteractiveActions } from '../generation/manuscript-interactive-actions';
+import { interactiveTeachingTargets } from '../generation/interactive-quality';
+import { auditNativeInteractivePage, createInteractiveMountVerifier } from './interactive-mount-audit';
 import { normalizePageDisplayGroups, projectPageDisplayGroups } from '@/lib/course-design/page-display-groups';
 import { scopeSourceSequenceContracts, pageSourceSequenceUses } from '@/lib/textbook/source-sequence-use';
 import { selectedFigureIds } from '@/lib/textbook/figure-use';
@@ -29,7 +31,7 @@ import {
   withCourseGenerationAiCallContext,
 } from './course-generation-ai-call';
 import { prepareVideoTimingRequests } from './video-timing-plan';
-import { INTERACTIVE_GENERATION_POLICY } from '@openmaic/generation';
+import { INTERACTIVE_GENERATION_POLICY, OPENMAIC_AGENCY_INTERACTIVE_POLICY, OPENMAIC_COHERENCE_INTERACTIVE_POLICY, isOpenMaicInteractivePolicy } from '@openmaic/generation';
 import { allocateTeachingStageTiming } from './teaching-stage-timing-plan';
 import type { VideoProviderId } from '@openmaic/lib/media/types';
 import { createStageAPI } from '@openmaic/lib/api/stage-api';
@@ -128,7 +130,7 @@ import { nativeCapacityTypography, prepareTeachingPageCapacity, usesFullPageTeac
 import { withAuxiliaryAuthoring, isAuxiliaryAuthoringError, type AuxiliaryAuthoringHooks } from './auxiliary-authoring';
 import { hasCompatibleOutlinePlan, resolveGenerationOutlineSelection, getOutlineSourcePageIds, isOutlineWithinSourceSelection,
   type TestLessonGenerationTarget } from '@/lib/course-generation/generation-scope';
-import { OPENMAIC_GENERATION_BASELINE } from '@openmaic/lib/generation/openmaic-baseline';
+import { OPENMAIC_GENERATION_BASELINE, widgetSourcePassages } from '../generation/openmaic-baseline';
 import { slideVisualOperation } from '@openmaic/lib/generation/slide-visual-projection';
 import { usesRestoredSlideAuthoring } from '@openmaic/lib/generation/restored-slide-authoring';
 import { previousSlideVisualContentFingerprints, previousSlideVisualRequestFingerprints, previousStoredSlideVisualRequestFingerprints, slideVisualContentFingerprint, slideVisualRequestFingerprint, relationshipLayoutContentFingerprint } from '@/lib/course-generation/slide-visual-checkpoints';
@@ -157,7 +159,7 @@ import {
   PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION,
   usesTeacherExplanationGuidancePolicy,
 } from '@openmaic/lib/generation/course-generation-policy';
-import { activeInteractiveGenerationPolicy, withInteractiveGenerationPolicy } from '../generation/interactive-generation-policy';
+import { activeInteractiveGenerationPolicy, usesOpenMaicWidget, withInteractiveGenerationPolicy } from '../generation/interactive-generation-policy';
 import type {
   GeneratedInteractiveContent,
   GeneratedPBLContent,
@@ -522,6 +524,9 @@ export interface GenerateClassroomOptions extends AuxiliaryAuthoringHooks {
   /** Acceptance runs preserve the actual first output and never purchase an
    * optional geometry or visual-action rewrite. Production recovery defaults are intact. */
   firstAuthoringOnly?: boolean;
+  /** Opt in to a browser audit of assembled v3 widgets, including restored
+   * drafts. It is independent of the paid content and action checkpoints. */
+  auditNativeInteractions?: true;
   /** Private, stable asset namespace across recovery of this generation. */
   resourceClassroomId?: string;
   /** Omit to use restored whole-page native PPT design; false preserves explicit historical replay. */
@@ -1334,7 +1339,7 @@ async function generateClassroomInternal(
     }),
     thinking: contentThinking,
     timeoutMs: resolveLlmRequestTimeoutMs('long-generation'),
-    maxRetries: MAX_COURSE_STAGE_MODEL_REQUESTS - 1,
+    maxRetries: isOpenMaicInteractivePolicy(interactiveGenerationPolicy) ? 0 : MAX_COURSE_STAGE_MODEL_REQUESTS - 1,
     streamResponse: true,
     executionBudget,
   });
@@ -1442,6 +1447,8 @@ async function generateClassroomInternal(
     ? `${originalVisualActionVersion}:confirmed-slide-cues-${input.hostMicrocoursePolicy.split('-').at(-1)}`
     : boundPageGuidance ? `${originalVisualActionVersion}:bound-page-guidance-v1` : originalVisualActionVersion;
   const playerManagedExploration = boundPageGuidance || usesPlayerManagedInteractiveMicrocourse(input.hostMicrocoursePolicy);
+  const verifyInteractiveMount = playerManagedExploration
+    ? createInteractiveMountVerifier(recordQualityDiagnostic, options.signal) : undefined;
   const usePlannedInteractiveOperations = usesFirstPassInteractiveMicrocourse(input.hostMicrocoursePolicy);
   const stableCanvasLayout = boundPageGuidance || input.hostMicrocoursePolicy === INTERACTIVE_HOST_MICROCOURSE_POLICY;
   const bindManuscriptToNativeTargets = (outline: SceneOutline) => (playerManagedExploration && input.enableInteractiveWhiteboard === false
@@ -2192,10 +2199,14 @@ async function generateClassroomInternal(
     completedTrialQuizAuthoringOutlines.set(page.id, authoringOutline);
   }
   type PageAuthoringPolicies = { teachingNarrationPolicy: string; quizPolicy: string;
+    singlePlayerNavigation?: boolean;
     assessmentPolicy?: string; includeCanonicalKnowledge?: boolean; legacyCasePlanningMetadata?: boolean; legacyManuscriptAnchors?: boolean };
   const currentPageAuthoringPolicies: PageAuthoringPolicies = { teachingNarrationPolicy: TEACHING_NARRATION_VERSION,
-    quizPolicy: QUIZ_GENERATION_POLICY_VERSION, includeCanonicalKnowledge: true };
-  const previousPageAuthoringPolicies: PageAuthoringPolicies[] = [{ ...currentPageAuthoringPolicies, legacyManuscriptAnchors: true }, {
+    quizPolicy: QUIZ_GENERATION_POLICY_VERSION, includeCanonicalKnowledge: true, singlePlayerNavigation: true };
+  const usesPlayerNavigation = (page: SceneOutline) => playerManagedExploration && page.type === 'interactive'
+    && page.widgetType === 'simulation' && page.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY;
+  const oldNavigationPolicies = { ...currentPageAuthoringPolicies, singlePlayerNavigation: false };
+  const previousPageAuthoringPolicies: PageAuthoringPolicies[] = [{ ...oldNavigationPolicies, legacyManuscriptAnchors: true }, {
     teachingNarrationPolicy: 'section-continuous-narration-v39-bound-contributions-and-source-relations',
     quizPolicy: 'grounded-section-quiz-v22-source-relations-and-explicit-premises',
     includeCanonicalKnowledge: true,
@@ -2245,13 +2256,21 @@ async function generateClassroomInternal(
         quizPolicy: safeOutline.type === 'quiz' ? policies.quizPolicy : null,
         generationVision,
         narrationPolicy: safeOutline.generationPurpose === 'knowledge-teaching' ? generationPolicyVersion : null,
-        ...(safeOutline.type === 'interactive' && usesSemanticInteractivePresentationPolicy(generationPolicyVersion)
+        ...(usesOpenMaicWidget(safeOutline) ? { interactiveActivityLifecycle: 'openmaic-native-v1' } : {}),
+        ...(usesOpenMaicWidget(safeOutline) && safeOutline.interactiveGenerationPolicy === OPENMAIC_COHERENCE_INTERACTIVE_POLICY
+          ? { widgetSourcePassages: widgetSourcePassages(safeOutline, {
+            sourceEvidence: options.sourceEvidence, sourceKnowledgePoints: options.sourceKnowledgePoints,
+            sourceSequenceContracts: options.sourceSequenceContracts, referenceMaterials: input.referenceMaterials,
+          }) } : {}),
+        ...(safeOutline.type === 'interactive' && !usesOpenMaicWidget(safeOutline) && usesSemanticInteractivePresentationPolicy(generationPolicyVersion)
           ? { interactivePresentationPolicy: 'semantic-fields-v1' } : {}),
-        ...(safeOutline.type === 'interactive' && playerManagedExploration
+        ...(safeOutline.type === 'interactive' && !usesOpenMaicWidget(safeOutline) && playerManagedExploration
           ? { interactiveActivityLifecycle: 'player-managed-v1' } : {}),
-        ...(safeOutline.type === 'interactive' && usePlannedInteractiveOperations
+        ...(usesPlayerNavigation(safeOutline) && policies.singlePlayerNavigation
+          ? { explorationNavigation: 'single-owner-v1' } : {}),
+        ...(safeOutline.type === 'interactive' && !usesOpenMaicWidget(safeOutline) && usePlannedInteractiveOperations
           ? { usePlannedInteractiveOperations: true } : {}),
-        ...(safeOutline.type === 'interactive' && stableCanvasLayout ? { stableCanvasLayout: true } : {}),
+        ...(safeOutline.type === 'interactive' && !usesOpenMaicWidget(safeOutline) && stableCanvasLayout ? { stableCanvasLayout: true } : {}),
         ...(bindManuscriptToNativeTargets(safeOutline) ? { manuscriptCueTargets: 'native-v1' } : {}),
         pipeline: 'adaptive-course-page-v4',
         ...(safeOutline.teachingBrief?.teachingPlan?.presentationTypography
@@ -2399,6 +2418,14 @@ async function generateClassroomInternal(
         ] : [])];
       const compatiblePageFingerprints = compatiblePageContexts.map(({ progression, quizContext }) =>
         pageFingerprint(safeOutline, actualTaughtContext, quizContext, progression));
+      // Reuse a paid draft only under its original page identity. The new
+      // prompt removes conflicting navigation instructions, not lesson data.
+      if (usesPlayerNavigation(safeOutline)) {
+        for (const { progression, quizContext } of [...compatiblePageContexts,
+          { progression: confirmedProgression, quizContext: prepared.quizNarrationContext }]) {
+          compatiblePageFingerprints.push(pageFingerprint(safeOutline, actualTaughtContext, quizContext, progression, oldNavigationPolicies));
+        }
+      }
       // Completed teaching pages keep their audited source/narration reuse.
       // A new quiz authoring policy must author its own questions: do not relabel
       // an older complete quiz, content stage or actions as the current policy.
@@ -2586,10 +2613,10 @@ async function generateClassroomInternal(
       const generateNarrationDraft = async () => {
         if (safeOutline.type !== 'quiz' && safeOutline.teachingBrief?.manuscript && !prepared.contentOnly) {
           const narration = bindTeachingManuscript(safeOutline, options.teachingManuscripts ?? []);
-          // The interactive author receives this same immutable manuscript.
+          // Interactive pages use this immutable manuscript for playback and assessment.
           // Quiz authoring can overlap HTML generation once the ordinary page
           // structure is frozen. Map authoring still waits for actual HTML.
-          if (safeOutline.type === 'interactive' && (playerManagedExploration
+          if (safeOutline.type === 'interactive' && (playerManagedExploration || usesOpenMaicWidget(safeOutline)
             || safeOutline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY)) {
             recordProjectedTeachingEvidence(safeOutline, narration.segments.map(segment => ({ text: segment.text })));
             if (!identityCheckpoint && ttsTimingSelection.providerId === 'qwen-tts' && !animationTeachingPage) {
@@ -2745,6 +2772,9 @@ async function generateClassroomInternal(
               try {
                 generated = await generateSceneContent(
                   safeOutline,
+                  // A native widget is fully specified by its upstream outline.
+                  // Retain request identity, checkpoint and cost accounting only.
+                  usesOpenMaicWidget(safeOutline) ? pageContentCall :
                   independentNarration && !visualProjection ? withTeachingSlideGuidance(trackedContentAiCall, safeOutline, (response) => {
                     rawTeachingSlide = response;
                   }, options.teachingAuthoringKnowledge ?? options.sourceKnowledgePoints) : trackedContentAiCall,
@@ -2764,7 +2794,8 @@ async function generateClassroomInternal(
                     ? { interactiveSubmissionPolicy: 'editable-resubmission-v1' as const } : {}),
                   ...(usesSemanticInteractivePresentationPolicy(generationPolicyVersion)
                     ? { interactivePresentationPolicy: 'semantic-fields-v1' as const } : {}),
-                  ...(playerManagedExploration ? { interactiveActivityLifecycle: 'player-managed-v1' as const } : {}),
+                  ...(playerManagedExploration ? { interactiveActivityLifecycle: 'player-managed-v1' as const, verifyInteractiveMount,
+                    onInteractiveDiagnostic: (message: string) => recordQualityDiagnostic(`${safeOutline.title}：${message}`) } : {}),
                   ...(usePlannedInteractiveOperations ? { usePlannedInteractiveOperations: true } : {}),
                   ...(stableCanvasLayout ? { stableCanvasLayout: true } : {}),
                   ...(bindManuscriptToNativeTargets(safeOutline) ? { bindManuscriptToNativeTargets: true } : {}),
@@ -3054,7 +3085,7 @@ async function generateClassroomInternal(
         ? (restoredActionsPayload as { teachingToolPlan?: SceneOutline['teachingToolPlan'] }).teachingToolPlan
         : undefined;
       const canProjectManuscript = manuscriptVisualActions && 'elements' in content && !content.continuationPages?.length
-        || playerManagedExploration && safeOutline.type === 'interactive' && 'html' in content;
+        || (playerManagedExploration || usesOpenMaicWidget(safeOutline)) && safeOutline.type === 'interactive' && 'html' in content;
       if (canProjectManuscript && teachingNarration) {
         // Visual authors return guidance only. An existing action checkpoint
         // supplies its actual speech; fresh authors use the already bound and
@@ -3121,7 +3152,10 @@ async function generateClassroomInternal(
           if (teachingAnimationPolicy) adoptedAnimationDiagnostics = [...new Set(compiled.issues.map((issue) => issue.message))];
           for (const issue of compiled.issues) recordQualityDiagnostic(`${safeOutline.title}：${issue.message}`);
         } else if (safeOutline.type === 'interactive' && 'html' in content) {
-          actions = compileManuscriptInteractiveActions({ outline: safeOutline, content, narration: teachingNarration });
+          // A restored content checkpoint may not have a receipt in this run.
+          const mounted = usesOpenMaicWidget(safeOutline) ? undefined
+            : await verifyInteractiveMount?.(content, interactiveTeachingTargets(safeOutline));
+          actions = compileManuscriptInteractiveActions({ outline: safeOutline, content, narration: teachingNarration, mounted });
         } else {
           actions = teachingNarration.segments.map((segment) => ({ id: segment.id, type: 'speech' as const, text: segment.text }));
         }
@@ -3825,7 +3859,7 @@ async function generateClassroomInternal(
     for (const { outline, index } of indexed) {
       if (outline.type === 'interactive' && outline.teachingBrief?.manuscript
         && (usesParallelInteractiveMicrocourse(input.hostMicrocoursePolicy)
-          || outline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY)
+          || usesOpenMaicWidget(outline) || outline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY)
         && !contentPages.some(page => page.index === index)) startReadyDraft(outline, index);
     }
     preparedContentDrafts = await mapWithConcurrencySettledOnError(contentPages, sceneConcurrency,
@@ -4000,9 +4034,31 @@ async function generateClassroomInternal(
         ? { allocation: 'equal-questions-v1' as const } : {}) })));
   const teacherReviewItems = collectGeneratedTeacherReviewItems({ outlines, scenes });
   const generatedTeacherReviewSummary = teacherReviewSummary(teacherReviewItems);
+  // V2 keeps its automatic browser audit. V3 normally relies on the native
+  // author's HTML extraction and script syntax checks. Only a requested run
+  // adds browser evidence, after both the content and scene checkpoints.
+  const auditNativeInteractions = interactiveGenerationPolicy === OPENMAIC_AGENCY_INTERACTIVE_POLICY
+    || (interactiveGenerationPolicy === OPENMAIC_COHERENCE_INTERACTIVE_POLICY && options.auditNativeInteractions === true);
+  const nativePages = auditNativeInteractions
+    ? scenes.flatMap(({ content, title, id, outlineId }) =>
+      content.type === 'interactive' && content.activityLifecycle === 'openmaic-native-v1'
+        && content.executionPolicy === 'learner-paced-v1' && content.html
+        ? [{ content: { ...content, html: content.html }, title, id, outlineId }] : [])
+    : [];
+  const interactiveAudit = (await mapWithConcurrencySettledOnError(nativePages, 2, async page => {
+    const result = await auditNativeInteractivePage(page.content, options.signal);
+    return { sceneId: page.id, outlineId: page.outlineId, ...result };
+  })).flatMap((result, i) => {
+    if (!result) return [];
+    for (const warning of result.warnings) recordQualityDiagnostic(`${nativePages[i]!.title}：${warning}`);
+    return [result];
+  });
+  const runtimeFault = interactiveAudit.some(page => page.status === 'runtime-error');
+  const auditUnavailable = interactiveAudit.some(page => page.status === 'unavailable');
   const qualityReport: CourseQualityReport = {
     status: 'not-checked',
-    ok: true,
+    ok: !runtimeFault && !auditUnavailable,
+    ...(interactiveAudit.length ? { interactiveAudit } : {}),
     corrections: [],
     warnings: [...new Set(generationWarnings)],
     baselineVersion: `${OPENMAIC_GENERATION_BASELINE.release}@${OPENMAIC_GENERATION_BASELINE.releaseCommit.slice(0, 7)}/${OPENMAIC_GENERATION_BASELINE.package}@${OPENMAIC_GENERATION_BASELINE.version}`,
@@ -4012,7 +4068,7 @@ async function generateClassroomInternal(
     teachingEnhancementVersion: TEACHING_ENHANCEMENT_VERSION,
     narrationEnhancementVersion: TEACHING_NARRATION_VERSION,
     reviewPolicyVersion: generationPolicyVersion,
-    disposition: 'ready',
+    disposition: runtimeFault ? 'needs-review' : auditUnavailable ? 'audit-unavailable' : 'ready',
   };
   log.info(`Pipeline complete: ${scenes.length} scenes generated`);
 

@@ -3,7 +3,9 @@ import {
   adaptOutlineToOpenMaicBaseline,
   generateOpenMaicBaselineContent,
   generateOpenMaicBaselineSlideActions,
+  generateOpenMaicWidgetActions,
 } from './openmaic-baseline';
+import { usesOpenMaicWidget } from './interactive-generation-policy';
 /**
  * Stage 2: Scene content and action generation.
  *
@@ -46,7 +48,9 @@ import { buildPrompt, PROMPT_IDS } from '@openmaic/lib/prompts';
 import { DEFAULT_LANGUAGE_DIRECTIVE } from './outline-generator';
 import { postProcessInteractiveHtml } from './interactive-post-processor';
 import { extractInteractiveHtml } from '@openmaic/generation/interactive-html';
-import { findInteractiveRuntimeContractIssues } from './interactive-quality';
+import { findInteractiveRuntimeContractIssues, interactiveTeachingTargets, type VerifyInteractiveMount } from './interactive-quality';
+import { repairControlBindings } from './interactive-control-bindings';
+import { bindInteractiveState } from '../utils/interactive-state-compiler';
 import { extractInteractiveElements } from './interactive-element-inventory';
 import { formatTeachingBrief } from './teaching-brief';
 import { parseActionsFromStructuredOutput } from './action-parser';
@@ -97,7 +101,7 @@ const PLAYER_MANAGED_EXPLORATION = `## Exploration controls and classroom lifecy
 - Initialize the real model and bind working controls after DOM readiness. The player checks the initial view and owns readiness. Keep all adopted teaching target IDs on real elements.
 - Provide one always-enabled native <button type="button" data-activity-complete>完成探索</button>. This is learner-controlled navigation with no answer, correctness, saved record, minimum operations or time requirement. The player handles its click. Do not write a completion handler or auto-advance the page.
 - Provide one native <button type="button" data-activity-reset>重置探索</button>. Its click handler restores the real initial model, controls, feedback and any local observations before the player announces the reset. Keep the model usable after either control is clicked.
-- Ground every explanation shown after a manipulation in the adopted sources and saved manuscript. State qualitative comparisons with their stated control conditions. Use drawing geometry, animation speed and program formulas to demonstrate the sourced relationships. Support each causal explanation with the adopted source or manuscript. Ground an oscillation-frequency explanation in observed repeats per unit time and the adopted control conditions, preserving the separate amplitude and frequency readings.
+- Ground every explanation shown after a manipulation in the adopted sources and saved manuscript. Keep the stated control conditions. Draw geometry, labels and readings from the same model state on first display, edits and reset.
 - Preserve causal manipulation, immediate state-dependent explanations, local runtime and the event.data.type teaching action bridge. The player handles the three lifecycle events. Do not call, define or assign window.__maicActivity. Do not write a replacement postMessage protocol.`;
 
 function withPlayerManagedExploration(system: string): string {
@@ -205,6 +209,8 @@ export interface SceneContentOptions {
   /** First-pass semantic field layout; saved historical HTML is never rewritten. */
   interactivePresentationPolicy?: 'semantic-fields-v1';
   interactiveActivityLifecycle?: import('../types/stage').InteractiveActivityLifecycle;
+  verifyInteractiveMount?: VerifyInteractiveMount;
+  onInteractiveDiagnostic?: (message: string) => void;
   usePlannedInteractiveOperations?: boolean;
   stableCanvasLayout?: boolean;
   bindManuscriptToNativeTargets?: boolean;
@@ -503,6 +509,13 @@ export async function generateSceneContent(
     textMeasure,
     signal,
   } = options;
+  if (usesOpenMaicWidget(outline)) {
+    return generateOpenMaicBaselineContent(outline, aiCall, {
+      languageDirective, onFailure: options.onFailure, canonicalNarration: options.canonicalNarration,
+      sourceEvidence: options.sourceEvidence, sourceKnowledgePoints: options.sourceKnowledgePoints,
+      sourceSequenceContracts: options.sourceSequenceContracts, referenceMaterials: options.referenceMaterials,
+    });
+  }
   const teachingSourceContext = outline.type === 'quiz'
     ? quizSupplementarySourceContext(userRequirements?.teachingSourceContext, options.sourceEvidence)
     : userRequirements?.teachingSourceContext;
@@ -558,6 +571,7 @@ export async function generateSceneContent(
         : options.interactiveSubmissionPolicy,
     );
     const generated = await generateOpenMaicBaselineContent(executableOutline, interactiveAiCall, {
+      playerManagedNavigation: activityLifecycle === 'player-managed-v1',
       assignedImages,
       imageMapping,
       visionEnabled,
@@ -570,29 +584,56 @@ export async function generateSceneContent(
     if (!generated || !('html' in generated)) return null;
     const protocolTargets = {
       requireReady: interactionPlan?.version === 'guided-operation-v1' || options.interactiveExecutionPolicy === 'learner-paced-v1',
-      requiredTargetIds: interactionPlan ? [...interactionPlan.initialVisibleTargetIds,
-        ...interactionPlan.stages.flatMap(stage => stage.targetIds)] : undefined,
+      requiredTargetIds: interactiveTeachingTargets(outline),
     };
+    // Historical free-design drafts used a player-owned lifecycle. Read that
+    // saved marker only at assembly time, never as an authoring policy. Missing
+    // pins and legacy activities with student submissions stay on their own API.
+    const savedPolicy: string | undefined = outline.interactiveGenerationPolicy;
+    const canUsePlayer = options.interactiveExecutionPolicy === 'learner-paced-v1'
+      && (executableOutline.widgetType === 'simulation' || executableOutline.widgetType === 'diagram');
+    if (canUsePlayer && savedPolicy === 'baseline-interactive-v3' && options.interactiveActivityLifecycle === 'player-managed-v1') {
+      activityLifecycle = options.interactiveActivityLifecycle;
+    }
     let protocolIssues = findInteractiveRuntimeContractIssues(generated.html, { ...protocolTargets, activityLifecycle });
     // An exploration may expose working native navigation controls alongside
     // a standalone JS compatibility shim. The player can own those controls
     // without interpreting the shim or changing the adopted learning task.
-    if (protocolIssues.length && !activityLifecycle && options.interactiveExecutionPolicy === 'learner-paced-v1'
-      && (executableOutline.widgetType === 'simulation' || executableOutline.widgetType === 'diagram')
-      && outline.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY
-      && !findInteractiveRuntimeContractIssues(generated.html, { ...protocolTargets, activityLifecycle: 'player-managed-v1' }).length) {
+    if (protocolIssues.length && !activityLifecycle && canUsePlayer && savedPolicy === INTERACTIVE_GENERATION_POLICY) {
+      const nativeIssues = findInteractiveRuntimeContractIssues(generated.html, { ...protocolTargets, activityLifecycle: 'player-managed-v1' });
+      // The controls themselves may be created during mount. Never deliver
+      // this candidate unless the native checks or mounted proof succeed.
       activityLifecycle = 'player-managed-v1';
-      protocolIssues = [];
+      protocolIssues = nativeIssues;
+    }
+    let html = generated.html;
+    if (activityLifecycle === 'player-managed-v1' && options.interactiveExecutionPolicy === 'learner-paced-v1') {
+      const repaired = repairControlBindings(html);
+      html = bindInteractiveState(repaired);
+      if (html !== generated.html) {
+        const after = findInteractiveRuntimeContractIssues(html, { ...protocolTargets, activityLifecycle });
+        if (after.some(issue => !protocolIssues.includes(issue))) html = generated.html;
+        else {
+          protocolIssues = after;
+          if (repaired !== generated.html) options.onInteractiveDiagnostic?.('已移除布局外框上与内部表单控件重复的标识，保留标签与控件的绑定。');
+        }
+      }
+    }
+    const content = { ...generated, html,
+      ...(options.interactiveExecutionPolicy ? { executionPolicy: options.interactiveExecutionPolicy } : {}),
+      ...(activityLifecycle ? { activityLifecycle } : {}),
+      ...(interactionPlan ? { initialVisibleTargetIds: [...interactionPlan.initialVisibleTargetIds] } : {}) };
+    if ((activityLifecycle === 'player-managed-v1' || canUsePlayer && savedPolicy === INTERACTIVE_GENERATION_POLICY)
+      && options.verifyInteractiveMount) {
+      const mounted = await options.verifyInteractiveMount(content, protocolTargets.requiredTargetIds, protocolIssues);
+      if (mounted) protocolIssues = findInteractiveRuntimeContractIssues(content.html, { ...protocolTargets, activityLifecycle, mounted });
     }
     if (protocolIssues.length) {
       log.error(`Interactive "${outline.title}" cannot synchronize player state: ${protocolIssues.join('; ')}`);
       options.onFailure?.({ code: 'invalid-model-output', detail: protocolIssues.join('; ') });
       return null;
     }
-    return { ...generated,
-      ...(options.interactiveExecutionPolicy ? { executionPolicy: options.interactiveExecutionPolicy } : {}),
-      ...(activityLifecycle ? { activityLifecycle } : {}),
-      ...(interactionPlan ? { initialVisibleTargetIds: [...interactionPlan.initialVisibleTargetIds] } : {}) };
+    return content;
   }
 
   switch (outline.type) {
@@ -1014,6 +1055,10 @@ export async function generateWidgetContent(
   languageDirective?: string,
   options: { allowProceduralSkill?: boolean; pblContext?: string } = {},
 ): Promise<GeneratedInteractiveContent | null> {
+  if (usesOpenMaicWidget(outline)) {
+    const content = await generateOpenMaicBaselineContent(outline, aiCall, { languageDirective });
+    return content && 'html' in content ? content : null;
+  }
   const widgetType = outline.widgetType;
   const widgetOutline = outline.widgetOutline;
   const pblContext = options.pblContext ?? formatPblSceneContext(outline);
@@ -1034,7 +1079,7 @@ export async function generateWidgetContent(
         conceptName: widgetOutline.concept || outline.title,
         conceptOverview: outline.description,
         keyPoints: (outline.keyPoints || []).join('\n'),
-        variables: widgetOutline.keyVariables?.join(', ') || '',
+        variables: Array.isArray(widgetOutline.keyVariables) ? widgetOutline.keyVariables.join(', ') : '',
         designIdea: '',
         languageDirective: languageDirective || '',
       };
@@ -1190,6 +1235,11 @@ export async function generateSceneActions(
   aiCall: AICallFn,
   options: SceneActionsOptions = {},
 ): Promise<Action[]> {
+  if (usesOpenMaicWidget(outline) && 'html' in content) {
+    const actions = await generateOpenMaicWidgetActions(outline, content, aiCall, options);
+    return options.enableInteractiveWhiteboard === false
+      ? actions.filter(action => !action.type.startsWith('wb_')) : actions;
+  }
   if (options.enableInteractiveWhiteboard === false) {
     outline = { ...outline, teachingToolPlan: outline.teachingToolPlan?.filter((plan) => plan.tool !== 'whiteboard') };
     const originalAiCall = aiCall;
@@ -1484,7 +1534,8 @@ export function createSceneWithActions(
   actions: Action[],
   api: ReturnType<typeof createStageAPI>,
 ): string | null {
-  const timedActions = addPageTimingPauses(outline, actions, 'html' in content ? content.executionPolicy : undefined);
+  const timedActions = addPageTimingPauses(outline, actions, 'html' in content ? content.executionPolicy : undefined,
+    'html' in content ? content.activityLifecycle : undefined);
   const pblMetadata = {
     ...(outline.stageKey ? { stageKey: outline.stageKey } : {}),
     ...(outline.stageLabel ? { stageLabel: outline.stageLabel } : {}),

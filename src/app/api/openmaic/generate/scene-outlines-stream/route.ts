@@ -36,6 +36,7 @@ import { resolveCourseGenerationMode, resolveOutlinePromptPlan } from '@openmaic
 import { activeInteractiveGenerationPolicy, newInteractiveGenerationPins, withInteractiveGenerationPolicy } from '@/lib/openmaic/generation/interactive-generation-policy';
 import { COURSE_GENERATION_POLICY_VERSION } from '@/lib/openmaic/generation/course-generation-policy';
 import { baselineInteractiveDesignGuidance } from '@openmaic/generation';
+import { openMaicInteractionPlanningPrompt, usesOpenMaicInteractionPlanning } from '@openmaic/lib/generation/openmaic-interactive-planning';
 import { applyInteractionModeToOutlines, interactionModePrompt, outlineInteractionPlanningVariables } from '@openmaic/lib/generation/interaction-mode-policy';
 import {
   buildOpenMaicBaselineOutlinePrompt,
@@ -340,8 +341,6 @@ async function handlePost(req: NextRequest) {
       ...(!organizationWhiteboardAllowed() ? { enableInteractiveWhiteboard: false } : {}),
       ...(!submittedRequirements.generationPolicyVersion || submittedRequirements.generationPolicyVersion === COURSE_GENERATION_POLICY_VERSION
         ? newInteractiveGenerationPins({ generationMode: resolveCourseGenerationMode(submittedRequirements) }) : {}) };
-    const interactiveGenerationPolicy = activeInteractiveGenerationPolicy({ ...requirements,
-      generationMode: resolveCourseGenerationMode(requirements) });
     requirementSnippet = requirements?.requirement?.substring(0, 60);
 
     if (
@@ -410,6 +409,10 @@ async function handlePost(req: NextRequest) {
     // Check if Interactive Mode or server-enabled Task Engine mode is enabled.
     const taskEngineMode = resolveVocationalActive(requirements);
     const modeVariables = outlineInteractionPlanningVariables(requirements);
+    const vocational = taskEngineMode && requirements.pblProfile?.generationTemplate !== 'pbl-six-stage';
+    const nativePlanning = usesOpenMaicInteractionPlanning(requirements);
+    const openMaic = nativePlanning && !vocational;
+    const interactiveGenerationPolicy = nativePlanning && vocational ? undefined : activeInteractiveGenerationPolicy(requirements);
     const promptPlan = resolveOutlinePromptPlan(requirements, taskEngineMode, modeVariables.lecturePlanning, !modeVariables.legacyOperationPlanning);
     const promptId = promptPlan.promptId;
     const useOpenMaicBaseline = shouldUseOpenMaicBaselineOutlines(
@@ -453,7 +456,7 @@ async function handlePost(req: NextRequest) {
           ttsTimingContext: requirements.ttsTimingContext
             ? JSON.stringify(requirements.ttsTimingContext, null, 2)
             : 'No explicit calibration; use the conservative natural-speed fallback.',
-          deepInteractionMode: promptPlan.deepInteractionMode,
+          deepInteractionMode: promptPlan.deepInteractionMode && !openMaic,
           ...modeVariables,
           standardMode: !promptPlan.deepInteractionMode && !modeVariables.lecturePlanning,
           generationMode: promptPlan.generationMode,
@@ -467,7 +470,7 @@ async function handlePost(req: NextRequest) {
       prompts.system = current.system;
       prompts.user = current.user;
       if (!modeVariables.lecturePlanning) prompts.system = [prompts.system, interactionModePrompt(requirements),
-        interactiveGenerationPolicy ? baselineInteractiveDesignGuidance() : ''].filter(Boolean).join('\n\n');
+        openMaic ? openMaicInteractionPlanningPrompt('course', interactiveGenerationPolicy) : interactiveGenerationPolicy ? baselineInteractiveDesignGuidance() : ''].filter(Boolean).join('\n\n');
     }
 
     log.info(
@@ -498,7 +501,7 @@ async function handlePost(req: NextRequest) {
           }
         };
 
-        const MAX_STREAM_RETRIES = 2;
+        const MAX_STREAM_RETRIES = openMaic ? 0 : 2;
         // Hard ceiling on the accumulated stream buffer. Legitimate outline
         // JSON is small (tens of KB); anything past this is a runaway/degenerate
         // generation and must not be allowed to grow the heap unbounded.
@@ -544,7 +547,7 @@ async function handlePost(req: NextRequest) {
               courseTitle = null;
               const usedOutlineIds = new Set<string>();
               const textStream = withClassroomAiStream(signal => streamLLM(
-                { ...streamParams, abortSignal: signal },
+                { ...streamParams, abortSignal: signal, ...(openMaic ? { maxRetries: 0 } : {}) },
                 'scene-outlines-stream',
                 thinkingConfig,
               ).textStream, req.signal);
@@ -603,7 +606,7 @@ async function handlePost(req: NextRequest) {
                     ...outline,
                     order: parsedOutlines.length + 1,
                   };
-                  const normalized = taskEngineMode
+                  const normalized = openMaic ? enrichedBase : taskEngineMode
                     ? normalizeTaskEngineOutline(enrichedBase, requirements.requirement)
                     : sanitizeNonTaskEngineOutline(enrichedBase);
                   const enriched = ensureUniqueOutlineId(withInteractiveGenerationPolicy(

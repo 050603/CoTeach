@@ -171,6 +171,8 @@ const nextConfig: NextConfig = {
       // PromptLoader reads the Markdown prompt templates with fs at runtime.
       // Keep them in every standalone production build.
       "./src/lib/openmaic/prompts/**/*",
+      "./packages/@openmaic/generation/templates/openmaic/**/*",
+      "./packages/@openmaic/generation/snippets/openmaic/**/*",
       "./node_modules/@fontsource/noto-sans-sc/**/*",
       "./node_modules/katex/dist/**/*",
       "./packages/@openmaic/renderer/src/styles.ts",
@@ -265,7 +267,7 @@ const nextConfig: NextConfig = {
         ],
       },
       // Only the pinned resources receive these cross-origin headers.
-      ...monacoRewrites.map(({ source }) => ({
+      ...[...monacoRewrites, { source: "/vendor/interactive/:path*" }].map(({ source }) => ({
         source,
         headers: [
           { key: "Access-Control-Allow-Origin", value: "*" },

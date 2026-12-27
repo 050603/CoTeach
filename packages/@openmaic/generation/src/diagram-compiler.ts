@@ -18,6 +18,8 @@ export interface DiagramComponent extends DiagramPlan {
   annotationPlacement?: 'external';
   /** Local reading direction chosen by the page author, never a new edge. */
   orientation?: 'vertical' | 'horizontal';
+  /** Only set by the host from the page's own explicit horizontal legend. */
+  horizontalAxis?: 'west-east' | 'east-west';
   /** Numbered, open steps are available only for actual ordered sequences. */
   presentation?: 'cards' | 'steps';
 }
@@ -452,7 +454,7 @@ function parseEdges(component: DiagramPlan): DirectedEdge[] {
   if (component.graphGroups !== undefined && component.topology !== 'graph') fail('graphGroups require graph topology');
   const nodes = component.nodes;
   if (!Array.isArray(nodes) || nodes.length < (component.topology === 'cycle' ? 3 : 2)) {
-    fail('the topology requires 2–12 sequence/branch/graph nodes or 3–12 cycle nodes');
+    fail('the topology requires at least 2 sequence/branch/graph nodes or 3 cycle nodes');
   }
   const ids = new Set<string>();
   for (const node of nodes) {
@@ -470,7 +472,11 @@ function parseEdges(component: DiagramPlan): DirectedEdge[] {
     if (supplied.has(key)) fail('duplicate directed edge');
     supplied.set(key, edge.label);
   }
-  if (nodes.length > 12) fail('graph nodes do not fit the single-page contract of at most 12 nodes');
+  // Keep the per-graph routing bound. Only verified independent groups
+  // may share a page beyond it, with a separate cap on total work.
+  if (nodes.length > 12 && (component.topology !== 'graph' || component.graphGroups === undefined)) {
+    fail('graph nodes do not fit the single-page contract of at most 12 nodes');
+  }
   if (component.topology === 'graph') {
     if (component.sequenceGroups !== undefined) fail('sequenceGroups require sequence topology; use graphGroups for independent directed graphs');
     if (!supplied.size) fail('graph topology requires explicit directed edges');
@@ -479,6 +485,9 @@ function parseEdges(component: DiagramPlan): DirectedEdge[] {
       return { from: from!, to: to!, label, feedback: false };
     });
     validateGraphGroups(component, edges);
+    if (nodes.length > 24 || component.graphGroups?.some(group => group.nodeIds.length > 12)) {
+      fail('graph nodes do not fit the limit of 12 nodes per independent group and 24 total');
+    }
     return graphEdges(component, edges);
   }
   if (component.topology === 'branch') {
@@ -1399,6 +1408,100 @@ function* positionNativeBranchCandidates(component: DiagramComponent, options: D
   }
 }
 
+/** A compass direction alone does not define a reading axis. Only use an
+ * unambiguous, explicit legend in the adopted display content, never a map
+ * name, a place name, or instructions buried in the source manuscript. */
+export function diagramHorizontalAxis(keyPoints: readonly string[]): DiagramComponent['horizontalAxis'] {
+  const clauses = keyPoints.flatMap(text => typeof text === 'string' ? text.split(/[。！？；;\n]/u) : []).map(text => text.replace(/[\s,，、]/gu, ''));
+  const westFirst = clauses.some(text => /^(?:地图|图上|方位|方向)?(?:上北下南|北上南下)?左西右东$/u.test(text));
+  const eastFirst = clauses.some(text => /^(?:地图|图上|方位|方向)?(?:上南下北|南上北下)?左东右西$/u.test(text));
+  return westFirst === eastFirst ? undefined : westFirst ? 'west-east' : 'east-west';
+}
+
+/** Independent acyclic flows may have very different depths, plus context
+ * nodes that have no real edges. Give each group a measured horizontal band
+ * with its heading and context beside the flow instead of allocating equal
+ * rectangles to every connected component. No extra links are inferred. */
+function compactGraphBands(component: DiagramComponent, options: DiagramCompilerOptions,
+  edges: DirectedEdge[]): SequencePosition | undefined {
+  if (!component.graphGroups?.length || component.orientation === 'vertical' || edges.some(edge => edge.feedback)) return;
+  const font = options.nodeFontSize ?? NODE_FONT_SIZE;
+  const heading = diagramFontSize(ANNOTATION_FONT_SIZE, options);
+  const gap = 8, margin = 3, rankGap = 8;
+  const place = (node: DiagramComponent['nodes'][number]): PositionedNode => {
+    const width = Math.max(54, ...node.label.split('\n').map(line => Math.ceil(measure(line.trim(), font, options, 700)) + 16));
+    const lines = wrapLabel(node.label, width - 16, options, 700);
+    return { ...node, lines, rect: { left: 0, top: 0, width, height: Math.ceil(font * 1.25 * lines.length) + 8 } };
+  };
+  const placed = new Map(component.nodes.map(node => [node.id, place(node)]));
+  const groups: NonNullable<SequencePosition['groupPositions']> = [];
+  const labels: NonNullable<SequencePosition['groupLabels']> = [];
+  let top = component.top + margin;
+  const right = component.left + component.width - margin;
+  for (const group of component.graphGroups) {
+    const local = edges.filter(edge => group.nodeIds.includes(edge.from));
+    const linked = new Set(local.flatMap(edge => [edge.from, edge.to]));
+    const nodes = component.nodes.filter(node => linked.has(node.id));
+    const context = group.nodeIds.filter(id => !linked.has(id)).map(id => placed.get(id)!);
+    if (group.label?.includes('\n')) return;
+    const titleWidth = group.label ? measure(group.label, heading, options, 700) + 20 : 0;
+    const titleHeight = group.label ? Math.ceil(heading * 1.2) + 20 : 0;
+    const contextWidth = Math.max(0, ...context.map(node => node.rect.width));
+    const sideWidth = nodes.length ? Math.max(titleWidth, contextWidth) : titleWidth;
+    const left = component.left + margin + (sideWidth ? sideWidth + gap : 0);
+    if (left >= right) return;
+    const levels = nodes.length ? branchLevels({ ...component, nodes }, local, false) : [];
+    const ranks = levels.map(ids => {
+      const items = ids.map(id => placed.get(id)!);
+      const across = Math.max(...items.map(item => item.rect.width));
+      const height = items.reduce((h, item) => h + item.rect.height, 0) + (items.length - 1) * rankGap;
+      const outgoing = local.filter(edge => ids.includes(edge.from));
+      const space = outgoing.length ? Math.max(minimumStraightConnectorGap(CONNECTOR_WIDTH),
+        ...outgoing.map(edge => edge.label ? Math.max(54, edgeLabelWidth(edge.label, options) - 20) : 0)) : 0;
+      return { items, across, height, space };
+    });
+    const used = ranks.reduce((width, rank) => width + rank.across + rank.space, 0);
+    const noteHeight = context.reduce((height, item) => height + item.rect.height + 6, 0);
+    const singleRow = ranks.every(rank => rank.items.length === 1);
+    // Captions share horizontal space with their shafts. A single chain
+    // needs one outside band, branches can use both sides of the drawing.
+    const labelBand = local.some(edge => edge.label) ? edgeLabelHeight(options) + 6 : 0;
+    const height = Math.max(nodes.length ? titleHeight + noteHeight : Math.max(titleHeight, noteHeight),
+      ...ranks.map(rank => rank.height + labelBand * (singleRow ? 1 : 2)));
+    if (used > right - left || (!nodes.length && contextWidth > right - left)
+      || top + height > component.top + component.height - margin) return;
+    const middle = top + height / 2;
+    if (group.label) labels.push({ id: group.id, text: group.label,
+      rect: { left: component.left + margin, top: middle - (titleHeight + (nodes.length ? noteHeight : 0)) / 2,
+        width: sideWidth, height: titleHeight } });
+    let noteTop = middle - noteHeight / 2 + (nodes.length ? titleHeight / 2 : 0) + 3;
+    for (const item of context) {
+      item.rect.left = nodes.length ? component.left + margin + (sideWidth - item.rect.width) / 2 : left;
+      item.rect.top = noteTop;
+      noteTop += item.rect.height + 6;
+    }
+    const directions = new Set(local.flatMap(edge => edge.label?.match(/向[东西南北]/gu) ?? []));
+    const reverse = (component.horizontalAxis === 'west-east' || component.horizontalAxis === 'east-west')
+      && directions.size === 1 && graphComponents(nodes.map(node => node.id), local).length === 1
+      && directions.has(component.horizontalAxis === 'west-east' ? '向西' : '向东');
+    let x = left;
+    const extra = (right - left - used) / Math.max(1, ranks.length - 1);
+    for (const rank of ranks) {
+      let y = middle - rank.height / 2 + (singleRow ? labelBand / 2 : 0);
+      for (const item of rank.items) {
+        item.rect.left = (reverse ? right - (x - left) - rank.across : x) + (rank.across - item.rect.width) / 2;
+        item.rect.top = y;
+        y += item.rect.height + rankGap;
+      }
+      x += rank.across + rank.space + extra;
+    }
+    const position = { vertical: false, nodes: nodes.map(node => placed.get(node.id)!) };
+    groups.push({ nodeIds: group.nodeIds, position, bounds: { left, top, width: right - left, height } });
+    top += height + gap;
+  }
+  return { vertical: false, nodes: [...placed.values()], groupPositions: groups, groupLabels: labels };
+}
+
 /** Keep each explicit independent graph in its own region. Cyclic regions
  * are ranked after SCC analysis, with a separately reserved band for returns. */
 function* positionGraphCandidates(component: DiagramComponent, options: DiagramCompilerOptions,
@@ -1412,6 +1515,8 @@ function* positionGraphCandidates(component: DiagramComponent, options: DiagramC
       id: `${component.id}-component-${index}`, nodeIds, label: undefined,
     })) : undefined;
   if (partitions) {
+    const preferredBands = component.horizontalAxis && compactGraphBands(component, options, edges);
+    if (preferredBands) yield preferredBands;
     for (const stacked of component.graphGroups?.length ? [true, false] : [false, true]) {
       const groups: NonNullable<SequencePosition['groupPositions']> = [];
       const labels: NonNullable<SequencePosition['groupLabels']> = [];
@@ -1446,6 +1551,10 @@ function* positionGraphCandidates(component: DiagramComponent, options: DiagramC
       }
       if (!failed) yield { vertical: true, nodes: groups.flatMap((group) => group.position.nodes),
         groupPositions: groups, groupLabels: labels };
+    }
+    if (!component.horizontalAxis) {
+      const bands = compactGraphBands(component, options, edges);
+      if (bands) yield bands;
     }
     return;
   }

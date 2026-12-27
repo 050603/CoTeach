@@ -1,4 +1,5 @@
 import type { Action } from '@openmaic/lib/types/action';
+import type { InteractiveActivityLifecycle } from '../types/stage';
 import type { SceneOutline } from '@openmaic/lib/types/generation';
 import { nanoid } from 'nanoid';
 import { normalizeRetiredGuidedActions } from '../utils/speech-pause';
@@ -7,7 +8,9 @@ type ActivityPauseSpeechAction = Extract<Action, { type: 'speech' }> & {
   activityPauseSec: number;
   activityPausePurpose: 'interaction' | 'quiz-submit' | 'quiz';
   activityPauseSource?: 'page-timing';
-  /** Canonical interactive speech is complete before the learner begins. */
+  /** Only new plans with an explicit first operation boundary set this id. */
+  explorationCueId?: string;
+  /** Older classrooms and plans without a reliable cue retain their timing. */
   activityPausePosition?: 'after-narration';
 };
 
@@ -125,7 +128,14 @@ export function normalizeSlideActivityPause(actions: Action[]): Action[] {
   ];
 }
 
-function getStudentActivityInsertionIndex(actions: Action[], afterNarration = false): number {
+function getStudentActivityInsertionIndex(actions: Action[], gate?: ActivityPauseSpeechAction): number {
+  if (gate?.activityPausePurpose === 'interaction' && gate.explorationCueId) {
+    const cue = actions.findIndex(a => a.type === 'speech' && a.id === gate.explorationCueId && a.text.trim());
+    // A manuscript highlight precedes the paragraph it belongs to. Keep the
+    // next focus and explanation together on the far side of the wait.
+    if (cue >= 0) return cue + 1;
+  }
+  const afterNarration = gate?.activityPausePosition === 'after-narration' || Boolean(gate?.explorationCueId);
   const speechIndex = afterNarration
     ? actions.findLastIndex((action) => action.type === 'speech' && Boolean(action.text.trim()))
     : actions.findIndex((action) => action.type === 'speech');
@@ -174,7 +184,7 @@ export function normalizeStudentActivityPause(actions: Action[] | undefined): Ac
       : clampStudentActivitySec(originalGate.activityPauseSec),
   };
   const withoutGate = actions.filter((_, index) => index !== gateIndex);
-  const insertionIndex = getStudentActivityInsertionIndex(withoutGate, gate.activityPausePosition === 'after-narration');
+  const insertionIndex = getStudentActivityInsertionIndex(withoutGate, gate);
   if (
     gateIndex === insertionIndex
     && gate.activityPauseSec === originalGate.activityPauseSec
@@ -193,9 +203,12 @@ export function normalizeStudentActivityPause(actions: Action[] | undefined): Ac
  * optional control highlight. Automatic widget changes happen only after the
  * learner has completed the page task.
  */
-export function addStudentActivityPause(outline: SceneOutline, actions: Action[], executionPolicy?: 'learner-paced-v1'): Action[] {
+export function addStudentActivityPause(outline: SceneOutline, actions: Action[], executionPolicy?: 'learner-paced-v1',
+  lifecycle?: InteractiveActivityLifecycle): Action[] {
   actions = normalizeRetiredGuidedActions(actions, outline.id);
-  const configuredActivitySec = Math.round(outline.timingPlan?.studentActivitySec ?? 0);
+  // A prepared page can reach assembly before the provider-specific TTS plan.
+  const configuredActivitySec = Math.round(outline.timingPlan?.studentActivitySec
+    ?? (lifecycle === 'openmaic-native-v1' ? outline.plannedTiming?.learnerActivitySec : undefined) ?? 0);
   if (outline.type === 'quiz' && hasThreeQuizNarrationPhases(actions)) {
     // Both waits share the existing activity allocation. Their durations are
     // planning metadata; the learner's submit and confirmation complete them.
@@ -222,7 +235,7 @@ export function addStudentActivityPause(outline: SceneOutline, actions: Action[]
     };
     return normalizeThreePhaseQuizPauses([...actions, submitGate, reviewGate]);
   }
-  const interactionPlan = outline.interactionPlan ?? outline.teachingBrief?.interactionPlan;
+  const interactionPlan = lifecycle === 'openmaic-native-v1' ? undefined : outline.interactionPlan ?? outline.teachingBrief?.interactionPlan;
   const explicitCompletion = outline.type === 'interactive' && (
     executionPolicy === 'learner-paced-v1' || interactionPlan?.version === 'guided-operation-v1'
     || outline.plannedTiming?.completionPolicy === 'explicit-completion');
@@ -264,6 +277,16 @@ export function addStudentActivityPause(outline: SceneOutline, actions: Action[]
         },
       ];
 
+  // The adopted first stage can span several paragraphs. Follow the actual
+  // manuscript order, leaving introductions intact and later results unspoken
+  // until the learner continues. Never infer a boundary from generated prose.
+  const entryIds = explicitCompletion ? interactionPlan?.stages?.[0]?.segmentIds : undefined;
+  const speech = normalizedActions.filter(a => a.type === 'speech' && a.text.trim());
+  // The planned manuscript opens with the exploration cue. A separate
+  // upstream action walk (no manuscript) plays through before the free task.
+  const entry = lifecycle === 'openmaic-native-v1' && outline.teachingBrief?.manuscript ? speech[0]
+    : entryIds?.length && entryIds.every(id => speech.some(a => a.id === id))
+      ? speech.findLast(a => entryIds.includes(a.id)) : undefined;
   const pauseAction: ActivityPauseSpeechAction = {
     id: explicitCompletion ? `${outline.id}:activity-pause` : `activity_pause_${nanoid(8)}`,
     type: 'speech',
@@ -273,11 +296,13 @@ export function addStudentActivityPause(outline: SceneOutline, actions: Action[]
     activityPausePurpose: outline.type === 'quiz' ? 'quiz' : 'interaction',
     activityPauseSource: 'page-timing',
     ...(explicitCompletion ? { activityCompletionPolicy: 'explicit-completion' as const } : {}),
-    ...(outline.type === 'interactive' && (outline.teachingBrief?.manuscript || explicitCompletion)
-      ? { activityPausePosition: 'after-narration' as const } : {}),
   };
+  if (outline.type === 'interactive' && (outline.teachingBrief?.manuscript || explicitCompletion)) {
+    if (entry && entry !== speech.at(-1)) pauseAction.explorationCueId = entry.id;
+    else pauseAction.activityPausePosition = 'after-narration';
+  }
 
-  const insertionIndex = getStudentActivityInsertionIndex(normalizedActions, pauseAction.activityPausePosition === 'after-narration');
+  const insertionIndex = getStudentActivityInsertionIndex(normalizedActions, pauseAction);
   return normalizeStudentActivityPause([
     ...normalizedActions.slice(0, insertionIndex),
     pauseAction,
@@ -307,6 +332,7 @@ export function addPageTransitionPause(outline: SceneOutline, actions: Action[])
 }
 
 /** Apply both learner-completable work time and the fixed page transition. */
-export function addPageTimingPauses(outline: SceneOutline, actions: Action[], executionPolicy?: 'learner-paced-v1'): Action[] {
-  return addPageTransitionPause(outline, addStudentActivityPause(outline, actions, executionPolicy));
+export function addPageTimingPauses(outline: SceneOutline, actions: Action[], executionPolicy?: 'learner-paced-v1',
+  lifecycle?: InteractiveActivityLifecycle): Action[] {
+  return addPageTransitionPause(outline, addStudentActivityPause(outline, actions, executionPolicy, lifecycle));
 }

@@ -2,6 +2,7 @@
  * Prompt loader for packaged Markdown templates and snippets.
  */
 
+import { interactiveLibraryPrompt, interactiveLibraryUrl } from '../interactive-libraries.js';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -147,5 +148,50 @@ export function buildPrompt(
       processConditionalBlocks(prompt.userPromptTemplate, resolvedVariables),
       resolvedVariables,
     ),
+  };
+}
+
+/** Pinned upstream assets live separately from legacy templates. In particular,
+ * do not inject a historical snippet, defaults or a cached prompt from a
+ * different deployment asset base into OpenMAIC's page writer. */
+export function buildOpenMaicPrompt(
+  promptId: PromptId,
+  variables: Record<string, unknown>,
+  options?: { adaptiveInteractionPlanning?: boolean },
+): { system: string; user: string } | null {
+  const root = join(DEFAULT_PROMPTS_DIR, 'templates', 'openmaic', promptId);
+  function expand(template: string) {
+    return template.trim().replace(/\{\{snippet:(\w[\w-]*)\}\}/g, (_, id) =>
+      readFileSync(join(DEFAULT_PROMPTS_DIR, 'snippets', 'openmaic', id + '.md'), 'utf-8')
+        .trim().replace('{{interactiveLibraryAllowlist}}', interactiveLibraryPrompt()),
+    );
+  }
+  let system: string;
+  try {
+    system = readFileSync(join(root, 'system.md'), 'utf-8');
+  } catch (error) {
+    if (isMissingFileError(error)) return null;
+    throw error;
+  }
+  let user = '';
+  try {
+    user = readFileSync(join(root, 'user.md'), 'utf-8');
+  } catch (error) {
+    if (!isMissingFileError(error)) throw error;
+  }
+  // Remove the old course quota from the pinned template only. Teacher
+  // requirements and adopted source text have not been interpolated yet.
+  if (options?.adaptiveInteractionPlanning && promptId === 'requirements-to-outlines') {
+    system = system
+      .replace('- Limit to **1-2 interactive scenes per course** (they are resource-intensive)\n', '')
+      .replace(' Use interactive scenes sparingly (max 1-2 per course).', '');
+    user = user.replace(' Limit to 1-2 per course.', '');
+  }
+  system = expand(system)
+    .replaceAll('{{threeModuleUrl}}', interactiveLibraryUrl('three'))
+    .replaceAll('{{threeAddonsUrl}}', interactiveLibraryUrl('three', 'examples/jsm/'));
+  return {
+    system: interpolateVariables(processConditionalBlocks(system, variables), variables),
+    user: interpolateVariables(processConditionalBlocks(expand(user), variables), variables),
   };
 }

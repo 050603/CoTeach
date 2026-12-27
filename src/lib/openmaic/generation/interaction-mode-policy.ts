@@ -1,7 +1,8 @@
 import type { SceneOutline, UserRequirements } from '../types/generation';
+import { usesOpenMaicInteractionPlanning } from './openmaic-interactive-planning';
 import { resolveCourseGenerationMode } from './outline-prompt-plan';
 
-type InteractionRequirements = Pick<UserRequirements, 'generationMode' | 'interactiveMode' | 'generationPolicyVersion' | 'demoInteractionPolicy'>;
+type InteractionRequirements = Pick<UserRequirements, 'generationMode' | 'interactiveMode' | 'generationPolicyVersion' | 'demoInteractionPolicy' | 'interactiveGenerationPolicy'>;
 
 /** Only the live contract retires guided questioning; saved prompts keep identity. */
 export function usesContinuousLecturePolicy(requirements: Pick<InteractionRequirements, 'generationPolicyVersion'>): boolean {
@@ -126,6 +127,7 @@ export function outlineInteractionPlanningVariables(requirements: InteractionReq
   const upfront = usesUpfrontInteractionPlanning(requirements);
   const lecturePlanning = upfront && resolveCourseGenerationMode(requirements) === 'standard';
   return { lecturePlanning, operationPlanning: !lecturePlanning,
+    localWidgetPlanning: !lecturePlanning && !usesOpenMaicInteractionPlanning(requirements),
     legacyOperationPlanning: !upfront, upfrontOperationPlanning: upfront && !lecturePlanning };
 }
 
@@ -153,7 +155,13 @@ function record(value: unknown): Record<string, unknown> | undefined {
 /** Rank authored teaching activities by the relationship students can explore.
  * A multi-control widget earns priority only when it also shows an outcome.
  * Stable input order resolves ties across sections or within one manuscript. */
-export function bestDemoInteraction(pages: readonly unknown[]): number {
+export function bestDemoInteraction(pages: readonly unknown[], openMaic = false): number {
+  // The organization demo has one slot. Respect the upstream author's chosen
+  // order, including widgets without legacy task, named controls or readouts.
+  if (openMaic) return pages.findIndex(value => {
+    const page = record(value);
+    return page?.type === 'interactive' && page.widgetType && Object.keys(record(page.widgetOutline) ?? {}).length > 0;
+  });
   let selected = -1;
   let best = 0;
   for (const [index, value] of pages.entries()) {
@@ -229,7 +237,7 @@ export function projectInteractivePageToLecture<T extends object>(input: T, demo
 export function applyInteractionModeToOutlines(outlines: readonly SceneOutline[], requirements: InteractionRequirements): SceneOutline[] {
   const demo = requirements.demoInteractionPolicy === 'single-best-page-v1';
   if (!demo && !isLectureOnlyMode(requirements)) return [...outlines];
-  const selected = demo && resolveCourseGenerationMode(requirements) === 'deep-interaction' ? bestDemoInteraction(outlines) : -1;
+  const selected = demo && resolveCourseGenerationMode(requirements) === 'deep-interaction' ? bestDemoInteraction(outlines, usesOpenMaicInteractionPlanning(requirements)) : -1;
   return outlines.map((outline, index) => {
     if (index === selected) return outline;
     const { page, diagnostic } = projectInteractivePageToLecture(outline, demo);

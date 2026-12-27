@@ -1,3 +1,13 @@
+/** Evidence about one disposable player run, not a grade for the lesson. */
+export interface InteractiveRuntimeAudit {
+  status: 'observed' | 'observation-only' | 'unchanged' | 'not-probed' | 'runtime-error' | 'unavailable';
+  probes: Array<{
+    control: 'range' | 'number' | 'select' | 'checkbox' | 'button';
+    changed: Array<'graphic' | 'readout' | 'observation'>;
+  }>;
+  warnings: string[];
+}
+
 export interface CourseQualityReport {
   status?: 'not-checked' | 'completed';
   ok: boolean;
@@ -12,6 +22,7 @@ export interface CourseQualityReport {
   reviewPolicyVersion?: string;
   reviewMode?: 'local-technical';
   disposition?: 'ready' | 'needs-review' | 'audit-unavailable';
+  interactiveAudit?: Array<InteractiveRuntimeAudit & { sceneId: string; outlineId?: string }>;
   visualConsistency?: {
     expectedBackground?: string;
     slideCount: number;

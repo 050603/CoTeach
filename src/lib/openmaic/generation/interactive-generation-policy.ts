@@ -1,12 +1,16 @@
-import { INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, type InteractiveGenerationPolicy } from '@openmaic/generation';
+import { OPENMAIC_COHERENCE_INTERACTIVE_POLICY, isOpenMaicInteractivePolicy, isInteractiveGenerationPolicy, type InteractiveGenerationPolicy } from '@openmaic/generation';
 import type { CourseGenerationMode, SceneOutline } from '../types/generation';
+
+export function usesOpenMaicWidget(outline: Pick<SceneOutline, 'type' | 'interactiveGenerationPolicy'>): boolean {
+  return outline.type === 'interactive' && isOpenMaicInteractivePolicy(outline.interactiveGenerationPolicy);
+}
 
 /** Only submission boundaries opt in. Absence on a saved request stays legacy. */
 export function newInteractiveGenerationPins(input: { generationMode?: CourseGenerationMode }): {
   interactiveGenerationPolicy: InteractiveGenerationPolicy | undefined;
 } {
   return { interactiveGenerationPolicy: input.generationMode === 'deep-interaction'
-    ? INTERACTIVE_GENERATION_POLICY : undefined };
+    ? OPENMAIC_COHERENCE_INTERACTIVE_POLICY : undefined };
 }
 
 export function activeInteractiveGenerationPolicy(input: {

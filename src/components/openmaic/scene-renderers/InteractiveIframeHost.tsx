@@ -2,6 +2,8 @@
 
 import { useLearningActionRecorder } from '@/components/openmaic-bridge/learning-action-context';
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { ChevronDown, RotateCcw } from 'lucide-react';
+import { useInteractiveFit } from '@openmaic/lib/interactive/use-interactive-fit';
 import { useWidgetIframeStore } from '@openmaic/lib/store/widget-iframe';
 import {
   useInteractiveIframePool,
@@ -52,7 +54,7 @@ export function InteractiveIframeHost({ readOnly = false }: { readOnly?: boolean
   useEffect(() => reset, [reset]);
 
   return (
-    <div ref={hostRef} data-interactive-iframe-host style={{ position: 'absolute', inset: 0, zIndex: 1, pointerEvents: 'none' }}>
+    <div ref={hostRef} data-interactive-iframe-host style={{ position: 'absolute', inset: 0, zIndex: 1, pointerEvents: 'none', overflow: 'clip' }}>
       {Object.entries(entries).map(([sceneId, entry]) => (
         <PooledIframe
           key={sceneId}
@@ -98,8 +100,33 @@ function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIfra
   const [documentSource, setDocumentSource] = useState<Pick<IframePoolEntry, 'srcDoc' | 'src'>>({});
   const registerIframe = useWidgetIframeStore((s) => s.registerIframe);
   const pendingInteraction = useRef<{ source: Pick<IframePoolEntry, 'srcDoc' | 'src' | 'documentRevision'>; payload: Record<string, unknown> } | null>(null);
+  const ready = useSceneRuntimeErrors((s) => s.ready[sceneId]);
+  const failed = useSceneRuntimeErrors((s) => Boolean(s.errors[sceneId]?.length));
   const rect = entry.rect;
   const hasGeometry = rect !== null && rect.width > 0 && rect.height > 0;
+
+  const shown = visible && hasGeometry;
+  const host = hostRef.current;
+  const hostRect = host?.getBoundingClientRect();
+  const scaleX = host && host.offsetWidth && hostRect ? hostRect.width / host.offsetWidth : 1;
+  const scaleY = host && host.offsetHeight && hostRect ? hostRect.height / host.offsetHeight : 1;
+  const width = (rect?.width ?? 0) / (scaleX || 1);
+  const slotHeight = (rect?.height ?? 0) / (scaleY || 1);
+  // Navigation lives outside the generated document. Never cover a lab
+  // instrument or intercept the widget's own steps, reset or Run button.
+  const toolbar = entry.nativeHtml && !readOnly && slotHeight >= 96 ? 48 : 0;
+  const height = slotHeight - toolbar;
+  const left = ((rect?.left ?? 0) - (hostRect?.left ?? 0)) / (scaleX || 1);
+  const top = ((rect?.top ?? 0) - (hostRect?.top ?? 0)) / (scaleY || 1);
+  const { key, scale, moreBelow, reportExtent } = useInteractiveFit(entry.documentRevision, width, height, rect?.width ?? 0);
+
+  // Reconfirm after a scene switch or resize, including a retained iframe
+  // whose dimensions have not changed since it was last shown.
+  useEffect(() => {
+    if (shown && entry.documentRevision) {
+      iframeRef.current?.contentWindow?.postMessage({ __maicFitReportRequest: true, documentRevision: entry.documentRevision }, '*');
+    }
+  }, [shown, entry.documentRevision, key]);
 
   // Wait for a real viewport before first initialization. A later zero-sized
   // slot must not remove srcDoc and destroy a retained scene's document.
@@ -115,7 +142,20 @@ function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIfra
   useEffect(() => {
     const send = (type: string, payload: Record<string, unknown>) => {
       if (type === 'apply-state') {
-        const source = useInteractiveIframePool.getState().entries[sceneId];
+        const pool = useInteractiveIframePool.getState();
+        let source = pool.entries[sceneId];
+        const previous = pendingInteraction.current;
+        const revision = (payload.state as Record<string, unknown> | undefined)?.__maicNativeDocument;
+        // A teacher can reset private state (e.g. timers or a canvas) that
+        // cannot be represented by form values. Send the document generation
+        // alongside every capture, so coalescing cannot discard the reset.
+        if (source?.nativeHtml && previous?.source.documentRevision === source.documentRevision
+          && typeof revision === 'string' && revision !== (previous?.payload.state as Record<string, unknown> | undefined)?.__maicNativeDocument) {
+          pool.restartNative(sceneId);
+          source = useInteractiveIframePool.getState().entries[sceneId];
+          pendingInteraction.current = { source, payload };
+          return;
+        }
         if (source) pendingInteraction.current = { source, payload };
       }
       iframeRef.current?.contentWindow?.postMessage({ type, ...payload }, '*');
@@ -146,10 +186,21 @@ function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIfra
       // cannot be attributed to its replacement during React's effect turn.
       const current = useInteractiveIframePool.getState().entries[sceneId];
       if (!current || (current.documentRevision && d.documentRevision !== current.documentRevision)) return;
-      if (d.kind === 'activity-ready') {
-        useSceneRuntimeErrors.getState().markReady(sceneId);
+      if (d.kind === 'content-extent') {
+        if (visible && current.srcDoc && current.documentRevision) reportExtent(d);
         return;
       }
+      if (d.kind === 'activity-ready') {
+        useSceneRuntimeErrors.getState().markReady(sceneId);
+        if (current.nativeHtml && visible && !readOnly) {
+          const sync = useInteractionSyncStore.getState();
+          if (sync.getState(sceneId)?.__maicNativeDocument !== current.documentRevision) {
+            sync.broadcast(sceneId, { __maicNativeDocument: current.documentRevision });
+          }
+        }
+        return;
+      }
+      if (current.nativeHtml && (d.kind === 'activity-complete' || d.kind === 'activity-reset')) return;
       if (d.kind === 'activity-complete' && visible && !readOnly) {
         const responses = d.responses && typeof d.responses === 'object' && !Array.isArray(d.responses)
           ? d.responses as Record<string, unknown> : undefined;
@@ -186,13 +237,14 @@ function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIfra
       // checking `visible` so a backgrounded keep-alive iframe doesn't clobber
       // the foreground scene's state.
       if (d.kind === 'state-broadcast' && visible && !readOnly && d.state && typeof d.state === 'object') {
-        useInteractionSyncStore.getState().broadcast(sceneId, d.state as Record<string, unknown>);
+        useInteractionSyncStore.getState().broadcast(sceneId, current.nativeHtml
+          ? { ...d.state, __maicNativeDocument: current.documentRevision } : d.state as Record<string, unknown>);
       }
     };
     window.addEventListener('message', onMessage);
     iframeRef.current?.contentWindow?.postMessage({ __maicErrorReplayRequest: true, __maicActivityStatusRequest: true }, '*');
     return () => window.removeEventListener('message', onMessage);
-  }, [sceneId, entry.srcDoc, visible, readOnly, recordLearningAction]);
+  }, [sceneId, entry.srcDoc, visible, readOnly, recordLearningAction, reportExtent]);
 
   // A content change reloads the iframe; drop the previous render's errors so the
   // captured set reflects the CURRENT page (e.g. after the agent applies a fix).
@@ -200,20 +252,14 @@ function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIfra
     useSceneRuntimeErrors.getState().clearScene(sceneId);
   }, [sceneId, entry.srcDoc]);
 
-  // Require a real measured box before showing — a null or zero-size rect means
-  // the slot hasn't laid out yet; showing then would flash a 0x0 iframe pinned
-  // at the viewport origin.
-  const shown = visible && rect !== null && rect.width > 0 && rect.height > 0;
-  const host = hostRef.current;
-  const hostRect = host?.getBoundingClientRect();
-  const scaleX = host && host.offsetWidth && hostRect ? hostRect.width / host.offsetWidth : 1;
-  const scaleY = host && host.offsetHeight && hostRect ? hostRect.height / host.offsetHeight : 1;
   const style: CSSProperties = {
     position: 'absolute',
-    left: ((rect?.left ?? 0) - (hostRect?.left ?? 0)) / (scaleX || 1),
-    top: ((rect?.top ?? 0) - (hostRect?.top ?? 0)) / (scaleY || 1),
-    width: (rect?.width ?? 0) / (scaleX || 1),
-    height: (rect?.height ?? 0) / (scaleY || 1),
+    left,
+    top,
+    width: width / scale,
+    height: height / scale,
+    transform: scale < 1 ? `scale(${scale})` : undefined,
+    transformOrigin: 'top left',
     border: 0,
     borderRadius: '0.5rem', // matches the canvas box's rounded-lg
     overflow: 'hidden',
@@ -224,27 +270,74 @@ function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIfra
   };
 
   return (
-    <iframe
-      ref={iframeRef}
-      srcDoc={documentSource.srcDoc}
-      src={documentSource.srcDoc ? undefined : documentSource.src}
-      style={style}
-      title="互动学习页面"
-      tabIndex={readOnly ? -1 : undefined}
-      inert={readOnly}
-      onLoad={() => {
-        const target = iframeRef.current?.contentWindow;
-        target?.postMessage({ __maicErrorReplayRequest: true, __maicActivityStatusRequest: true }, '*');
-        const pending = pendingInteraction.current;
-        const current = useInteractiveIframePool.getState().entries[sceneId];
-        // A state sent before the document's listener existed must survive a
-        // slow load, while a replacement document must not inherit old state.
-        if (pending && current && pending.source.srcDoc === current.srcDoc && pending.source.src === current.src
-          && pending.source.documentRevision === current.documentRevision) {
-          target?.postMessage({ type: 'apply-state', ...pending.payload }, '*');
-        }
-      }}
-      sandbox="allow-scripts allow-forms allow-popups"
-    />
+    <>
+      <iframe
+        ref={iframeRef}
+        srcDoc={documentSource.srcDoc}
+        src={documentSource.srcDoc ? undefined : documentSource.src}
+        style={style}
+        title="互动学习页面"
+        tabIndex={readOnly ? -1 : undefined}
+        inert={readOnly}
+        onLoad={() => {
+          const target = iframeRef.current?.contentWindow;
+          target?.postMessage({ __maicErrorReplayRequest: true, __maicActivityStatusRequest: true }, '*');
+          const pending = pendingInteraction.current;
+          const current = useInteractiveIframePool.getState().entries[sceneId];
+          // A state sent before the document's listener existed must survive a
+          // slow load, while a replacement document must not inherit old state.
+          if (pending && current && pending.source.srcDoc === current.srcDoc && pending.source.src === current.src
+            && pending.source.documentRevision === current.documentRevision) {
+            target?.postMessage({ type: 'apply-state', ...pending.payload }, '*');
+          }
+        }}
+        sandbox="allow-scripts allow-forms allow-popups"
+      />
+      {shown && toolbar > 0 && (
+        <div
+          role="group"
+          aria-label="课堂探索"
+          className="absolute z-[2] flex items-center justify-end gap-1 border-t border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-1 text-sm"
+          style={{ pointerEvents: 'auto', left, top: top + height, width, height: toolbar }}
+        >
+          {moreBelow && width >= 180 && (
+            <button type="button" aria-label="下方还有内容"
+              className="mr-auto inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-lg px-1 text-[var(--pbl-text)] hover:bg-[var(--pbl-bg)]"
+              onClick={() => iframeRef.current?.contentWindow?.postMessage({ __maicFitScrollBy: true, documentRevision: entry.documentRevision }, '*')}>
+              <ChevronDown size={16} aria-hidden />{width >= 300 && '下方还有内容'}
+            </button>
+          )}
+          <button type="button" aria-label="重置探索"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-lg px-2 text-[var(--pbl-text)] hover:bg-[var(--pbl-bg)]"
+            onClick={() => {
+              useInteractiveIframePool.getState().restartNative(sceneId);
+              recordLearningAction?.('interaction-action', sceneId, { action: 'reset', source: 'iframe-runtime' });
+              dispatchPlaybackActivityReset({ sceneId, purpose: 'interaction' });
+            }}>
+            <RotateCcw size={15} aria-hidden />{width >= 230 && '重置探索'}
+          </button>
+          <button type="button" disabled={!ready}
+            className="inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-lg bg-[var(--pbl-teacher)] px-3 font-semibold text-white hover:brightness-95 disabled:opacity-60"
+            onClick={() => {
+              recordLearningAction?.('interaction-result', sceneId, { action: 'complete', source: 'iframe-runtime' });
+              dispatchPlaybackActivityComplete({ sceneId, purpose: 'interaction' });
+            }}>
+            {ready ? '完成探索' : failed ? '加载异常' : '加载中'}
+          </button>
+        </div>
+      )}
+      {shown && !toolbar && !readOnly && moreBelow && width >= 160 && height >= 96 && (
+        <button
+          type="button"
+          className="absolute z-[2] inline-flex min-h-11 items-center justify-center rounded-full px-2 text-sm focus-visible:outline-2"
+          style={{ pointerEvents: 'auto', left: left + width / 2, top: top + height - 4, transform: 'translate(-50%, -100%)' }}
+          onClick={() => iframeRef.current?.contentWindow?.postMessage({ __maicFitScrollBy: true, documentRevision: entry.documentRevision }, '*')}
+        >
+          <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white/95 px-3 py-1 text-slate-700 shadow-sm">
+            <ChevronDown size={16} aria-hidden />下方还有内容
+          </span>
+        </button>
+      )}
+    </>
   );
 }

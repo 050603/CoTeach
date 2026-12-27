@@ -1,5 +1,10 @@
 import {
   baselineInteractiveDesignGuidance,
+  isAdaptiveOpenMaicPolicy,
+  OPENMAIC_COHERENCE_INTERACTIVE_POLICY,
+  isOpenMaicInteractivePolicy,
+  generateOpenMaicWidgetContent,
+  type GeneratedInteractiveContent as OpenMaicInteractiveContent,
   buildOutlinePrompt as buildOpenMaicOutlinePrompt,
   generateSceneOutlinesFromRequirements as generateOpenMaicSceneOutlines,
   generateSceneActions as generateOpenMaicSceneActions,
@@ -14,7 +19,7 @@ import {
   type TextMeasure,
   type SceneContentFailure,
 } from '@openmaic/generation';
-import { activeInteractiveGenerationPolicy, withInteractiveGenerationPolicy } from './interactive-generation-policy';
+import { activeInteractiveGenerationPolicy, usesOpenMaicWidget, withInteractiveGenerationPolicy } from './interactive-generation-policy';
 import type { Action } from '@openmaic/lib/types/action';
 import type {
   GeneratedInteractiveContent,
@@ -45,6 +50,7 @@ import { formatLecturePresentationReference } from './lecture-presentation-refer
 import { nativeAuthoringEnvelopeContract, normalizeNativeAuthoringEnvelope } from './native-authoring-envelope';
 import { buildNativeTextPlacementPlan, expandNativeTextPlacements, formatNativeTextPlacementPlan, formatNativeTextRelationCaption } from './native-text-placement';
 import type { SemanticPageCapacityAssessment } from './semantic-page-capacity';
+import { selectGenerationReferenceSources } from '@/lib/course-design/reference-source-context';
 import { buildAuthoringSourceCatalog, pageOriginalTeachingSources, type SourceGroundingKnowledgePoint } from './source-grounding';
 import type { TeachingAuthoringKnowledgePoint } from './first-pass-authoring';
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
@@ -86,6 +92,69 @@ function clean(value: string | undefined): string {
   return value?.trim() ?? '';
 }
 
+/** Pass the same adopted case to each native widget. Only the teaching facts
+ * cross this boundary, never the manuscript, assessment or teacher notes. */
+function authoringKeyPoints(outline: SceneOutline): string[] {
+  const points = outline.keyPoints ?? [];
+  const shared = outline.teachingBrief?.sharedContext;
+  if (outline.type !== 'interactive' || !isAdaptiveOpenMaicPolicy(outline.interactiveGenerationPolicy)
+    || !shared) return [...points];
+  const facts = [shared.caseFacts, shared.fixedWording, shared.stableTerms]
+    .flatMap(values => Array.isArray(values) ? values : [])
+    .filter((value): value is string => typeof value === 'string' && !!value.trim());
+  return Array.from(new Set([...points, ...facts].map(value => value.trim())));
+}
+
+/** Only the passages selected for this page, in reading order. Never retrieve
+ * neighbouring material by keyword, truncate a condition, or forward teacher notes. */
+export function widgetSourcePassages(outline: SceneOutline, options: BaselineContentOptions): string[] {
+  const bindings = outline.teachingBrief?.sourceBindings ?? [];
+  const texts: string[] = [];
+  if (bindings.length && options.sourceEvidence) {
+    const { originalSources } = pageOriginalTeachingSources(outline,
+      { ...options, sourceSelectionPolicy: 'selected-materials-v1' });
+    for (const source of originalSources) {
+      const local = bindings.filter(binding => binding.evidenceItemId === source.evidenceId);
+      for (const passage of source.passages) {
+        for (const binding of local) {
+          if (passage.sourceBlockId && !binding.sourceBlockIds.includes(passage.sourceBlockId)) continue;
+          if (binding.quote && passage.text.includes(binding.quote)) texts.push(binding.quote);
+          else if (!binding.quote && passage.sourceBlockId) texts.push(passage.text);
+        }
+      }
+    }
+  }
+  const sourceBlockIds = outline.teachingBrief?.referenceSourceIds;
+  if (sourceBlockIds?.length && options.referenceMaterials?.length) {
+    const { blocks } = selectGenerationReferenceSources(options.referenceMaterials, { sourceBlockIds });
+    texts.push(...blocks.map(block => block.text));
+  }
+  // Fall back to the existing authored facts for an oversized source set.
+  const passages = [...new Set(texts.filter(text => text.trim()))];
+  return passages.join('\n').length <= 4000 ? passages : [];
+}
+
+function nativeWidgetOutline(outline: SceneOutline, options: BaselineContentOptions): OpenMaicSceneOutline {
+  const adapted = adaptOutlineToOpenMaicBaseline(outline);
+  if (outline.interactiveGenerationPolicy !== OPENMAIC_COHERENCE_INTERACTIVE_POLICY) return adapted;
+  const source = widgetSourcePassages(outline, options);
+  const speech = options.canonicalNarration?.pageId === outline.id
+    ? options.canonicalNarration.segments.filter(segment => segment.pageId === outline.id).map(segment => segment.text)
+    : [];
+  if (!source.length && !speech.length) return adapted;
+  // Fill the existing native data slot. Use this page's actual spoken examples
+  // and original evidence instead of a second, section-wide retelling.
+  const facts = source.length ? outline.keyPoints : adapted.keyPoints;
+  adapted.keyPoints = [JSON.stringify({
+    originalPassages: source.length ? source : undefined,
+    learningGoal: outline.teachingObjective,
+    keyPoints: facts?.length ? facts : undefined,
+    spokenIntroduction: speech[0],
+    spokenAfterInteraction: speech.length > 1 ? speech.slice(1) : undefined,
+  })];
+  return adapted;
+}
+
 /** Keep the upstream semantic outline unchanged in shape and strip only
  * CoTeach-only orchestration metadata. Pedagogical evidence remains available
  * to quiz/review code, but is deliberately not expanded into the upstream
@@ -93,13 +162,14 @@ function clean(value: string | undefined): string {
  */
 export function adaptOutlineToOpenMaicBaseline(outline: SceneOutline): OpenMaicSceneOutline {
   return {
+    ...(usesOpenMaicWidget(outline) ? { design: outline.design ?? outline.courseVisualDirection } : {}),
     ...(outline.type === 'interactive' && outline.interactiveGenerationPolicy
       ? { interactiveGenerationPolicy: outline.interactiveGenerationPolicy } : {}),
     id: outline.id,
     type: outline.type,
     title: outline.title,
     description: outline.description ?? '',
-    keyPoints: [...(outline.keyPoints ?? [])],
+    keyPoints: authoringKeyPoints(outline),
     teachingObjective: outline.teachingObjective,
     estimatedDuration: outline.estimatedDuration,
     order: outline.order,
@@ -136,7 +206,9 @@ export function adaptOutlineToOpenMaicWorkbenchContent(
 function adaptRequirementsToOpenMaicBaseline(
   requirements: UserRequirements,
 ): OpenMaicUserRequirements {
+  const policy = activeInteractiveGenerationPolicy(requirements);
   return {
+    ...(isOpenMaicInteractivePolicy(policy) ? { interactiveGenerationPolicy: policy } : {}),
     requirement: requirements.requirement,
     userNickname: requirements.userNickname,
     userBio: requirements.userBio,
@@ -198,8 +270,10 @@ function applyLegacyOutlineInteractionMode(
 }
 
 function applyOutlineInteractionMode(requirements: UserRequirements, prompts: { system: string; user: string }) {
-  const current = applyLegacyOutlineInteractionMode(requirements, prompts);
   const policy = activeInteractiveGenerationPolicy(requirements);
+  // The upstream outline builder has already applied its own skill context.
+  if (isOpenMaicInteractivePolicy(policy)) return prompts;
+  const current = applyLegacyOutlineInteractionMode(requirements, prompts);
   return policy
     ? { ...current, system: `${current.system}\n\n${baselineInteractiveDesignGuidance(policy)}` }
     : current;
@@ -296,6 +370,7 @@ export async function generateOpenMaicBaselineOutlines(
 }
 
 export interface BaselineContentOptions {
+  canonicalNarration?: import('./action-binding-types').NarrationModuleOutput;
   bindManuscriptToNativeTargets?: boolean;
   /** Explicit request pin: absence retains the published native7 contract. */
   adoptedDisplayText?: import('@/lib/course-design/page-display-groups').AdoptedDisplayTextPolicy;
@@ -319,6 +394,7 @@ export interface BaselineContentOptions {
   agents?: AgentInfo[];
   languageDirective?: string;
   allowProceduralSkill?: boolean;
+  playerManagedNavigation?: boolean;
   editDirective?: string;
   baselineContent?: GeneratedSlideContent;
   sourceEvidence?: CourseEvidenceSnapshot;
@@ -362,6 +438,14 @@ export async function generateOpenMaicBaselineContent(
   const qualityDiagnostics: string[] = [];
   if (outline.type !== 'slide' && outline.type !== 'interactive') {
     throw new Error(`OpenMAIC baseline content adapter does not own ${outline.type} scenes`);
+  }
+  if (usesOpenMaicWidget(outline)) {
+    const generated = await generateOpenMaicWidgetContent(
+      nativeWidgetOutline(outline, options), aiCall, options.languageDirective, { onFailure: options.onFailure },
+    );
+    if (!generated) return null;
+    // Navigation belongs to the host. Keep the upstream author's HTML intact.
+    return { ...generated, executionPolicy: 'learner-paced-v1', activityLifecycle: 'openmaic-native-v1' } as GeneratedInteractiveContent;
   }
   if (outline.type === 'slide' && options.slideAuthoring !== 'flow' && options.visualProjection !== false) {
     return generateRestoredSlideContent(outline, adaptOutlineToOpenMaicBaseline(outline), aiCall, options);
@@ -429,6 +513,7 @@ export async function generateOpenMaicBaselineContent(
       agents: options.agents as OpenMaicAgentInfo[] | undefined,
       languageDirective: options.languageDirective,
       allowProceduralSkill: options.allowProceduralSkill,
+      playerManagedNavigation: options.playerManagedNavigation,
       editDirective: options.editDirective,
       baselineContent: options.baselineContent as OpenMaicSlideContent | undefined,
       componentAuthoring: options.componentAuthoring,
@@ -477,6 +562,22 @@ function actionExtension(outline: SceneOutline): { system: string; user: string 
     ? `\n\n## CoTeach action-only constraints\n${actionLines.join('\n')}\nThese constraints affect narration and actions only. Do not reinterpret or redesign the slide.`
     : '';
   return { system, user };
+}
+
+// When no adopted manuscript exists, derive the inventory from the actual
+// widget. A page with a manuscript never pays for this separate authoring call.
+export async function generateOpenMaicWidgetActions(
+  outline: SceneOutline,
+  content: GeneratedInteractiveContent,
+  aiCall: AICallFn,
+  options: { ctx?: SceneGenerationContext; agents?: AgentInfo[]; languageDirective?: string },
+): Promise<Action[]> {
+  const actions = await generateOpenMaicSceneActions(
+    adaptOutlineToOpenMaicBaseline(outline), content as OpenMaicInteractiveContent, aiCall,
+    { ctx: options.ctx, agents: options.agents as OpenMaicAgentInfo[] | undefined,
+      languageDirective: options.languageDirective, requireStructuredOutput: true },
+  );
+  return actions as Action[];
 }
 
 /** Use the upstream action prompt, then apply CoTeach's deterministic runtime guards. */

@@ -2,14 +2,49 @@ import type { WidgetType } from './outline-types.js';
 import { loadSnippet } from './prompts/loader.js';
 import type { SnippetId } from './prompts/types.js';
 
+// THU-MAIC/OpenMAIC, skills/agent-runtime/deep-interactive at this exact commit.
+export const OPENMAIC_INTERACTIVE_COMMIT = 'c8f2e91a32a1df865f9ccae118e756501a384313';
+export const OPENMAIC_INTERACTIVE_GENERATION_POLICY = 'openmaic-interactive-c8f2e91a';
+// Keep the prior OpenMAIC skill byte-for-byte available to saved requests.
+export const OPENMAIC_ADAPTIVE_INTERACTIVE_POLICY = 'openmaic-interactive-c8f2e91a-adaptive-v1';
+export const OPENMAIC_AGENCY_INTERACTIVE_POLICY = 'openmaic-interactive-c8f2e91a-adaptive-v2';
+
+export const OPENMAIC_COHERENCE_INTERACTIVE_POLICY = 'openmaic-interactive-c8f2e91a-adaptive-v3';
+
+type AgencyPolicy = typeof OPENMAIC_AGENCY_INTERACTIVE_POLICY | typeof OPENMAIC_COHERENCE_INTERACTIVE_POLICY;
+type AdaptivePolicy = typeof OPENMAIC_ADAPTIVE_INTERACTIVE_POLICY | AgencyPolicy;
+export function isAgencyOpenMaicPolicy(value: unknown): value is AgencyPolicy {
+  return value === OPENMAIC_AGENCY_INTERACTIVE_POLICY || value === OPENMAIC_COHERENCE_INTERACTIVE_POLICY;
+}
+
+export function isAdaptiveOpenMaicPolicy(value: unknown): value is AdaptivePolicy {
+  return value === OPENMAIC_ADAPTIVE_INTERACTIVE_POLICY || isAgencyOpenMaicPolicy(value);
+}
+
+export function isOpenMaicInteractivePolicy(value: unknown): value is
+  typeof OPENMAIC_INTERACTIVE_GENERATION_POLICY | AdaptivePolicy {
+  return value === OPENMAIC_INTERACTIVE_GENERATION_POLICY || isAdaptiveOpenMaicPolicy(value);
+}
+export const OPENMAIC_INTERACTIVE_OUTLINE_CONSTRAINTS = {
+  allowedTypes: ['slide', 'quiz', 'interactive'],
+  firstSceneType: 'slide',
+  typeMix: [{ type: 'interactive', minRatio: 0.6 }],
+  allowedWidgetTypes: ['simulation', 'diagram', 'code', 'game', 'visualization3d'],
+  requiredWidgetOutlineFields: ['concept'],
+  noConsecutiveSameWidgetType: true,
+} as const;
+
 /** Explicit opt-in: historical outlines retain their exact authoring prompts. */
 export const INTERACTIVE_GENERATION_POLICY = 'baseline-interactive-v2';
 export const LEGACY_INTERACTIVE_GENERATION_POLICY = 'baseline-interactive-v1';
 export type InteractiveGenerationPolicy = typeof INTERACTIVE_GENERATION_POLICY
+  | typeof OPENMAIC_INTERACTIVE_GENERATION_POLICY
+  | AdaptivePolicy
   | typeof LEGACY_INTERACTIVE_GENERATION_POLICY;
 
 export function isInteractiveGenerationPolicy(value: unknown): value is InteractiveGenerationPolicy {
-  return value === INTERACTIVE_GENERATION_POLICY || value === LEGACY_INTERACTIVE_GENERATION_POLICY;
+  return isOpenMaicInteractivePolicy(value)
+    || value === INTERACTIVE_GENERATION_POLICY || value === LEGACY_INTERACTIVE_GENERATION_POLICY;
 }
 
 export const INTERACTIVE_GENERATION_BASELINE_COMMIT =
@@ -21,6 +56,29 @@ export const INTERACTIVE_GENERATION_BASELINE_COMMIT =
  * the caller's responsibility; no extra planning call or scene quota is added.
  */
 export function baselineInteractiveDesignGuidance(policy: InteractiveGenerationPolicy = INTERACTIVE_GENERATION_POLICY): string {
+  if (isOpenMaicInteractivePolicy(policy)) {
+    const skill = loadSnippet('openmaic-deep-interactive');
+    if (policy === OPENMAIC_INTERACTIVE_GENERATION_POLICY) return skill;
+    const start = skill.indexOf('## Choosing a widget type');
+    if (start < 0) throw new Error('OpenMAIC deep-interactive skill is missing its widget section');
+    if (isAgencyOpenMaicPolicy(policy)) {
+      // Decide from what the learner needs to do, before choosing a renderer.
+      return [
+        '# Deep Interactive course design',
+        'Start from the learner’s task. When they can investigate a question by making their own choices and observing the consequences, let them try it. Treat worked examples as starting points for exploration.',
+        'A guided view can help interpret a discovery. If explanation alone serves the goal, a section can be entirely slides.',
+        skill.slice(start),
+      ].join('\n\n');
+    }
+    // Replace only the course-wide cadence. The native widget designers keep
+    // their full choice of presentation, controls and rendering technology.
+    return [
+      '# Deep Interactive course design',
+      'Choose the clearest medium for the learning goal. Prefer hands-on exploration when learners can try their own ideas and see the consequences. A guided view can help them interpret what they discovered.',
+      'Keep related trials together. Give another interactive scene its own distinct learning purpose. When an illustration and explanation convey as much, use a slide. A section can be entirely slides.',
+      skill.slice(start),
+    ].join('\n\n');
+  }
   return loadSnippet(policy === LEGACY_INTERACTIVE_GENERATION_POLICY
     ? 'baseline-interactive-design-v1' : 'baseline-interactive-design-v2');
 }
@@ -65,6 +123,7 @@ export function buildBaselineInteractiveContentPrompt(
   widgetType: WidgetType,
   prompt: ContentPrompt,
   policy: InteractiveGenerationPolicy = INTERACTIVE_GENERATION_POLICY,
+  playerManagedNavigation = false,
 ): ContentPrompt {
   if (widgetType === 'procedural-skill') return prompt;
   let { system, user } = prompt;
@@ -134,7 +193,8 @@ Use stable IDs for other diagram elements too:`)
   user = replaceSection(user, widgetType === 'simulation' ? 'Knowledge Teaching' : 'Teaching behavior',
     loadSnippet('baseline-interactive-exploration-v2'));
   user = replaceSection(user, widgetType === 'simulation'
-    ? 'Executable controls and Activity Completion Protocol' : 'Activity Completion Protocol', EXPLORATION_LIFECYCLE);
+    ? 'Executable controls and Activity Completion Protocol' : 'Activity Completion Protocol',
+    playerManagedNavigation && widgetType === 'simulation' ? '' : EXPLORATION_LIFECYCLE);
   user = user.replace('## Adopted task (authoritative)', '## Exploration source configuration')
     .replace('## Adopted task and configuration', '## Exploration source configuration')
     .replace('## Teaching and operation plan', '## Visible targets and exploration plan')

@@ -40,6 +40,7 @@ export interface UserRequirements {
   userBio?: string;
   webSearch?: boolean;
   interactiveMode?: boolean;
+  interactiveGenerationPolicy?: InteractiveGenerationPolicy;
   /** Explicit caller capability; absent preserves the historical prompt. */
   lectureOnlyMode?: boolean;
   /** Current capability contract selected before outline authoring. */
@@ -62,7 +63,7 @@ export interface WidgetOutline {
   /** Preserve the adopted task's executor-specific questions, feedback and conditions. */
   [configurationKey: string]: unknown;
   concept?: string;
-  keyVariables?: Array<string | WidgetVariable>;
+  keyVariables?: Array<string | WidgetVariable> | Record<string, unknown>;
   /** Interaction and layout brief; preferred over the legacy interactiveConfig. */
   designIdea?: string;
   diagramType?: 'flowchart' | 'mindmap' | 'hierarchy' | 'system';
@@ -211,6 +212,8 @@ export interface SceneVisualIntent {
 
 /** A generation-ready description of one course scene. */
 export interface SceneOutline {
+  /** OpenMAIC per-scene design brief, used only by native widget authoring. */
+  design?: string;
   id: string;
   type: 'slide' | 'quiz' | 'interactive' | 'pbl';
   title: string;

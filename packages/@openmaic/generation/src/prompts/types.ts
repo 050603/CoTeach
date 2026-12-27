@@ -21,6 +21,7 @@ export type PromptId =
 
 /** Snippets referenced by generation-owned prompt templates. */
 export type SnippetId =
+  | 'openmaic-deep-interactive'
   | 'baseline-interactive-design-v2'
   | 'baseline-interactive-exploration-v2'
   | 'baseline-interactive-design-v1'

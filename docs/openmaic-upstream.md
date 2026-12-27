@@ -7,7 +7,7 @@ CoTeach 将 OpenMAIC 的契约、生成、导入和渲染包保存在工作区�
 | 工作区包 | 本地版本 | 仓库记录的上游来源 |
 | --- | --- | --- |
 | `@openmaic/dsl` | `0.9.0` | `e15780835afbee2d96270fd37be868742308e0b9` |
-| `@openmaic/generation` | `0.3.7` | `v1.0.3` / `e693e11a81644f84c258df73dbda378643520a62` |
+| `@openmaic/generation` | `0.3.7` | 原有基础 `v1.0.3` / `e693e11a81644f84c258df73dbda378643520a62`，新增[深度交互生成与运行库](https://github.com/THU-MAIC/OpenMAIC/tree/c8f2e91a32a1df865f9ccae118e756501a384313/packages/@openmaic/generation) `c8f2e91a` |
 | `@openmaic/importer` | `0.1.2` | `90f5f3942bca09df33a85a2d8aa025faf46679f6` |
 | `@openmaic/renderer` | `0.0.2` | 工作区维护版本；未在本合同中另行声明固定提交 |
 

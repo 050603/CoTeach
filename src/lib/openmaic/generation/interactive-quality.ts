@@ -1,4 +1,5 @@
 import type { WidgetType } from '@openmaic/lib/types/widgets';
+import type { GeneratedInteractiveContent, SceneOutline } from '../types/generation';
 import { inspectInteractiveDocument, inspectInteractiveLifecycle } from './interactive-lifecycle-contract';
 
 export interface InteractiveQualityAudit {
@@ -73,16 +74,31 @@ function attachedRendererTargets(programs: unknown[], existingIds: Set<string>):
   return targets;
 }
 
+export function interactiveTeachingTargets(outline: SceneOutline) {
+  const plan = outline.interactionPlan ?? outline.teachingBrief?.interactionPlan;
+  return plan ? [...new Set([...plan.initialVisibleTargetIds, ...plan.stages.flatMap(stage => stage.targetIds)])] : [];
+}
+
+/** A receipt is local to a single classroom assembly. Never persist it on
+ * generated HTML or reuse it for an edited widget or a different plan. */
+export type VerifiedInteractiveMount = { html: string; targetIds: readonly string[] };
+export type VerifyInteractiveMount = (
+  content: GeneratedInteractiveContent, targetIds: string[], staticIssues?: string[],
+) => Promise<VerifiedInteractiveMount | undefined>;
+
 /** Playback protocol validation, independent of teaching-content review. */
 export function findInteractiveRuntimeContractIssues(html: string, options: {
   requiredTargetIds?: string[];
   requireReady?: boolean;
   activityLifecycle?: import('../types/stage').InteractiveActivityLifecycle;
+  mounted?: VerifiedInteractiveMount;
 } = {}): string[] {
   const playerManaged = options.activityLifecycle === 'player-managed-v1';
   const lifecycle = playerManaged ? undefined : inspectInteractiveLifecycle(html);
   const document = lifecycle ?? inspectInteractiveDocument(html);
   const reasons = [...document.issues];
+  if (playerManaged && options.mounted?.html === html
+    && options.requiredTargetIds?.every(id => options.mounted!.targetIds.includes(id))) return reasons;
   if (playerManaged) {
     for (const action of ['reset', 'complete']) {
       const controls = document.elements.filter(element => element.attrs.some(attribute => attribute.name === `data-activity-${action}`));

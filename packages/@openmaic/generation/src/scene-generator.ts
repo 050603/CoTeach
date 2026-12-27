@@ -33,9 +33,15 @@ import type {
 } from './outline-types.js';
 import { DEFAULT_LANGUAGE_DIRECTIVE } from './outline-generator.js';
 import { postProcessInteractiveHtml } from './interactive-post-processor.js';
+import { buildOpenMaicPrompt } from './prompts/loader.js';
+import { findInteractiveScriptSyntaxFailure } from './interactive-script-validator.js';
+import { postProcessInteractiveHtml as postProcessOpenMaicInteractiveHtml } from './openmaic-interactive-post-processor.js';
 import { extractInteractiveHtml } from './interactive-html.js';
 import {
   INTERACTIVE_GENERATION_POLICY,
+  isAdaptiveOpenMaicPolicy,
+  isOpenMaicInteractivePolicy,
+  OPENMAIC_COHERENCE_INTERACTIVE_POLICY,
   isInteractiveGenerationPolicy,
   buildBaselineInteractiveContentPrompt,
 } from './interactive-generation-policy.js';
@@ -80,7 +86,7 @@ import { NativeContentBindings } from './native-content-bindings.js';
 import { nativeCompositionPrompt } from './native-composition-prompt.js';
 import { restoredComponentAuthoringContract } from './restored-component-authoring-contract.js';
 import { groundNativeDiagram } from './native-diagram-grounding.js';
-import { compileMeasuredDiagramComponent, measureDiagramAllocations, reserveDiagramAllocation, normalizeDiagramPlan, isDiagramComponent, normalizeDiagramComponent, type DiagramAllocation } from './diagram-compiler.js';
+import { compileMeasuredDiagramComponent, diagramHorizontalAxis, measureDiagramAllocations, reserveDiagramAllocation, normalizeDiagramPlan, isDiagramComponent, normalizeDiagramComponent, type DiagramAllocation } from './diagram-compiler.js';
 import { compileFlowLayout, paginateMeasuredLayoutGroups, FlowLayoutFailure, type CompiledFlowPage } from './flow-layout-compiler.js';
 import { adoptChartPresentationTypography } from './chart-presentation-typography.js';
 import type { PBLPlannerV2Input } from './pbl/types.js';
@@ -154,6 +160,10 @@ async function measureAdoptedTextAllocations(content: readonly AuthoringContentI
 }
 
 export interface SceneContentOptions {
+  /** Optional OpenMAIC visual brief for widget authoring. */
+  design?: string;
+  /** The embedding player supplies the exploration lifecycle in the system role. */
+  playerManagedNavigation?: boolean;
   /** Compile first-draft components before native slide normalization. */
   componentAuthoring?: boolean;
   /** Explicit alternative; an oversized planned diagram can also select flow before authoring. */
@@ -426,6 +436,8 @@ export async function generateSceneContent(
 
     // Route to widget generation (handles all 5 types)
     return generateWidgetContent(outline, aiCall, languageDirective, {
+      design: options.design,
+      playerManagedNavigation: options.playerManagedNavigation,
       allowProceduralSkill,
       logger: log,
       onFailure: options.onFailure,
@@ -837,7 +849,9 @@ async function generateSlideContent(
   const normalizedDiagram = adoptedDiagram && normalizeDiagramPlan(adoptedDiagram,
     adoptedDiagram.rendering === 'directed-segment' ? reportQuality : undefined, outline.id);
   const projectedRendering = adoptedDiagram?.rendering === 'directed-segment' && normalizedDiagram?.rendering === undefined;
-  const plannedDiagram = projectedRendering ? normalizedDiagram : adoptedDiagram;
+  const sourceDiagram = projectedRendering ? normalizedDiagram : adoptedDiagram;
+  const horizontalAxis = sourceDiagram?.graphGroups?.length && diagramHorizontalAxis(outline.keyPoints ?? []);
+  const plannedDiagram = sourceDiagram && horizontalAxis ? { ...sourceDiagram, horizontalAxis } : sourceDiagram;
   const diagramOnlyCatalog = Boolean(nativeDesignBaseline && authoringContent?.length === 0 && plannedDiagram);
   if (componentAuthoring && !textMeasure) {
     reportQuality('Playback text measurement is unavailable; retaining authored geometry without a measured-fit claim');
@@ -1417,7 +1431,13 @@ async function generateSlideContent(
           const candidate = reserveDiagramAllocation(allocations, { left: region.left, top: region.top,
             maxWidth: region.width, maxHeight: region.height });
           return candidate && safe(candidate) ? [candidate] : [];
-        })[0] : undefined;
+        })[0]
+          // Preflight samples discrete heights. A clear gap just below a
+          // sampled height can still hold the entire graph. The same strict
+          // measured compiler below must accept it at the adopted font.
+          ?? regions.filter(region => safe(region) && allocations.some(item => item.width <= region.width))
+            .sort((a, b) => b.height - a.height || b.width - a.width)[0]
+          : undefined;
         if (rectangle) {
           // Reserve the whole owner namespace, including future routed labels,
           // without renaming or capturing any existing authored element.
@@ -2162,7 +2182,232 @@ async function generatePBLSceneContent(
   }
 }
 
+// OpenMAIC c8f2e91a, packages/@openmaic/generation/src/scene-generator.ts.
+// The page writer receives the upstream templates without CoTeach's legacy
+// prompt transformations. Do not log the raw response on extraction failure.
+/**
+ * Extract HTML document from AI response.
+ * Tries to find <!DOCTYPE html>...</html> first, then falls back to code block extraction.
+ */
+function extractHtml(
+  response: string,
+  log: GenerationLogger = noopGenerationLogger,
+): string | null {
+  // Strategy 1: Find complete HTML document
+  const doctypeStart = response.indexOf('<!DOCTYPE html>');
+  const htmlTagStart = response.indexOf('<html');
+  const start = doctypeStart !== -1 ? doctypeStart : htmlTagStart;
+
+  if (start !== -1) {
+    const htmlEnd = response.lastIndexOf('</html>');
+    if (htmlEnd !== -1) {
+      return response.substring(start, htmlEnd + 7);
+    }
+  }
+
+  // Strategy 2: Extract from code block
+  const codeBlockMatch = response.match(/```(?:html)?\s*([\s\S]*?)```/);
+  if (codeBlockMatch) {
+    const content = codeBlockMatch[1].trim();
+    if (content.includes('<html') || content.includes('<!DOCTYPE')) {
+      return content;
+    }
+  }
+
+  // Strategy 3: If response itself looks like HTML
+  const trimmed = response.trim();
+  if (trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html')) {
+    return trimmed;
+  }
+
+  log.error('Could not extract HTML from response');
+  return null;
+}
+
 // ==================== Ultra Mode Widget Generation ====================
+
+export interface OpenMaicWidgetContentOptions {
+  allowProceduralSkill?: boolean;
+  logger?: GenerationLogger;
+  onFailure?: (failure: SceneContentFailure) => void;
+  design?: string;
+}
+
+/**
+ * Generate widget content based on widget type (Ultra Mode)
+ */
+export async function generateOpenMaicWidgetContent(
+  outline: SceneOutline,
+  aiCall: AICallFn,
+  languageDirective?: string,
+  options: OpenMaicWidgetContentOptions = {},
+): Promise<GeneratedInteractiveContent | null> {
+  const log = options.logger ?? noopGenerationLogger;
+  const widgetType = outline.widgetType;
+  const widgetOutline = outline.widgetOutline;
+
+  if (!widgetType || !widgetOutline) {
+    log.warn(`Interactive outline missing widget config, falling back to standard interactive`);
+    return null;
+  }
+
+  const adaptive = isAdaptiveOpenMaicPolicy(outline.interactiveGenerationPolicy);
+  const design = (options.design ?? outline.design)?.trim();
+  const designVars = design ? { design } : {};
+
+  // Select appropriate prompt based on widget type
+  let promptId: PromptId;
+  let variables: Record<string, unknown>;
+
+  switch (widgetType) {
+    case 'simulation':
+      promptId = PROMPT_IDS.SIMULATION_CONTENT;
+      variables = {
+        conceptName: widgetOutline.concept || outline.title,
+        conceptOverview: outline.description,
+        keyPoints: (outline.keyPoints || []).join('\n'),
+        // Named maps, matrices and positional arrays must retain their keys,
+        // order and empty positions. The historical formatter expects a list.
+        variables: adaptive && typeof widgetOutline.keyVariables === 'object'
+          ? JSON.stringify(widgetOutline.keyVariables) : formatWidgetVariables(widgetOutline.keyVariables),
+        designIdea: resolveWidgetDesignIdea(outline),
+        languageDirective: languageDirective || '',
+        ...designVars,
+      };
+      break;
+
+    case 'diagram': {
+      const prescribedNodes = widgetOutline.nodes ?? [];
+      promptId = PROMPT_IDS.DIAGRAM_CONTENT;
+      variables = {
+        title: outline.title,
+        diagramType: widgetOutline.diagramType || 'flowchart',
+        description: outline.description,
+        keyPoints: (outline.keyPoints || []).join('\n'),
+        nodeCount: widgetOutline.nodeCount ?? prescribedNodes.length,
+        prescribedNodes,
+        hasNodeCount: typeof widgetOutline.nodeCount === 'number' && widgetOutline.nodeCount > 0,
+        hasPrescribedNodes: prescribedNodes.length > 0,
+        languageDirective: languageDirective || '',
+        ...designVars,
+      };
+      break;
+    }
+
+    case 'code': {
+      const codeSlot = (value: unknown) => {
+        if (outline.interactiveGenerationPolicy !== OPENMAIC_COHERENCE_INTERACTIVE_POLICY || value == null) return '';
+        return typeof value === 'string' ? value : JSON.stringify(value);
+      };
+      promptId = PROMPT_IDS.CODE_CONTENT;
+      variables = {
+        title: outline.title,
+        programmingLanguage: widgetOutline.language || 'python',
+        description: outline.description,
+        keyPoints: (outline.keyPoints || []).join('\n'),
+        starterCode: codeSlot(widgetOutline.starterCode),
+        testCases: codeSlot(widgetOutline.testCases),
+        hints: codeSlot(widgetOutline.hints),
+        languageDirective: languageDirective || '',
+        ...designVars,
+      };
+      break;
+    }
+
+    case 'game':
+      promptId = PROMPT_IDS.GAME_CONTENT;
+      variables = {
+        title: outline.title,
+        gameType: widgetOutline.gameType || 'quiz',
+        description: outline.description,
+        keyPoints: (outline.keyPoints || []).join('\n'),
+        scoring: adaptive && widgetOutline.scoring ? widgetOutline.scoring : { correctPoints: 10, speedBonus: 5 },
+        languageDirective: languageDirective || '',
+        ...designVars,
+      };
+      break;
+
+    case 'visualization3d':
+      promptId = PROMPT_IDS.VISUALIZATION3D_CONTENT;
+      variables = {
+        title: outline.title,
+        visualizationType: widgetOutline.visualizationType || 'custom',
+        description: outline.description,
+        keyPoints: (outline.keyPoints || []).join('\n'),
+        objects: widgetOutline.objects || [],
+        interactions: widgetOutline.interactions || [],
+        languageDirective: languageDirective || '',
+        ...designVars,
+      };
+      break;
+
+    case 'procedural-skill':
+      if (!options.allowProceduralSkill) {
+        log.warn(`Procedural-skill widget "${outline.title}" is not enabled`);
+        return null;
+      }
+      promptId = PROMPT_IDS.PROCEDURAL_SKILL_CONTENT;
+      variables = {
+        title: outline.title,
+        procedureType: widgetOutline.procedureType || 'custom',
+        task: widgetOutline.task || widgetOutline.concept || outline.title,
+        description: outline.description,
+        keyPoints: (outline.keyPoints || []).join('\n'),
+        tools: widgetOutline.tools || [],
+        steps: widgetOutline.steps || [],
+        successCriteria: widgetOutline.successCriteria || [],
+        errorConsequences: widgetOutline.errorConsequences || [],
+        languageDirective: languageDirective || '',
+        ...designVars,
+      };
+      break;
+
+    default:
+      log.warn(`Unknown widget type: ${widgetType}`);
+      return null;
+  }
+
+  variables.additionalRequirements = formatAdditionalWidgetRequirements(outline, widgetType);
+
+  const prompts = buildOpenMaicPrompt(promptId, variables);
+  if (!prompts) {
+    log.error(`Failed to build ${widgetType} prompt for: ${outline.title}`);
+    options.onFailure?.({ code: 'prompt-unavailable' });
+    return null;
+  }
+
+  log.info(`Generating ${widgetType} widget for: ${outline.title}`);
+  const response = await aiCall(prompts.system, prompts.user);
+  const html = extractHtml(response, log);
+
+  if (!html) {
+    log.error(`Failed to extract HTML from ${widgetType} response for: ${outline.title}`);
+    options.onFailure?.({ code: 'invalid-model-output' });
+    return null;
+  }
+
+  // Reject visually valid but inert widgets whose classic inline JS cannot parse.
+  const scriptSyntaxFailure = findInteractiveScriptSyntaxFailure(html);
+  if (scriptSyntaxFailure) {
+    log.error(
+      `Generated ${widgetType} widget contains invalid inline JavaScript in script #${scriptSyntaxFailure.scriptIndex}: ${scriptSyntaxFailure.message}`,
+    );
+    options.onFailure?.({ code: 'invalid-model-output' });
+    return null;
+  }
+
+  // Extract widget config from HTML if present
+  const widgetConfig = extractWidgetConfig(html, widgetType);
+
+  return {
+    html: postProcessOpenMaicInteractiveHtml(html),
+    widgetType,
+    widgetConfig,
+  };
+}
+
+// Historical authoring is selected only for pre-existing policy pins.
+
 
 /**
  * Generate widget content based on widget type (Ultra Mode)
@@ -2172,12 +2417,17 @@ export async function generateWidgetContent(
   aiCall: AICallFn,
   languageDirective?: string,
   options: {
+    design?: string;
+    playerManagedNavigation?: boolean;
     allowProceduralSkill?: boolean;
     logger?: GenerationLogger;
     onFailure?: (failure: SceneContentFailure) => void;
   } = {},
 ): Promise<GeneratedInteractiveContent | null> {
   const log = options.logger ?? noopGenerationLogger;
+  if (isOpenMaicInteractivePolicy(outline.interactiveGenerationPolicy)) {
+    return generateOpenMaicWidgetContent(outline, aiCall, languageDirective, options);
+  }
   const widgetType = outline.widgetType;
   const widgetOutline = outline.widgetOutline;
 
@@ -2202,7 +2452,7 @@ export async function generateWidgetContent(
         keyPoints: (outline.keyPoints || []).join('\n'),
         variables: baselineInteractive
           ? formatWidgetVariables(widgetOutline.keyVariables)
-          : widgetOutline.keyVariables?.join(', ') || '',
+          : Array.isArray(widgetOutline.keyVariables) ? widgetOutline.keyVariables.join(', ') : '',
         designIdea: baselineInteractive ? resolveWidgetDesignIdea(outline) : '',
         languageDirective: languageDirective || '',
       };
@@ -2305,7 +2555,8 @@ export async function generateWidgetContent(
 
   if (baselineInteractive) {
     const additionalRequirements = formatAdditionalWidgetRequirements(outline, widgetType);
-    prompts = buildBaselineInteractiveContentPrompt(widgetType, prompts, outline.interactiveGenerationPolicy);
+    prompts = buildBaselineInteractiveContentPrompt(widgetType, prompts, outline.interactiveGenerationPolicy,
+      options.playerManagedNavigation);
     prompts = {
       ...prompts,
       user: additionalRequirements
@@ -2774,7 +3025,9 @@ export async function generateSceneActions(
     const inventory =
       (content.html ? extractInteractiveElements(content.html) : '') ||
       '(no interactive elements detected)';
-    const prompts = buildPrompt(PROMPT_IDS.INTERACTIVE_ACTIONS, {
+    const promptBuilder = isOpenMaicInteractivePolicy(outline.interactiveGenerationPolicy)
+      ? buildOpenMaicPrompt : buildPrompt;
+    const prompts = promptBuilder(PROMPT_IDS.INTERACTIVE_ACTIONS, {
       title: outline.title,
       keyPoints: (outline.keyPoints || []).map((p, i) => `${i + 1}. ${p}`).join('\n'),
       description: outline.description,
@@ -2804,7 +3057,9 @@ export async function generateSceneActions(
       return processActions(actions, [], agents, log);
     }
 
-    if (requireStructuredOutput) throw invalidActionsOutput(outline);
+    if (!isOpenMaicInteractivePolicy(outline.interactiveGenerationPolicy) && requireStructuredOutput) {
+      throw invalidActionsOutput(outline);
+    }
     return generateDefaultInteractiveActions(outline);
   }
 

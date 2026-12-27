@@ -20,7 +20,8 @@ import { loadSnippet } from "@/lib/openmaic/prompts";
 import type { PageLearningTask, SharedTeachingContext, TeacherReviewItem, TeachingBrief, TeachingDifficultyStrategy, TeachingLearningBoundary, TeachingResourceNeed, TeachingTaskConnection, TeachingUnderstandingCriteria } from "@/lib/course-quality-review/types";
 import { deriveTeachingLearningBoundaries, groupKnowledgePointsBySection } from "@/lib/course-design/learning-boundary";
 import type { MediaGenerationRequest } from "@/lib/openmaic/media/types";
-import { baselineInteractiveDesignGuidance, compileDiagramComponent, DIAGRAM_TOPOLOGIES, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, validateDiagramPlan, normalizeDiagramEdgeEndpoints, normalizeDiagramPlan as executableDiagramPlan, DiagramValidationError, resolveDiagramSequenceGroups, type DiagramPlan, type InteractiveGenerationPolicy } from "@openmaic/generation";
+import { openMaicInteractionPlanningPrompt, usesOpenMaicInteractionPlanning } from '@/lib/openmaic/generation/openmaic-interactive-planning';
+import { isAgencyOpenMaicPolicy, isOpenMaicInteractivePolicy, OPENMAIC_INTERACTIVE_OUTLINE_CONSTRAINTS, baselineInteractiveDesignGuidance, compileDiagramComponent, DIAGRAM_TOPOLOGIES, DIAGRAM_AUTHORING_CONTRACT, INTERACTIVE_GENERATION_POLICY, isInteractiveGenerationPolicy, validateDiagramPlan, normalizeDiagramEdgeEndpoints, normalizeDiagramPlan as executableDiagramPlan, DiagramGeometryError, DiagramValidationError, resolveDiagramSequenceGroups, type DiagramPlan, type InteractiveGenerationPolicy } from "@openmaic/generation";
 import type { TextbookTeachingOrder } from "@/lib/textbook/teaching-order";
 import type { CourseEvidenceSnapshot, CourseEvidenceSource, CourseSourceSequenceContract } from "@/lib/textbook/course-evidence-types";
 import { findBlueprintFigureSequenceIssues } from "@/lib/textbook/course-visual-binding";
@@ -372,7 +373,7 @@ function normalizeDiagramPlan(value: unknown): { diagram?: DiagramPlan; issue?: 
     if (diagram.rendering === 'directed-segment' && !(error instanceof DiagramValidationError)) {
       return { diagram, issue: `采用的领域方向示意尚未获得可读布局，保留完整端点和方向：${message}` };
     }
-    const capacity = !(error instanceof DiagramValidationError) && (nodes.length > 12
+    const capacity = !(error instanceof DiagramValidationError) && (error instanceof DiagramGeometryError
       || /cannot fit|do not fit|without clipping|orphan character|overlap|exceeds|too long|enlarge the diagram container|outside the safe slide area|no feasible measured allocation/iu.test(message));
     return { ...(capacity ? { diagram } : {}), issue: capacity
       ? `图示节点、连接或说明无法在单页排下：${message}`
@@ -979,7 +980,8 @@ function teachingBlueprintAcceptanceContract(input: TeachingBlueprintInput) {
       quantifierRule: "保留来源要求的对象、某些/某类/任一/全部等量词以及‘或/且’关系。某一要素可替换或存在另一达成路径，不证明整体没有相关知识作用或不属于该方法。删除/替换检查只在已界定的任务、目标和必要关系内作诊断，不额外产生普遍必要或充分判据，也不削弱已有必要条件。",
       supportRule: "原文的有助于、促进、更好完成、提升或调和表示支持关系，不证明所支持的基本过程或联系原本不存在。mechanism 说明这种支持如何改善过程或表现，misconception 只否定与真实原理相冲突的认识；不得为了突出教学价值写‘只有这样才有机会’或‘没有这种引导就没有形成联系’，不得把不同支持做法虚构为不同基础机制的独占前提。使用必要条件时须有来源或已确认学科原理单独建立必要性。",
       sourceRelationshipEvidence,
-      authoredScope: ["explanationNodes.contentParts", "sharedContext.conceptBoundaries", "pages.description", "pages.presentationItems", "pages.entryPoint", "pages.learningTask", "pages.caseObservation", "understandingCriteria"],
+      authoredScope: ["explanationNodes.contentParts", "sharedContext.conceptBoundaries", "pages.description", "pages.presentationItems", "pages.entryPoint",
+        usesOpenMaicInteractionPlanning(input) ? "pages.widgetOutline" : "pages.learningTask", "pages.caseObservation", "understandingCriteria"],
       contentRule: "案例分析先说明已发生的事实及其能支持的结论，再保留假设的条件范围。完整概念定义、案例推理、页面短句和理解检测均不能追加来源没有给出的必要性；私有来源说明也不能抵消正文中的条件错误。正文中保留的条件、量词、程度与范围，同样适用于承接、摘要、任务和理解标准；不能在另一字段中删掉‘基本、根本、通常、可能’等限定，使较弱主张变成绝对结论。首次写作时这些字段依据同一实际来源事实提炼，目标和标准不是新增事实的依据。",
     },
     entryPointEvidence: {
@@ -1491,6 +1493,8 @@ export function buildTeachingBlueprintPrompt(
       : '全部讲授页采用 PPT。';
     return { ...base, system: base.system + '\n演示模式。' + instruction + '其余教学页以 PPT 讲清原始材料、示范与比较，讲稿不引用未生成的控件，保留既定小测。' };
   }
+  const openMaic = usesOpenMaicInteractionPlanning(input);
+  const agency = openMaic && isAgencyOpenMaicPolicy(input.interactiveGenerationPolicy);
   const baselineInteraction = input.generationMode === 'deep-interaction'
     && isInteractiveGenerationPolicy(input.interactiveGenerationPolicy);
   const exploratoryInteraction = baselineInteraction && input.interactiveGenerationPolicy === INTERACTIVE_GENERATION_POLICY;
@@ -1603,13 +1607,15 @@ export function buildTeachingBlueprintPrompt(
     "basis 的 operation 与引用只记录本小节测验应覆盖的理解责任，是学习动作及实际依据而非答案句或逐题清单，条目数量不等于最终题数，不指定题型。系统依据同份目标、实际教学节点和原陈述设计普通模式 2–4 道单选、多选、判断、填空或拖拽配对题，不出简答题；深度作答为一道综合简答。只有内在关联的责任才能合并到一题。基础概念、条件辨析和对应关系可直接考查，只有应用目标需要时才设置情境。题干提供足够条件，反馈解释错误原因，不考未讲内容或把已公布答案的原题当迁移检测。",
     loadSnippet('adaptive-narration-policy'),
     loadSnippet('teaching-accuracy-policy'),
-    input.generationMode === "deep-interaction"
+    openMaic ? openMaicInteractionPlanningPrompt('section', input.interactiveGenerationPolicy) : input.generationMode === "deep-interaction"
       ? "仅在操控变量、执行步骤或观察反馈能显著改善理解时安排 interactive，并提供完整 widgetType/widgetOutline；其余使用 slide。"
       : isLectureOnlyMode(input)
         ? "讲授模式仅使用slide，不生成interactive、widget或等待学生完成的操作门槛；自然提问、案例白板与节末测验分别遵守其规则。完整情境与讲解独立于widget配置。"
         : "默认使用 slide；只有操作本身具有明确学习价值时才使用 interactive，不设互动页配额。",
   ].map((line) => {
-    if (!lecturePlanning) return line;
+    if (openMaic && line.startsWith('仅有真实作答操作的 interactive')) return '';
+    if (!(lecturePlanning || openMaic)) return line;
+    if (openMaic && line.startsWith('sections[].pages 只输出')) return line;
     if (line.startsWith('sections[].pages 只输出') && usesContinuousLecturePolicy(input)) return 'sections[].pages 只输出完整讲授与示范的 slide。根据实际资料连续讲清全部事实、情境、推理、操作方法和边界，并实现相同的可见材料；不规划独立设问、被动等待或案例自动切白板。独立理解检测由既有节末 quiz 承担，保留完整知识映射与测验预算。';
     if (line.startsWith('仅有真实作答操作的 interactive') && usesContinuousLecturePolicy(input)) return '案例分析连续讲清完整情境、条件、判断依据与结论；独立检测由既有节末小测承担。';
     if (line.startsWith('sections[].pages 只输出')) return 'sections[].pages 只输出完整讲授与示范的 slide。先依据实际资料保留全部事实、情境、推理、操作方法和边界，在可见材料及实际解释节点中讲清；自然提出一个具体问题，留短暂思考后展开理由，不等待学生提交。独立理解检测由系统按每节 understandingCriteria.basis 和实际 units 自动生成一个正式 quiz，保留独立测验预算与完整知识映射，不在讲授 pages 中另造测验占位。';
@@ -1617,7 +1623,7 @@ export function buildTeachingBlueprintPrompt(
     if (line.startsWith('讲授模式仅使用slide')) return '';
     return line.replace('只有具备作答控件的 interactive 练习页才可在作答前保留答案。', '')
       .replace('；type=interactive 可以用具体互动任务名称', '')
-      .replace(' 或 learningTask 的操作要求', '')
+      .replace(openMaic ? '或 learningTask 的操作要求' : ' 或 learningTask 的操作要求', '')
       .replace('、页面 description 和 learningTask', '和页面 description')
       .replace('page.description、learningTask 和理解标准', 'page.description 和理解标准');
   }).filter(Boolean).join("\n");
@@ -1627,6 +1633,8 @@ export function buildTeachingBlueprintPrompt(
     "sections": [
       {
         "title": "小节标题",
+        ...(agency ? { interactionDecision: { selected: "boolean", reason: "操作的学习增益或仅需讲授的依据",
+          learnerTask: "本节学生能自主决定什么、观察什么，纯讲授留空" } } : {}),
         "sharedContext": {
           "caseId": "确需复用案例时填写，否则为空",
           "caseFacts": [
@@ -1750,7 +1758,7 @@ export function buildTeachingBlueprintPrompt(
               "preferredForm": "text|table|chart|diagram|illustration|mixed",
               "rationale": "为什么这种形式最能帮助当前学习者看懂，不是版式配额"
             },
-            ...(lecturePlanning ? {} : {
+            ...(lecturePlanning || openMaic ? {} : {
             "learningTask": {
               "learnerAction": exploratoryInteraction ? "仅 interactive 页填写对变量、结构、代码或视角的探索操作，不要求作答" : "仅 interactive 页有实际作答控件时填写",
               "newContribution": "本页新增认识",
@@ -1769,7 +1777,11 @@ export function buildTeachingBlueprintPrompt(
                 "durationSec": 8
               }
             ],
-            ...(lecturePlanning ? {} : {
+            ...(lecturePlanning ? {} : openMaic ? {
+              widgetType: OPENMAIC_INTERACTIVE_OUTLINE_CONSTRAINTS.allowedWidgetTypes.join('|'),
+              widgetOutline: { concept: "仅互动页提供，按所选类型写入相应设计参数",
+                ...(agency ? { learnerTask: "多页时写本页承担的学生任务" } : {}) },
+            } : {
             "widgetType": "仅真实互动页使用 simulation|diagram|code|game|visualization3d|procedural-skill，slide省略此字段",
             "widgetOutline": {
               "teachingGoal": "仅真实互动页填写具体目标、操作步骤与反馈规则，slide省略此字段",
@@ -1919,7 +1931,8 @@ ${JSON.stringify(returnExample, null, 2)}
 
 节末检测由系统生成正式 quiz，不输出“小测”page。先完成实际讲授节点，再在 basis 中只用 operation 和实际 claimRefs/nodeIds 记录其理解责任，不另写目标答案句；方法比较以真实任务条件决定适合程度，不另写方法互斥的答案列表。
 
-约束：每个知识点必须且只能进入一个 unit，并至少进入一个 page；每个 explanationNode 正文直接写在首次讲授的 page 内，并用 unitId 归属已声明单元；deepens 只引用此前实际讲授的节点。页面映射由系统计算，不输出 page.unitIds、introducesNodeIds、referencesNodeIds、page.knowledgePointIds 或 section.knowledgePointIds；estimatedTeachingWeight 是同层相对权重，不是秒数，并须包含该页承担的导入、解释或收束工作量；${lecturePlanning ? "讲授页的判断、步骤与案例示范在 example/concept 解释节点完整展开" : "learningTask 仅在具备实际作答控件的 interactive 页确有学习价值时提供；slide 页的判断示范在 example/concept 解释节点完整展开"}；presentationItems 只选学生需要查看的结论、判定依据和观察材料，不复制全部推理或每个节点；理解标准先于题目确定。输入时间仅作参考，解释清楚优先，必要超时允许；保留已确认的范围、严谨条件、名义时间分配与测验预留，不因参考时间漏讲或加速，也不因必要超时返回容量冲突。`;
+约束：每个知识点必须且只能进入一个 unit，并至少进入一个 page；每个 explanationNode 正文直接写在首次讲授的 page 内，并用 unitId 归属已声明单元；deepens 只引用此前实际讲授的节点。页面映射由系统计算，不输出 page.unitIds、introducesNodeIds、referencesNodeIds、page.knowledgePointIds 或 section.knowledgePointIds；estimatedTeachingWeight 是同层相对权重，不是秒数，并须包含该页承担的导入、解释或收束工作量；${lecturePlanning || openMaic ? "讲授页的判断、步骤与案例示范在 example/concept 解释节点完整展开" : "learningTask 仅在具备实际作答控件的 interactive 页确有学习价值时提供；slide 页的判断示范在 example/concept 解释节点完整展开"}；presentationItems 只选学生需要查看的结论、判定依据和观察材料，不复制全部推理或每个节点；理解标准先于题目确定。输入时间仅作参考，解释清楚优先，必要超时允许；保留已确认的范围、严谨条件、名义时间分配与测验预留，不因参考时间漏讲或加速，也不因必要超时返回容量冲突。`;
+  if (openMaic) return { system, user };
   const capabilityPrompt = upfrontInteractionPlanningPrompt(input);
   const prompt = capabilityPrompt ? { system: `${capabilityPrompt}\n\n${system}`, user: `教学能力：${JSON.stringify(teachingInteractionCapabilities(input))}\n${user}` }
     : { system, user };
@@ -2289,7 +2302,7 @@ function normalizeRawBlueprint(
       Array.isArray(section.knowledgePointIds) && section.knowledgePointIds.includes(target.knowledgePointId)) === sectionIndex;
     const selectedPage = selectedSection ? bestDemoInteraction(teachingPages.map(page =>
       Array.isArray(page.knowledgePointIds) && page.knowledgePointIds.length && !page.knowledgePointIds.includes(target.knowledgePointId)
-        ? undefined : page)) : -1;
+        ? undefined : page), usesOpenMaicInteractionPlanning(input)) : -1;
     const rawPages = target === undefined ? teachingPages : teachingPages.map((page, index) =>
       index === selectedPage ? page : projectInteractivePageToLecture(page, true).page);
     if (acceptedSection?.pages.some((page) => page.sectionPlanVersion)
@@ -2579,7 +2592,7 @@ function normalizeRawBlueprint(
           structuralIssues.push(`第 ${sectionIndex + 1} 节第 ${pageIndex + 1} 页展示分组无效：${error instanceof Error ? error.message : String(error)}`);
         }
       }
-      if (type === 'interactive' && (rawPage.interactionPlan ?? acceptedPage?.interactionPlan)) {
+      if (type === 'interactive' && !usesOpenMaicInteractionPlanning(input) && (rawPage.interactionPlan ?? acceptedPage?.interactionPlan)) {
         page.interactionPlan = structuredClone((rawPage.interactionPlan ?? acceptedPage?.interactionPlan) as TeachingBlueprintPage['interactionPlan']);
       }
       if (pageSourceRefAuthored) {
@@ -2953,10 +2966,17 @@ function normalizeRawBlueprint(
         structuralIssues.push(`第 ${sectionIndex + 1} 节解释节点 ${nodeId} 被多个页面重复首次讲解`);
       }
     }
+    const agency = usesOpenMaicInteractionPlanning(input) && isAgencyOpenMaicPolicy(input.interactiveGenerationPolicy);
+    const decision = records([rawSection.interactionDecision])[0];
+    const selected = pages.some(page => page.type === 'interactive');
+    if (agency && (!clean(decision?.reason) || decision?.selected !== selected)) {
+      projectionDiagnostics.push(sectionTitle + '：选型理由缺失或与实际互动页面不一致，请结合教学目标核对');
+    }
     return {
       id: sectionId,
       title: sectionTitle,
       order: sectionIndex,
+      ...(agency ? { interactionDecision: { mode: 'deep-interaction' as const, selected, reason: clean(decision?.reason) } } : {}),
       learningObjective,
       sharedContext,
       knowledgePointIds,
@@ -3808,7 +3828,7 @@ export function teachingBlueprintToOutlines(
       : allocateExact(section.teachingDurationSec, teachingWeights);
     const operationPages = section.pages.map((page, index) => ({ page, index })).filter(({ page }) => page.type === 'interactive');
     const operationDurations = separateOperation
-      ? allocateExact(learnerTotal, operationPages.map(({ page }) => page.interactionPlan?.estimatedOperationSec ?? 60)) : [];
+      ? allocateExact(learnerTotal, operationPages.map(({ page }) => page.estimatedOperationSec ?? page.interactionPlan?.estimatedOperationSec ?? 60)) : [];
     const learnerDurations = separateOperation ? section.pages.map((_, index) => {
       const position = operationPages.findIndex((entry) => entry.index === index);
       return position < 0 ? 0 : operationDurations[position] ?? 0;
@@ -3945,7 +3965,8 @@ export function teachingBlueprintToOutlines(
           learnerActivitySec: learnerDurations[pageIndex]!,
           transitionSec: transitions[pageIndex]!,
           role: "teaching",
-          ...(page.interactionPlan ? { completionPolicy: 'explicit-completion' as const } : {}),
+          ...(page.interactionPlan || page.type === 'interactive' && isOpenMaicInteractivePolicy(blueprint.interactiveGenerationPolicy)
+            ? { completionPolicy: 'explicit-completion' as const } : {}),
         },
         ttsPolicy: "target-duration",
         narrationMode: "standalone-course",

@@ -126,7 +126,7 @@ export interface WidgetOutline {
   designIdea?: string;
 
   // Type-specific fields
-  keyVariables?: Array<string | import('@openmaic/generation').WidgetVariable>; // simulation
+  keyVariables?: import('@openmaic/generation').WidgetOutline['keyVariables'];
   diagramType?: 'flowchart' | 'mindmap' | 'hierarchy' | 'system'; // diagram
   language?: 'python' | 'javascript' | 'typescript' | 'java' | 'cpp'; // code
   gameType?: 'quiz' | 'puzzle' | 'strategy' | 'card' | 'action'; // game
@@ -303,6 +303,8 @@ export type SceneVisualIntent = {
  * Gives AI more freedom, only requiring intent description and key points
  */
 export interface SceneOutline {
+  /** OpenMAIC's course-wide design input for a widget, when supplied. */
+  design?: string;
   /** Interactive-only implementation contract; never inferred from a saved page. */
   interactiveGenerationPolicy?: import('@openmaic/generation').InteractiveGenerationPolicy;
   teachingBrief?: import("@/lib/course-quality-review/types").TeachingBrief;

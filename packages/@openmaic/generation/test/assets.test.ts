@@ -44,6 +44,7 @@ const TEMPLATE_SNIPPET_IDS = [
 const SNIPPET_IDS = [
   ...TEMPLATE_SNIPPET_IDS,
   'lecture-only-outline-policy',
+  'openmaic-deep-interactive',
   'baseline-interactive-design-v1',
   'baseline-interactive-simulation-v1',
   'baseline-interactive-diagram-v1',
@@ -80,7 +81,18 @@ describe('packaged prompt assets', () => {
     `templates/${promptId}/user.md`,
   ]).sort();
   const expectedSnippetFiles = SNIPPET_IDS.map((snippetId) => `snippets/${snippetId}.md`).sort();
-  const expectedFiles = [...expectedTemplateFiles, ...expectedSnippetFiles].sort();
+  const nativeIds = ['simulation-content', 'diagram-content', 'code-content', 'game-content',
+    'visualization3d-content', 'procedural-skill-content', 'interactive-actions', 'requirements-to-outlines'];
+  const nativeTemplates = nativeIds.flatMap(id => ['system', 'user'].map(role =>
+    `templates/openmaic/${id}/${role}.md`));
+  const nativeSnippets = new Set<string>();
+  for (const asset of nativeTemplates) {
+    const source = readFileSync(join(PACKAGE_ROOT, asset), 'utf8');
+    for (const match of source.matchAll(/\{\{snippet:([\w-]+)\}\}/g)) {
+      nativeSnippets.add(`snippets/openmaic/${match[1]}.md`);
+    }
+  }
+  const expectedFiles = [...expectedTemplateFiles, ...expectedSnippetFiles, ...nativeTemplates, ...nativeSnippets].sort();
 
   test('contains exactly the generation-owned templates and referenced snippets', () => {
     const actualFiles = [

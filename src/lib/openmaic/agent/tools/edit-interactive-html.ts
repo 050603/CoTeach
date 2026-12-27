@@ -23,7 +23,7 @@ import { Type, type Static } from 'typebox';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { applyHtmlEdits, type Edit } from '@openmaic/lib/edit/html-edit';
 import type { RegenerateActionsDeps, SceneContext } from './regenerate-scene-actions';
-import { isInteractiveGenerationPolicy } from '@openmaic/generation';
+import { findInteractiveScriptSyntaxFailure, isInteractiveGenerationPolicy, postProcessOpenMaicInteractiveHtml } from '@openmaic/generation';
 import { findInteractiveRuntimeContractIssues } from '../../generation/interactive-quality';
 
 // ── Params (trust boundary: only id + edits; html comes from deps) ───────────
@@ -137,10 +137,18 @@ export function makeEditInteractiveHtmlTool(
         };
       }
 
-      if (isInteractiveGenerationPolicy(ctxData.outline.interactiveGenerationPolicy)) {
+      const native = content.activityLifecycle === 'openmaic-native-v1';
+      if (native) {
+        const failure = findInteractiveScriptSyntaxFailure(newHtml);
+        if (failure) return {
+          content: [{ type: 'text', text: `Edit failed in script #${failure.scriptIndex}: ${failure.message}. The page has NOT been changed.` }],
+          details: { sceneId, html: null, editCount: 0 }, isError: true,
+        };
+        newHtml = postProcessOpenMaicInteractiveHtml(newHtml);
+      } else if (isInteractiveGenerationPolicy(ctxData.outline.interactiveGenerationPolicy)) {
         const plan = ctxData.outline.interactionPlan ?? ctxData.outline.teachingBrief?.interactionPlan;
         const issues = findInteractiveRuntimeContractIssues(newHtml, { requireReady: true,
-          requiredTargetIds: plan ? [...plan.initialVisibleTargetIds, ...plan.stages.flatMap(stage => stage.targetIds)] : undefined });
+          activityLifecycle: content.activityLifecycle, requiredTargetIds: plan ? [...plan.initialVisibleTargetIds, ...plan.stages.flatMap(stage => stage.targetIds)] : undefined });
         if (issues.length) return {
           content: [{ type: 'text', text: `Edit failed: ${issues.join('; ')}. The page has NOT been changed. Read the current HTML and correct only the affected region.` }],
           details: { sceneId, html: null, editCount: 0 }, isError: true,
@@ -151,7 +159,9 @@ export function makeEditInteractiveHtmlTool(
         content: [
           {
             type: 'text',
-            text: `Applied ${edits.length} edit(s) to the interactive page.${isInteractiveGenerationPolicy(ctxData.outline.interactiveGenerationPolicy)
+            text: `Applied ${edits.length} edit(s) to the interactive page.${native
+              ? ' Inline script syntax checked. Preview the updated widget to verify its behavior.'
+              : isInteractiveGenerationPolicy(ctxData.outline.interactiveGenerationPolicy)
               ? ' Check the updated classroom preview and exercise the changed control, its feedback and reset. The edit has been checked for script and activity protocol validity; browser behavior has not been verified by this tool.' : ''}`,
           },
         ],

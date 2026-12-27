@@ -1,4 +1,5 @@
 /** Adapted from THU-MAIC/OpenMAIC b133169d93f2471c52676bb281fd1790a203d571. */
+import { isAdaptiveOpenMaicPolicy, OPENMAIC_COHERENCE_INTERACTIVE_POLICY } from './interactive-generation-policy.js';
 import type { SceneOutline, WidgetOutline, WidgetType, WidgetVariable } from './outline-types.js';
 
 /**
@@ -163,6 +164,11 @@ export function formatAdditionalWidgetRequirements(
   widgetType: WidgetType,
 ): string {
   const consumed = new Set(CONSUMED_WIDGET_OUTLINE_KEYS[widgetType] ?? []);
+  const adaptive = isAdaptiveOpenMaicPolicy(outline.interactiveGenerationPolicy);
+  if (widgetType === 'code' && outline.interactiveGenerationPolicy === OPENMAIC_COHERENCE_INTERACTIVE_POLICY) {
+    for (const key of ['starterCode', 'testCases', 'hints']) consumed.add(key);
+  }
+  if (adaptive && widgetType === 'game' && outline.widgetOutline?.scoring) consumed.add('scoring');
   const lines: string[] = [];
 
   // Only the simulation prompt has a design-idea slot; keep it for the others.
@@ -178,7 +184,10 @@ export function formatAdditionalWidgetRequirements(
     if (key === 'concept' && typeof value === 'string' && value.trim() === outline.title.trim()) {
       continue;
     }
-    lines.push(formatRequirement(key, value));
+    // Compact prose drops array holes and conflates a named column with
+    // a record label. Keep structured inputs available to the native author.
+    lines.push(adaptive && typeof value === 'object'
+      ? `- ${key}: ${JSON.stringify(value)}` : formatRequirement(key, value));
   }
   return lines.join('\n');
 }

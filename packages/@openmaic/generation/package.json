@@ -56,10 +56,14 @@
   },
   "dependencies": {
     "@openmaic/dsl": "workspace:^",
+    "es-module-lexer": "2.3.0",
     "jsonrepair": "^3.13.2",
     "katex": "^0.18.2",
     "nanoid": "^5.1.6",
-    "partial-json": "^0.1.7"
+    "parse5": "8.0.1",
+    "partial-json": "^0.1.7",
+    "postcss": "8.5.23",
+    "postcss-value-parser": "4.2.0"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org",

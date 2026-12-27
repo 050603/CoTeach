@@ -1,24 +1,27 @@
 import type { Action } from '@openmaic/lib/types/action';
 import type { SceneOutline, GeneratedInteractiveContent } from '@openmaic/lib/types/generation';
 import type { NarrationModuleOutput } from './action-binding-types';
-import { findInteractiveRuntimeContractIssues } from './interactive-quality';
+import { findInteractiveRuntimeContractIssues, interactiveTeachingTargets, type VerifiedInteractiveMount } from './interactive-quality';
 
 /** Bind saved speech to the authored widget, without a second authoring call.
- * The widget owns feedback and all task steps; the player waits once after the
- * complete pre-operation narration, never fabricating a student's answer. */
+ * The widget owns feedback and all task steps. The player waits once at the
+ * adopted operation boundary, never fabricating a student's answer. */
 export function compileManuscriptInteractiveActions(input: {
   outline: SceneOutline;
   content: GeneratedInteractiveContent;
   narration: NarrationModuleOutput;
+  mounted?: VerifiedInteractiveMount;
 }): Action[] {
   const { outline, content, narration } = input;
   const plan = outline.interactionPlan ?? outline.teachingBrief?.interactionPlan;
-  if (!plan) return narration.segments.map(segment => ({
+  // Native pages receive no CoTeach DOM identifiers. Old anchors carried by
+  // a copied outline must not turn a real manuscript into a guessed tour.
+  if (!plan || content.activityLifecycle === 'openmaic-native-v1') return narration.segments.map(segment => ({
     id: segment.id, type: 'speech', text: segment.text,
   }));
-  const targets = [...new Set([...plan.initialVisibleTargetIds, ...plan.stages.flatMap(stage => stage.targetIds)])];
   const issues = findInteractiveRuntimeContractIssues(content.html, {
-    requiredTargetIds: targets, requireReady: true, activityLifecycle: content.activityLifecycle,
+    requiredTargetIds: interactiveTeachingTargets(outline), requireReady: true, activityLifecycle: content.activityLifecycle,
+    mounted: input.mounted,
   });
   const segmentIds = new Set(narration.segments.map(segment => segment.id));
   for (const stage of plan.stages) for (const id of stage.segmentIds) {

@@ -16,6 +16,9 @@ import { uniquifyMediaElementIds } from './outline-media.js';
 import type { ImageMapping, PdfImage, SceneOutline, UserRequirements } from './outline-types.js';
 import type { AICallFn, GenerationResult } from './pipeline-types.js';
 import { DIAGRAM_AUTHORING_CONTRACT } from './diagram-compiler.js';
+import { buildOpenMaicPrompt } from './prompts/loader.js';
+import { isOpenMaicInteractivePolicy, isAdaptiveOpenMaicPolicy } from './interactive-generation-policy.js';
+import { openMaicInteractionPlanningPrompt } from './openmaic-interactive-planning.js';
 import { buildPrompt, loadSnippet, PROMPT_IDS } from './prompts/index.js';
 
 export const DEFAULT_LANGUAGE_DIRECTIVE =
@@ -98,6 +101,29 @@ export function buildOutlinePrompt(
   const videoEnabled = context.videoGenerationEnabled ?? false;
   const mediaEnabled = imageEnabled || videoEnabled;
   const hasSourceImages = (pdfImages?.length ?? 0) > 0;
+
+  if (isOpenMaicInteractivePolicy(requirements.interactiveGenerationPolicy)
+    && requirements.interactiveMode && !requirements.lectureOnlyMode && requirements.interactionPlanningMode !== 'lecture') {
+    // OpenMAIC c8f2e91a uses the requirements-to-outlines template and passes
+    // the active course-design skill in teacherContext. Keep the upstream
+    // default media ratios and the supplied teacher context intact.
+    const prompts = buildOpenMaicPrompt(PROMPT_IDS.REQUIREMENTS_TO_OUTLINES, {
+      requirement: requirements.requirement,
+      pdfContent: pdfText ? pdfText.substring(0, MAX_PDF_CONTENT_CHARS) : 'None',
+      availableImages: availableImagesText,
+      userProfile: userProfileText,
+      hasSourceImages,
+      imageEnabled,
+      videoEnabled,
+      mediaEnabled,
+      videoAspectRatios: '"16:9", "4:3", "1:1", "9:16"',
+      researchContext: context.researchContext || 'None',
+      teacherContext: [context.teacherContext, openMaicInteractionPlanningPrompt('course', requirements.interactiveGenerationPolicy)]
+        .filter(Boolean).join('\n\n'),
+    }, { adaptiveInteractionPlanning: isAdaptiveOpenMaicPolicy(requirements.interactiveGenerationPolicy) });
+    if (!prompts) throw new Error('Prompt template not found');
+    return prompts;
+  }
 
   const prompts = buildPrompt(requirements.interactionPlanningMode
     ? PROMPT_IDS.REQUIREMENTS_TO_OUTLINES_CAPABILITIES : PROMPT_IDS.REQUIREMENTS_TO_OUTLINES, {
