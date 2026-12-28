@@ -86,10 +86,12 @@ export class AudioPlayer {
   private pendingPlaybackVersion: number | null = null;
   private wakePendingStart: (() => void) | null = null;
   private cancelMediaStart: (() => void) | null = null;
+  private pausePendingPlay: (() => void) | null = null;
+  private pausedTime?: number;
   private pendingDownload: AbortController | null = null;
   private cancelDownloadRetry: (() => void) | null = null;
   private stopMonitoring: (() => void) | null = null;
-  private onErrorCallback: ((error: Error) => void) | null = null;
+  private onErrorCallback: ((error: Error, positionMs: number) => void) | null = null;
   private prefetchedAudio: { url: string; audio: HTMLAudioElement } | null = null;
   private stopPrefetchWatch: (() => void) | null = null;
   private pendingCacheRead: AbortController | null = null;
@@ -101,12 +103,15 @@ export class AudioPlayer {
    * Play audio (from URL or IndexedDB pre-generated cache)
    * @param audioId Audio ID
    * @param audioUrl Optional server-generated audio URL (takes priority over IndexedDB)
+   * @param startRatio Relative position for legacy clips without a timestamp
+   * @param startMs Exact media position, independent of encoded duration and playback rate
    * @returns true if audio started playing, false if no audio (TTS disabled or not generated)
    */
   public async play(
     audioId: string,
     audioUrl?: string,
     startRatio: number = 0,
+    startMs?: number,
   ): Promise<boolean> {
     audioUrl = classroomPlaybackUrl(audioUrl);
     const playbackVersion = ++this.playbackVersion;
@@ -160,7 +165,7 @@ export class AudioPlayer {
           this.onEndedCallback?.();
         });
         try {
-          return await this.startPlayback(audio, startRatio);
+          return await this.startPlayback(audio, startRatio, startMs);
         } catch (playError) {
           if (this.playbackVersion !== playbackVersion || this.audio !== audio) return false;
           // Autoplay denial requires another user gesture, not a duplicate
@@ -172,7 +177,7 @@ export class AudioPlayer {
           }
           if (this.cachedAudioSource?.audio === audio) {
             this.restoreHttpAudio(audio);
-            try { return await this.startPlayback(audio, startRatio); }
+            try { return await this.startPlayback(audio, startRatio, startMs); }
             catch (httpError) {
               if (this.playbackVersion !== playbackVersion || this.audio !== audio) return false;
               if (httpError instanceof Error && httpError.name === 'NotAllowedError') {
@@ -202,7 +207,7 @@ export class AudioPlayer {
             this.onEndedCallback?.();
           });
           try {
-            return await this.startPlayback(fallbackAudio, startRatio);
+            return await this.startPlayback(fallbackAudio, startRatio, startMs);
           } catch (retryError) {
             if (this.playbackVersion !== playbackVersion || this.audio !== fallbackAudio) return false;
             this.clearCurrentAudio();
@@ -249,7 +254,7 @@ export class AudioPlayer {
       // load) the 'ended' listener never fires, so revoke the blob URL here to
       // avoid leaking it for the lifetime of the document.
       try {
-        return await this.startPlayback(audio, startRatio);
+        return await this.startPlayback(audio, startRatio, startMs);
       } catch (playError) {
         if (this.playbackVersion !== playbackVersion || this.audio !== audio) return false;
         this.clearCurrentAudio();
@@ -275,7 +280,13 @@ export class AudioPlayer {
    * Pause playback
    */
   public pause(): void {
+    if (!this.playbackPaused && this.audio && this.pendingAudio !== this.audio && !this.audio.ended) {
+      this.pausedTime = this.audio.currentTime;
+    }
     this.playbackPaused = true;
+    // Pause rejects an outstanding HTMLMediaElement.play() with AbortError.
+    // Keep that request waiting on this element instead of re-downloading it.
+    this.pausePendingPlay?.();
     this.cancelPrefetch();
     this.cancelDownloadRetry?.();
     if (!this.audio) return;
@@ -294,6 +305,7 @@ export class AudioPlayer {
   }
 
   private clearCurrentAudio(): void {
+    this.pausedTime = undefined;
     this.cachedAudioSource = null;
     this.cancelPrefetch();
     this.pendingCacheRead?.abort();
@@ -329,9 +341,22 @@ export class AudioPlayer {
     if (this.audio?.paused && !this.audio.ended) {
       this.audio.playbackRate = this.playbackRate;
       const audio = this.audio;
-      this.playWhenReady(audio).catch((error: unknown) => {
+      const positionSeconds = this.pausedTime;
+      this.pausedTime = undefined;
+      this.pendingAudio = audio;
+      const resume = async () => {
+        // Some browsers discard a paused element's media position. Preserve
+        // normal in-place resume unless the clock actually moved.
+        if (positionSeconds !== undefined && Math.abs(audio.currentTime - positionSeconds) > 0.05) {
+          await this.seekToRatioWhenReady(audio, 0, { positionSeconds });
+        }
+        if (this.audio === audio) await this.playWhenReady(audio);
+      };
+      void resume().catch((error: unknown) => {
         if (this.audio !== audio) return;
         this.failActiveAudio(error instanceof Error ? error : new Error('语音恢复失败，请点击播放重试'));
+      }).finally(() => {
+        if (this.pendingAudio === audio) this.pendingAudio = null;
       });
     }
   }
@@ -374,7 +399,7 @@ export class AudioPlayer {
   }
 
   /** Media can fail after play() has already resolved. */
-  public onError(callback: (error: Error) => void): void {
+  public onError(callback: (error: Error, positionMs: number) => void): void {
     this.onErrorCallback = callback;
   }
 
@@ -572,13 +597,14 @@ export class AudioPlayer {
     this.watchForeground(audio);
   }
 
-  private async startPlayback(audio: HTMLAudioElement, startRatio: number): Promise<boolean> {
+  private async startPlayback(audio: HTMLAudioElement, startRatio: number, startMs?: number): Promise<boolean> {
     this.pendingAudio = audio;
     try {
-      await this.seekToRatioWhenReady(audio, startRatio);
+      const positionSeconds = startMs !== undefined && Number.isFinite(startMs) ? Math.max(0, startMs) / 1000 : undefined;
+      await this.seekToRatioWhenReady(audio, startRatio, { positionSeconds });
       while (this.audio === audio && this.playbackPaused) await this.waitForResume();
       if (this.audio !== audio) return false;
-      const prepared = await this.warmupIfNeeded(audio, startRatio);
+      const prepared = await this.warmupIfNeeded(audio, (positionSeconds ?? startRatio) > 0);
       while (this.audio === audio && this.playbackPaused) await this.waitForResume();
       if (!prepared || this.audio !== audio) return false;
       await this.playWhenReady(audio);
@@ -603,9 +629,9 @@ export class AudioPlayer {
 
   private async warmupIfNeeded(
     audio: HTMLAudioElement,
-    startRatio: number,
+    startsInsideClip: boolean,
   ): Promise<boolean> {
-    if (!this.warmupNextPlayback || startRatio > 0 || this.muted || this.volume <= 0) {
+    if (!this.warmupNextPlayback || startsInsideClip || this.muted || this.volume <= 0) {
       this.warmupNextPlayback = false;
       return this.audio === audio;
     }
@@ -684,30 +710,39 @@ export class AudioPlayer {
   /** Browsers can leave play() pending indefinitely while media is loading. */
   private playWhenReady(audio: HTMLAudioElement, timeoutMs = this.cachedAudioSource?.audio === audio
     ? CACHED_MEDIA_WAIT_TIMEOUT_MS : MEDIA_WAIT_TIMEOUT_MS): Promise<void> {
+    if (this.playbackPaused) {
+      return this.waitForResume().then(() => {
+        if (this.audio === audio) return this.playWhenReady(audio, timeoutMs);
+      });
+    }
     return new Promise<void>((resolve, reject) => {
       let settled = false;
-      const finish = (error?: unknown) => {
+      const finish = (error?: unknown, paused = false) => {
         if (settled) return;
         settled = true;
         window.clearTimeout(timeout);
         audio.removeEventListener('error', onError);
         if (this.cancelMediaStart === cancel) this.cancelMediaStart = null;
+        if (this.pausePendingPlay === pause) this.pausePendingPlay = null;
         if (error) reject(error);
+        else if (paused) resolve(this.playWhenReady(audio, timeoutMs));
         else resolve();
       };
+      const pause = () => finish(undefined, true);
       const cancel = () => finish(new Error('语音播放已取消'));
       const onError = () => finish(new Error('语音加载失败，请点击播放重试'));
       const timeout = window.setTimeout(() => finish(new Error('语音加载超时，请检查网络后点击播放重试')), timeoutMs);
       this.cancelMediaStart = cancel;
+      this.pausePendingPlay = pause;
       audio.addEventListener('error', onError);
       try { void audio.play().then(() => finish(), finish); }
       catch (error) { finish(error); }
     });
   }
 
-  private failActiveAudio(error: Error): void {
+  private failActiveAudio(error: Error, positionMs = this.getCurrentTime()): void {
     this.clearCurrentAudio();
-    this.onErrorCallback?.(error);
+    this.onErrorCallback?.(error, positionMs);
   }
 
   private monitorPlayback(audio: HTMLAudioElement): void {
@@ -731,7 +766,10 @@ export class AudioPlayer {
       waitDeadline = 0;
     };
     const fail = () => {
-      if (!disposed && this.audio === audio) this.failActiveAudio(new Error('语音播放中断，请检查网络后点击播放重试当前讲解'));
+      if (!disposed && this.audio === audio) this.failActiveAudio(
+        new Error('语音播放中断，请检查网络后点击播放重试当前讲解'),
+        Math.max(recoveryTime, audio.currentTime) * 1000,
+      );
     };
     const waitWhilePaused = async () => {
       while (!disposed && this.audio === audio && this.playbackPaused) {
@@ -801,7 +839,8 @@ export class AudioPlayer {
       timer = setTimeout(() => {
         timer = undefined;
         if (this.audio === audio && !this.playbackPaused && !audio.ended) {
-          this.failActiveAudio(new Error('语音缓冲超时，请检查网络后点击播放重试当前讲解'));
+          this.failActiveAudio(new Error('语音缓冲超时，请检查网络后点击播放重试当前讲解'),
+            Math.max(recoveryTime, audio.currentTime) * 1000);
         }
       }, MEDIA_WAIT_TIMEOUT_MS);
       stallTimer = setTimeout(() => {
@@ -891,7 +930,9 @@ export class AudioPlayer {
     const deadline = Date.now() + (options.timeoutMs ?? (this.cachedAudioSource?.audio === audio
       ? CACHED_MEDIA_WAIT_TIMEOUT_MS : 16_000));
     const normalizedRatio = Math.max(0, Math.min(0.999, ratio));
-    if (normalizedRatio <= 0 && !options.reload) return;
+    const startsAtBeginning = options.positionSeconds === undefined
+      ? normalizedRatio <= 0 : options.positionSeconds === 0 && audio.currentTime === 0;
+    if (startsAtBeginning && !options.reload) return;
     if (options.reload || !Number.isFinite(audio.duration) || audio.duration <= 0) {
       await new Promise<void>((resolve, reject) => {
         const timeout = window.setTimeout(() => {

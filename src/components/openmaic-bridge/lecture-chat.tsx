@@ -1,7 +1,7 @@
 'use client';
 
 import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
-import { ArrowUp, BookOpen, ChevronDown, History, MousePointer2, Play, X } from 'lucide-react';
+import { ArrowUp, BookOpen, ChevronDown, History, MousePointer2, Play, RotateCcw, X } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { InkStreamMarkdown } from '@/components/ai/ink-stream';
 import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
@@ -43,6 +43,7 @@ type LectureChatProps = {
   knowledgeLabel?: string;
   engineMode: EngineMode;
   onPlayPause?: () => void;
+  onReplaySentence?: () => boolean;
   children: (slots: LectureChatSlots) => ReactNode;
 };
 
@@ -151,11 +152,11 @@ export function LectureChat(props: LectureChatProps) {
     return props.children({ entry: null, transcript: null, expanded: false, active: false, hasContext: false, onPlayPause: props.onPlayPause });
   }
   return <PageLectureChat {...props} courseId={scope.courseId} studentId={scope.studentId} page={page} readOnly={scope.readOnly} teacherPreview={scope.teacherPreview}
-    key={`${storageKey(scope.studentId, scope.courseId, page)}:${scope.readOnly ? 'review' : 'learning'}`} pageTitle={scene?.title || '当前讲解'} referenceElements={referenceElements} />;
+    key={`${storageKey(scope.studentId, scope.courseId, page)}:${scene?.id}:${scope.readOnly ? 'review' : 'learning'}`} pageTitle={scene?.title || '当前讲解'} referenceElements={referenceElements} />;
 }
 
 function PageLectureChat({
-  courseId, studentId, page, pageTitle, referenceElements, readOnly = false, teacherPreview = false, activeActionIndex, mediaTimeMs, knowledgeLabel, engineMode, onPlayPause, children,
+  courseId, studentId, page, pageTitle, referenceElements, readOnly = false, teacherPreview = false, activeActionIndex, mediaTimeMs, knowledgeLabel, engineMode, onPlayPause, onReplaySentence, children,
 }: LectureChatProps & { courseId: string; studentId: string; page: LectureChatPage; pageTitle: string; referenceElements: PageReferenceElement[]; readOnly?: boolean; teacherPreview?: boolean }) {
   const key = storageKey(studentId, courseId, page);
   const pageKey = JSON.stringify([page.classroomId, page.sceneId]);
@@ -168,7 +169,6 @@ function PageLectureChat({
   const [pageFingerprint, setPageFingerprint] = useState<string>();
   const [thread, setThread] = useState<LectureChatThread | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [interrupted, setInterrupted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
@@ -236,14 +236,7 @@ function PageLectureChat({
       blockedRef.current = true;
       dispatchPlaybackModalBlock({ blocked: true, source: 'lecture-chat', restorePlayback: false });
     }
-    setInterrupted(true);
   }, []);
-
-  useEffect(() => {
-    if (!readOnly && initialReferenceIds.current.length) blockPlayback();
-  }, [blockPlayback, readOnly]);
-
-  useEffect(() => { if (!writable) finishSelection?.(); }, [finishSelection, writable]);
 
   const releasePlayback = useCallback(() => {
     if (blockedRef.current) {
@@ -251,6 +244,13 @@ function PageLectureChat({
       dispatchPlaybackModalBlock({ blocked: false, source: 'lecture-chat', restorePlayback: false });
     }
   }, []);
+
+  // Restored drafts never own playback. A disabled textarea can lose focus
+  // without a blur event while the initial history request is settling.
+  useEffect(() => {
+    if (!writable) finishSelection?.();
+    if (!expanded && (!writable || busy)) releasePlayback();
+  }, [busy, expanded, finishSelection, releasePlayback, writable]);
 
   const readHistory = useCallback(async (signal: AbortSignal): Promise<LectureChatHistory> => {
     for (let attempt = 0; ; attempt++) {
@@ -352,18 +352,16 @@ function PageLectureChat({
     };
   }, [key, page.classroomId, page.sceneId, readHistory, readOnly, reconcile, recover, releasePlayback]);
 
-  const continueLearning = () => {
-    finishSelection?.();
-    setExpanded(false);
-    setInterrupted(false);
-    releasePlayback();
-    if (engineMode !== 'playing') onPlayPause?.();
-    inputRef.current?.blur();
-  };
-
   const closeChat = () => {
     finishSelection?.();
     setExpanded(false);
+    releasePlayback();
+    inputRef.current?.blur();
+  };
+
+  const continueLearning = () => {
+    closeChat();
+    if (engineMode !== 'playing') onPlayPause?.();
   };
 
   const beginReferences = () => {
@@ -540,7 +538,7 @@ function PageLectureChat({
     && message.requestId === pendingInput.requestId);
   const hasQuestions = visibleMessages.some((message) => message.role === 'student');
   const label = knowledgeLabel || thread?.pageTitle || pageTitle;
-  const hasContext = Boolean(saved.draft || saved.referenceElementIds?.length || interrupted || expanded);
+  const hasContext = Boolean(saved.draft || saved.referenceElementIds?.length || expanded);
   const canReference = !readOnly && writable && referenceElements.length > 0;
   const historyEntry = hasQuestions && !expanded ? <button type="button" className={`${styles.chatAction} ${styles.chatHistory}`}
     aria-label="查看本页问答记录" title="查看本页问答记录" onClick={() => {
@@ -587,8 +585,12 @@ function PageLectureChat({
     onKeyDown={(event) => event.stopPropagation()} onKeyUp={(event) => event.stopPropagation()}>
     {expanded ? <div className={styles.chatContext}>
       <p className="min-w-0 truncate text-[11px] text-slate-400" title={`关于：${label}`}>关于：{label}</p>
-      <button type="button" className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-1 text-[11px] font-medium text-teal-700 hover:text-teal-900 dark:text-teal-300"
-        onClick={continueLearning}><Play size={11} fill="currentColor" aria-hidden="true" />继续学习</button>
+      <div className="flex shrink-0 items-center gap-1">
+        {onReplaySentence && <button type="button" className={styles.chatAction}
+          onClick={() => { closeChat(); onReplaySentence(); }}><RotateCcw size={12} aria-hidden="true" />重听本句</button>}
+        <button type="button" className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-1 text-[11px] font-medium text-teal-700 hover:text-teal-900 dark:text-teal-300"
+          onClick={continueLearning}><Play size={11} fill="currentColor" aria-hidden="true" />继续学习</button>
+      </div>
     </div> : null}
     {error ? <div className="mb-1 flex items-start gap-2 text-[11px] leading-4 text-amber-700 dark:text-amber-300" role="alert">
       <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</p>
@@ -626,6 +628,8 @@ function PageLectureChat({
       <textarea className={styles.chatInput} id={`lecture-question-${encodeURIComponent(key)}`} rows={1}
         maxLength={MAX_QUESTION_LENGTH} placeholder="这页没听懂？随手问问"
         ref={inputRef} value={saved.draft} disabled={busy || !writable}
+        onFocus={blockPlayback}
+        onBlur={() => { if (!expanded) releasePlayback(); }}
         onCompositionStart={() => { composingRef.current = true; }}
         onCompositionEnd={() => { composingRef.current = false; }}
         onChange={(event) => {
@@ -633,8 +637,6 @@ function PageLectureChat({
           const position = saved.draft || saved.referenceElementIds?.length ? saved.position ?? getPosition(activeActionIndex, mediaTimeMs)
             : getPosition(activeActionIndex, mediaTimeMs);
           setSaved((previous) => ({ ...previous, draft, position }));
-          if (draft.trim()) blockPlayback();
-          else if (!expanded && !saved.referenceElementIds?.length) releasePlayback();
         }} />
       <button type="submit" aria-label="发送问题" disabled={!saved.draft.trim() || busy || Boolean(saved.pending && !saved.pending.terminal) || !writable}
         className={styles.chatSend}>

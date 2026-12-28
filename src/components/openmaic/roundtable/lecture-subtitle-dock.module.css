@@ -24,6 +24,46 @@
   background: #020617;
 }
 
+.transport {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sentenceProgress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+  color: #52665f;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sentenceProgress input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  accent-color: var(--pbl-student);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.sentenceProgress input:focus-visible {
+  outline: 2px solid var(--pbl-student-border);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+
+:global(.dark) .sentenceProgress { color: #b9ccc7; }
+:global(.dark) .sentenceProgress input { accent-color: var(--pbl-student-border); }
+
+@media (min-width: 1280px) and (min-height: 601px) {
+  .transport { flex-direction: column; align-items: stretch; gap: 12px; }
+}
+
 .dock > div > [role='status'] {
   border-top-color: transparent;
 }
@@ -574,13 +614,13 @@
 @media (max-width: 639px) {
   .chatInput { font-size: 16px; }
 
-  .dock [data-subtitle-controls] {
+  .transport {
     flex-wrap: wrap;
     justify-content: center;
     gap: 0.25rem;
   }
 
-  .dock [data-subtitle-controls] > div {
+  .transport > div {
     flex-shrink: 0;
   }
 
@@ -614,12 +654,13 @@
     min-height: 0;
   }
 
-  .dock [data-subtitle-controls] {
+  .transport {
     flex-wrap: wrap;
     justify-content: center;
     gap: 0.25rem;
-    padding: 0.5rem 0.75rem;
   }
+
+  .dock [data-subtitle-controls] { padding: 0.25rem 0.75rem; }
 
   .chatEntry { padding: 0.5rem 0.75rem; }
   .chatPanel { height: 100%; min-height: 0; max-height: none; }

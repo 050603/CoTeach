@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { classroomPreviewStatus } from '@/lib/course-generation/classroom-preview-status';
 import { CLASSROOMS_DIR, readClassroom, type PersistedClassroomData } from './classroom-storage';
+import { createPlaybackAlignmentReader } from './classroom-playback-alignment';
 
 export type ClassroomResponse = { body: Uint8Array<ArrayBuffer>; etag: string };
 
@@ -108,5 +109,13 @@ const cache = createClassroomResponseCache({
   load: readClassroom,
 });
 
-export const readClassroomResponse = cache.read;
+const withPlaybackAlignment = createPlaybackAlignmentReader(serializeClassroomResponse);
+
+/** The classroom API and its prefetch manifest must agree on the same bytes
+ * and ETag. Internal progress and Q&A readers use the unchanged source. */
+export async function readClassroomResponse(id: string): Promise<ClassroomResponse | null> {
+  const source = await cache.read(id);
+  return source ? withPlaybackAlignment(id, source, CLASSROOMS_DIR) : null;
+}
+
 export const readReadonlyClassroom = cache.readReadonly;

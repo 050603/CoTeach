@@ -101,6 +101,10 @@ const SPEECH_CLOCK_INTERVAL_MS = 40;
 
 type VisualCueAction = SpotlightAction | LaserAction;
 
+// Media and browser voices use different clocks. Keep the original text
+// offset for browser synthesis, never infer an exact seek from elapsed time.
+type SpeechPosition = { ratio: number; ms?: number; char?: number };
+
 type SpeechAlignmentSpan = {
   text: string;
   startChar: number;
@@ -287,12 +291,9 @@ export class PlaybackEngine {
   // Browser-native TTS state (Web Speech API)
   private browserTTSActive: boolean = false;
   private browserTTSEventVersion = 0;
-  private browserTTSChunks: string[] = []; // sentence-level chunks for sequential playback
+  private browserTTSChunks: { text: string; start: number }[] = [];
   private browserTTSChunkIndex: number = 0; // current chunk being spoken
-  private browserTTSPausedChunks: string[] = []; // remaining chunks saved on pause (for cancel+re-speak)
   private browserTTSTotalChars: number = 0;
-  private browserTTSBaseChars: number = 0;
-  private browserTTSPausedBaseChars: number = 0;
   private speechTimerRemaining: number = 0; // remaining ms (set on pause)
   private readingDurationMs = 0;
   private speechTimerIsActivityPause: boolean = false;
@@ -300,7 +301,8 @@ export class PlaybackEngine {
   private activeActivity: ActivityGate | null = null;
   private interactiveReadinessCleanup: (() => void) | null = null;
   private seekVersion = 0;
-  private pendingSpeechStartRatio = 0;
+  private pendingSpeechPosition?: SpeechPosition;
+  private currentSpeechPosition?: SpeechPosition;
   private activeEffectRange: ActiveEffectRange | null = null;
   private currentSpeechActionId: string | null = null;
   private currentSpeechAction: AlignedSpeechAction | null = null;
@@ -398,6 +400,7 @@ export class PlaybackEngine {
 
     this.sceneIndex = 0;
     this.actionIndex = 0;
+    this.pendingSpeechPosition = undefined;
     this.setMode('playing');
     this.processNext();
   }
@@ -412,7 +415,11 @@ export class PlaybackEngine {
     const actions = this.scenes[this.sceneIndex]?.actions ?? [];
     const visualCue = findVisualCueForSpeech(actions, this.actionIndex);
     if (visualCue) {
+      const pending = Symbol('continue lecture');
+      this.pendingSynchronousAction = pending;
       void this.executeActionSafely(visualCue).then(() => {
+        if (this.pendingSynchronousAction !== pending) return;
+        this.pendingSynchronousAction = null;
         const speech = actions[this.actionIndex];
         this.activeEffectRange = speech?.type === 'speech'
           ? resolveVisualCueRange(actions, visualCue, speech.id)
@@ -426,7 +433,7 @@ export class PlaybackEngine {
   }
 
   /** Restart playback from one exact speech cue in the current scene. */
-  playSpeechAt(actionIndex: number, startRatio: number = 0): boolean {
+  playSpeechAt(actionIndex: number, startRatio: number = 0, startMs?: number, startChar?: number): boolean {
     const scene = this.scenes[0];
     const action = scene?.actions?.[actionIndex];
     if (!action || action.type !== 'speech' || !action.text.trim()) return false;
@@ -435,7 +442,13 @@ export class PlaybackEngine {
     const seekVersion = ++this.seekVersion;
     this.sceneIndex = 0;
     this.actionIndex = actionIndex;
-    this.pendingSpeechStartRatio = Math.max(0, Math.min(0.999, startRatio));
+    const start: SpeechPosition = {
+      ratio: Number.isFinite(startRatio) ? Math.max(0, Math.min(0.999, startRatio)) : 0,
+      ms: startMs !== undefined && Number.isFinite(startMs) ? Math.max(0, startMs) : undefined,
+      char: startChar !== undefined && Number.isFinite(startChar)
+        ? Math.max(0, Math.min(action.text.length - 1, Math.floor(startChar))) : undefined,
+    };
+    this.pendingSpeechPosition = start;
     this.setMode('playing');
     const durationMs = Math.max(0, action.audioDurationSec ?? 0) * 1000
       || validAlignmentSpans(action)?.at(-1)?.endMs || 0;
@@ -449,21 +462,26 @@ export class PlaybackEngine {
       if (owner?.type !== 'speech' || ownerIndex > actionIndex) return [];
       const position = this.cueStartPosition(owner, candidate);
       if (!position) return [];
-      return ownerIndex < actionIndex || position.ms <= this.pendingSpeechStartRatio * durationMs ? [candidate] : [];
+      return ownerIndex < actionIndex || position.ms <= (start.ms ?? start.ratio * durationMs) ? [candidate] : [];
     });
+    const pending = Symbol('subtitle seek');
+    this.pendingSynchronousAction = pending;
     void this.actionEngine.restoreWhiteboard(boardHistory)
       .then(async () => {
-        if (this.seekVersion !== seekVersion || this.mode !== 'playing') return;
+        if (this.seekVersion !== seekVersion) return;
         const visualCue = findVisualCueForSpeech(scene.actions ?? [], actionIndex);
-        if (visualCue) {
+        if (visualCue && this.mode === 'playing') {
           await this.executeActionSafely(visualCue);
+          if (this.seekVersion !== seekVersion) return;
           this.activeEffectRange = resolveVisualCueRange(scene.actions ?? [], visualCue, action.id);
           this.fireEffectCallback(visualCue);
         }
-        if (this.mode === 'playing' && this.seekVersion === seekVersion) this.processNext();
+        if (this.pendingSynchronousAction === pending) this.pendingSynchronousAction = null;
+        if (this.mode === 'playing') this.processNext();
       })
       .catch((cause) => {
         if (this.seekVersion !== seekVersion) return;
+        if (this.pendingSynchronousAction === pending) this.pendingSynchronousAction = null;
         const error = cause instanceof Error ? cause : new Error(String(cause));
         log.error('Whiteboard timeline restore failed:', error);
         this.setMode('idle');
@@ -474,18 +492,21 @@ export class PlaybackEngine {
 
   /** Sample synchronously before a lifecycle change can discard the last clock tick. */
   captureSpeechProgress(): void {
-    if (this.mode !== 'playing' || !this.callbacks.onSpeechProgress) return;
+    if (this.mode !== 'playing') return;
     if (this.speechTimer) this.reportReadingProgress();
-    else if (this.currentSpeechAction && this.audioPlayer.isPlaying()) {
+    else if (this.currentSpeechPosition && this.audioPlayer.isPlaying?.()) {
       this.reportMediaProgress(this.audioPlayer.getCurrentTime?.() ?? 0);
     }
   }
 
   private reportMediaProgress(currentMs: number): void {
+    if (!Number.isFinite(currentMs) || currentMs < 0 || !this.currentSpeechPosition) return;
     const duration = this.audioPlayer.getDuration?.() ?? 0;
-    if (duration > 0) this.speechClockDurationMs = duration;
+    if (Number.isFinite(duration) && duration > 0) this.speechClockDurationMs = duration;
+    this.currentSpeechPosition.ms = currentMs;
     if (this.speechClockDurationMs > 0) {
-      this.callbacks.onSpeechProgress?.(Math.max(0, Math.min(1, currentMs / this.speechClockDurationMs)));
+      this.currentSpeechPosition.ratio = Math.min(1, currentMs / this.speechClockDurationMs);
+      this.callbacks.onSpeechProgress?.(this.currentSpeechPosition.ratio);
     }
   }
 
@@ -522,15 +543,8 @@ export class PlaybackEngine {
       if (!this.currentTrigger) {
         if (this.browserTTSActive) {
           this.browserTTSEventVersion++;
-          // Cancel+re-speak pattern: save remaining chunks for resume.
-          // speechSynthesis.pause()/resume() is broken on Firefox, so we
-          // cancel now and re-speak from current chunk onward on resume.
-          this.browserTTSPausedChunks = this.browserTTSChunks.slice(this.browserTTSChunkIndex);
-          this.browserTTSPausedBaseChars =
-            this.browserTTSBaseChars +
-            this.browserTTSChunks
-              .slice(0, this.browserTTSChunkIndex)
-              .reduce((total, chunk) => total + chunk.length, 0);
+          // Firefox cannot reliably resume synthesis. Preserve the last
+          // reported word boundary, or the chunk start if none was emitted.
           window.speechSynthesis?.cancel();
           // Note: cancel fires onerror('canceled'), which we ignore (see playBrowserTTSChunk)
         } else {
@@ -571,14 +585,8 @@ export class PlaybackEngine {
       // and resuming must not advance the already-incremented action cursor.
       if (this.activeActivity && !this.speechTimerIsActivityPause) return;
       this.resumeSpeechCueSchedule();
-      if (this.browserTTSPausedChunks.length > 0) {
-        // Browser TTS was paused via cancel — re-speak remaining chunks
-        this.browserTTSActive = true;
-        this.browserTTSChunks = this.browserTTSPausedChunks;
-        this.browserTTSChunkIndex = 0;
-        this.browserTTSBaseChars = this.browserTTSPausedBaseChars;
-        this.browserTTSPausedChunks = [];
-        this.playBrowserTTSChunk();
+      if (this.browserTTSActive && this.currentSpeechAction) {
+        this.playBrowserTTS(this.currentSpeechAction, this.currentSpeechPosition?.char ?? 0);
       } else if (this.audioPlayer.hasActiveAudio()) {
         // Audio is paused — resume it; TTS onend will call processNext
         this.audioPlayer.resume();
@@ -604,7 +612,14 @@ export class PlaybackEngine {
           }
         }, this.speechTimerRemaining);
       } else {
-        // TTS finished while paused, continue to next event
+        // Only onEnded consumes a speech. If the element was evicted while
+        // paused, reopen this clip at its last media position.
+        if (this.currentSpeechPosition && !this.readingDurationMs) {
+          this.pendingSpeechPosition = this.currentSpeechPosition;
+          this.currentSpeechPosition = undefined;
+          this.actionIndex = Math.max(0, this.actionIndex - 1);
+          this.seekVersion++;
+        }
         if (!this.pendingSynchronousAction) this.processNext();
       }
     }
@@ -644,7 +659,8 @@ export class PlaybackEngine {
     this.savedActionIndex = null;
     this.currentTopicState = null;
     this.currentTrigger = null;
-    this.pendingSpeechStartRatio = 0;
+    this.pendingSpeechPosition = undefined;
+    this.currentSpeechPosition = undefined;
     this.activeEffectRange = null;
     this.currentSpeechActionId = null;
     this.currentSpeechAction = null;
@@ -734,14 +750,22 @@ export class PlaybackEngine {
 
   /** User sends a message during playback → interrupt → live mode */
   handleUserInterrupt(text: string): void {
+    this.captureSpeechProgress();
     if (this.mode === 'playing' || this.mode === 'paused') {
-      // Save lecture state BEFORE stopping audio — actionIndex was already
-      // incremented by processNext, so subtract 1 to replay the interrupted
-      // sentence when resuming.  Guard against overwriting a previously saved
-      // position (e.g. live → paused → new message).
+      // processNext already advanced past the active speech. A pending seek
+      // or failed clip, in contrast, still points to the speech itself.
       if (this.savedSceneIndex === null) {
         this.savedSceneIndex = this.sceneIndex;
-        this.savedActionIndex = Math.max(0, this.actionIndex - 1);
+        this.savedActionIndex = this.pendingSpeechPosition ? this.actionIndex : Math.max(0, this.actionIndex - 1);
+        if (this.currentSpeechPosition) {
+          this.pendingSpeechPosition = this.currentSpeechPosition;
+          this.currentSpeechPosition = undefined;
+          // A reading fallback owns a separate end timer. It cannot finish
+          // the clip or credit the remaining text during a discussion.
+          if (this.speechTimer) clearTimeout(this.speechTimer);
+          this.speechTimer = null;
+          this.speechTimerRemaining = 0;
+        }
       }
 
       // Cancel pending trigger delay
@@ -755,7 +779,8 @@ export class PlaybackEngine {
     // onend callback synchronously, and the processNext guard checks
     // `this.mode === 'playing'`.  Setting mode first prevents a spurious
     // processNext that would advance actionIndex past the interrupted speech.
-    this.captureSpeechProgress();
+    this.seekVersion++;
+    this.pendingSynchronousAction = null;
     this.currentTopicState = 'active';
     this.setMode('live');
     this.actionEngine.clearEffects();
@@ -1078,7 +1103,9 @@ export class PlaybackEngine {
   private reportReadingProgress(): void {
     if (!this.readingDurationMs || this.mode !== 'playing') return;
     const remaining = this.speechTimerRemaining - (Date.now() - this.speechTimerStart);
-    this.callbacks.onSpeechProgress?.(Math.max(0, Math.min(1, 1 - remaining / this.readingDurationMs)));
+    const ratio = Math.max(0, Math.min(1, 1 - remaining / this.readingDurationMs));
+    if (this.currentSpeechPosition) this.currentSpeechPosition.ratio = ratio;
+    this.callbacks.onSpeechProgress?.(ratio);
   }
 
   private startReadingClock(): void {
@@ -1317,7 +1344,11 @@ export class PlaybackEngine {
       this.callbacks.onSpeakerChange?.('teacher');
       if (!initialFrame) useCanvasStore.getState().setWhiteboardOpen(false);
       if (scene.actions?.some((candidate) => isWhiteboardAction(candidate) && candidate.speechId)) {
+        const pending = Symbol('prepare whiteboard');
+        this.pendingSynchronousAction = pending;
         await this.actionEngine.restoreWhiteboard?.([]);
+        if (this.pendingSynchronousAction !== pending) return;
+        this.pendingSynchronousAction = null;
         if (this.mode !== 'playing' || this.seekVersion !== playbackVersion) return;
       }
     }
@@ -1392,12 +1423,14 @@ export class PlaybackEngine {
         this.currentSpeechActionId = speechAction.id;
         this.currentSpeechAction = speechAction;
         useWhiteboardDrawingStore.getState().finish();
-        const speechStartRatio = this.pendingSpeechStartRatio;
-        this.pendingSpeechStartRatio = 0;
+        const requestedPosition = this.pendingSpeechPosition;
+        const speechStart = requestedPosition ?? { ratio: 0 };
+        const speechStartRatio = speechStart.ratio;
+        this.pendingSpeechPosition = undefined;
         const drawingDuration = Math.max(0, speechAction.audioDurationSec ?? 0) * 1000
           || validAlignmentSpans(speechAction)?.at(-1)?.endMs || 0;
         this.prepareWhiteboardDrawing(speechAction, drawingDuration);
-        this.updateWhiteboardDrawing(speechStartRatio * drawingDuration);
+        this.updateWhiteboardDrawing(speechStart.ms ?? speechStartRatio * drawingDuration);
         const timelinePause = speechAction as SpeechAction & {
           timelinePauseSec?: number;
           timelinePausePurpose?: string;
@@ -1456,11 +1489,18 @@ export class PlaybackEngine {
           this.callbacks.onActivityStart?.(this.activeActivity);
           break;
         }
+        this.currentSpeechPosition = speechStart;
         this.callbacks.onSpeechStart?.(speechAction.text, {
           sceneId,
           actionIndex: this.actionIndex - 1,
+          ...(requestedPosition && { startRatio: requestedPosition.ratio }),
+          ...(requestedPosition?.ms !== undefined && { startMs: requestedPosition.ms }),
         });
-        this.callbacks.onSpeechProgress?.(speechStartRatio);
+        // For timed seeks the metadata can differ from the browser's media
+        // duration. The first real sample must be the origin for coverage.
+        if (speechStart.ms === undefined && speechStart.char === undefined) {
+          this.callbacks.onSpeechProgress?.(speechStartRatio);
+        }
 
         // Ignore an ended event from audio that was stopped by a subtitle
         // seek or page change. Audio elements may dispatch it after a newer
@@ -1493,6 +1533,9 @@ export class PlaybackEngine {
           const speed = this.callbacks.getPlaybackSpeed?.() ?? 1;
           const rawMs = estimatedSpeechMediaDurationMs(text);
           const readingMs = rawMs / speed;
+          if (speechStart.ms !== undefined || speechStart.char !== undefined) {
+            this.callbacks.onSpeechProgress?.(speechStartRatio);
+          }
           this.startSpeechCueSchedule(speechAction, speechStartRatio, rawMs);
           this.updateTeachingAnimation(0, 'character', true);
           this.speechTimerStart = Date.now();
@@ -1541,33 +1584,42 @@ export class PlaybackEngine {
             ).filter((point) => point.startChar !== null);
             this.whiteboardCuePoints = this.buildWhiteboardCuePoints(speechAction, true);
             this.prepareWhiteboardDrawing(speechAction, speechAction.text.length, true);
-            this.updateTeachingAnimation(0, 'character');
-            this.playBrowserTTS(speechAction);
+            const startChar = speechStart.char ?? Math.floor(speechAction.text.length * speechStartRatio);
+            this.updateTeachingAnimation(startChar, 'character');
+            this.playBrowserTTS(speechAction, startChar);
           } else {
             scheduleReadingTimer();
           }
         };
 
-        const preserveSpeechForRetry = () => {
+        const preserveSpeechForRetry = (positionMs?: number) => {
           if (this.speechClockTimer) clearInterval(this.speechClockTimer);
           this.speechClockTimer = null;
+          if (positionMs !== undefined && Number.isFinite(positionMs) && positionMs > (speechStart.ms ?? 0)) {
+            speechStart.ms = positionMs;
+            if (this.speechClockDurationMs > 0) speechStart.ratio = Math.min(1, positionMs / this.speechClockDurationMs);
+          }
           this.actionIndex = speechActionIndex;
-          this.pendingSpeechStartRatio = speechStartRatio;
+          this.pendingSpeechPosition = speechStart;
+          this.currentSpeechPosition = undefined;
+          this.seekVersion++;
           if (this.mode !== 'paused') this.setMode('idle');
           this.actionEngine.clearEffects();
           this.activeEffectRange = null;
         };
 
-        this.audioPlayer.onError?.((error) => {
+        this.audioPlayer.onError?.((error, positionMs) => {
           if ((this.mode !== 'playing' && this.mode !== 'paused')
             || this.currentSpeechActionId !== speechAction.id
             || this.seekVersion !== speechPlaybackVersion) return;
-          preserveSpeechForRetry();
+          preserveSpeechForRetry(positionMs);
           this.callbacks.onError?.(error);
         });
 
-        this.audioPlayer
-          .play(speechAction.audioId || '', speechAction.audioUrl, speechStartRatio)
+        const playback = speechStart.ms === undefined
+          ? this.audioPlayer.play(speechAction.audioId || '', speechAction.audioUrl, speechStartRatio)
+          : this.audioPlayer.play(speechAction.audioId || '', speechAction.audioUrl, speechStartRatio, speechStart.ms);
+        playback
           .then((audioStarted) => {
             if ((this.mode !== 'playing' && this.mode !== 'paused') || this.currentSpeechActionId !== speechAction.id || this.seekVersion !== speechPlaybackVersion) {
               return;
@@ -1775,6 +1827,7 @@ export class PlaybackEngine {
     if (this.currentSpeechActionId === speechId) {
       this.currentSpeechActionId = null;
       this.currentSpeechAction = null;
+      this.currentSpeechPosition = undefined;
     }
   }
 
@@ -1785,17 +1838,17 @@ export class PlaybackEngine {
    * Chrome has a bug where utterances >~15s are silently cut off and onend
    * never fires, causing the engine to hang. Chunking avoids this.
    */
-  private splitIntoChunks(text: string): string[] {
-    // Split on sentence-ending punctuation (Latin + CJK) and newlines
-    const chunks = text
-      .split(/(?<=[.!?。！？\n])\s*/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    if (chunks.length > 0) return chunks;
-    // Blank/whitespace text → no chunks (so playBrowserTTSChunk finishes cleanly
-    // instead of speaking an empty utterance that never fires onend). Otherwise
-    // the text had no sentence punctuation — speak it as one chunk.
-    return text.trim() ? [text] : [];
+  private splitIntoChunks(text: string, start: number): { text: string; start: number }[] {
+    // Keep offsets in the original manuscript, including whitespace between
+    // sentences. Browser boundary events are relative to each utterance.
+    const chunks: { text: string; start: number }[] = [];
+    let offset = start;
+    for (const part of text.slice(start).split(/(?<=[.!?。！？\n])/)) {
+      const chunk = part.trim();
+      if (chunk) chunks.push({ text: chunk, start: offset + part.indexOf(chunk) });
+      offset += part.length;
+    }
+    return chunks;
   }
 
   /**
@@ -1803,18 +1856,18 @@ export class PlaybackEngine {
    * Splits text into sentence-level chunks to avoid Chrome's ~15s cutoff.
    * Uses cancel+re-speak for pause/resume (Firefox compatibility).
    */
-  private playBrowserTTS(speechAction: SpeechAction): void {
-    this.browserTTSChunks = this.splitIntoChunks(speechAction.text);
+  private playBrowserTTS(speechAction: SpeechAction, startChar: number): void {
+    this.browserTTSChunks = this.splitIntoChunks(speechAction.text, startChar);
     this.browserTTSChunkIndex = 0;
-    this.browserTTSPausedChunks = [];
-    this.browserTTSTotalChars = Math.max(
-      1,
-      this.browserTTSChunks.reduce((total, chunk) => total + chunk.length, 0),
-    );
-    this.browserTTSBaseChars = 0;
-    this.browserTTSPausedBaseChars = 0;
+    this.browserTTSTotalChars = Math.max(1, speechAction.text.length);
     this.browserTTSActive = true;
     this.playBrowserTTSChunk();
+  }
+
+  private reportBrowserPosition(char: number): void {
+    const ratio = Math.min(1, char / this.browserTTSTotalChars);
+    this.currentSpeechPosition = { ratio, char };
+    this.callbacks.onSpeechProgress?.(ratio);
   }
 
   /** Speak the current chunk; on completion, advance to next or finish. */
@@ -1833,12 +1886,8 @@ export class PlaybackEngine {
     }
 
     const settings = useSettingsStore.getState();
-    const chunkText = this.browserTTSChunks[this.browserTTSChunkIndex];
-    const chunkStart =
-      this.browserTTSBaseChars +
-      this.browserTTSChunks
-        .slice(0, this.browserTTSChunkIndex)
-        .reduce((total, chunk) => total + chunk.length, 0);
+    const { text: chunkText, start: chunkStart } = this.browserTTSChunks[this.browserTTSChunkIndex];
+    this.reportBrowserPosition(chunkStart);
     const utterance = new SpeechSynthesisUtterance(chunkText);
     const eventVersion = ++this.browserTTSEventVersion;
     const speechId = this.currentSpeechActionId;
@@ -1881,19 +1930,16 @@ export class PlaybackEngine {
 
     utterance.onboundary = (event) => {
       if (!isCurrent()) return;
+      if (!Number.isFinite(event.charIndex)) return;
       const charIndex = Math.max(0, Math.min(chunkText.length, event.charIndex));
       this.reconcileSpeechCuesAtCharacter(chunkStart + charIndex);
-      this.callbacks.onSpeechProgress?.(
-        Math.min(1, (chunkStart + charIndex) / this.browserTTSTotalChars),
-      );
+      this.reportBrowserPosition(chunkStart + charIndex);
     };
 
     utterance.onend = () => {
       if (!isCurrent()) return;
       this.reconcileSpeechCuesAtCharacter(chunkStart + chunkText.length);
-      this.callbacks.onSpeechProgress?.(
-        Math.min(1, (chunkStart + chunkText.length) / this.browserTTSTotalChars),
-      );
+      this.reportBrowserPosition(chunkStart + chunkText.length);
       this.browserTTSChunkIndex++;
       if (this.mode === 'playing') {
         this.playBrowserTTSChunk(); // next chunk
@@ -1962,10 +2008,7 @@ export class PlaybackEngine {
       this.browserTTSActive = false;
       this.browserTTSChunks = [];
       this.browserTTSChunkIndex = 0;
-      this.browserTTSPausedChunks = [];
       this.browserTTSTotalChars = 0;
-      this.browserTTSBaseChars = 0;
-      this.browserTTSPausedBaseChars = 0;
       window.speechSynthesis?.cancel();
     }
   }

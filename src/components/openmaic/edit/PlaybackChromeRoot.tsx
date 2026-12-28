@@ -25,11 +25,7 @@ import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { SceneSidebar } from '@openmaic/components/stage/scene-sidebar';
 import { CanvasArea } from '@openmaic/components/canvas/canvas-area';
 import { Roundtable } from '@openmaic/components/roundtable';
-import {
-  mergeFragmentedLectureCues,
-  type LectureCue,
-  type LectureCueAlignment,
-} from '@openmaic/components/roundtable/lecture-subtitle-dock';
+import { lectureCuesForSection, type SelectLectureSentence } from '@openmaic/lib/playback/lecture-sentences';
 import { shouldApplyProjectedPlayback, type AppliedProjectedPlayback } from '@openmaic/lib/playback/projection-sync';
 import { PlaybackEngine, computePlaybackView } from '@openmaic/lib/playback';
 import type { ActivityGate, EngineMode, TriggerEvent, Effect } from '@openmaic/lib/playback';
@@ -806,8 +802,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           setPlaybackError(null);
           setLectureSpeech(text);
           setLectureCueIndex(cue?.actionIndex ?? -1);
-          setLectureSpeechProgress(0);
-          setLectureMediaTimeMs(null);
+          // Show the destination while metadata loads. Listening coverage
+          // still starts with the first actual sample from the engine.
+          setLectureSpeechProgress(cue?.startRatio ?? 0);
+          setLectureMediaTimeMs(cue?.startMs ?? null);
           // Add to lecture session with incrementing index for dedup
           // Chat area pacing is handled by the StreamBuffer (onTextReveal)
           if (lectureSessionIdRef.current) {
@@ -1129,52 +1127,23 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       [currentScene],
     );
     const lectureCues = useMemo(
-      () =>
-        mergeFragmentedLectureCues(
-          (currentScene?.actions ?? []).flatMap((action, actionIndex) =>
-            action.type === 'speech' && action.text.trim()
-              ? (() => {
-                  const alignment = (action as SpeechAction & {
-                    speechAlignment?: LectureCueAlignment;
-                  }).speechAlignment;
-                  return [{
-                    actionIndex,
-                    text: alignment?.status === 'aligned' ? action.text : action.text.trim(),
-                    alignment,
-                    audioDurationMs: action.audioDurationSec
-                      ? action.audioDurationSec * 1000
-                      : undefined,
-                  } satisfies LectureCue];
-                })()
-              : [],
-          ),
-        ),
-      [currentScene],
+      () => lectureCuesForSection(currentScene?.actions ?? [], lectureCueIndex),
+      [currentScene, lectureCueIndex],
     );
-    const activeLectureCuePosition = useMemo(() => {
-      const position = lectureCues.findIndex((cue) =>
-        (cue.actionIndexes ?? [cue.actionIndex]).includes(lectureCueIndex),
-      );
-      if (position >= 0) return position;
-      const textPosition = lectureCues.findIndex((cue) => cue.text === (lectureSpeech ?? firstSpeechText));
-      return textPosition >= 0 ? textPosition : 0;
-    }, [firstSpeechText, lectureCueIndex, lectureCues, lectureSpeech]);
-    const playLectureCueAt = useCallback((position: number) => {
-      if (modalPlaybackBlockedRef.current) return false;
-      const cue = lectureCues[position];
-      if (!cue) return false;
-      setPlaybackCompleted(false);
-      const started = engineRef.current?.playSpeechAt(cue.actionIndex) ?? false;
-      if (started) recordLearningAction?.('playback-action', currentSceneId ?? undefined, { action: 'seek', actionIndex: cue.actionIndex, startRatio: 0, source: 'student-control' });
+    const playLectureCue = useCallback<SelectLectureSentence>((actionIndex, startRatio, startMs, startChar) => {
+      if (!activeRef.current || modalPlaybackBlockedRef.current || activeActivity
+        || useStageStore.getState().currentSceneId !== currentSceneId
+        || !lectureCues.some(cue => cue.actionIndex === actionIndex)) return false;
+      const started = engineRef.current?.playSpeechAt(actionIndex, startRatio, startMs, startChar) ?? false;
+      if (started) {
+        // Replaying a sentence supersedes a page advance interrupted by Q&A.
+        interruptedLectureAdvanceRef.current = null;
+        setPlaybackCompleted(false);
+        recordLearningAction?.('playback-action', currentSceneId ?? undefined,
+          { action: 'seek', actionIndex, startRatio, source: 'student-control' });
+      }
       return started;
-    }, [lectureCues, currentSceneId, recordLearningAction]);
-    const playLectureCue = useCallback((actionIndex: number, startRatio: number) => {
-      if (modalPlaybackBlockedRef.current) return false;
-      setPlaybackCompleted(false);
-      const started = engineRef.current?.playSpeechAt(actionIndex, startRatio) ?? false;
-      if (started) recordLearningAction?.('playback-action', currentSceneId ?? undefined, { action: 'seek', actionIndex, startRatio, source: 'student-control' });
-      return started;
-    }, [currentSceneId, recordLearningAction]);
+    }, [activeActivity, currentSceneId, lectureCues, recordLearningAction]);
 
     // Whether the speaking agent is a student (for bubble role derivation)
     const speakingStudentFlag = useMemo(() => {
@@ -1798,11 +1767,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 }}
                 onResumeTopic={doResumeTopic}
                 onPlayPause={handlePlayPause}
-                onPreviousCue={() => playLectureCueAt(activeLectureCuePosition - 1)}
-                onNextCue={() => playLectureCueAt(activeLectureCuePosition + 1)}
                 onCueSelect={playLectureCue}
-                canGoPreviousCue={activeLectureCuePosition > 0}
-                canGoNextCue={activeLectureCuePosition < lectureCues.length - 1}
                 isDiscussionPaused={isDiscussionPaused}
                 onDiscussionPause={() => {
                   const paused = chatAreaRef.current?.pauseActiveLiveBuffer();

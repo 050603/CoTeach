@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Scene } from '@openmaic/lib/types/stage';
-import type { PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
+import { readPlaybackModalBlock, type PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
 import type { LectureChatHistory, LectureChatInput, LectureChatStreamEvent, LectureChatThread } from '@/lib/courses/lecture-chat-types';
 import { LectureChatProvider, useLectureChatSelection } from './lecture-chat-context';
 import { LectureChat } from './lecture-chat';
@@ -172,11 +172,12 @@ describe('lecture questions in the teaching rail', () => {
       fireEvent.click(screen.getByRole('button', { name: '选择概念二' }));
       fireEvent.click(screen.getByRole('button', { name: '收起答疑' }));
       expect(screen.getByTestId('canvas-selection')).toHaveAttribute('data-selecting', 'false');
-      expect(events).toHaveLength(1);
+      expect(events).toHaveLength(2);
+      expect(events.at(-1)).toEqual({ blocked: false, source: 'lecture-chat', restorePlayback: false });
       expect(onPlayPause).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole('button', { name: '播放器继续' }));
       expect(onPlayPause).toHaveBeenCalledOnce();
-      expect(events.at(-1)).toEqual({ blocked: false, source: 'lecture-chat', restorePlayback: false });
+      expect(events).toHaveLength(2);
     } finally { window.removeEventListener('openmaic:playback-modal-block', listen); }
   });
 
@@ -204,6 +205,7 @@ describe('lecture questions in the teaching rail', () => {
     result.rerender(view());
     expect(await screen.findByRole('list', { name: '已选引用' })).toHaveTextContent('分类依据是共同特征');
     expect(screen.getByTestId('canvas-selection')).toHaveAttribute('data-selecting', 'false');
+    expect(readPlaybackModalBlock('lecture-chat')).toBeUndefined();
     result.rerender(view(undefined, {}, true, 'student-two'));
     expect(screen.queryByRole('list', { name: '已选引用' })).toBeNull();
     result.rerender(view());
@@ -379,7 +381,7 @@ describe('lecture questions in the teaching rail', () => {
     } finally { timeout.mockRestore(); }
   });
 
-  it('shows only the quiet input and captures the teaching position at the first character', async () => {
+  it('pauses on focus before typing and keeps the question context independent of later playback', async () => {
     let input: LectureChatInput | undefined;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       if (init?.method !== 'POST') return history();
@@ -401,7 +403,7 @@ describe('lecture questions in the teaching rail', () => {
       expect(screen.queryByRole('log')).toBeNull();
       expect(screen.queryByText(/关于：/)).toBeNull();
       fireEvent.focus(textbox);
-      expect(events).toEqual([]);
+      expect(events).toEqual([{ blocked: true, source: 'lecture-chat', restorePlayback: false }]);
       fireEvent.change(textbox, { target: { value: '为什么这样分类？' } });
       expect(events).toEqual([{ blocked: true, source: 'lecture-chat', restorePlayback: false }]);
       expect(screen.queryByText(/关于：/)).toBeNull();
@@ -439,6 +441,59 @@ describe('lecture questions in the teaching rail', () => {
     } finally { window.removeEventListener('openmaic:playback-modal-block', listen); }
   });
 
+  it('releases controls when leaving the input, even with an unfinished draft, without starting playback', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => history()));
+    const onPlayPause = vi.fn();
+    render(view(onPlayPause, { engineMode: 'playing' }));
+    const textbox = screen.getByRole('textbox');
+    for (const draft of ['', '还没写完']) {
+      fireEvent.focus(textbox);
+      expect(readPlaybackModalBlock('lecture-chat')).toMatchObject({ blocked: true, restorePlayback: false });
+      if (draft) fireEvent.change(textbox, { target: { value: draft } });
+      fireEvent.blur(textbox);
+      expect(readPlaybackModalBlock('lecture-chat')).toBeUndefined();
+      expect(textbox).toHaveValue(draft);
+    }
+    expect(onPlayPause).not.toHaveBeenCalled();
+  });
+
+  it('releases the chat block before replaying the current sentence, keeping drafts and late answers separate', async () => {
+    const controlled = controlledStream();
+    let input: LectureChatInput | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return history();
+      input = JSON.parse(String(init.body)) as LectureChatInput;
+      return controlled.response;
+    }));
+    const onPlayPause = vi.fn();
+    const onReplaySentence = vi.fn(() => {
+      expect(readPlaybackModalBlock('lecture-chat')).toBeUndefined();
+      return true;
+    });
+    const result = render(view(onPlayPause, { onReplaySentence }));
+    const textbox = screen.getByRole('textbox');
+    fireEvent.focus(textbox);
+    fireEvent.change(textbox, { target: { value: '上面一句是什么意思？' } });
+    fireEvent.blur(textbox);
+    result.rerender(view(onPlayPause, { activeActionIndex: 8, mediaTimeMs: 9200, onReplaySentence }));
+    expect(screen.queryByRole('button', { name: '重听本句' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
+    expect(input).toMatchObject({ actionIndex: 2, mediaTimeMs: 1400 });
+    expect(readPlaybackModalBlock('lecture-chat')).toMatchObject({ blocked: true });
+    fireEvent.click(screen.getByRole('button', { name: '重听本句' }));
+    expect(onReplaySentence).toHaveBeenCalledExactlyOnceWith();
+    expect(screen.queryByRole('log')).toBeNull();
+    await act(async () => {
+      controlled.push({ type: 'done', thread: completedThread(input!) });
+      controlled.close();
+    });
+    await waitFor(() => expect(textbox).toBeEnabled());
+    expect(screen.queryByRole('log')).toBeNull();
+    expect(readPlaybackModalBlock('lecture-chat')).toBeUndefined();
+    expect(onReplaySentence).toHaveBeenCalledOnce();
+    expect(onPlayPause).not.toHaveBeenCalled();
+  });
+
   it('loads saved history quietly and never resumes on collapse', async () => {
     const input = { ...page, message: '如何分类？', actionIndex: 0, requestId: 'old-request' };
     vi.stubGlobal('fetch', vi.fn(async () => history(completedThread(input))));
@@ -449,7 +504,12 @@ describe('lecture questions in the teaching rail', () => {
     expect(screen.queryByRole('log')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '查看本页问答记录' }));
     expect(screen.getByRole('log')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重听本句' })).toBeNull();
+    fireEvent.focus(screen.getByRole('textbox'));
+    fireEvent.blur(screen.getByRole('textbox'));
+    expect(readPlaybackModalBlock('lecture-chat')).toMatchObject({ blocked: true });
     fireEvent.click(screen.getByRole('button', { name: '收起答疑' }));
+    expect(readPlaybackModalBlock('lecture-chat')).toBeUndefined();
     expect(screen.queryByRole('log')).toBeNull();
     expect(screen.queryByText(/关于：/)).toBeNull();
     expect(screen.queryByRole('button', { name: '继续学习' })).toBeNull();
@@ -882,13 +942,16 @@ describe('lecture questions in the teaching rail', () => {
     expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveValue('第一页草稿');
     fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
     await waitFor(() => expect(controller).toBeDefined());
+    expect(readPlaybackModalBlock('lecture-chat')).toMatchObject({ blocked: true });
     stage.scene = slide('page-two');
     result.rerender(view());
+    expect(readPlaybackModalBlock('lecture-chat')).toBeUndefined();
     await act(async () => {
       controller!.enqueue(encoder.encode(`${JSON.stringify({ type: 'done', thread: completedThread(input!, '第一页的晚到回答') })}\n`));
       controller!.close();
     });
     expect(screen.queryByText('第一页的晚到回答')).toBeNull();
+    expect(readPlaybackModalBlock('lecture-chat')).toBeUndefined();
     expect(screen.queryByRole('log')).toBeNull();
     expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveValue('');
   });

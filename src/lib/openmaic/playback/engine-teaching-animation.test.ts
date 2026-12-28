@@ -198,7 +198,10 @@ describe('independent instructional resource playback', () => {
     h.engine.pause(); old.onboundary?.({ charIndex: 3 }); old.onend?.(); await vi.advanceTimersByTimeAsync(650);
     expect(useTeachingAnimationStore.getState().live).toMatchObject({ beatIndex: 0, progress: 0.5 });
     h.engine.resume(); await vi.advanceTimersByTimeAsync(0);
-    spoken[1].onboundary?.({ charIndex: 3 });
+    expect(spoken[1].text).toBe(old.text.slice(1));
+    // The new utterance starts at character 1. Its offset 2 is character 3
+    // on the original animation timeline.
+    spoken[1].onboundary?.({ charIndex: 2 });
     expect(useTeachingAnimationStore.getState().live).toMatchObject({ beatIndex: 1, progress: 0.5 });
     old.onend?.(); old.onboundary?.({ charIndex: 5 });
     expect(useTeachingAnimationStore.getState().live?.beatIndex).toBe(1);

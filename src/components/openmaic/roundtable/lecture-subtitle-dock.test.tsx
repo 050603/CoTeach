@@ -4,15 +4,14 @@ import { TeachingKnowledgeGraphProvider } from '@/components/openmaic-bridge/kno
 import { useStageStore } from '@openmaic/lib/store';
 import { useRelationshipPresentationStore } from '@openmaic/lib/store/relationship-presentation';
 import { createDefaultSlideContent } from '@openmaic/lib/api/stage-api-defaults';
+import { LectureSubtitleDock, scrollSubtitleIntoView } from './lecture-subtitle-dock';
 import {
   buildSubtitleLines,
-  LectureSubtitleDock,
-  mergeFragmentedLectureCues,
+  lectureCuesForSection,
   resolveActiveCueIndex,
   resolveActiveSubtitleLineIndex,
   splitSubtitleText,
-  scrollSubtitleIntoView,
-} from './lecture-subtitle-dock';
+} from '@openmaic/lib/playback/lecture-sentences';
 
 const cues = [
   { actionIndex: 0, text: '第一句' },
@@ -41,21 +40,63 @@ describe('resolveActiveCueIndex', () => {
 
 describe('long subtitle paging', () => {
   it('groups legacy comma fragments while retaining their original audio indexes', () => {
-    const merged = mergeFragmentedLectureCues([
+    const merged = buildSubtitleLines([
       { actionIndex: 1, text: '计算机视觉的基本原理，' },
       { actionIndex: 2, text: '就是让计算机看懂图像或视频，' },
       { actionIndex: 3, text: '包括识别物体、场景和动作。' },
       { actionIndex: 4, text: '这是核心目标。' },
     ]);
-    expect(merged).toEqual([
-      {
-        actionIndex: 1,
-        actionIndexes: [1, 2, 3],
-        text: '计算机视觉的基本原理，就是让计算机看懂图像或视频，包括识别物体、场景和动作。',
-      },
-      { actionIndex: 4, actionIndexes: [4], text: '这是核心目标。' },
+    expect(merged).toMatchObject([
+      { actionIndex: 1, text: '计算机视觉的基本原理，就是让计算机看懂图像或视频，包括识别物体、场景和动作。' },
+      { actionIndex: 4, text: '这是核心目标。' },
     ]);
-    expect(resolveActiveCueIndex(merged, 2, '就是让计算机看懂图像或视频，')).toBe(0);
+    expect(resolveActiveSubtitleLineIndex(merged, 1, 0.9)).toBe(0);
+    expect(resolveActiveSubtitleLineIndex(merged, 2, 0.1)).toBe(0);
+  });
+
+  it('preserves the original clip position of a sentence after a merged legacy fragment', () => {
+    const lines = buildSubtitleLines([
+      { actionIndex: 3, text: '这一句，' },
+      { actionIndex: 4, text: '在这里结束。下一句。' },
+    ]);
+    expect(lines).toMatchObject([
+      { actionIndex: 3, text: '这一句，在这里结束。' },
+      { actionIndex: 4, text: '下一句。', start: 6, startRatio: 0.6 },
+    ]);
+    expect(resolveActiveSubtitleLineIndex(lines, 1, 0.59)).toBe(0);
+    expect(resolveActiveSubtitleLineIndex(lines, 1, 0.6)).toBe(1);
+  });
+
+  it('does not seek across an uncompleted activity or include its waiting action', () => {
+    const actions = [
+      { type: 'speech', id: 'intro', text: '先听题。' },
+      { type: 'speech', id: 'gate', text: '', activityPauseSec: 30 },
+      { type: 'speech', id: 'review', text: '讲评。' },
+    ] as const;
+    expect(lectureCuesForSection(actions, -1).map(cue => cue.actionIndex)).toEqual([0]);
+    expect(lectureCuesForSection(actions, 2).map(cue => cue.actionIndex)).toEqual([2]);
+  });
+
+  it('keeps distinct seek points when one coarse alignment span covers multiple sentences', () => {
+    const lines = buildSubtitleLines([{
+      actionIndex: 2, text: '甲。乙。', audioDurationMs: 3000,
+      alignment: { status: 'aligned', spans: [{ text: '甲。乙。', startChar: 0, endChar: 4, startMs: 0, endMs: 3000 }] },
+    }]);
+    expect(lines.map(line => line.startRatio)).toEqual([0, 0.5]);
+    expect(lines[1].startMs).toBeUndefined();
+  });
+
+  it('splits an unusually long utterance only at a natural spoken pause', () => {
+    const cue = {
+      actionIndex: 0, text: '先观察，接着比较。', audioDurationMs: 14000,
+      alignment: { status: 'aligned' as const, spans: [
+        { text: '先观察', startChar: 0, endChar: 3, startMs: 0, endMs: 6000 },
+        { text: '接着比较', startChar: 4, endChar: 8, startMs: 6700, endMs: 14000 },
+      ] },
+    };
+    expect(buildSubtitleLines([cue])).toMatchObject([{ text: '先观察，' }, { text: '接着比较。', startMs: 6700 }]);
+    cue.alignment.spans[1].startMs = 6100;
+    expect(buildSubtitleLines([cue])).toHaveLength(1);
   });
 
   it('scrolls only the subtitle container instead of a page ancestor', () => {
@@ -143,6 +184,8 @@ describe('long subtitle paging', () => {
 
     expect(resolveActiveSubtitleLineIndex(lines, 0, 0.6)).toBe(0);
     expect(resolveActiveSubtitleLineIndex(lines, 0, 0.8)).toBe(1);
+    expect(resolveActiveSubtitleLineIndex(lines, 0, 0.6, 3500)).toBe(1);
+    expect(resolveActiveSubtitleLineIndex(lines, 0, 0.8, 3499)).toBe(0);
     expect(lines[1]).toMatchObject({ startMs: 3500, endMs: 5000, durationMs: 5000 });
   });
 
@@ -177,8 +220,8 @@ describe('teaching rail layout', () => {
     useStageStore.setState({ scenes: [{ id: 'page', stageId: 'stage', type: 'slide', title: '关系', order: 0, content, actions: [] }], currentSceneId: 'page' });
     const onPlayPause = vi.fn(); const onNext = vi.fn();
     render(<TeachingKnowledgeGraphProvider graph={undefined} points={[]}>
-      <LectureSubtitleDock activeActionIndex={0} autoPlay canGoNext canGoNextCue={false}
-        canGoPrevious={false} canGoPreviousCue={false} cues={[]} currentText="当前讲解"
+      <LectureSubtitleDock activeActionIndex={0} autoPlay canGoNext
+        canGoPrevious={false} cues={[]} currentText="当前讲解"
         engineMode="playing" muted={false} onCycleSpeed={vi.fn()} onToggleAutoPlay={vi.fn()}
         onPlayPause={onPlayPause} onNext={onNext} onToggleMute={vi.fn()} playbackSpeed={1} sceneIndex={0} scenesCount={2}
         teacherAvatar="/teacher.webp" teacherName="知知" />
@@ -204,8 +247,8 @@ describe('teaching rail layout', () => {
       render(<TeachingKnowledgeGraphProvider graph={{
         nodes: [{ id: 'observation', label: '观察记录', description: '记录证据' }], edges: [],
       }} points={[]}>
-        <LectureSubtitleDock activeActionIndex={0} autoPlay canGoNext canGoNextCue={false}
-          canGoPrevious={false} canGoPreviousCue={false} cues={[]} currentText="当前讲解"
+        <LectureSubtitleDock activeActionIndex={0} autoPlay canGoNext
+          canGoPrevious={false} cues={[]} currentText="当前讲解"
           engineMode="paused" muted={false} onCycleSpeed={vi.fn()} onToggleAutoPlay={vi.fn()}
           onToggleMute={vi.fn()} playbackSpeed={1} sceneIndex={0} scenesCount={2}
           teacherAvatar="/teacher.webp" teacherName="知知" />
@@ -240,8 +283,8 @@ describe('teaching rail layout', () => {
           { id: 'comparison', label: '证据比较', description: '比较记录', level: 'core' }],
         edges: [{ id: 'supports', source: 'observation', target: 'comparison', label: '支持比较' }],
       }} points={[]}>
-        <LectureSubtitleDock activeActionIndex={0} autoPlay canGoNext canGoNextCue={false}
-          canGoPrevious={false} canGoPreviousCue={false} cues={[]} currentText="当前讲解"
+        <LectureSubtitleDock activeActionIndex={0} autoPlay canGoNext
+          canGoPrevious={false} cues={[]} currentText="当前讲解"
           engineMode="paused" muted={false} onCycleSpeed={vi.fn()} onToggleAutoPlay={vi.fn()}
           onToggleMute={vi.fn()} playbackSpeed={1} sceneIndex={0} scenesCount={2}
           teacherAvatar="/teacher.webp" teacherName="知知" />
@@ -266,9 +309,7 @@ describe('teaching rail layout', () => {
       activeActionIndex: 0,
       autoPlay: true,
       canGoNext: true,
-      canGoNextCue: false,
       canGoPrevious: false,
-      canGoPreviousCue: false,
       cues: [{ actionIndex: 0, text: '本页内容。' }],
       currentText: '本页内容。',
       engineMode: 'idle' as const,
@@ -308,9 +349,7 @@ describe('teaching rail layout', () => {
       activeActionIndex: 0,
       autoPlay: true,
       canGoNext: false,
-      canGoNextCue: false,
       canGoPrevious: false,
-      canGoPreviousCue: false,
       cues: [{ actionIndex: 0, text: '第一句话。第二句话。第三句话。' }],
       currentText: '第一句话。第二句话。第三句话。',
       engineMode: 'playing' as const,
@@ -365,9 +404,7 @@ describe('teaching rail layout', () => {
           activeActionIndex={0}
           autoPlay
           canGoNext
-          canGoNextCue={false}
           canGoPrevious={false}
-          canGoPreviousCue={false}
           cues={[{ actionIndex: 0, text: '当前字幕。' }]}
           currentText="当前字幕。"
           engineMode="paused"
@@ -412,9 +449,7 @@ describe('teaching rail layout', () => {
           activeActionIndex={0}
           autoPlay
           canGoNext={false}
-          canGoNextCue
           canGoPrevious={false}
-          canGoPreviousCue={false}
           cues={[
             { actionIndex: 0, text: '当前字幕。' },
             { actionIndex: 1, text: '下一条字幕。' },
@@ -449,9 +484,7 @@ describe('teaching rail layout', () => {
           activeActionIndex={0}
           autoPlay
           canGoNext={false}
-          canGoNextCue
           canGoPrevious={false}
-          canGoPreviousCue={false}
           cues={[
             { actionIndex: 0, text: '当前字幕。' },
             { actionIndex: 3, text: '下一段字幕。' },
@@ -490,7 +523,7 @@ describe('teaching rail layout', () => {
 
     expect(setPointerCapture).not.toHaveBeenCalled();
     fireEvent.click(target);
-    expect(onCueSelect).toHaveBeenCalledWith(3, 0);
+    expect(onCueSelect).toHaveBeenCalledWith(3, 0, undefined, 0);
   });
 
   it('seeks an aligned subtitle sentence to its audio timestamp', () => {
@@ -501,9 +534,7 @@ describe('teaching rail layout', () => {
           activeActionIndex={0}
           autoPlay
           canGoNext={false}
-          canGoNextCue={false}
           canGoPrevious={false}
-          canGoPreviousCue={false}
           cues={[{
             actionIndex: 0,
             text: '第一句。第二句。',
@@ -534,6 +565,12 @@ describe('teaching rail layout', () => {
 
     fireEvent.wheel(screen.getByLabelText('讲解字幕，可滚动浏览或拖动查看'));
     fireEvent.click(screen.getByRole('button', { name: '从此处重新播放：第二句。' }));
-    expect(onCueSelect).toHaveBeenCalledWith(0, 0.625);
+    expect(onCueSelect).toHaveBeenCalledWith(0, 0.625, 2500, 4);
+    expect(screen.getByRole('button', { name: '上一句' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '下一句' }));
+    expect(onCueSelect).toHaveBeenLastCalledWith(0, 0.625, 2500, 4);
+    fireEvent.change(screen.getByRole('slider', { name: '按句定位' }), { target: { value: '2' } });
+    expect(onCueSelect).toHaveBeenCalledTimes(3);
+    expect(onCueSelect).toHaveBeenLastCalledWith(0, 0.625, 2500, 4);
   });
 });

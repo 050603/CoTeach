@@ -460,9 +460,116 @@ describe('AudioPlayer playback', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(onSpeechStart.mock.calls.map(([text]) => text)).toEqual(['当前讲解', '当前讲解']);
     expect((player as unknown as { audio: FakeAudio }).audio.src).toBe('/current.mp3');
+    expect(player.getCurrentTime()).toBe(3000);
     original.dispatchEvent(new Event('error'));
     expect(onError).toHaveBeenCalledOnce();
     engine.stop();
+  });
+
+  it('uses exact media milliseconds with a different encoded duration and survives loss of paused audio', async () => {
+    const player = new AudioPlayer();
+    player.setPlaybackRate(1.5);
+    const onSpeechProgress = vi.fn();
+    const onSpeechStart = vi.fn();
+    const scene: Scene = { id: 'lesson', stageId: 'audio-stage', title: 'Audio lesson', order: 0,
+      type: 'slide', content: emptySlide(), actions: [
+        { id: 'current', type: 'speech', text: '第一句。第二句。', audioDurationSec: 12, audioUrl: '/current.mp3' },
+        { id: 'next', type: 'speech', text: '下一段', audioUrl: '/next.mp3' },
+      ] };
+    const engine = new PlaybackEngine([scene], {
+      clearEffects: vi.fn(), restoreWhiteboard: vi.fn().mockResolvedValue(undefined),
+    } as unknown as ActionEngine, player, { onSpeechStart, onSpeechProgress });
+    const current = () => (player as unknown as { audio: FakeAudio }).audio;
+    // The file actually lasts ten seconds. A ratio seek would start at 2.5s
+    // and falsely credit listening between that position and the true 3s.
+    engine.playSpeechAt(0, 0.25, 3000, 4);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = current();
+    expect(onSpeechStart.mock.calls[0][1]).toEqual({ sceneId: 'lesson', actionIndex: 0, startRatio: 0.25, startMs: 3000 });
+    expect(first.currentTime).toBe(3);
+    expect(first.playbackRate).toBe(1.5);
+    expect(onSpeechProgress.mock.calls).toEqual([[0.3]]);
+    first.currentTime = 4.123;
+    engine.pause();
+    await vi.advanceTimersByTimeAsync(60_000);
+    engine.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(current()).toBe(first);
+    expect(player.getCurrentTime()).toBe(4123);
+    expect(onSpeechStart).toHaveBeenCalledOnce();
+    engine.pause();
+    first.currentTime = 0;
+    engine.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(current()).toBe(first);
+    expect(player.getCurrentTime()).toBe(4123);
+    first.currentTime = 5.75;
+    engine.pause();
+    player.stop();
+    engine.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(current()).not.toBe(first);
+    expect(current().src).toBe('/current.mp3');
+    expect(player.getCurrentTime()).toBe(5750);
+    expect(onSpeechStart.mock.calls[1][1]).toEqual({ sceneId: 'lesson', actionIndex: 0, startRatio: 0.575, startMs: 5750 });
+    expect(onSpeechStart.mock.calls.map(([text]) => text)).toEqual(['第一句。第二句。', '第一句。第二句。']);
+    engine.pause();
+    current().ended = true;
+    current().dispatchEvent(new Event('ended'));
+    engine.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(current().src).toBe('/next.mp3');
+    expect(onSpeechStart.mock.calls[2][1]).toEqual({ sceneId: 'lesson', actionIndex: 1 });
+    expect(player.getCurrentTime()).toBe(0);
+    engine.stop();
+  });
+
+  it.each(['initial start', 'resume'] as const)('keeps the clock when a pause aborts a pending play() during %s', async stage => {
+    let defer = stage === 'initial start';
+    class DelayedPlayAudio extends FakeAudio {
+      rejectStart?: () => void;
+      override play = vi.fn(async () => {
+        this.paused = false;
+        if (!defer) return;
+        defer = false;
+        await new Promise<void>((_, reject) => {
+          this.rejectStart = () => reject(new DOMException('Interrupted by pause', 'AbortError'));
+        });
+      });
+      override pause = vi.fn(() => {
+        this.paused = true;
+        this.rejectStart?.();
+        this.rejectStart = undefined;
+      });
+    }
+    vi.stubGlobal('Audio', DelayedPlayAudio);
+    const fetchAudio = vi.fn();
+    vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer();
+    const onError = vi.fn();
+    player.onError(onError);
+    const started = player.play('', '/lesson.mp3', 0, 3250);
+    await vi.advanceTimersByTimeAsync(0);
+    const original = (player as unknown as { audio: DelayedPlayAudio }).audio;
+    if (stage === 'resume') {
+      await started;
+      player.pause();
+      defer = true;
+      player.resume();
+    }
+    expect(original.rejectStart).toBeDefined();
+    player.pause();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(player.hasActiveAudio()).toBe(true);
+    expect(player.isPlaying()).toBe(false);
+    player.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(started).resolves.toBe(true);
+    expect(player.getCurrentTime()).toBe(3250);
+    expect(original.paused).toBe(false);
+    expect(fetchAudio).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    player.stop();
   });
 
   it('recovers a short network interruption at the current position without restarting the speech', async () => {

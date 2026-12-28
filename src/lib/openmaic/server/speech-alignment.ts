@@ -6,10 +6,9 @@ import path from 'node:path';
 import { setTimeout as waitForRetry } from 'node:timers/promises';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { measureGenerationPhase } from '@/lib/course-generation/performance';
+import { SPEECH_ALIGNMENT_MODEL, SPEECH_ALIGNMENT_MODEL_REVISION, SPEECH_ALIGNMENT_VERSION, resolveSpeechAlignmentCacheDir } from './speech-alignment-config';
 
-export const SPEECH_ALIGNMENT_MODEL = 'Qwen/Qwen3-ForcedAligner-0.6B';
-export const SPEECH_ALIGNMENT_MODEL_REVISION = 'c7cbfc2048c462b0d63a45797104fc9db3ad62b7';
-export const SPEECH_ALIGNMENT_VERSION = `qwen3-forced-aligner-0.6b:${SPEECH_ALIGNMENT_MODEL_REVISION}:fp32:v1`;
+export { SPEECH_ALIGNMENT_MODEL, SPEECH_ALIGNMENT_MODEL_REVISION, SPEECH_ALIGNMENT_VERSION, resolveSpeechAlignmentCacheDir };
 export const DEFAULT_SPEECH_ALIGNMENT_URL = 'http://127.0.0.1:3004';
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -144,16 +143,6 @@ export function normalizeSpeechAlignmentLanguage(language = 'Chinese'): string {
     throw new SpeechAlignmentError('INVALID_INPUT', `Unsupported alignment language: ${language}`, false);
   }
   return normalized;
-}
-
-export function resolveSpeechAlignmentCacheDir(
-  environment: Record<string, string | undefined> = process.env,
-  cwd = process.cwd(),
-): string {
-  const configured = environment.OPENPBL_SPEECH_ALIGNMENT_CACHE_DIR?.trim();
-  return configured
-    ? path.resolve(configured)
-    : path.join(cwd, '.openpbl-data', 'speech-alignment-cache');
 }
 
 function sha256Text(value: string): string {

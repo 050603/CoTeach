@@ -15,7 +15,10 @@ const fraction = (value: number) => Math.max(0, Math.min(1, value));
 /** Persisted alignment is an external boundary. Share the same validity rule
  * with the speech engine; a broken audio mapping must not break narration or
  * turn a later exact text anchor into an earlier media event. */
-export function validTeachingAnimationAlignmentSpans(speech: SpeechAction): NonNullable<SpeechAction['speechAlignment']>['spans'] | null {
+export function validTeachingAnimationAlignmentSpans(speech: {
+  text: string;
+  speechAlignment?: Pick<NonNullable<SpeechAction['speechAlignment']>, 'status' | 'spans'>;
+}): NonNullable<SpeechAction['speechAlignment']>['spans'] | null {
   const alignment = speech.speechAlignment;
   if (alignment?.status !== 'aligned' || !Array.isArray(alignment.spans)) return null;
   let previousChar = 0, previousMs = 0;

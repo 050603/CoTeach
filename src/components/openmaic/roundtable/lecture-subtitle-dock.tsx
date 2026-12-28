@@ -26,28 +26,12 @@ import { CourseMindMapFlow } from '@/components/course-mind-map-flow';
 import { useActiveCourseMindMapNode } from '@/components/openmaic-bridge/course-mind-map-focus';
 import { CourseKnowledgeGraphButton } from './course-knowledge-graph-button';
 import { useTeachingKnowledgeGraph } from '@/components/openmaic-bridge/knowledge-graph-context';
-import { normalizeNarrationPunctuation } from '@openmaic/lib/generation/narration-punctuation';
+import {
+  buildSubtitleLines, resolveActiveCueIndex, resolveActiveSubtitleLineIndex,
+  type LectureCue, type SelectLectureSentence,
+} from '@openmaic/lib/playback/lecture-sentences';
 import { LectureChat } from '@/components/openmaic-bridge/lecture-chat';
 import { RelationshipFrameControls } from '@openmaic/components/canvas/relationship-frame-controls';
-
-export type LectureCueAlignment = {
-  status: 'pending' | 'aligned' | 'failed';
-  spans: ReadonlyArray<{
-    text: string;
-    startChar: number;
-    endChar: number;
-    startMs: number;
-    endMs: number;
-  }>;
-};
-
-export type LectureCue = {
-  actionIndex: number;
-  text: string;
-  actionIndexes?: number[];
-  alignment?: LectureCueAlignment;
-  audioDurationMs?: number;
-};
 
 interface LectureSubtitleDockProps {
   readonly cues: ReadonlyArray<LectureCue>;
@@ -68,216 +52,17 @@ interface LectureSubtitleDockProps {
   readonly scenesCount: number;
   readonly canGoPrevious: boolean;
   readonly canGoNext: boolean;
-  readonly canGoPreviousCue: boolean;
-  readonly canGoNextCue: boolean;
   readonly interactionAssistance?: {
     readonly active: boolean;
     readonly onContinue: () => void;
   };
   readonly onPlayPause?: () => void;
-  readonly onPreviousCue?: () => boolean;
-  readonly onNextCue?: () => boolean;
-  readonly onCueSelect?: (actionIndex: number, startRatio: number) => boolean;
+  readonly onCueSelect?: SelectLectureSentence;
   readonly onToggleMute: () => void;
   readonly onCycleSpeed: () => void;
   readonly onPrevious?: () => void;
   readonly onNext?: () => void;
   readonly onToggleAutoPlay: () => void;
-}
-
-export type SubtitleLine = {
-  actionIndex: number;
-  cueIndex: number;
-  text: string;
-  start: number;
-  end: number;
-  startMs?: number;
-  endMs?: number;
-  durationMs?: number;
-};
-
-function isCompleteSubtitleSentence(text: string): boolean {
-  return /[。！？!?；;.](?:[”’"'）)】\]》」』]*)$/.test(text.trim());
-}
-
-function joinSubtitleFragments(left: string, right: string): string {
-  const trimmedLeft = left.trimEnd();
-  const trimmedRight = right.trimStart();
-  const needsSpace = /[A-Za-z0-9]$/.test(trimmedLeft) && /^[A-Za-z0-9]/.test(trimmedRight);
-  return `${trimmedLeft}${needsSpace ? ' ' : ''}${trimmedRight}`;
-}
-
-/** Normalize legacy micro-lessons without changing their underlying audio actions. */
-export function mergeFragmentedLectureCues(cues: ReadonlyArray<LectureCue>): LectureCue[] {
-  const merged: LectureCue[] = [];
-  for (const cue of cues) {
-    const previous = merged.at(-1);
-    const previousIndexes = previous?.actionIndexes ?? (previous ? [previous.actionIndex] : []);
-    const previousLastAction = previousIndexes.at(-1);
-    if (
-      previous
-      && previousLastAction !== undefined
-      && cue.actionIndex === previousLastAction + 1
-      && !isCompleteSubtitleSentence(previous.text)
-      && previous.alignment?.status !== 'aligned'
-      && cue.alignment?.status !== 'aligned'
-    ) {
-      merged[merged.length - 1] = {
-        ...previous,
-        text: joinSubtitleFragments(previous.text, cue.text),
-        actionIndexes: [...previousIndexes, cue.actionIndex],
-      };
-      continue;
-    }
-    merged.push({ ...cue, actionIndexes: cue.actionIndexes ?? [cue.actionIndex] });
-  }
-  return merged;
-}
-
-/** Split narration into readable, progress-addressable display units. */
-export function splitSubtitleText(text: string): string[] {
-  return splitSubtitleSegments(text).map((segment) => segment.text);
-}
-
-function splitSubtitleSegments(text: string): Array<{ text: string; start: number; end: number }> {
-  const source = text.trim();
-  if (!source) return [];
-  const sourceOffset = text.indexOf(source);
-  const sentences: Array<{ text: string; start: number; end: number }> = [];
-  const closingMarks = new Set(['”', '’', '"', "'", '）', ')', '】', ']', '》', '」', '』']);
-  let sentenceStart = 0;
-
-  for (let index = 0; index < source.length; index += 1) {
-    const character = source[index];
-    let punctuationEnd = index + 1;
-    while (
-      punctuationEnd < source.length &&
-      ('。！？!?…；;'.includes(source[punctuationEnd]) ||
-        source[punctuationEnd] === '.' ||
-        closingMarks.has(source[punctuationEnd]))
-    ) {
-      punctuationEnd += 1;
-    }
-    const nextCharacter = source[punctuationEnd];
-    const isStrongEnding = '。！？!?…；;'.includes(character);
-    const isWesternPeriod = character === '.' && (!nextCharacter || /\s/.test(nextCharacter));
-    const isParagraphBreak = character === '\n';
-    if (!isStrongEnding && !isWesternPeriod && !isParagraphBreak) continue;
-
-    const sentenceEnd = punctuationEnd;
-    const rawSentence = source.slice(sentenceStart, sentenceEnd);
-    const sentence = rawSentence.trim();
-    if (sentence) {
-      const leading = rawSentence.length - rawSentence.trimStart().length;
-      sentences.push({
-        text: normalizeNarrationPunctuation(sentence),
-        start: sourceOffset + sentenceStart + leading,
-        end: sourceOffset + sentenceStart + leading + sentence.length,
-      });
-    }
-    sentenceStart = sentenceEnd;
-    while (sentenceStart < source.length && /\s/.test(source[sentenceStart])) {
-      sentenceStart += 1;
-    }
-    index = sentenceStart - 1;
-  }
-
-  const rawRemainder = source.slice(sentenceStart);
-  const remainder = rawRemainder.trim();
-  if (remainder) {
-    const leading = rawRemainder.length - rawRemainder.trimStart().length;
-    sentences.push({
-      text: normalizeNarrationPunctuation(remainder),
-      start: sourceOffset + sentenceStart + leading,
-      end: sourceOffset + sentenceStart + leading + remainder.length,
-    });
-  }
-  // Long complete sentences wrap inside one card. Never cut them at an
-  // arbitrary character: doing so separates predicates and objects from the
-  // clause the learner is actually hearing.
-  return sentences;
-}
-
-export function buildSubtitleLines(cues: ReadonlyArray<LectureCue>): SubtitleLine[] {
-  return cues.flatMap((cue, cueIndex) => {
-    const candidateSpans = cue.alignment?.status === 'aligned'
-      ? cue.alignment.spans
-      : [];
-    let previousChar = 0;
-    let previousMs = 0;
-    const alignmentValid = candidateSpans.length > 0 && candidateSpans.every((span) => {
-      const valid = Number.isFinite(span.startChar)
-        && Number.isFinite(span.endChar)
-        && Number.isFinite(span.startMs)
-        && Number.isFinite(span.endMs)
-        && span.startChar >= previousChar
-        && span.endChar > span.startChar
-        && span.endChar <= cue.text.length
-        && span.startMs >= previousMs
-        && span.endMs >= span.startMs;
-      previousChar = span.endChar;
-      previousMs = span.endMs;
-      return valid;
-    });
-    const alignmentSpans = alignmentValid ? candidateSpans : [];
-    const alignedDuration = alignmentSpans.at(-1)?.endMs ?? 0;
-    const durationMs = Math.max(cue.audioDurationMs ?? 0, alignedDuration);
-    return splitSubtitleSegments(cue.text).map(({ text, start, end }) => {
-      const matchingSpans = alignmentSpans.filter(
-        (span) => span.endChar > start && span.startChar < end,
-      );
-      const firstSpan = matchingSpans[0];
-      const lastSpan = matchingSpans.at(-1);
-      return {
-        actionIndex: cue.actionIndex,
-        cueIndex,
-        text,
-        start,
-        end,
-        ...(firstSpan && lastSpan && durationMs > 0
-          ? { startMs: firstSpan.startMs, endMs: lastSpan.endMs, durationMs }
-          : {}),
-      };
-    });
-  });
-}
-
-export function resolveActiveSubtitleLineIndex(
-  lines: ReadonlyArray<SubtitleLine>,
-  activeCueIndex: number,
-  progress: number,
-): number {
-  const cueLines = lines.filter((line) => line.cueIndex === activeCueIndex);
-  if (!cueLines.length) return 0;
-  const timedLines = cueLines.filter(
-    (line) => line.startMs !== undefined && line.endMs !== undefined && line.durationMs,
-  );
-  if (timedLines.length === cueLines.length) {
-    const durationMs = timedLines[0]?.durationMs ?? 1;
-    const currentMs = Math.max(0, Math.min(1, progress)) * durationMs;
-    const active = timedLines.find((line) => (
-      currentMs >= (line.startMs ?? 0) && currentMs < (line.endMs ?? 0)
-    )) ?? [...timedLines].reverse().find((line) => currentMs >= (line.startMs ?? 0))
-      ?? timedLines[0]!;
-    return Math.max(0, lines.indexOf(active));
-  }
-  const total = cueLines.at(-1)?.end ?? 1;
-  const target = Math.min(total - Number.EPSILON, Math.max(0, progress) * total);
-  const active = cueLines.find((line) => target < line.end) ?? cueLines.at(-1)!;
-  return Math.max(0, lines.indexOf(active));
-}
-
-export function resolveActiveCueIndex(
-  cues: ReadonlyArray<LectureCue>,
-  activeActionIndex: number,
-  currentText: string,
-): number {
-  const exactAction = cues.findIndex((cue) =>
-    (cue.actionIndexes ?? [cue.actionIndex]).includes(activeActionIndex),
-  );
-  if (exactAction >= 0) return exactAction;
-  const exactText = cues.findIndex((cue) => cue.text === currentText.trim());
-  return exactText >= 0 ? exactText : 0;
 }
 
 export function scrollSubtitleIntoView(
@@ -317,12 +102,8 @@ export function LectureSubtitleDock({
   scenesCount,
   canGoPrevious,
   canGoNext,
-  canGoPreviousCue,
-  canGoNextCue,
   interactionAssistance,
   onPlayPause,
-  onPreviousCue,
-  onNextCue,
   onCueSelect,
   onToggleMute,
   onCycleSpeed,
@@ -330,7 +111,7 @@ export function LectureSubtitleDock({
   onNext,
   onToggleAutoPlay,
 }: LectureSubtitleDockProps) {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const railContentRef = useRef<HTMLDivElement>(null);
   const [condensedMindMap, setCondensedMindMap] = useState(false);
   const browsingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -341,20 +122,22 @@ export function LectureSubtitleDock({
   const { graph, points, mindMap } = useTeachingKnowledgeGraph();
   const activeConceptId = useActiveCourseMindMapNode({ activeActionIndex, mediaTimeMs, quizWaiting });
   const displayCues = useMemo(
-    () => mergeFragmentedLectureCues(
-      cues.length ? cues : currentText ? [{ actionIndex: -1, text: currentText }] : [],
-    ),
+    () => cues.length ? cues : currentText ? [{ actionIndex: -1, text: currentText }] : [],
     [cues, currentText],
   );
-  const activeCueIndex = useMemo(
-    () => resolveActiveCueIndex(displayCues, activeActionIndex, currentText),
-    [activeActionIndex, currentText, displayCues],
-  );
+  const activeCueIndex = resolveActiveCueIndex(displayCues, activeActionIndex, currentText);
   const subtitleLines = useMemo(() => buildSubtitleLines(displayCues), [displayCues]);
-  const activeSubtitleLineIndex = useMemo(
-    () => resolveActiveSubtitleLineIndex(subtitleLines, activeCueIndex, speechProgress),
-    [activeCueIndex, speechProgress, subtitleLines],
-  );
+  const playingLine = resolveActiveSubtitleLineIndex(subtitleLines, activeCueIndex, speechProgress, mediaTimeMs);
+  const [preview, setPreview] = useState<number | null>(null);
+  const activeSubtitleLineIndex = preview ?? playingLine;
+  const canSeek = Boolean(onCueSelect && cues.length && !quizWaiting && !interactionAssistance?.active);
+  const selectSentence = (index: number) => {
+    const line = subtitleLines[index];
+    if (!canSeek || !line || line.actionIndex < 0) return false;
+    const started = onCueSelect?.(line.actionIndex, line.startRatio, line.startMs, line.start) ?? false;
+    if (started) setIsBrowsingSubtitles(false);
+    return started;
+  };
   const isPlaying = engineMode === 'playing';
   const activeKnowledgePointId = useMemo(() => {
     const knownIds = new Set([
@@ -422,29 +205,30 @@ export function LectureSubtitleDock({
   }, []);
 
   const centerActiveSubtitle = useCallback((behavior: ScrollBehavior = 'smooth') => {
-    const container = scrollRef.current;
+    const container = viewport;
     const active = container?.querySelector<HTMLElement>('[data-active-line="true"]');
     if (!container || !active) return;
     scrollSubtitleIntoView(container, active, behavior);
-  }, []);
+  }, [viewport]);
 
   useLayoutEffect(() => {
     // Playback always owns the viewport. Manual browsing is allowed while
     // paused, then the rail returns to the spoken sentence after the short
     // browsing grace period.
-    if (isBrowsingSubtitles && !isPlaying) return;
-    centerActiveSubtitle('smooth');
-  }, [activeSubtitleLineIndex, centerActiveSubtitle, isBrowsingSubtitles, isPlaying]);
+    if (isBrowsingSubtitles && !isPlaying && preview === null) return;
+    centerActiveSubtitle(preview === null ? 'smooth' : 'auto');
+  }, [activeSubtitleLineIndex, centerActiveSubtitle, isBrowsingSubtitles, isPlaying, preview]);
 
-  useEffect(() => {
-    const container = scrollRef.current;
-    if (!container || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      if (!isBrowsingSubtitles || isPlaying) centerActiveSubtitle('auto');
-    });
-    observer.observe(container);
+  useLayoutEffect(() => {
+    // Q&A replaces the subtitle viewport. Reposition its new DOM node even
+    // when the same paused sentence is still active after collapsing Q&A.
+    if (!viewport) return;
+    centerActiveSubtitle('auto');
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => centerActiveSubtitle('auto'));
+    observer.observe(viewport);
     return () => observer.disconnect();
-  }, [centerActiveSubtitle, isBrowsingSubtitles, isPlaying]);
+  }, [centerActiveSubtitle, viewport]);
 
   useEffect(() => () => {
     if (browsingTimerRef.current) clearTimeout(browsingTimerRef.current);
@@ -459,6 +243,7 @@ export function LectureSubtitleDock({
       <LectureChat activeActionIndex={activeActionIndex} mediaTimeMs={mediaTimeMs} engineMode={engineMode}
         knowledgeLabel={points.find((point) => point.id === activeKnowledgePointId)?.name
           || graph?.nodes.find((node) => node.id === activeKnowledgePointId)?.label || currentScene?.title}
+        onReplaySentence={canSeek && activeActionIndex >= 0 ? () => selectSentence(playingLine) : undefined}
         onPlayPause={onPlayPause}>
         {(lectureChat) => <div className="grid h-full min-h-0 min-w-0 flex-1 grid-rows-[auto_auto_minmax(0,1fr)_auto_auto_auto] overflow-hidden"
           data-lecture-chat-expanded={lectureChat.expanded ? 'true' : undefined}
@@ -524,7 +309,7 @@ export function LectureSubtitleDock({
                 event.stopPropagation();
                 revealSubtitleHistory();
               }}
-              ref={scrollRef}
+              ref={setViewport}
             >
               <div aria-hidden="true" className="min-h-4" style={{ height: 'calc(50% - 48px)' }} />
               {subtitleLines.map((line, index) => {
@@ -546,15 +331,7 @@ export function LectureSubtitleDock({
                     data-active-line={active ? 'true' : undefined}
                     key={`${line.actionIndex}-${index}`}
                     onClick={() => {
-                      if (didDragRef.current) return;
-                      if (line.actionIndex < 0) return;
-                      const cueLength = Math.max(1, displayCues[line.cueIndex]?.text.length ?? line.end);
-                      const startRatio = line.startMs !== undefined && line.durationMs
-                        ? line.startMs / line.durationMs
-                        : line.start / cueLength;
-                      if (onCueSelect?.(line.actionIndex, startRatio)) {
-                        setIsBrowsingSubtitles(false);
-                      }
+                      if (!didDragRef.current) selectSentence(index);
                     }}
                     type="button"
                   >
@@ -634,70 +411,133 @@ export function LectureSubtitleDock({
         {lectureChat.entry}
 
         <div
-          className="relative z-20 flex shrink-0 items-center justify-between border-t border-slate-100 bg-white px-4 pb-3 pt-3 dark:border-white/8 dark:bg-slate-950 xl:flex-col xl:items-stretch xl:gap-4 xl:px-5 xl:pb-4 xl:pt-4"
+          className="relative z-20 shrink-0 border-t border-slate-100 bg-white px-4 py-2 dark:border-white/8 dark:bg-slate-950 xl:px-5 xl:pb-4"
           data-subtitle-controls
         >
-          <div className="flex items-center justify-center gap-1 xl:justify-between">
-            <IconButton disabled={!canGoPreviousCue} label="上一句" onClick={onPreviousCue}>
-              <SkipBack size={17} strokeWidth={1.8} />
-            </IconButton>
-            <IconButton label={muted ? '打开声音' : '静音'} onClick={onToggleMute}>
-              {muted ? <VolumeX size={17} strokeWidth={1.8} /> : <Volume2 size={17} strokeWidth={1.8} />}
-            </IconButton>
-            <button
-              aria-label={isPlaying ? '暂停讲解' : '继续讲解'}
-              className="mx-1 grid h-11 w-11 place-items-center rounded-full bg-[var(--pbl-student)] text-white transition hover:bg-[var(--pbl-student-hover)] active:scale-95 dark:bg-[var(--pbl-student-border)] dark:text-slate-950"
-              onClick={lectureChat.onPlayPause}
-              type="button"
-            >
-              {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play className="ml-0.5" size={18} fill="currentColor" />}
-            </button>
-            <IconButton label="切换播放倍速" onClick={onCycleSpeed}>
-              <span className="text-[11px] font-bold tabular-nums">{playbackSpeed}x</span>
-            </IconButton>
-            <IconButton disabled={!canGoNextCue} label="下一句" onClick={onNextCue}>
-              <SkipForward size={17} strokeWidth={1.8} />
-            </IconButton>
-          </div>
+          {canSeek && subtitleLines.length > 1 && (
+            <SentenceProgress
+              key={currentScene?.id}
+              index={activeSubtitleLineIndex}
+              count={subtitleLines.length}
+              text={subtitleLines[activeSubtitleLineIndex]?.text ?? ''}
+              playing={isPlaying}
+              togglePlayback={lectureChat.onPlayPause}
+              preview={setPreview}
+              select={selectSentence}
+            />
+          )}
+          <div className={responsiveStyles.transport}>
+            <div className="flex items-center justify-center gap-1 xl:justify-between">
+              <IconButton disabled={!canSeek || playingLine === 0} label="上一句" onClick={() => selectSentence(playingLine - 1)}>
+                <SkipBack size={17} strokeWidth={1.8} />
+              </IconButton>
+              <IconButton label={muted ? '打开声音' : '静音'} onClick={onToggleMute}>
+                {muted ? <VolumeX size={17} strokeWidth={1.8} /> : <Volume2 size={17} strokeWidth={1.8} />}
+              </IconButton>
+              <button
+                aria-label={isPlaying ? '暂停讲解' : '继续讲解'}
+                className="mx-1 grid h-11 w-11 place-items-center rounded-full bg-[var(--pbl-student)] text-white transition hover:bg-[var(--pbl-student-hover)] active:scale-95 dark:bg-[var(--pbl-student-border)] dark:text-slate-950"
+                onClick={lectureChat.onPlayPause}
+                type="button"
+              >
+                {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play className="ml-0.5" size={18} fill="currentColor" />}
+              </button>
+              <IconButton label="切换播放倍速" onClick={onCycleSpeed}>
+                <span className="text-[11px] font-bold tabular-nums">{playbackSpeed}x</span>
+              </IconButton>
+              <IconButton disabled={!canSeek || playingLine >= subtitleLines.length - 1} label="下一句" onClick={() => selectSentence(playingLine + 1)}>
+                <SkipForward size={17} strokeWidth={1.8} />
+              </IconButton>
+            </div>
 
-          {currentScene?.content?.type === 'slide' && <RelationshipFrameControls slide={currentScene.content.canvas}
-            sceneId={currentScene.id} stageId={currentScene.stageId}
-            onBeforeChange={() => { if (isPlaying) onPlayPause?.(); }} />}
+            {currentScene?.content?.type === 'slide' && <RelationshipFrameControls slide={currentScene.content.canvas}
+              sceneId={currentScene.id} stageId={currentScene.stageId}
+              onBeforeChange={() => { if (isPlaying) onPlayPause?.(); }} />}
 
-          <div className="flex items-center gap-1 xl:justify-between">
-            <button
-              className="inline-flex h-8 items-center gap-1 rounded-md px-1.5 text-xs font-semibold text-slate-500 transition hover:text-[var(--pbl-student)] disabled:opacity-25 dark:text-slate-400 dark:hover:text-[var(--pbl-student-border)]"
-              disabled={!canGoPrevious}
-              onClick={onPrevious}
-              type="button"
-            >
-              <ChevronLeft size={15} /> 上一页
-            </button>
-            <button
-              aria-pressed={autoPlay}
-              className={cn(
-                'hidden h-8 items-center gap-1 rounded-md px-2 text-xs font-semibold transition sm:inline-flex',
-                autoPlay ? 'text-[var(--pbl-student)] dark:text-[var(--pbl-student-border)]' : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300',
-              )}
-              onClick={onToggleAutoPlay}
-              type="button"
-            >
-              <Repeat2 size={14} /> 自动
-            </button>
-            <button
-              className="inline-flex h-8 items-center gap-1 rounded-md px-1.5 text-xs font-semibold text-slate-700 transition hover:text-[var(--pbl-student)] disabled:opacity-25 dark:text-slate-200 dark:hover:text-[var(--pbl-student-border)]"
-              disabled={!canGoNext}
-              onClick={onNext}
-              type="button"
-            >
-              下一页 <ChevronRight size={15} />
-            </button>
+            <div className="flex items-center gap-1 xl:justify-between">
+              <button
+                className="inline-flex h-8 items-center gap-1 rounded-md px-1.5 text-xs font-semibold text-slate-500 transition hover:text-[var(--pbl-student)] disabled:opacity-25 dark:text-slate-400 dark:hover:text-[var(--pbl-student-border)]"
+                disabled={!canGoPrevious}
+                onClick={onPrevious}
+                type="button"
+              >
+                <ChevronLeft size={15} /> 上一页
+              </button>
+              <button
+                aria-pressed={autoPlay}
+                className={cn(
+                  'hidden h-8 items-center gap-1 rounded-md px-2 text-xs font-semibold transition sm:inline-flex',
+                  autoPlay ? 'text-[var(--pbl-student)] dark:text-[var(--pbl-student-border)]' : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300',
+                )}
+                onClick={onToggleAutoPlay}
+                type="button"
+              >
+                <Repeat2 size={14} /> 自动
+              </button>
+              <button
+                className="inline-flex h-8 items-center gap-1 rounded-md px-1.5 text-xs font-semibold text-slate-700 transition hover:text-[var(--pbl-student)] disabled:opacity-25 dark:text-slate-200 dark:hover:text-[var(--pbl-student-border)]"
+                disabled={!canGoNext}
+                onClick={onNext}
+                type="button"
+              >
+                下一页 <ChevronRight size={15} />
+              </button>
+            </div>
           </div>
         </div>
       </div>}
       </LectureChat>
 
     </aside>
+  );
+}
+
+function SentenceProgress({
+  index, count, text, playing, togglePlayback, preview, select,
+}: {
+  index: number;
+  count: number;
+  text: string;
+  playing: boolean;
+  togglePlayback?: () => void;
+  preview: (index: number | null) => void;
+  select: (index: number) => boolean;
+}) {
+  // Preview while dragging. Only the release seeks, so passing intermediate
+  // sentences cannot play them, generate learning credit or race the audio.
+  const drag = useRef<{ pointerId: number; wasPlaying: boolean } | null>(null);
+  const finish = (event: ReactPointerEvent<HTMLInputElement>, cancel: boolean) => {
+    if (drag.current?.pointerId !== event.pointerId) return;
+    const { wasPlaying } = drag.current;
+    drag.current = null;
+    preview(null);
+    if (!cancel) select(event.currentTarget.valueAsNumber - 1);
+    else if (wasPlaying && !playing) togglePlayback?.();
+  };
+  return (
+    <div className={responsiveStyles.sentenceProgress}>
+      <input
+        aria-label="按句定位"
+        aria-valuetext={`第 ${index + 1} 句，共 ${count} 句，${text}`}
+        type="range" min={1} max={count} step={1} value={index + 1}
+        onPointerDown={event => {
+          if (event.button !== 0 || drag.current) return;
+          // The native range thumb captures its own drag, even outside the
+          // track. Explicit capture here suppresses input events in WebKit.
+          drag.current = { pointerId: event.pointerId, wasPlaying: playing };
+          if (playing) togglePlayback?.();
+        }}
+        onChange={event => {
+          const target = event.currentTarget.valueAsNumber - 1;
+          if (drag.current) preview(target);
+          else select(target);
+        }}
+        onPointerUp={event => finish(event, false)}
+        onPointerCancel={event => finish(event, true)}
+        onLostPointerCapture={event => finish(event, true)}
+      />
+      <span aria-hidden="true">{index + 1} / {count} 句</span>
+    </div>
   );
 }
 

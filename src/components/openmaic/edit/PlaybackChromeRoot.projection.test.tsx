@@ -49,7 +49,6 @@ vi.mock('@openmaic/lib/hooks/use-i18n', () => ({ useI18n: () => ({ t: (key: stri
 vi.mock('@openmaic/components/stage/scene-sidebar', () => ({ SceneSidebar: () => null }));
 vi.mock('@openmaic/components/canvas/canvas-area', () => ({ CanvasArea: ({ onPlayPause }: { onPlayPause: () => void }) => <div>Projected canvas<button onClick={onPlayPause}>Toggle playback</button></div> }));
 vi.mock('@openmaic/components/roundtable', () => ({ Roundtable: () => null }));
-vi.mock('@openmaic/components/roundtable/lecture-subtitle-dock', () => ({ mergeFragmentedLectureCues: (cues: unknown) => cues }));
 vi.mock('@openmaic/components/chat/chat-area', () => ({ ChatArea: () => null }));
 vi.mock('@openmaic/lib/orchestration/registry/store', () => ({
   agentsToParticipants: () => [],

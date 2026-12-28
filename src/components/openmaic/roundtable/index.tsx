@@ -32,10 +32,8 @@ import { DEFAULT_TEACHER_AVATAR, DEFAULT_USER_AVATAR } from '@openmaic/component
 import type { DiscussionAction } from '@openmaic/lib/types/action';
 import type { EngineMode, PlaybackView } from '@openmaic/lib/playback';
 import type { Participant } from '@openmaic/lib/types/roundtable';
-import {
-  LectureSubtitleDock,
-  type LectureCue,
-} from '@openmaic/components/roundtable/lecture-subtitle-dock';
+import { LectureSubtitleDock } from '@openmaic/components/roundtable/lecture-subtitle-dock';
+import type { LectureCue, SelectLectureSentence } from '@openmaic/lib/playback/lecture-sentences';
 import { useDisplayScale } from '@/hooks/use-display-scale';
 import { useInstructorIdentity } from '@/components/openmaic-bridge/instructor-identity-context';
 import { useStageStore } from '@openmaic/lib/store';
@@ -90,11 +88,7 @@ interface RoundtableProps {
 
   readonly onResumeTopic?: () => void;
   readonly onPlayPause?: () => void;
-  readonly onPreviousCue?: () => boolean;
-  readonly onNextCue?: () => boolean;
-  readonly onCueSelect?: (actionIndex: number, startRatio: number) => boolean;
-  readonly canGoPreviousCue?: boolean;
-  readonly canGoNextCue?: boolean;
+  readonly onCueSelect?: SelectLectureSentence;
   readonly isDiscussionPaused?: boolean;
   readonly onDiscussionPause?: () => void;
   readonly onDiscussionResume?: () => void;
@@ -191,11 +185,7 @@ export function Roundtable({
 
   onResumeTopic,
   onPlayPause,
-  onPreviousCue,
-  onNextCue,
   onCueSelect,
-  canGoPreviousCue = false,
-  canGoNextCue = false,
   isDiscussionPaused,
   onDiscussionPause,
   onDiscussionResume,
@@ -741,11 +731,7 @@ export function Roundtable({
         onNext={onNextSlide}
         onPlayPause={onPlayPause}
         onPrevious={onPrevSlide}
-        onPreviousCue={onPreviousCue}
-        onNextCue={onNextCue}
         onCueSelect={onCueSelect}
-        canGoPreviousCue={canGoPreviousCue}
-        canGoNextCue={canGoNextCue}
         onToggleAutoPlay={() => setAutoPlayLecture(!autoPlayLecture)}
         onToggleMute={() => ttsEnabled && setTTSMuted(!ttsMuted)}
         onCycleSpeed={handleCycleSpeed}

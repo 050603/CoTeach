@@ -50,6 +50,7 @@ describe('PlaybackEngine speech navigation', () => {
     expect(onSpeechStart).toHaveBeenCalledWith('第二句', {
       sceneId: 'lesson',
       actionIndex: 2,
+      startRatio: 0.4,
     });
     expect(onSpeechProgress).toHaveBeenCalledWith(0.4);
     expect(audioPlayer.play).toHaveBeenCalledWith('', '/second.mp3', 0.4);

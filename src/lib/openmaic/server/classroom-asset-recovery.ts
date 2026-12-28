@@ -5,41 +5,15 @@ import { makeScene, type Scene } from '@openmaic/lib/types/stage';
 import type { PersistedClassroomData } from '@openmaic/lib/server/classroom-storage';
 import { isMediaPlaceholder } from '@openmaic/lib/store/media-generation';
 import { audioDurationSec } from '@openmaic/lib/audio/audio-duration';
+import { classroomAudioStoragePath } from './classroom-media-identity';
 
-const CLASSROOM_MEDIA_PREFIX = '/api/openmaic/classroom-media/';
-// Keep legacy `:` filenames readable for recovery. New generated clips use
-// content hashes and therefore stay within `[a-zA-Z0-9_.-]`.
-const SAFE_PATH_PART = /^[a-zA-Z0-9_.:-]+$/;
+export { classroomAudioStoragePath };
 
 export type ClassroomTtsRecoveryPlan = {
   classroom: PersistedClassroomData;
   missingActionIds: string[];
   unrecoverableActionIds: string[];
 };
-
-/**
- * Resolve only same-origin classroom audio URLs. External/user-supplied audio
- * remains opaque and is never treated as a disposable generated asset.
- */
-export function classroomAudioStoragePath(
-  rootDir: string,
-  audioUrl: string,
-): string | null {
-  const pathname = audioUrl.split(/[?#]/, 1)[0];
-  if (!pathname.startsWith(CLASSROOM_MEDIA_PREFIX)) return null;
-  const encodedParts = pathname.slice(CLASSROOM_MEDIA_PREFIX.length).split('/');
-  let parts: string[];
-  try {
-    parts = encodedParts.map((part) => decodeURIComponent(part));
-  } catch {
-    return null;
-  }
-  if (parts.length !== 3 || parts[1] !== 'audio'
-    || parts.some((part) => part === '.' || part === '..' || !SAFE_PATH_PART.test(part))) {
-    return null;
-  }
-  return path.join(rootDir, ...parts);
-}
 
 async function isReadableAudio(filePath: string): Promise<boolean> {
   try {

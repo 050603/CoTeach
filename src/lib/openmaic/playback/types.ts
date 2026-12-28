@@ -58,7 +58,7 @@ export interface PlaybackEngineCallbacks {
   onSceneChange?: (sceneId: string) => void;
   onSpeechStart?: (
     text: string,
-    cue?: { sceneId: string; actionIndex: number },
+    cue?: { sceneId: string; actionIndex: number; startRatio?: number; startMs?: number },
   ) => void;
   /** Reading position within the active lecture speech, normalized to 0-1. */
   onSpeechProgress?: (progress: number) => void;

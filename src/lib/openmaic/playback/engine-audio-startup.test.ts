@@ -109,7 +109,73 @@ describe('PlaybackEngine audio startup', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('does not skip or start twice when pause and resume race with subtitle restoration', async () => {
+    const { engine, play, startAudio } = createPendingNarration();
+    engine.playSpeechAt(0, 0, 2750, 3);
+    engine.pause();
+    engine.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    startAudio();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(play.mock.calls).toEqual([['', '/first.wav', 0, 2750]]);
+    engine.stop();
+  });
+
+  it('keeps the interrupted position across follow-up questions and an unsuccessful discussion', async () => {
+    const { engine, play, startAudio, advanceAudio } = createPendingNarration();
+    engine.start();
+    startAudio();
+    await vi.advanceTimersByTimeAsync(0);
+    advanceAudio(7525);
+    engine.pause();
+    engine.handleUserInterrupt('第一问');
+    engine.pause();
+    engine.handleUserInterrupt('再问一次');
+    engine.handleDiscussionError();
+    engine.continuePlayback();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(play.mock.calls).toEqual([['', '/first.wav', 0], ['', '/first.wav', 0.7525, 7525]]);
+    engine.stop();
+  });
+
+  it('starts a browser voice at the selected original character and resumes from its last boundary', async () => {
+    const text = '第一句。  第二句话。\n 第三句话。';
+    const start = text.indexOf('第二');
+    const spoken: SpeechSynthesisUtterance[] = [];
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(readonly text: string) {} });
+    vi.stubGlobal('speechSynthesis', {
+      speak: (utterance: SpeechSynthesisUtterance) => spoken.push(utterance),
+      cancel: vi.fn(), getVoices: () => [{ voiceURI: 'test', lang: 'zh-CN' }],
+    });
+    const settings = useSettingsStore.getState();
+    vi.mocked(useSettingsStore.getState).mockReturnValue({ ...settings, ttsEnabled: true,
+      ttsProvidersConfig: { ...settings.ttsProvidersConfig,
+        'browser-native-tts': { apiKey: '', baseUrl: '', enabled: true } } });
+    const { engine, fail, onSpeechProgress } = createPendingNarration([{
+      id: 'native', type: 'slide', actions: [{ id: 'lecture', type: 'speech', text }],
+    }]);
+    engine.playSpeechAt(0, 0.25, 1000, start);
+    await vi.advanceTimersByTimeAsync(0);
+    fail(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spoken[0].text).toBe('第二句话。');
+    expect(onSpeechProgress.mock.calls).toEqual([[start / text.length]]);
+    spoken[0].onboundary?.({ charIndex: 2 } as SpeechSynthesisEvent);
+    engine.pause();
+    engine.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spoken[1].text).toBe('句话。');
+    expect(onSpeechProgress).toHaveBeenLastCalledWith((start + 2) / text.length);
+    spoken[0].onend?.({} as SpeechSynthesisEvent);
+    spoken[1].onend?.({} as SpeechSynthesisEvent);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spoken.map((utterance) => utterance.text)).toEqual(['第二句话。', '句话。', '第三句话。']);
+    expect(onSpeechProgress).toHaveBeenLastCalledWith(text.indexOf('第三') / text.length);
+    engine.stop();
   });
 
   it.each([

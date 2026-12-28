@@ -49,7 +49,52 @@ async function installReaderStream(page: Page) {
   }, { courseId, classroomId, now });
 }
 
-async function mountLecture(page: Page, stream = false, courseMindMap?: CourseMindMap) {
+const lectureClips = [
+  ['先确定观察对象。', '选好观察地点。', '记下观察日期。'],
+  ['比较两个地点。', '保持相同的观察时长。', '记录各自的数量。'],
+  ['检查记录是否完整。', '再比较两组数据。', '最后说明观察结论。'],
+];
+// Deliberately uneven timings make text-length estimates fail the seek checks.
+const boundariesMs = [0, 5_000, 13_000, 24_000];
+const lectureAudioPath = `/api/openmaic/classroom-media/${classroomId}/audio/lecture-`;
+type ObservedLecture = Window & { lecturePlayback?: { audio: HTMLAudioElement; startMs: number; plays: number } };
+
+async function installLectureAudio(page: Page) {
+  // Observe native play() before the media clock advances. Playback, buffering,
+  // pause and seek are all performed by the browser on real PCM WAV files.
+  await page.addInitScript(prefix => {
+    const play = HTMLMediaElement.prototype.play;
+    const observed = window as ObservedLecture;
+    HTMLMediaElement.prototype.play = function () {
+      if (this instanceof HTMLAudioElement && this.src.includes(prefix)) {
+        observed.lecturePlayback = { audio: this, startMs: Math.round(this.currentTime * 1000),
+          plays: (observed.lecturePlayback?.plays ?? 0) + 1 };
+      }
+      return play.call(this);
+    };
+  }, lectureAudioPath);
+  const duration = boundariesMs.at(-1)! / 1000;
+  const bytes = duration * 8_000 * 2;
+  const wav = Buffer.alloc(44 + bytes);
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + bytes, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8_000, 24); wav.writeUInt32LE(16_000, 28); wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(bytes, 40);
+  const actions = lectureClips.map((sentences, clip) => {
+    let char = 0;
+    const spans = sentences.map((text, index) => {
+      const startChar = char;
+      char += text.length;
+      return { text, startChar, endChar: char, startMs: boundariesMs[index], endMs: boundariesMs[index + 1] };
+    });
+    return { id: `speech-${clip}`, type: 'speech', text: sentences.join(''), audioDurationSec: duration,
+      audioUrl: `${lectureAudioPath}${clip}.wav`, speechAlignment: { status: 'aligned', spans } };
+  });
+  return { actions, wav };
+}
+
+async function mountLecture(page: Page, stream = false, courseMindMap?: CourseMindMap, withNarration = false) {
+  const narration = withNarration ? await installLectureAudio(page) : null;
   // Q&A scenarios resume learning after the student's initial explanation.
   await page.addInitScript(id => localStorage.setItem(`openpbl.learning-introduction.v1:${id}`, 'seen'), 'lecture-chat-student');
   const errors: string[] = [];
@@ -61,7 +106,8 @@ async function mountLecture(page: Page, stream = false, courseMindMap?: CourseMi
   let supplementaryGate: Promise<void> = Promise.resolve();
   const scene = (id: string, order: number) => ({
     id, stageId: classroomId, outlineId: id, type: 'slide', title: `科学观察第${order + 1}页`, order,
-    audience: 'student', stageKey: 'ai-learning', generationPurpose: 'knowledge-teaching', actions: [], knowledgePointIds: ['observe'],
+    audience: 'student', stageKey: 'ai-learning', generationPurpose: 'knowledge-teaching',
+    actions: order === 0 && narration ? narration.actions : [], knowledgePointIds: ['observe'],
     content: { type: 'slide', canvas: { id: `canvas-${id}`, viewportSize: 1000, viewportRatio: 0.5625,
       theme: { backgroundColor: '#ffffff', themeColors: ['#344A6A'], fontColor: '#1F2933', fontName: 'Noto Sans SC' },
       background: { type: 'solid', color: '#ffffff' }, elements: [
@@ -109,6 +155,14 @@ async function mountLecture(page: Page, stream = false, courseMindMap?: CourseMi
     const pathname = url.pathname;
     const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
     if (pathname.startsWith('/api/openmaic/interactive-runtime/')) return route.continue();
+    if (narration && pathname.startsWith(lectureAudioPath)) {
+      const { wav } = narration;
+      const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers().range ?? '');
+      const start = range ? Number(range[1]) : 0;
+      const end = range?.[2] ? Math.min(Number(range[2]), wav.length - 1) : wav.length - 1;
+      return route.fulfill({ contentType: 'audio/wav', status: range ? 206 : 200, body: wav.subarray(start, end + 1),
+        headers: { 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${wav.length}` } : {}) } });
+    }
     if (pathname === `/api/courses/${courseId}/lecture-chat`) {
       if (request.method() === 'GET') {
         const id = url.searchParams.get('sceneId')!;
@@ -171,7 +225,11 @@ async function mountLecture(page: Page, stream = false, courseMindMap?: CourseMi
   });
   if (stream) await installReaderStream(page);
   await page.goto(`${baseURL}/student/classroom/${courseId}`);
-  await expect(page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true })).toBeVisible();
+  const questionBox = page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true });
+  const reminder = page.getByRole('button', { name: '关闭提醒，继续学习' });
+  await expect(reminder.or(questionBox).first()).toBeVisible({ timeout: 25_000 });
+  if (await reminder.isVisible()) await reminder.click();
+  await expect(questionBox).toBeVisible({ timeout: 25_000 });
   return {
     // WebKit reports intentionally aborted background polling during reload as
     // an access-control error. Ignore only a matching, confirmed cancellation;
@@ -185,6 +243,121 @@ async function mountLecture(page: Page, stream = false, courseMindMap?: CourseMi
       return release;
     },
   };
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 480 }, { width: 390, height: 844 }]) {
+  test.describe(`随课续播 ${viewport.width}×${viewport.height}`, () => {
+    test.use({ viewport, ...(viewport.width < 640 ? { hasTouch: true,
+      ...(process.env.PRELAUNCH_E2E_BROWSER === 'firefox' ? {} : { isMobile: true }) } : {}) });
+    test('sentence navigation and exact resume after questions in the student player', async ({ page }, info) => {
+      test.setTimeout(60_000);
+      const fixture = await mountLecture(page, false, undefined, true);
+      const dock = page.getByRole('complementary', { name: 'AI 授课字幕与播放控制' });
+      const button = (name: string) => dock.getByRole('button', { name, exact: true });
+      const input = dock.getByRole('textbox', { name: '向这页 PPT 提问' });
+      const slider = dock.getByRole('slider', { name: '按句定位' });
+      const active = dock.locator('[data-active-line="true"]');
+      const clock = () => page.evaluate(() => {
+        const playback = (window as ObservedLecture).lecturePlayback;
+        if (!playback) return null;
+        const { audio, startMs, plays } = playback;
+        return { file: audio.src.split('?')[0].split('/').at(-1), startMs, plays,
+          timeMs: Math.round(audio.currentTime * 1000), paused: audio.paused, rate: audio.playbackRate };
+      });
+      const expectSentence = async (number: number) => {
+        const clip = Math.floor((number - 1) / 3), sentence = (number - 1) % 3;
+        await expect(slider).toHaveValue(String(number));
+        await expect(active).toHaveText(lectureClips[clip][sentence]);
+        await expect.poll(clock).toMatchObject({ file: `lecture-${clip}.wav`, startMs: boundariesMs[sentence], paused: false });
+      };
+      const ask = async (text: string, count: number) => {
+        await input.fill(text);
+        await button('发送问题').click();
+        await expect(dock.locator('[data-answer-complete="true"]')).toHaveCount(count);
+        await expect(button('继续学习')).toBeInViewport({ ratio: 1 });
+        await expect(button('重听本句')).toBeInViewport({ ratio: 1 });
+      };
+
+      await expect(slider).toBeInViewport({ ratio: 1 });
+      await expect(slider).toHaveAttribute('min', '1');
+      await expect(slider).toHaveAttribute('max', '9');
+      await expect(slider).toHaveAttribute('step', '1');
+      await expect(button('上一句')).toBeDisabled();
+      await button('切换播放倍速').click();
+      await button('切换播放倍速').click();
+      await slider.press('End');
+      await expectSentence(9);
+      await expect(button('下一句')).toBeDisabled();
+      await expect.poll(async () => (await clock())?.timeMs).toBeGreaterThan(13_600);
+      await input.click();
+      await expect(input).toBeFocused();
+      const focused = (await clock())!;
+      expect(focused).toMatchObject({ paused: true, rate: 1.5 });
+      await ask('如何解释观察结论？', 1);
+      await button('收起答疑').click();
+      await expect(active).toHaveText(lectureClips[2][2]);
+      await expect(active).toBeInViewport({ ratio: 0.5 });
+      expect(await clock()).toEqual(focused);
+      await page.screenshot({ path: info.outputPath('paused-sentence.png') });
+      await button('继续讲解').click();
+      await expect.poll(clock).toMatchObject({ file: focused.file, paused: false, rate: 1.5, startMs: focused.timeMs });
+      await expect.poll(async () => (await clock())?.timeMs).toBeGreaterThan(focused.timeMs + 150);
+      await button('上一句').click();
+      await expectSentence(8);
+
+      await expect.poll(async () => (await clock())?.timeMs).toBeGreaterThan(5_700);
+      await button('暂停讲解').click();
+      const paused = (await clock())!;
+      expect(paused.paused).toBe(true);
+      await ask('这两组数据如何比较？', 2);
+      expect(await clock()).toEqual(paused);
+      await button('继续学习').click();
+      await expect.poll(clock).toMatchObject({ file: paused.file, paused: false, rate: 1.5, startMs: paused.timeMs });
+      await expect.poll(async () => (await clock())?.timeMs).toBeGreaterThan(paused.timeMs + 150);
+      await button('查看本页问答记录').click();
+      expect((await clock())?.paused).toBe(true);
+      await button('重听本句').click();
+      await expectSentence(8);
+
+      await slider.press('ArrowLeft');
+      await expectSentence(7);
+      await button('上一句').click();
+      await expectSentence(6);
+      await button('下一句').click();
+      await expectSentence(7);
+      await slider.press('ArrowRight');
+      await expectSentence(8);
+      await expect.poll(async () => (await clock())?.timeMs).toBeGreaterThan(5_400);
+      const beforeReplay = (await clock())!;
+      await active.click();
+      await expect.poll(async () => (await clock())?.plays).toBeGreaterThan(beforeReplay.plays);
+      await expectSentence(8);
+      if (viewport.width < 640) {
+        await slider.tap();
+        await expectSentence(5);
+      }
+      if (viewport.width === 1440) {
+        // Preview several sentences without playing them. Release at the
+        // midpoint of the native range to commit a single seek to sentence 5.
+        await slider.press('End');
+        await expectSentence(9);
+        const before = (await clock())!;
+        const bounds = (await slider.boundingBox())!;
+        const y = bounds.y + bounds.height / 2;
+        await page.mouse.move(bounds.x + bounds.width - 8, y);
+        await page.mouse.down();
+        await page.mouse.move(bounds.x + bounds.width / 2, y, { steps: 10 });
+        await expect(slider).toHaveValue('5');
+        await expect(active).toHaveText(lectureClips[1][1]);
+        expect(await clock()).toMatchObject({ paused: true, plays: before.plays });
+        await page.mouse.up();
+        await expectSentence(5);
+        expect((await clock())?.plays).toBe(before.plays + 1);
+      }
+      expect(fixture.posts).toHaveLength(2);
+      expect(fixture.errors).toEqual([]);
+    });
+  });
 }
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 480 }, { width: 390, height: 640 }]) {
