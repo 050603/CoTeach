@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cp, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 export const documentBrowserAssets = [
@@ -11,6 +12,31 @@ export const documentBrowserAssets = [
 ];
 const workerFiles = ['docx-converter.cjs', 'docx-converter-manifest.json', 'course-read-worker.cjs', 'course-read-worker-manifest.json', 'course-generation-worker.mjs', 'course-generation-worker-manifest.json'];
 export const runtimeAssetManifest = 'runtime-assets.json';
+
+// Bundle the exact Prisma CLI and native schema engine alongside the SQL.
+// A checkout/lockfile change after a failed build must not affect boot.
+export async function snapshotReleaseMigrations(root, standalone) {
+  const require = createRequire(path.join(root, 'package.json'));
+  const { build } = createRequire(require.resolve('tsx'))('esbuild');
+  const pkg = require.resolve('prisma/package.json');
+  const engines = createRequire(pkg).resolve('@prisma/engines/package.json');
+  const platform = await createRequire(engines)('@prisma/get-platform').getBinaryTargetForCurrentPlatform();
+  const binary = `schema-engine-${platform}${process.platform === 'win32' ? '.exe' : ''}`;
+  const source = path.join(path.dirname(pkg), 'build');
+  const target = path.join(standalone, 'release-migrations');
+  await mkdir(target);
+  await cp(pkg, path.join(target, 'package.json'));
+  await cp(path.join(path.dirname(engines), binary), path.join(target, 'schema-engine'));
+  await cp(path.join(source, 'prisma_schema_build_bg.wasm'), path.join(target, 'build/prisma_schema_build_bg.wasm'));
+  await build({ entryPoints: [path.join(source, 'index.js')], bundle: true, platform: 'node', format: 'cjs',
+    target: 'node22', outfile: path.join(target, 'build/cli.cjs') });
+  const schema = path.join(root, 'prisma');
+  await cp(path.join(schema, 'schema.prisma'), path.join(target, 'prisma/schema.prisma'));
+  await cp(path.join(schema, 'migrations'), path.join(target, 'prisma/migrations'), { recursive: true });
+  const files = await inventory(target);
+  assert.ok(files['prisma/migrations/migration_lock.toml'] && Object.keys(files).some(name => name.endsWith('/migration.sql')),
+    'Missing release migrations');
+}
 
 async function fileIdentity(file) {
   const info = await lstat(file);
@@ -46,7 +72,12 @@ async function describeAssets(root, distDir, publicDirectory = path.join(root, '
   const buildId = (await readFile(path.join(root, distDir, 'BUILD_ID'), 'utf8')).trim();
   const workers = {};
   for (const name of names) workers[name] = await fileIdentity(path.join(workersDirectory, name));
-  return { schemaVersion: 1, buildId, pdfVersion, public: await inventory(publicDirectory), static: await inventory(path.join(root, distDir, 'static')), workers };
+  const migrator = path.join(path.dirname(workersDirectory), 'release-migrations');
+  const exists = await lstat(migrator).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  return { schemaVersion: 1, buildId, pdfVersion, public: await inventory(publicDirectory), static: await inventory(path.join(root, distDir, 'static')), workers,
+    ...(exists ? { migrations: await inventory(migrator) } : {}) };
 }
 
 function validateManifest(manifest) {
@@ -70,6 +101,7 @@ export async function snapshotProductionAssets(root, distDir) {
   // The snapshot belongs to this build. A later checkout or parser sync must
   // not change the public files that prepare pairs with compiled JavaScript.
   const manifest = await describeAssets(root, distDir, snapshot, undefined, version);
+  manifest.migrations = await inventory(path.join(standalone, 'release-migrations'));
   for (const name of workerFiles) {
     assert.deepEqual(await fileIdentity(path.join(standalone, 'workers', name)), manifest.workers[name], `Standalone worker differs: ${name}`);
   }
@@ -93,6 +125,7 @@ export async function verifyProductionAssets(root, distDir, expected) {
     assert.equal(manifest.buildId, expected.buildId, 'Release BUILD_ID differs from its build');
     assert.deepEqual(manifest.static, expected.static, 'Release browser chunks differ from their build');
     assert.deepEqual(manifest.workers, expected.workers, 'Release workers differ from their build');
+    assert.deepEqual(manifest.migrations, expected.migrations, 'Release migrations differ from their build');
     for (const [name, identity] of Object.entries(expected.public)) {
       assert.deepEqual(manifest.public[name], identity, `Release public asset differs from its build: ${name}`);
     }

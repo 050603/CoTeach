@@ -31,12 +31,13 @@ import type {
   TeachingOutlineSection,
 } from "../session/types";
 import { DEFAULT_EVALUATION_FLOWS, TEACHER_FINAL_EVALUATION_FLOWS } from "../session/types";
-import { getActiveAiSettings } from "./settings";
+import { getActiveAiSettings, type StudentAiScenario } from "./settings";
 import { isOpenAIReasoningChatModel, shouldUseOpenAIResponsesApi } from "./openai-chat";
 import { normalizeOpenAIResponse, normalizeOpenAIResponseStream, openAIResponsesBody } from "./openai-responses";
 import { getCanonicalModelId, getDeepSeekApiModelId } from "@openmaic/lib/ai/model-aliases";
 import {
   thinkingConfigFromPreset,
+  resolveScenarioThinkingConfig,
   type LlmThinkingScenarioId,
 } from "@openmaic/lib/ai/thinking-scenarios";
 import { withClassroomAiCapacity, withClassroomAiStream } from "./classroom-capacity";
@@ -120,8 +121,18 @@ export function isLlmCoolingDown(): boolean {
   return remainingCooldown() > 0;
 }
 
-function remainingCooldown(): number {
-  const key = getOrganizationAi()?.organization.id ?? "";
+function studentScenario(scenario: LlmCallOptions["thinkingScenario"]) {
+  return scenario === "project-teammate" || scenario === "lecture-chat" ? scenario : undefined;
+}
+
+function cooldownKey(scenario?: StudentAiScenario): string {
+  const organization = getOrganizationAi();
+  if (organization) return organization.organization.id;
+  const provider = scenario && process.env.OPENPBL_STUDENT_AI_PROVIDER?.trim();
+  return provider ? `student:${provider}` : "";
+}
+
+function remainingCooldown(key = cooldownKey()): number {
   const until = llmCooldowns.get(key);
   if (until === undefined) return 0;
   const remaining = until - Date.now();
@@ -130,14 +141,13 @@ function remainingCooldown(): number {
   return 0;
 }
 
-function setRateLimitCooldown(res: Response, detail = ""): LlmRateLimitError {
+function setRateLimitCooldown(res: Response, detail: string, key: string): LlmRateLimitError {
   const retryAfter = res.headers.get("retry-after");
   const retryAfterSeconds = retryAfter ? Number(retryAfter) : Number.NaN;
   const retryAfterMs = Number.isFinite(retryAfterSeconds)
     ? Math.max(1_000, retryAfterSeconds * 1_000)
     : DEFAULT_RATE_LIMIT_COOLDOWN_MS;
-  const key = getOrganizationAi()?.organization.id ?? "";
-  llmCooldowns.set(key, Date.now() + Math.max(remainingCooldown(), retryAfterMs));
+  llmCooldowns.set(key, Date.now() + Math.max(remainingCooldown(key), retryAfterMs));
   return new LlmRateLimitError(retryAfterMs, detail);
 }
 
@@ -174,7 +184,7 @@ export type LlmCallOptions = {
   maxTransientRetries?: number;
   maxOutputTokens?: number;
   lightweightScreening?: boolean;
-  thinkingScenario?: LlmThinkingScenarioId;
+  thinkingScenario?: LlmThinkingScenarioId | StudentAiScenario;
   /** Trusted server settings used to bind a durable result to the actual model request. */
   settings?: Awaited<ReturnType<typeof getActiveAiSettings>>;
   /** Treat a known non-stop finish reason as incomplete on Chat Completions too. */
@@ -188,12 +198,14 @@ export type LlmCallOptions = {
 
 async function legacyScenarioThinkingBody(
   settings: Awaited<ReturnType<typeof getActiveAiSettings>>,
-  scenario: LlmThinkingScenarioId | undefined,
+  scenario: LlmCallOptions["thinkingScenario"],
   model: string,
   endpoint: string,
 ): Promise<Record<string, unknown>> {
   if (!settings.providerId || !scenario) return {};
-  const thinking = thinkingConfigFromPreset(settings.thinkingScenarioConfigs?.[scenario]);
+  const thinking = scenario === "project-teammate" || scenario === "lecture-chat"
+    ? resolveScenarioThinkingConfig(settings.thinkingScenarioConfigs, scenario)
+    : thinkingConfigFromPreset(settings.thinkingScenarioConfigs?.[scenario]);
   if (!thinking) return {};
   const { getCompatThinkingBodyParams } = await import("@openmaic/lib/ai/providers");
   return getCompatThinkingBodyParams(settings.providerId, model, thinking, endpoint) ?? {};
@@ -225,20 +237,22 @@ export async function callLLM(
  */
 export async function* callLLMStream(
   messages: ChatMessage[],
-  opts: { abortSignal?: AbortSignal; requestClass?: LlmRequestClass; thinkingScenario?: LlmThinkingScenarioId } = {},
+  opts: { abortSignal?: AbortSignal; requestClass?: LlmRequestClass; thinkingScenario?: LlmThinkingScenarioId | StudentAiScenario } = {},
 ): AsyncGenerator<string, void, void> {
   yield* withClassroomAiStream(signal => callLLMStreamWithoutCapacity(messages, { ...opts, abortSignal: signal }), opts.abortSignal);
 }
 
 async function* callLLMStreamWithoutCapacity(
   messages: ChatMessage[],
-  opts: { abortSignal?: AbortSignal; requestClass?: LlmRequestClass; thinkingScenario?: LlmThinkingScenarioId } = {},
+  opts: { abortSignal?: AbortSignal; requestClass?: LlmRequestClass; thinkingScenario?: LlmThinkingScenarioId | StudentAiScenario } = {},
 ): AsyncGenerator<string, void, void> {
   opts.abortSignal?.throwIfAborted();
-  const cooldown = remainingCooldown();
+  const scenario = studentScenario(opts.thinkingScenario);
+  const key = cooldownKey(scenario);
+  const cooldown = remainingCooldown(key);
   if (cooldown) throw new LlmRateLimitError(cooldown);
 
-  const settings = await getActiveAiSettings();
+  const settings = await getActiveAiSettings(scenario);
   const { endpoint, apiKey, configuredModel } = legacyConnection(settings);
   const model = legacyRequestModelId(configuredModel, settings.providerId, endpoint);
 
@@ -282,7 +296,7 @@ async function* callLLMStreamWithoutCapacity(
 
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      if (res.status === 429) throw setRateLimitCooldown(res, text);
+      if (res.status === 429) throw setRateLimitCooldown(res, text, key);
       throw new LlmCallFailedError(`LLM 调用失败：${res.status}`, {
         status: res.status,
         upstreamSummary: summarizeUpstream(text),
@@ -390,7 +404,7 @@ async function callChatCompletions(
     maxTransientRetries: number;
     maxOutputTokens?: number;
     lightweightScreening?: boolean;
-    thinkingScenario?: LlmThinkingScenarioId;
+    thinkingScenario?: LlmThinkingScenarioId | StudentAiScenario;
     settings?: LlmCallOptions["settings"];
     requireCompleteResponse?: boolean;
     beforeRequest?: () => Promise<void>;
@@ -468,10 +482,12 @@ async function callChatCompletionsWithoutCourseLimit(
   opts: Pick<LlmCallOptions, "abortSignal" | "maxOutputTokens" | "lightweightScreening" | "thinkingScenario" | "settings"
     | "requireCompleteResponse" | "beforeRequest" | "onTextDelta"> & { jsonMode: boolean; timeoutMs: number },
 ): Promise<string> {
-  const cooldown = remainingCooldown();
+  const scenario = studentScenario(opts.thinkingScenario);
+  const key = cooldownKey(scenario);
+  const cooldown = remainingCooldown(key);
   if (cooldown) throw new LlmRateLimitError(cooldown);
 
-  const settings = (!getOrganizationAi() && opts.settings) || await getActiveAiSettings();
+  const settings = (!getOrganizationAi() && opts.settings) || await getActiveAiSettings(scenario);
   const { endpoint, apiKey, configuredModel } = legacyConnection(settings);
   const model = legacyRequestModelId(configuredModel, settings.providerId, endpoint);
 
@@ -661,7 +677,7 @@ async function callChatCompletionsWithoutCourseLimit(
       const jsonModeRejected = /response_format|json[ _-]?mode|json_object/i.test(text)
         && /unsupported|not supported|invalid|unrecognized|unknown|不支持|无效/i.test(text);
       if (opts.jsonMode && res.status === 400 && jsonModeRejected) throw new LlmJsonModeUnsupportedError(summarizeUpstream(text));
-      if (res.status === 429) throw Object.assign(setRateLimitCooldown(res, text), { status: 429 });
+      if (res.status === 429) throw Object.assign(setRateLimitCooldown(res, text, key), { status: 429 });
       throw new LlmCallFailedError(`LLM 调用失败：${res.status}`, { status: res.status, upstreamSummary: summarizeUpstream(text) });
     }
     if (opts.onTextDelta) {

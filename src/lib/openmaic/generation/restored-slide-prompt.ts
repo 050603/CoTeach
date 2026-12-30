@@ -12,9 +12,15 @@ export const RESTORED_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v14-whole-p
 export const COHERENT_SOURCE_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v15-selected-source-and-material-contracts';
 export const OBSERVATION_LED_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v16-observation-led-composition';
 export const CONCRETE_ENTRY_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v17-concrete-learning-entry';
-export type NativeReferencePromptVersion = 'v8' | 'v9' | 'v10' | 'v11' | 'v12' | 'v13' | 'v14' | 'v15' | 'v16' | 'v17';
+export const SINGLE_COPY_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v18-single-copy-and-measured-layout';
+export type NativeReferencePromptVersion = 'v8' | 'v9' | 'v10' | 'v11' | 'v12' | 'v13' | 'v14' | 'v15' | 'v16' | 'v17' | 'v18';
+
+export function usesSelectedSlideSources(version?: NativeReferencePromptVersion): boolean {
+  return version === 'v15' || version === 'v16' || version === 'v17' || version === 'v18';
+}
 
 export function referenceSlidePromptVersion(version: NativeReferencePromptVersion = 'v13'): string {
+  if (version === 'v18') return SINGLE_COPY_SLIDE_PROMPT_VERSION;
   return version === 'v8' ? ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION : version === 'v9'
     ? ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION : version === 'v10'
       ? ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION : version === 'v11'
@@ -205,15 +211,87 @@ function reservedDiagramBodySpace(prompt: string): string {
   })}\nThese are conservative geometry bounds for the measured component, not a template. The region above conservativeBodyTop remains reserved for the title and any unmeasured title spacing; do not treat it as free body space. A single 20px line already needs 50px height (1.5 line-height plus 20px native vertical padding); multi-line text needs its complete measured height and width. A region marked false cannot hold even one such line. If no region can hold the required explanation, do not place it over the diagram or claim that a shorter authored component height creates free space: the compiler uses the full HOST_RESERVED_DIAGRAM_RECTANGLE. Use the complete graph to communicate only meanings its actual nodes and edges express; do not repeat those labels outside it. The permitted whole-page native drawing alternative must preserve every real node, relation and condition and reserve its own complete measured region. Never omit an independent definition, condition or evidence duty to make a claimed fit.`;
 }
 
+const OPTIONAL_CATALOG = 'Optional source provenance catalog (not immutable display slots): ';
+
+/** The native adapter and the page author both supply the same evidence. Only
+ * drop canonical, byte-identical copies. The final JSON owns the catalog and
+ * page duty. An edited slot, a title-only reference or an ambiguous marker
+ * must survive exactly as supplied. */
+function singleCopyPageEvidence(prompt: string): string {
+  const heading = prompt.indexOf(SOURCES_HEADING);
+  if (heading < 0 || heading !== prompt.lastIndexOf(SOURCES_HEADING)) return prompt;
+  const start = heading + SOURCES_HEADING.length;
+  const end = prompt.indexOf(SOURCES_SUFFIX, start);
+  if (end < 0) return prompt;
+  const original = prompt.slice(start, end);
+  let data: unknown;
+  try { data = JSON.parse(original); } catch { return prompt; }
+  if (!record(data) || JSON.stringify(data) !== original || !record(data.pageContract)
+    || !record(data.coreVisibleResponsibilities)) return prompt;
+  const contract = data.pageContract;
+  const duty = data.coreVisibleResponsibilities;
+  if (JSON.stringify(contract.visibleResponsibilities) === JSON.stringify(duty)) {
+    delete contract.visibleResponsibilities;
+    if (contract.description === duty.description) delete contract.description;
+    if (contract.teachingObjective === duty.teachingObjective) delete contract.teachingObjective;
+    if (duty.entryPoint && JSON.stringify(data.entryPoint) === JSON.stringify(duty.entryPoint)) delete data.entryPoint;
+  }
+
+  let prefix = prompt.slice(0, heading);
+  const catalog = data.sourceEvidenceCatalog;
+  const marker = '\n' + OPTIONAL_CATALOG;
+  const offset = prefix.indexOf(marker);
+  if (Array.isArray(catalog) && catalog.length && offset >= 0 && prefix.lastIndexOf(marker) === offset
+    && prefix.startsWith(marker + JSON.stringify(catalog) + '\n', offset)) {
+    const next = prefix.indexOf('\n', offset + marker.length);
+    prefix = prefix.slice(0, offset)
+      + '\nUse sourceEvidenceCatalog below for factual lookup and optional quotations (not a per-item visible coverage list).'
+      + prefix.slice(next);
+  }
+  return prefix + SOURCES_HEADING + JSON.stringify(data) + prompt.slice(end);
+}
+
+/** This stage renders a previously adopted title. Keep the rendering rule and
+ * every native example. Align the examples with the measured 18px minimum
+ * and distinguish decorative rectangle spans from actual stroke widths. */
+function measuredSlideInstructions(system: string): string {
+  const layout = system.indexOf('\n## Native layout and playback measurement\n');
+  if (layout < 0) return system;
+  const renderingRule = 'When rendering a supplied outline, use its `title` verbatim';
+  const start = system.indexOf('## Instructional Slide Title Contract\n');
+  const end = system.indexOf(renderingRule, start);
+  if (start >= 0 && end > start && end < layout && system.indexOf('\n## ', start) > end) {
+    system = system.slice(0, start) + '## Adopted slide title\n\n' + system.slice(end);
+  }
+  return system
+    .replace('two lines at 16px with these defaults require 68px', 'two lines at 18px with these defaults require 74px')
+    .replace('"cells":["first","second"]}],"fontSize":16', '"cells":["first","second"]}],"fontSize":18')
+    .replace('16px or larger; only a short, non-essential source note may use 14-15px', '18px or larger')
+    .replace('shrinking teaching text below 16px', 'shrinking teaching text below 18px')
+    .replace('separate 18-20px slate text element', 'separate 20-24px slate text element')
+    .replace(/### Rule 6: Decorative Lines\n[\s\S]*?(?=\n### Rule 7: Spacing Standards)/u, section =>
+      section.replace('### Rule 6: Decorative Lines', '### Rule 6: Decorative rectangles (ShapeElement)')
+        .replace(/^line\./gmu, 'shape.'))
+    .replace(/^```json\n([\s\S]*?)\n```$/gmu, (example: string, json: string) => {
+      try {
+        JSON.parse(json);
+        // Strip insignificant whitespace only, preserving string escapes,
+        // numeric spellings, duplicate keys and the order of every field.
+        return '```json\n' + json.replace(/"(?:[^"\\]|\\.)*"|\s+/gu, token => token.startsWith('"') ? token : '') + '\n```';
+      } catch { return example; }
+    });
+}
+
 /** Prepare only the explicitly versioned restored-native request. Callers
  * retain the original request as their output/time budget basis. */
 export function prepareRestoredSlidePrompt(system: string, prompt: string): { system: string; prompt: string } {
   const headings = system.split('\n').map((line) => line.trimEnd());
   if (!headings.includes('## PPT_RESTORED_NATIVE_4615')
-    || ![CONCRETE_ENTRY_SLIDE_PROMPT_VERSION, OBSERVATION_LED_SLIDE_PROMPT_VERSION, COHERENT_SOURCE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION]
+    || ![SINGLE_COPY_SLIDE_PROMPT_VERSION, CONCRETE_ENTRY_SLIDE_PROMPT_VERSION, OBSERVATION_LED_SLIDE_PROMPT_VERSION, COHERENT_SOURCE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION]
       .some((version) => headings.includes(`## ${version}`))) return { system, prompt };
 
-  const concreteEntry = headings.includes(`## ${CONCRETE_ENTRY_SLIDE_PROMPT_VERSION}`);
+  const singleCopy = headings.includes(`## ${SINGLE_COPY_SLIDE_PROMPT_VERSION}`);
+  const concreteEntry = singleCopy || headings.includes(`## ${CONCRETE_ENTRY_SLIDE_PROMPT_VERSION}`);
   const observationLed = concreteEntry || headings.includes(`## ${OBSERVATION_LED_SLIDE_PROMPT_VERSION}`);
   const wholePage = observationLed || headings.includes(`## ${RESTORED_SLIDE_PROMPT_VERSION}`)
     || headings.includes(`## ${COHERENT_SOURCE_SLIDE_PROMPT_VERSION}`);
@@ -301,8 +379,8 @@ export function prepareRestoredSlidePrompt(system: string, prompt: string): { sy
     ? (interned ?? preparedPrompt).replace(/^RELATIONSHIP_GRAPHICAL_PRESENTATION_V3:[^\n]*$/mu, DOMAIN_SEGMENT_ADVICE)
     : interned ?? preparedPrompt;
   return {
-    system: preparedSystem,
-    prompt: observationLed ? reservedDiagramBodySpace(finalPrompt
+    system: singleCopy ? measuredSlideInstructions(preparedSystem) : preparedSystem,
+    prompt: observationLed ? reservedDiagramBodySpace((singleCopy ? singleCopyPageEvidence(finalPrompt) : finalPrompt)
       .replace(/^Optional source provenance catalog \(not immutable display slots\):/mu,
         'Source evidence catalog for factual lookup and optional quotations (not a per-item visible coverage list):')
       .replace(/^Optional source text measurement examples:/mu,

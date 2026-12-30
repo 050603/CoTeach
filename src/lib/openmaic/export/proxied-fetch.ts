@@ -5,11 +5,12 @@
  * The proxy validates the URL server-side (SSRF guard) and returns the bytes.
  */
 export function createProxiedFetch(): typeof fetch {
-  return (async (input: RequestInfo | URL) => {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.href : String(input);
     return fetch('/api/proxy-media', {
       method: 'POST',
+      signal: init?.signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url }),
     });

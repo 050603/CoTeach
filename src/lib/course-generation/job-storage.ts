@@ -310,6 +310,10 @@ async function deleteCheckpoints(
 }
 function storage(kind: JobKind) {
   async function findIn(db: Prisma.TransactionClient, input: Find, omit?: Prisma.GenerationJobOmit) {
+    if (!omit && input.select) {
+      omit = Object.fromEntries((['request', 'result', 'qualityReport'] as const)
+        .map(field => [field, !input.select?.[field] && !filtersField(input.where, field)]));
+    }
     const records = await db.generationJob.findMany({ where: sqlWhere(kind, input.where), orderBy: { createdAt: input.orderBy?.createdAt ?? "desc" }, ...(omit ? { omit } : {}) });
     return records.map(record => projectGenerationJob({ ...record,
       request: record.request ?? null, result: record.result ?? null, qualityReport: record.qualityReport ?? null,
@@ -355,6 +359,11 @@ function storage(kind: JobKind) {
     async findWorkerCandidate(input: Find): Promise<WorkerClaimCandidate | null> {
       const omit = Object.fromEntries((['request', 'result', 'qualityReport'] as const)
         .map(field => [field, !filtersField(input.where, field)]));
+      if (Object.keys(input.where).length === 1 && typeof input.where.status === 'string') {
+        const record = await prisma.generationJob.findFirst({ where: sqlWhere(kind, input.where),
+          orderBy: { createdAt: input.orderBy?.createdAt ?? 'desc' }, omit });
+        return record ? projectGenerationJob({ ...record, request: null, result: null, qualityReport: null }) : null;
+      }
       return (await findIn(prisma, input, omit))[0] ?? null;
     },
     async findUnique(input: Find): Promise<CourseGenerationJob | null> { return (await findIn(prisma, input))[0] ?? null; },
@@ -473,14 +482,14 @@ function storage(kind: JobKind) {
       handoff?: { courseId: string; identity: string };
     }) {
       return runMutationTransaction(async (tx) => {
-        await lock(tx);
+        await lock(tx, input.where.id);
         if (input.handoff) await lockGenerationExecution(tx, input.handoff.courseId);
         if (input.handoff) {
           if (object(input.data.request).designHandoffId !== input.handoff.identity) throw new Error('GENERATION_HANDOFF_IDENTITY_MISMATCH');
           const current = (await findIn(tx, { where: { courseId: input.handoff.courseId } }))[0];
           if (current && object(current.request).designHandoffId === input.handoff.identity) return current;
         }
-        const row = (await findIn(tx, { where: input.where }))[0];
+        const row = (await findIn(tx, { where: input.where, select: { result: true } }))[0];
         if (!row) throw new Error("GENERATION_JOB_NOT_FOUND");
         if (startsJob(input.data.status)) await assertJobCanStart(tx, row.courseId);
         if (kind === 'COURSE_CONTENT' && input.data.result !== undefined) {
@@ -489,32 +498,32 @@ function storage(kind: JobKind) {
         // Explicit new authoring requests preserve raw drafts and their spent
         // attempts before replacing active checkpoints. Usage receipts survive
         // every checkpoint reset and are never folded into token totals twice.
-        const oldDrafts = await tx.generationCheckpoint.findMany({ where: { jobId: row.id,
-          OR: [{ step: { startsWith: 'authoring-response:' } },
-            { step: { startsWith: 'aux-authoring:' } },
-            { step: { startsWith: 'authoring-acceptance:' } },
-            { step: { startsWith: 'stage-attempt:' } },
-            { step: { startsWith: 'native-render-repair:' } },
-            { step: { startsWith: 'source-diagram-repair:' } },
-            { step: { startsWith: 'source-widget-repair:' } }, { step: { startsWith: 'animation-resource-repair:' } }, { step: { startsWith: 'adaptive-resource:' } },
-            { step: { startsWith: 'stage:' } }, { step: { startsWith: 'page:' } },
-            { step: { startsWith: 'design-authoring:' } },
-            { step: { startsWith: 'design-page-capacity' } },
-            { step: { startsWith: 'course-design' } }, { step: 'teaching-blueprint' }] } });
-        for (const draft of oldDrafts) await tx.generationCheckpoint.upsert({
-          where: { jobId_step: { jobId: row.id, step: `authoring-history:v${row.version}:${draft.step}` } },
-          create: { jobId: row.id, step: `authoring-history:v${row.version}:${draft.step}`, state: json(draft.state) },
-          update: {},
-        });
-        await tx.generationCheckpoint.upsert({
-          where: { jobId_step: { jobId: row.id, step: `authoring-history:v${row.version}:usage-summary` } },
-          create: { jobId: row.id, step: `authoring-history:v${row.version}:usage-summary`,
-            state: json({ tokenUsage: row.tokenUsage, tokenUsageCalls: row.tokenUsageCalls,
-              tokenUsageIncomplete: row.tokenUsageIncomplete ?? null, request: row.request,
-              queueTicketId: row.queueTicketId, requestedBy: row.requestedBy, status: row.status,
-              attempt: row.attempt, completedAt: row.completedAt, classroomId: object(row.result).id }) },
-          update: {},
-        });
+        // Copy JSONB in PostgreSQL under the checked job row lock. A single
+        // statement preserves the original drafts without transferring them
+        // through the worker or serializing unrelated course replacements.
+        await tx.$executeRaw`
+          INSERT INTO "GenerationCheckpoint" (id, "jobId", step, state)
+          SELECT gen_random_uuid()::text, "jobId", ${'authoring-history:v' + row.version + ':'} || step, state
+          FROM "GenerationCheckpoint"
+          WHERE "jobId" = ${row.id} AND (step = 'teaching-blueprint' OR step LIKE ANY(${[
+            'authoring-response:%', 'aux-authoring:%', 'authoring-acceptance:%', 'stage-attempt:%',
+            'native-render-repair:%', 'source-diagram-repair:%', 'source-widget-repair:%',
+            'animation-resource-repair:%', 'adaptive-resource:%', 'stage:%', 'page:%',
+            'design-authoring:%', 'design-page-capacity%', 'course-design%',
+          ]}::text[]))
+          ON CONFLICT ("jobId", step) DO NOTHING`;
+        // Include the saved request verbatim, without round-tripping it through
+        // application memory or reading back the new history entry.
+        const usage = JSON.stringify({ tokenUsage: row.tokenUsage, tokenUsageCalls: row.tokenUsageCalls,
+          tokenUsageIncomplete: row.tokenUsageIncomplete ?? null, queueTicketId: row.queueTicketId,
+          requestedBy: row.requestedBy, status: row.status, attempt: row.attempt,
+          completedAt: row.completedAt, classroomId: object(row.result).id });
+        await tx.$executeRaw`
+          INSERT INTO "GenerationCheckpoint" (id, "jobId", step, state)
+          SELECT gen_random_uuid()::text, id, ${'authoring-history:v' + row.version + ':usage-summary'},
+            ${usage}::jsonb || jsonb_build_object('request', request)
+          FROM "GenerationJob" WHERE id = ${row.id}
+          ON CONFLICT ("jobId", step) DO NOTHING`;
         await deleteCheckpoints(tx, row.id, input.checkpointPolicy);
         return projectGenerationJob(await tx.generationJob.update({
           where: { id: row.id },

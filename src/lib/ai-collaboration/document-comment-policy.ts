@@ -1,7 +1,7 @@
 import type { CollaborationWorkspaceKind } from './workspace-kind';
 import type { Course } from '@/lib/session/types';
 
-import { buildAuthoritativeCourseContext, COURSE_GROUNDED_COLLABORATION_RULE, DOCUMENT_STUDENT_REASONING_RULE, DOCUMENT_TEAMMATE_VOICE, DOCUMENT_BOUNDARY_TURN_RULE,
+import { TEAMMATE_SCOPE_RULE, buildAuthoritativeCourseContext, COURSE_GROUNDED_COLLABORATION_RULE, DOCUMENT_STUDENT_REASONING_RULE, DOCUMENT_TEAMMATE_VOICE, DOCUMENT_BOUNDARY_TURN_RULE,
   LOCAL_DOCUMENT_BASIS_INSTRUCTION, LOCAL_DOCUMENT_DRAFT_INSTRUCTION, selectDocumentDiscussionTurns, verifiesDocumentStudentBasis,
   documentBoundaryGuidance, documentFailedEditMessage } from './document-policy';
 import { cleanProjectReplyText, projectSupportJsonInstruction } from './project-support-types';
@@ -64,6 +64,7 @@ export function buildDocumentCommentReplyPrompts(input: {
       input.workspaceKind === 'external-artifact' ? '你是学生项目小组中的 AI 成员。' : DOCUMENT_TEAMMATE_VOICE,
       '始终围绕被批注段落和当前成果任务回答，不把对话扩展成泛化聊天，不复述整份项目要求。',
       '从批注原文中正在讨论的那一点接话，把对方最新的想法与它联系起来。最多提出一个问题。',
+      TEAMMATE_SCOPE_RULE,
       COURSE_GROUNDED_COLLABORATION_RULE,
       DOCUMENT_STUDENT_REASONING_RULE,
       ...(input.workspaceKind === 'external-artifact' ? [] : [DOCUMENT_BOUNDARY_TURN_RULE]),

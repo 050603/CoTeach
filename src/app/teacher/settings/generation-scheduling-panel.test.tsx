@@ -255,3 +255,26 @@ it('keeps the committed revision when an older polling response arrives after a 
   expect(puts).toHaveLength(2);
   expect(JSON.parse(String(puts[1]?.[1]?.body))).toMatchObject({ expectedRevision: 1, settings: { revision: 1 } });
 });
+
+it('serializes refreshes and discards a hidden-tab response after the tab becomes visible again', async () => {
+  vi.useFakeTimers();
+  const settings = defaultGenerationSchedulingConfig();
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  const response = (cap: number) => Response.json({ settings,
+    constraints: generationSchedulingConstraints({ COURSE_GENERATION_LLM_VERIFIED_MAX_CONCURRENCY: String(cap) }) });
+  let resolve!: (value: Response) => void;
+  const pending = new Promise<Response>(done => { resolve = done; });
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ user: { role: 'admin' } }))
+    .mockResolvedValueOnce(response(4)).mockReturnValueOnce(pending).mockResolvedValueOnce(response(8));
+  await act(async () => { render(<GenerationSchedulingPanel />); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(21_000); });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  visibility.mockReturnValue('hidden');
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(30_000); });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  visibility.mockReturnValue('visible');
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  await act(async () => { resolve(response(2)); });
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  expect(screen.getByRole('spinbutton', { name: '模型最大并发' })).toHaveAttribute('max', '8');
+});

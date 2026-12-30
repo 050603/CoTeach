@@ -1,13 +1,33 @@
-import { lstat, readFile, readdir, rm, rmdir } from 'node:fs/promises';
+import { lstat, readFile, readdir, realpath, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 
 export const CLASSROOM_ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 
+// The budget is soft: recent writes and durable references always override it.
+const DEFAULT_PLAYBACK_BYTES = 512 * 1024 * 1024;
+const PLAYBACK_RETENTION_MS = 30 * CLASSROOM_ORPHAN_GRACE_MS;
+const PLAYBACK_COPY = /^[a-zA-Z0-9_-]+\/(?:audio|media)\/\.playback-audio\/[a-f0-9]{64}\.mp3$/u;
+const ORIGINAL_MEDIA = /^[a-zA-Z0-9_-]+\/(?:audio|media)\/[^./][^/]*\.(?:aac|flac|jpe?g|m4a|mp3|mp4|ogg|opus|png|wav|webm|webp)$/iu;
+
+function mediaCounts() {
+  return { files: 0, bytes: 0, candidates: 0, candidateBytes: 0, deleted: 0, deletedBytes: 0 };
+}
+
 export type ClassroomCleanupResult = {
+  playback: ReturnType<typeof mediaCounts>;
+  originalMedia: ReturnType<typeof mediaCounts>;
   deleted: string[];
   deletedBytes: number;
   failed: string[];
   missingReferences: string[];
+};
+
+export type CleanupCandidate = {
+  relative: string;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
 };
 
 type ReferenceIndex = {
@@ -60,9 +80,9 @@ async function statOrNull(filePath: string) {
   }
 }
 
-async function listRegularFiles(rootDir: string, currentDir = rootDir): Promise<Array<{ absolute: string; relative: string; size: number; mtimeMs: number }>> {
+async function listRegularFiles(rootDir: string, currentDir = rootDir): Promise<Array<CleanupCandidate & { absolute: string; atimeMs: number }>> {
   const entries = await readdir(currentDir, { withFileTypes: true });
-  const files: Array<{ absolute: string; relative: string; size: number; mtimeMs: number }> = [];
+  const files: Array<CleanupCandidate & { absolute: string; atimeMs: number }> = [];
   for (const entry of entries) {
     const absolute = path.join(currentDir, entry.name);
     if (entry.isSymbolicLink()) continue;
@@ -73,7 +93,7 @@ async function listRegularFiles(rootDir: string, currentDir = rootDir): Promise<
     if (!entry.isFile()) continue;
     const info = await statOrNull(absolute);
     if (!info?.isFile()) continue;
-    files.push({ absolute, relative: path.relative(rootDir, absolute).split(path.sep).join('/'), size: info.size, mtimeMs: info.mtimeMs });
+    files.push({ absolute, relative: path.relative(rootDir, absolute).split(path.sep).join('/'), size: info.size, atimeMs: info.atimeMs, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino });
   }
   return files;
 }
@@ -98,17 +118,22 @@ export async function cleanupClassroomStorage(input: {
   durableReferences: Iterable<unknown> | AsyncIterable<unknown>;
   now?: number;
   graceMs?: number;
+  playbackBudgetBytes?: number;
+  review?: (files: CleanupCandidate[], missing: string[]) => Promise<boolean>;
 }): Promise<ClassroomCleanupResult> {
-  const result: ClassroomCleanupResult = { deleted: [], deletedBytes: 0, failed: [], missingReferences: [] };
+  const result: ClassroomCleanupResult = {
+    deleted: [], deletedBytes: 0, failed: [], missingReferences: [],
+    playback: mediaCounts(), originalMedia: mediaCounts(),
+  };
+  const mediaGroup = (name: string) => PLAYBACK_COPY.test(name)
+    ? result.playback : ORIGINAL_MEDIA.test(name) ? result.originalMedia : undefined;
+  const budget = input.playbackBudgetBytes ?? DEFAULT_PLAYBACK_BYTES;
+  if (!Number.isSafeInteger(budget) || budget < 0) throw new Error('Invalid playback cache budget');
   const now = input.now ?? Date.now();
   const graceMs = input.graceMs ?? CLASSROOM_ORPHAN_GRACE_MS;
-  let entries;
-  try {
-    entries = await readdir(input.rootDir, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result;
-    throw error;
-  }
+  if (!(await lstat(input.rootDir)).isDirectory()) throw new Error('Invalid classroom storage root');
+  const physicalRoot = await realpath(input.rootDir);
+  const entries = await readdir(input.rootDir, { withFileTypes: true });
 
   const rootSnapshots = new Map<string, string>();
   const storedIds = new Set<string>();
@@ -126,6 +151,8 @@ export async function cleanupClassroomStorage(input: {
   const allFiles = await listRegularFiles(input.rootDir);
   const filesByClassroom = new Map<string, typeof allFiles>();
   for (const file of allFiles) {
+    const group = mediaGroup(file.relative);
+    if (group) { group.files++; group.bytes += file.size; }
     const [id, kind, filename, ...rest] = file.relative.split('/');
     if (kind) {
       const siblings = filesByClassroom.get(id) ?? [];
@@ -161,56 +188,75 @@ export async function cleanupClassroomStorage(input: {
   }
   if (result.failed.length) return result;
 
-  const graceProtectedDirectories = new Set<string>();
-  const removedDirectories = new Set<string>();
-  for (const [classroomId, filename] of rootSnapshots) {
-    if (index.ids.has(classroomId)) continue;
-    const jsonPath = path.join(input.rootDir, filename);
-    const mediaDir = path.join(input.rootDir, classroomId);
-    const jsonInfo = await statOrNull(jsonPath);
-    if (!jsonInfo?.isFile()) continue;
-    const mediaInfo = await statOrNull(mediaDir);
-    const mediaFiles = filesByClassroom.get(classroomId) ?? [];
-    const newestMtime = mediaFiles.reduce((latest, file) => Math.max(latest, file.mtimeMs), jsonInfo.mtimeMs);
-    if (now - newestMtime >= graceMs) {
-      try {
-        await rm(jsonPath);
-        result.deleted.push(filename);
-        result.deletedBytes += jsonInfo.size;
-        if (mediaInfo?.isDirectory()) {
-          await rm(mediaDir, { recursive: true });
-          removedDirectories.add(classroomId);
-          result.deleted.push(`${classroomId}/`);
-          result.deletedBytes += mediaFiles.reduce((sum, file) => sum + file.size, 0);
-        }
-      } catch {
-        result.failed.push(classroomId);
-      }
+  // Compute the full candidate list before any deletion. An unreferenced
+  // directory can receive fresh work between scans, so never recursively rm it.
+  const orphaned = new Set<string>();
+  const protectedIds = new Set<string>();
+  for (const [id, filename] of rootSnapshots) {
+    if (index.ids.has(id)) continue;
+    const snapshot = await statOrNull(path.join(input.rootDir, filename));
+    if (!snapshot?.isFile() || now - snapshot.mtimeMs < graceMs ||
+      filesByClassroom.get(id)?.some(file => now - file.mtimeMs < graceMs)) {
+      protectedIds.add(id);
     } else {
-      // A generator may create the JSON before its database transaction
-      // commits. Preserve the whole fresh directory for the grace period.
-      graceProtectedDirectories.add(classroomId);
+      orphaned.add(id);
     }
   }
 
-  for (const file of allFiles) {
-    const topDirectory = file.relative.split('/')[0];
-    if (file.relative.endsWith('.json') || removedDirectories.has(topDirectory) || graceProtectedDirectories.has(topDirectory)
-      || index.paths.has(file.relative) || now - file.mtimeMs < graceMs) continue;
+  const present = new Set(allFiles.map(file => file.relative));
+  result.missingReferences = [...index.paths].filter(name => !present.has(name)).sort();
+  const eligible = allFiles.filter(file => {
+    const [top] = file.relative.split('/');
+    if (now - file.mtimeMs < graceMs || protectedIds.has(top) || index.paths.has(file.relative)) return false;
+    const snapshot = CLASSROOM_JSON.exec(file.relative);
+    return snapshot ? orphaned.has(snapshot[1]) : orphaned.has(top) || !file.relative.endsWith('.json');
+  });
+  // Reserve space for protected variants first, then keep the hottest copies.
+  // Do not count a variant as evidence that its source still exists.
+  const copies = eligible.filter(file => PLAYBACK_COPY.test(file.relative));
+  let remaining = budget - (result.playback.bytes - copies.reduce((sum, file) => sum + file.size, 0));
+  const retained = new Set<string>();
+  copies.sort((a, b) => b.atimeMs - a.atimeMs || a.relative.localeCompare(b.relative));
+  for (const file of copies) {
+    if (now - file.atimeMs > PLAYBACK_RETENTION_MS || file.size > remaining) continue;
+    retained.add(file.relative);
+    remaining -= file.size;
+  }
+  const candidates = eligible.filter(file => !retained.has(file.relative));
+  for (const file of candidates) {
+    const group = mediaGroup(file.relative);
+    if (group) { group.candidates++; group.candidateBytes += file.size; }
+  }
+  if (input.review) {
+    const plan = candidates.map(({ relative, size, mtimeMs, ctimeMs, ino }) => ({ relative, size, mtimeMs, ctimeMs, ino }));
+    if (!await input.review(plan, result.missingReferences)) return result;
+  }
+  // Remove a snapshot last. A new or replaced file is never part of this plan.
+  candidates.sort((a, b) => Number(CLASSROOM_JSON.test(a.relative)) - Number(CLASSROOM_JSON.test(b.relative)));
+  for (const file of candidates) {
     try {
+      const current = await statOrNull(file.absolute);
+      if (!current) continue;
+      // A playback read since the plan was checked makes this eviction stale.
+      if (PLAYBACK_COPY.test(file.relative) && current.atimeMs !== file.atimeMs) continue;
+      if (!current.isFile() || await realpath(file.absolute) !== path.join(physicalRoot, file.relative) ||
+        current.ino !== file.ino || current.ctimeMs !== file.ctimeMs ||
+        current.size !== file.size || current.mtimeMs !== file.mtimeMs) {
+        result.failed.push(file.relative);
+        continue;
+      }
       await rm(file.absolute);
       result.deleted.push(file.relative);
       result.deletedBytes += file.size;
+      const group = mediaGroup(file.relative);
+      if (group) { group.deleted++; group.deletedBytes += file.size; }
     } catch {
       result.failed.push(file.relative);
     }
   }
   await removeEmptyDirectories(input.rootDir);
-
-  for (const referencedPath of [...index.paths].sort()) {
-    if (!await statOrNull(path.join(input.rootDir, ...referencedPath.split('/')))) {
-      result.missingReferences.push(referencedPath);
-    }
+  for (const id of orphaned) {
+    if (filesByClassroom.has(id) && !await statOrNull(path.join(input.rootDir, id))) result.deleted.push(`${id}/`);
   }
   return result;
 }

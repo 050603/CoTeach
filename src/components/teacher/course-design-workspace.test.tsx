@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import type { TeachingBlueprint } from '@/lib/session/types';
@@ -11,7 +11,6 @@ const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), search: 
 vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'course' }),
   useRouter: () => navigation, useSearchParams: () => new URLSearchParams(navigation.search) }));
 vi.mock('@/components/teacher/preparation-shell', () => ({ preparationThemeClassName: 'preparation-theme', PreparationShell: ({ children, backHref, backLabel, onNavigate }: { children: ReactNode; backHref: string; backLabel: string; onNavigate?: (href: string) => void }) => <><a href={backHref} onClick={(event) => { event.preventDefault(); onNavigate?.(backHref); }}>{backLabel}</a>{children}</> }));
-vi.mock('@/components/teacher/course-cover-settings', () => ({ CourseCoverSettings: () => null }));
 vi.mock('@/components/teacher/launch-presentation-replacement', () => ({ LaunchPresentationReplacement: () => null }));
 vi.mock('@/components/ui', () => ({ toast: { success: vi.fn(), error: vi.fn() }, SaveStatus: ({ state }: { state: string }) => <output aria-label="保存状态">{state}</output> }));
 vi.mock('@/lib/session/store', () => ({ useSession: () => ({ user: { name: '教师' }, refresh: vi.fn() }) }));
@@ -223,6 +222,81 @@ describe('course editor navigation', () => {
     expect(screen.getByRole('region', { name: '课程设计环节' }).querySelectorAll('ol button')).toHaveLength(6);
   });
 
+  it('blocks confirmation while edits are unsaved or saving and clears the notice after saving', async () => {
+    const payload = editableWorkspace();
+    const pending = { ...payload, pendingUpdates: [{ source: 'timing', target: 'blueprint', includesManualEdits: true }] };
+    let finish!: (response: Response) => void;
+    const saving = new Promise<Response>(resolve => { finish = resolve; });
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json(pending)).mockReturnValueOnce(saving);
+    vi.stubGlobal('fetch', fetcher);
+    render(<CourseDesignWorkspace />);
+    const confirm = await screen.findByRole('button', { name: '确认沿用当前内容' });
+    expect(confirm).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('页面标题'), { target: { value: '修订标题' } });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(confirm);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '保存蓝图大纲' }));
+    expect(confirm).toBeDisabled();
+    fireEvent.click(confirm);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const saveRequest = JSON.parse(fetcher.mock.calls[1][1].body);
+    expect(saveRequest).toMatchObject({ action: 'save', expectedVersion: 1 });
+    payload.course.content.teachingBlueprint = saveRequest.data;
+    payload.course.version = 2;
+    await act(async () => { finish(Response.json(payload)); });
+    expect(confirm).not.toBeInTheDocument();
+    expect(screen.getByLabelText('页面标题')).toHaveValue('修订标题');
+  });
+
+  it('locks editing during a confirmation and uses its acknowledged version on the next save', async () => {
+    const payload = editableWorkspace();
+    const pending = { ...payload, pendingUpdates: [{ source: 'timing', target: 'blueprint' }] };
+    let finish!: (response: Response) => void;
+    const confirming = new Promise<Response>(resolve => { finish = resolve; });
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json(pending)).mockReturnValueOnce(confirming)
+      .mockResolvedValueOnce(Response.json({ ...payload, course: { ...payload.course, version: 3 } }));
+    vi.stubGlobal('fetch', fetcher);
+    render(<CourseDesignWorkspace />);
+    fireEvent.click(await screen.findByRole('button', { name: '确认沿用当前内容' }));
+    const title = screen.getByLabelText('页面标题');
+    expect(title).toBeDisabled();
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toMatchObject({ action: 'confirm-current', expectedVersion: 1 });
+    await act(async () => { finish(Response.json({ ...payload, course: { ...payload.course, version: 2 } })); });
+    expect(title).toBeEnabled();
+    fireEvent.change(title, { target: { value: '修订标题' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存蓝图大纲' }));
+    await waitFor(() => expect(screen.getByLabelText('保存状态')).toHaveTextContent('saved'));
+    expect(JSON.parse(fetcher.mock.calls[2][1].body)).toMatchObject({ action: 'save', expectedVersion: 2 });
+  });
+
+  it('only enables cover generation and upload after the latest local edits are saved', async () => {
+    navigation.search = 'section=materials';
+    const payload = editableWorkspace();
+    let finish!: (response: Response) => void;
+    const saving = new Promise<Response>(resolve => { finish = resolve; });
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json(payload)).mockReturnValueOnce(saving)
+      .mockResolvedValueOnce(Response.json({ ...payload, course: { ...payload.course, name: '二稿', version: 3 } }));
+    vi.stubGlobal('fetch', fetcher);
+    render(<CourseDesignWorkspace />);
+    const name = await screen.findByLabelText('课程名称');
+    const controls = [screen.getByRole('button', { name: '生成封面' }), screen.getByRole('button', { name: '上传封面' }),
+      screen.getByLabelText('选择课程封面图片')];
+    for (const control of controls) expect(control).toBeEnabled();
+    fireEvent.change(name, { target: { value: '一稿' } });
+    for (const control of controls) expect(control).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '保存资料定位' }));
+    for (const control of controls) expect(control).toBeDisabled();
+    fireEvent.change(name, { target: { value: '二稿' } });
+    await act(async () => { finish(Response.json({ ...payload, course: { ...payload.course, name: '一稿', version: 2 } })); });
+    for (const control of controls) expect(control).toBeDisabled();
+    expect(name).toHaveValue('二稿');
+    fireEvent.click(screen.getByRole('button', { name: '保存资料定位' }));
+    await waitFor(() => expect(screen.getByLabelText('保存状态')).toHaveTextContent('saved'));
+    expect(JSON.parse(fetcher.mock.calls[2][1].body)).toMatchObject({ action: 'save', expectedVersion: 2 });
+    for (const control of controls) expect(control).toBeEnabled();
+  });
+
   it.each(['版本记录', '返回课程详情'])('protects unsaved edits from %s and keeps them after a save conflict', async (name) => {
     const payload = editableWorkspace();
     navigation.search += '&returnTo=' + encodeURIComponent('/teacher/prepare/course/preview?view=content&sceneId=page');
@@ -272,4 +346,29 @@ describe('course editor navigation', () => {
     expect(point).toHaveValue('保存期间的新修改');
     expect(navigation.push).not.toHaveBeenCalled();
   });
+});
+
+it('retains the edited draft and its original version across a delayed workspace read', async () => {
+  const course = createPblTemplateCourse('course', { name: '课程', subject: '科学', grade: '七年级', hours: 1 });
+  course.version = 5;
+  course.content.teachingBlueprint = blueprint(true);
+  const payload = { course, statuses: Object.fromEntries(COURSE_DESIGN_WORKSPACE_SECTIONS.map(({ key }) => [key, 'ready'])),
+    pendingUpdates: [], publication: {}, jobs: { design: null, classroom: { status: 'running' } } };
+  let resolve!: (response: Response) => void;
+  const slow = new Promise<Response>(done => { resolve = done; });
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(payload)).mockReturnValueOnce(slow)
+    .mockResolvedValueOnce(Response.json({ message: '版本冲突，请核对。' }, { status: 409 }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<CourseDesignWorkspace />);
+  const title = await screen.findByLabelText('页面标题');
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.change(title, { target: { value: '本地新稿' } });
+  await act(async () => { resolve(Response.json({ ...payload, course: { ...course, version: 6 } })); });
+  expect(title).toHaveValue('本地新稿');
+  expect(screen.getByRole('alert')).toHaveTextContent('其他页面更新');
+  fireEvent.click(screen.getByRole('button', { name: '保存蓝图大纲' }));
+  expect(await screen.findByText('版本冲突，请核对。')).toBeInTheDocument();
+  expect(JSON.parse(fetcher.mock.calls[2][1].body)).toMatchObject({ expectedVersion: 5 });
+  expect(title).toHaveValue('本地新稿');
 });

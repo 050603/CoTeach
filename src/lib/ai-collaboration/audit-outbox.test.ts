@@ -83,9 +83,16 @@ describe('durable AI audit outbox', () => {
     await drainAiAuditOutbox();
     expect(appendAiInteractionEvents).toHaveBeenCalledTimes(1);
     expect(await readAiAuditOutboxCounts()).toEqual({ pending: 2, quarantined: 0 });
+    const stalled = (await readAiAuditOutboxCounts(true)).telemetry!;
+    expect(stalled.oldestMs).toBeGreaterThan(0);
+    expect(stalled.consecutiveFailures).toBeGreaterThan(0);
     vi.mocked(appendAiInteractionEvents).mockResolvedValue([]);
     await drainAiAuditOutbox();
     expect(await readAiAuditOutboxCounts()).toEqual({ pending: 0, quarantined: 0 });
+    const recovered = (await readAiAuditOutboxCounts(true)).telemetry!;
+    expect(recovered.replayed - stalled.replayed).toBe(2);
+    expect(recovered.consecutiveFailures).toBe(0);
+    expect(recovered.oldestMs).toBeNaN();
   });
   it('uses request-based idempotency and preserves identifiers verbatim during replay', async () => {
     const requestEvent = { ...event, id: undefined, requestId: 'request-1', conversationId: ' logical-id ' };

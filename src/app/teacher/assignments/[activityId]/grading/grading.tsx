@@ -1,6 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
+import { browserAppPathname } from "@/lib/browser/campus-path";
 import { ChevronRight, PenLine, Send } from "lucide-react";
 import { TeacherPlatformHeader, TeacherPlatformPage } from "@/components/platform/teacher-shell";
 import { teacherLibraryThemeClassName } from "@/components/teacher/library-heading";
@@ -29,6 +32,8 @@ function draftFor(row?:AssignmentRow) {
 }
 
 function Grading({initial}:{initial:AssignmentBoard}) {
+  const router = useRouter();
+  const afterWrite = useRef<(() => void) | null>(null);
   const [board,setBoard] = useState(initial);
   const [draft,setDraft] = useState(()=>draftFor(initial.students.find(row=>row.attempts[0] && !row.attempts[0].grade) ?? initial.students.find(row=>row.attempts.length)));
   const [search,setSearch] = useState("");
@@ -79,12 +84,26 @@ function Grading({initial}:{initial:AssignmentBoard}) {
     const timer = window.setTimeout(()=>void save(true),1000);
     return ()=>window.clearTimeout(timer);
   },[dirty,busy,error,valid,readOnly,save]);
-  useEffect(()=>{
-    if (!dirty) return;
-    const guard = (event:BeforeUnloadEvent)=>event.preventDefault();
-    window.addEventListener("beforeunload",guard);
-    return ()=>window.removeEventListener("beforeunload",guard);
-  },[dirty]);
+  useUnsavedNavigation({
+    dirty: dirty || busy,
+    navigate: href => router.push(browserAppPathname(href)),
+    onRequest: ({ proceed }) => {
+      afterWrite.current = proceed;
+      if (!writing.current && !busy) void save().then(saved => {
+        const resume = afterWrite.current;
+        afterWrite.current = null;
+        if (saved) resume?.();
+      });
+    },
+  });
+  useEffect(() => {
+    if (busy || !afterWrite.current) return;
+    // A background save may have acknowledged an older edit. Flush the new
+    // draft with the returned grade version before resuming the original link.
+    const proceed = afterWrite.current;
+    afterWrite.current = null;
+    if (!error) queueMicrotask(() => { void save().then(saved => { if (saved) proceed(); }); });
+  }, [busy, error, save]);
 
   async function pick(id:string) {
     const next = await save();

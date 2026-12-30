@@ -81,6 +81,7 @@ import styles from "./fast-course-generator.module.css";
 type JobStatus = "queued" | "running" | "review_available" | "paused" | "cancelling" | "cancelled" | "completed" | "failed";
 
 type DesignJob = {
+  progressToken?: string;
   queue?: CourseQueueStatus;
   id: string;
   version?: number;
@@ -160,6 +161,7 @@ type ClassroomGenerationResponse = {
   recoveryPhase?: "design";
   detail?: string;
   job: (QuickClassroomGenerationSnapshot & {
+    progressToken?: string;
     queue?: CourseQueueStatus;
     id: string;
     version?: number;
@@ -615,15 +617,18 @@ export function FastCourseGenerator({
     if (payload.job?.status === "cancelled") setError("本次快速生成已中断，可以修改要求后重新开始。");
   }, [course.id, defaultPreparationMode, modeStorageKey, savedPreparationSource, teacherId]);
 
-  const fetchJobPayload = useCallback(async (signal?: AbortSignal) => {
-    const response = await fetch(`/api/courses/${course.id}/design-generation`, { cache: "no-store", signal });
+  const fetchJobPayload = useCallback(async (signal?: AbortSignal, previous?: DesignJob | null) => {
+    const token = previous?.progressToken;
+    const response = await fetch(`/api/courses/${course.id}/design-generation`, { cache: "no-store", signal,
+      ...(token ? { headers: { "X-CoTeach-Progress": token } } : {}) });
     const payload = await readJsonResponse<ResponsePayload>(response, "快速生成服务没有返回内容，请刷新页面后重试。");
     if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法读取课程生成状态"));
+    if (token && payload.job?.progressToken === token) return { ...payload, job: { ...previous, ...payload.job } };
     return { ...payload, whiteboardAllowed: payload.whiteboardAllowed !== false };
   }, [course.id]);
   const designSync = useVisibilityPolling({
     scopeKey: `${course.id}:design`, intervalMs: running ? 2_000 : false,
-    paused: submitting, request: fetchJobPayload, onData: applyPayload,
+    paused: submitting, request: signal => fetchJobPayload(signal, job), onData: applyPayload,
   });
   const refreshDesign = designSync.refresh;
   const fetchJob = useCallback(async () => {
@@ -632,16 +637,19 @@ export function FastCourseGenerator({
     return payload;
   }, [refreshDesign]);
 
-  const fetchClassroomPayload = useCallback(async (startPersistedJob = false, signal?: AbortSignal) => {
+  const fetchClassroomPayload = useCallback(async (startPersistedJob = false, signal?: AbortSignal,
+    previous?: ClassroomGenerationResponse["job"]) => {
+    const token = previous?.progressToken;
     const response = await fetch(`/api/courses/${course.id}/generation`, startPersistedJob
       ? {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "start-persisted-job" }),
         }
-      : { cache: "no-store", signal });
+      : { cache: "no-store", signal, ...(token ? { headers: { "X-CoTeach-Progress": token } } : {}) });
     const payload = await readJsonResponse<ClassroomGenerationResponse>(response, "无法读取最终课程生成进度，请稍后重试。");
     if (!response.ok) throw new Error(teacherCourseRequestError(response.status, payload.detail, "暂时无法读取课堂生成进度"));
+    if (token && payload.job?.progressToken === token) return { ...payload, job: { ...previous, ...payload.job } };
     return payload;
   }, [course.id]);
   const applyClassroomPayload = useCallback((payload: ClassroomGenerationResponse) => {
@@ -656,7 +664,7 @@ export function FastCourseGenerator({
   const classroomSync = useVisibilityPolling({
     scopeKey: `${course.id}:classroom`, enabled: job?.status === "completed",
     intervalMs: classroomRunning ? 2_000 : false, paused: classroomRetrying,
-    request: (signal) => fetchClassroomPayload(false, signal), onData: applyClassroomPayload,
+    request: (signal) => fetchClassroomPayload(false, signal, classroomJob), onData: applyClassroomPayload,
   });
   const invalidateClassroom = classroomSync.invalidate;
   const locallyStartedJob = useRef<string | undefined>(undefined);

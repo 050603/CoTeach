@@ -80,12 +80,28 @@ type CompactAudioInput = {
 export function createCompactAudioCache(encode = encodeCompactAudio) {
   const bodies = createClassroomMediaCache({ maxBytes: 32 * 1024 * 1024, maxEntries: 256 });
   const failures = new Map<string, number>();
+  const lastAccess = new Map<string, number>();
+  // Memory hits do not update filesystem atime. Record at most one access
+  // per hour per hot variant, off the response path and only on the copy.
+  function recordAccess(target: string) {
+    const now = Date.now();
+    const interval = 60 * 60 * 1000;
+    if (now - (lastAccess.get(target) ?? 0) < interval) return;
+    lastAccess.delete(target);
+    lastAccess.set(target, now);
+    if (lastAccess.size > 512) lastAccess.delete(lastAccess.keys().next().value!);
+    void fs.lstat(target).then(async stat => {
+      if (stat.isFile() && now - stat.atimeMs >= interval) {
+        await fs.lutimes(target, new Date(now), stat.mtime);
+      }
+    }).catch(() => { /* Eviction or read-only media must not interrupt playback. */ });
+  }
   return async function read(input: CompactAudioInput): Promise<Uint8Array | undefined> {
     const { key, directory, target } = compactAudioCacheLocation(input.filePath, input.identity);
     const sourceBytes = input.wav !== undefined ? input.wav.byteLength : input.sourceBytes;
     if ((failures.get(key) ?? 0) > Date.now()) return undefined;
     try {
-      return await bodies.read(key, async signal => {
+      const playback = await bodies.read(key, async signal => {
         try {
           const existing = await fs.readFile(target, { signal });
           if (existing.length && existing.length < sourceBytes) return existing;
@@ -106,6 +122,8 @@ export function createCompactAudioCache(encode = encodeCompactAudio) {
         } finally { await fs.rm(temporary, { force: true }).catch(() => undefined); }
         return bytes;
       }, input.signal);
+      recordAccess(target);
+      return playback;
     } catch (error) {
       if (input.signal.aborted) throw error;
       failures.set(key, Date.now() + 60_000);

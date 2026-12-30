@@ -445,6 +445,7 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string,
   const current = activity.classroomInstances[0];
   return {
     id: activity.id,
+    version: activity.version,
     type: activityTypeForApi(activity.type),
     title: activity.title,
     description: !open && activity.type.toUpperCase() === "ASSIGNMENT" ? null : activity.description,

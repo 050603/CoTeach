@@ -19,6 +19,7 @@ const surveyChoiceAnswerSchema = z.object({
 });
 
 export const submissionSchema = z.object({
+  activityVersion: z.number().int().positive().optional(),
   anonymous: z.boolean().optional(),
   answer: z.string().trim().max(30000).optional(),
   answers: z.record(z.string(), z.union([
@@ -43,6 +44,9 @@ export async function submitActivity(claims: AuthClaims, activityId: string, inp
   const type = activity.type.toUpperCase();
   if (type === "CLASSROOM") throw new PlatformError("INVALID_ACTIVITY", "课堂进度由课堂记录更新", 400);
   if (type === "POSTTEST") throw new PlatformError("INVALID_ACTIVITY", "请通过后测界面提交作答", 400);
+  if ((type === "FORM" || type === "QUIZ") && input.activityVersion !== activity.version) {
+    throw new PlatformError("VERSION_CONFLICT", "题目已更新，请核对最新题目后重新提交", 409);
+  }
   const config = activity.config && typeof activity.config === "object" ? activity.config as Record<string, unknown> : {};
   const anonymous = type === "FORM" && config.anonymous === true;
   if (anonymous !== Boolean(input.anonymous)) {

@@ -21,7 +21,9 @@ vi.mock("@/lib/db/client", () => ({
   },
 }));
 
-import { loadGenerationCheckpoints, loadGenerationCheckpoint, resetGenerationCheckpoints, saveGenerationCheckpoint, saveSourceNarrationBaselineCheckpoint } from "./checkpoint-storage";
+import { loadGenerationCheckpoints, loadGenerationCheckpoint, loadGenerationRecoveryCheckpoints, resetGenerationCheckpoints, saveGenerationCheckpoint, saveSourceNarrationBaselineCheckpoint } from "./checkpoint-storage";
+import { planGenerationRecovery } from './recovery-policy';
+import type { CourseGenerationJob } from './job-storage';
 import { SOURCE_NARRATION_BASELINE_STEP } from './source-content-acceptance';
 
 beforeEach(() => {
@@ -35,6 +37,75 @@ beforeEach(() => {
     status: "RUNNING",
     trace: { state: { executionId: "execution-current" } },
   });
+});
+
+describe('design responses persisted before stage validation', () => {
+  const identity = { schemaVersion: 1, inputFingerprint: 'input', modelFingerprint: 'model' };
+  const attempt = { ...identity, attemptsStarted: 1 };
+  const draft = { ...identity, status: 'response-complete', complete: true, rawResponse: '{"retained":true}' };
+  const projected = { ...identity, status: 'invalid-output', rawResponse: draft.rawResponse, bestCandidate: { pages: [1] } };
+  const job = { status: 'failed', stepIndex: 2, request: {}, error: 'invalid content' } as CourseGenerationJob;
+  const blueprintAttempt = { step: 'course-design-attempt:teaching-blueprint', state: attempt };
+
+  it.each([
+    ['knowledge', 'course-design-attempt:knowledge-structure', 'design-authoring:knowledgePoints', 'knowledgeStructure'],
+    ['duration', 'course-design-attempt:ai-duration', 'design-authoring:aiDurationPlanning', 'aiDuration'],
+    ['blueprint', 'course-design-attempt:teaching-blueprint', 'design-authoring:teachingBlueprint', 'teachingBlueprint'],
+  ] as const)('reuses the original %s response after a crash before saving the stage', async (designStage, step, rawStep, field) => {
+    mocks.findCheckpoints.mockResolvedValue([{ step, state: attempt }]);
+    mocks.queryCheckpoints.mockResolvedValue([{ state: draft }]);
+    const saved = await loadGenerationCheckpoints('design-job', { designStage });
+    expect(saved[field]).toEqual(draft);
+    expect(planGenerationRecovery('design', job, saved)).toMatchObject({ strategy: 'recompile', requestState: 'complete' });
+    expect(mocks.queryCheckpoints).toHaveBeenCalledExactlyOnceWith(expect.anything(), false,
+      expect.any(String), 'design-job', rawStep, false);
+    expect(mocks.guardedWrite).not.toHaveBeenCalled();
+  });
+
+  it('recovers completion evidence in a single snapshot without transferring the rejected draft or replacing it', async () => {
+    mocks.lockJob.mockResolvedValueOnce([blueprintAttempt, { step: 'teaching-blueprint', state: {
+      ...identity, status: 'invalid-output', recoveryHasRawResponse: true, recoveryHasBestCandidate: true,
+    } }]).mockResolvedValueOnce([{ state: { ...identity, status: 'response-complete', complete: true, recoveryHasRawResponse: true } }]);
+    const saved = await loadGenerationRecoveryCheckpoints('design-job', 'design');
+    expect(mocks.transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'RepeatableRead' });
+    expect(mocks.lockJob.mock.calls[1][0].join('')).toContain("stage.state->'rawResponse' = draft.state->'rawResponse'");
+    expect(mocks.lockJob.mock.calls[1].slice(1)).toEqual([true, 'teaching-blueprint', 'design-job', 'design-authoring:teachingBlueprint', true]);
+    expect(saved.teachingBlueprint).toMatchObject({ status: 'invalid-output', recoveryHasBestCandidate: true, complete: true });
+    expect(saved.teachingBlueprint).not.toHaveProperty('rawResponse');
+    expect(planGenerationRecovery('design', job, saved)).toMatchObject({ strategy: 'recompile', requestState: 'complete' });
+    mocks.findCheckpoints.mockResolvedValue([blueprintAttempt, { step: 'teaching-blueprint', state: projected },
+      { step: 'design-authoring:teachingBlueprint', state: draft }]);
+    const full = await loadGenerationCheckpoints('design-job');
+    expect(full.teachingBlueprint).toEqual({ ...projected, complete: true });
+    expect(mocks.queryCheckpoints).not.toHaveBeenCalled();
+  });
+
+  it.each([{ inputFingerprint: 'other' }, { modelFingerprint: 'other' }, { authoringRequestId: 'other' },
+    { schemaVersion: 2 }, { rawResponse: 'another text' }, { rawResponse: '' }, { complete: undefined }])(
+    'does not infer completion from a different or unproven original %o', async patch => {
+      mocks.findCheckpoints.mockResolvedValue([blueprintAttempt, { step: 'teaching-blueprint', state: projected },
+        { step: 'design-authoring:teachingBlueprint', state: { ...draft, ...patch } }]);
+      const saved = await loadGenerationCheckpoints('design-job');
+      expect(saved.teachingBlueprint).toEqual(projected);
+      expect(planGenerationRecovery('design', job, saved).requestState).toBe('unknown');
+    });
+
+  it('preserves an interrupted response as incomplete after restart', async () => {
+    mocks.findCheckpoints.mockResolvedValue([blueprintAttempt]);
+    mocks.queryCheckpoints.mockResolvedValue([{ state: { ...draft, complete: false } }]);
+    const saved = await loadGenerationCheckpoints('design-job', { designStage: 'blueprint' });
+    expect(planGenerationRecovery('design', job, saved).requestState).toBe('incomplete');
+    expect(saved.teachingBlueprint).toEqual({ ...draft, complete: false });
+  });
+
+  it.each([[], [blueprintAttempt, { step: 'teaching-blueprint', state: { ...projected, status: 'validated' } }],
+    [blueprintAttempt, { step: 'teaching-blueprint', state: { ...projected, complete: false } }],
+    [blueprintAttempt, { step: 'teaching-blueprint', state: { ...projected, modelFingerprint: 'other' } }]])(
+    'does not read a second copy on fresh, validated, explicitly interrupted or conflicting stages (%#)', async (...rows) => {
+      mocks.findCheckpoints.mockResolvedValue(rows);
+      await loadGenerationCheckpoints('design-job', { designStage: 'blueprint' });
+      expect(mocks.queryCheckpoints).not.toHaveBeenCalled();
+    });
 });
 
 describe("generation checkpoint execution ownership", () => {

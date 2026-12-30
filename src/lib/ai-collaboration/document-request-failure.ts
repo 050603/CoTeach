@@ -29,6 +29,8 @@ export function documentRequestFailureDetails(error?: string): { failureMessage:
     case "REVIEW_IDENTITY_CHANGED":
     case "REVIEW_IDENTITY_SNAPSHOT_MISSING":
       return { failureMessage: "当前课程或对话已经更新。请回到当前任务后重新发送。", retryable: false };
+    case "AI_PROVIDER_ACCESS_DENIED":
+      return { failureMessage: "AI 服务暂时无法连接，请联系教师检查模型服务授权。你的消息已保留。", retryable: false };
     case "AI_COLLABORATION_NOT_CONFIGURED":
       return { failureMessage: "AI 服务尚未配置，请联系教师。你的消息已保留。", retryable: false };
     case "REQUEST_STATE_UNAVAILABLE":

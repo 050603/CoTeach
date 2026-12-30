@@ -147,8 +147,9 @@ describe("ThinkingScenarioPanel", () => {
     expect(screen.getAllByRole("option", {
       name: "Baseline（当前默认：较高 / high）",
     }).length).toBeGreaterThan(0);
-    expect(screen.getByText("当前模型的 Baseline：较高 / high。只对单独覆盖的场景发送思考深度参数。"))
+    expect(screen.getByText("模型默认思考深度为较高 / high。未单独设置时，讲授答疑和项目组员优先快速回复，其他任务沿用模型默认值。"))
       .toBeInTheDocument();
+    expect(screen.getAllByRole("option", { name: "默认（学生对话优先快速）" })).toHaveLength(2);
     expect(screen.getAllByRole("option", { name: "较低" }).length).toBeGreaterThan(0);
     fireEvent.change(planning, { target: { value: "max" } });
     expect(onChange).toHaveBeenCalledWith("course-planning", "max");

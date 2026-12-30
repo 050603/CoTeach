@@ -201,3 +201,22 @@
   .sidebar { gap: 10px; }
   .stageNavigation, .sectionNavigation { padding-top: 10px; }
 }
+
+/* Let the course title and navigation scroll above the preview. The reader
+   keeps its own scroll position for lesson notes and material below the player. */
+@media (max-width: 767px), (max-width: 1023px) and (max-height: 600px) {
+  .detail:has(.lessonMain:not([data-course-preview-fullscreen])) { overflow-y: auto; container-type: size; }
+  .detailWorkspace:has(.lessonMain) { flex: none; }
+  .workspace:has(.lessonMain) { height: 100cqh; overscroll-behavior: auto; scrollbar-gutter: auto; }
+  /* Reserve the 16:9 slide plus the preview heading, directory and subtitle controls. */
+  .lessonMain:not([data-course-preview-fullscreen]) { min-height: calc(56.25cqw + 504px); }
+  .lessonMain:not([data-course-preview-fullscreen]) [data-course-directory-toggle] { top: 0; left: 0; }
+  .lessonMain:not([data-course-preview-fullscreen]) [data-course-directory-toggle] + div { padding-top: 44px; }
+}
+@media (min-width: 560px) and (max-width: 1023px) and (max-height: 600px) {
+  /* In landscape the existing player places its controls beside the slide. */
+  .lessonMain:not([data-course-preview-fullscreen]) { min-height: 260px; }
+}
+@media (min-width: 768px) and (max-width: 1023px) and (max-height: 600px) {
+  .detailWorkspace:has(.lessonMain) { grid-template-rows: minmax(0, 1fr); height: 100cqh; }
+}

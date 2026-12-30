@@ -60,6 +60,8 @@ async function fixture(t) {
   await writeFile(path.join(standalone, 'workers/course-read-worker.cjs'), 'fixture read worker');
   await writeFile(path.join(standalone, 'workers/course-read-worker-manifest.json'), '{"fixture":true}');
   await cp(path.join(standalone, 'workers'), path.join(root, 'workers'), { recursive: true });
+  await mkdir(path.join(standalone, 'release-migrations/prisma/migrations/initial'), { recursive: true });
+  await writeFile(path.join(standalone, 'release-migrations/prisma/migrations/initial/migration.sql'), 'SELECT 1;');
   for (const asset of assets) {
     const file = path.join(root, 'public', asset);
     await mkdir(path.dirname(file), { recursive: true });
@@ -76,6 +78,17 @@ async function fixture(t) {
   }
   return { root, release, ready, prepare };
 }
+
+test('a later checkout cannot replace the prepared SQL or add migrations behind its ready marker', async t => {
+  const f = await fixture(t);
+  const sql = 'release-migrations/prisma/migrations/initial/migration.sql';
+  await mkdir(path.join(f.root, 'prisma/migrations/initial'), { recursive: true });
+  await writeFile(path.join(f.root, 'prisma/migrations/initial/migration.sql'), 'SELECT 2;');
+  assert.equal(f.prepare().status, 0);
+  assert.equal(await readFile(path.join(f.release, sql), 'utf8'), 'SELECT 1;');
+  await writeFile(path.join(f.release, sql), 'SELECT 3;');
+  await assert.rejects(resolvePreparedRuntimeBuild(f.root, 'fixture-build'), /missing, corrupt/);
+});
 
 test('prepare uses the build snapshot even after workspace public files change or disappear', async t => {
   const f = await fixture(t);

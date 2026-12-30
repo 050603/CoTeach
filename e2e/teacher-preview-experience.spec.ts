@@ -2,10 +2,14 @@ import { workspaceReminderFixture } from '../scripts/lib/workspace-reminder-fixt
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { SignJWT } from 'jose';
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from '../src/lib/auth/deployment';
 import type { CourseMindMap } from '../src/lib/course-mind-map/types';
 import type { LectureChatInput, LectureChatThread } from '../src/lib/courses/lecture-chat-types';
 
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://127.0.0.1:3000';
+if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(baseURL).hostname)) {
+  throw new Error('Teacher preview fixtures require a local acceptance service.');
+}
 const courseId = 'teacher-preview-experience';
 const classroomId = 'teacher-preview-classroom';
 const now = '2026-11-08T00:00:00.000Z';
@@ -67,9 +71,11 @@ async function mountPreview(page: Page, entry: 'detail' | 'generation') {
   };
   const secret = (await readFile(process.env.OPENPBL_E2E_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8')).trim();
   const token = await new SignJWT({ role: 'teacher', sv: 1, username: 'preview-teacher', displayName: '预览教师' })
-    .setProtectedHeader({ alg: 'HS256' }).setSubject('preview-teacher').setIssuer('openpbl').setAudience('openpbl-app')
+    .setProtectedHeader({ alg: 'HS256' }).setSubject('preview-teacher').setIssuer('openpbl').setAudience(authTokenAudience())
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
-  await page.context().addCookies([{ name: 'openpbl_teacher', value: token, url: baseURL }]);
+  const scope = new URL('/', baseURL);
+  if (isSecureCookieDeployment()) scope.protocol = 'https:';
+  await page.context().addCookies([{ name: authCookieName('teacher'), value: token, url: scope.href, httpOnly: true, sameSite: 'Lax' }]);
   await page.addInitScript(() => {
     localStorage.setItem('theme', 'dark');
     localStorage.setItem('quizAnswers:quiz', JSON.stringify({ question: 'student-original' }));
@@ -235,6 +241,18 @@ for (const viewport of [
     const normal = (await host.boundingBox())!;
     expect(normal.width).toBeLessThanOrEqual(viewport.width);
     expect(normal.height).toBeGreaterThan(Math.min(560, viewport.height * 0.8) - 110);
+    if (viewport.width === 390 || viewport.height === 390) {
+      const canvas = host.locator('[class~="group/canvas"]').filter({ visible: true }).first();
+      await expect(canvas).toBeVisible();
+      await expect.poll(async () => {
+        const slide = await canvas.boundingBox();
+        const toggle = host.locator('[data-course-directory-toggle]');
+        const directory = await toggle.isVisible() ? await toggle.boundingBox() : null;
+        return Boolean(slide && slide.width >= 200 && slide.height >= 120 && slide.y >= 0
+          && slide.y + slide.height <= viewport.height + 1
+          && (!directory || directory.y + directory.height <= slide.y + 1));
+      }).toBe(true);
+    }
     if (viewport.width >= 1280 && viewport.height >= 768) {
       const workspace = (await page.locator('[data-course-detail-workspace]').boundingBox())!;
       expect(normal.y + normal.height).toBeCloseTo(workspace.y + workspace.height, -1);

@@ -54,10 +54,25 @@ load_shared_environment() {
 }
 
 apply_database_migrations() {
-  echo "检查 PostgreSQL 数据库迁移……"
+  # Historical releases predate migration snapshots. They can restart against
+  # their already-installed schema, but cannot apply a later checkout's SQL.
+  if [ -z "$runtime_server" ] || [ ! -d "${runtime_server%/server.js}/release-migrations" ]; then
+    echo "历史运行版本没有独立迁移包，保留数据库现状。"
+    return 0
+  fi
+  echo "检查固定运行版本的 PostgreSQL 数据库迁移……"
   (
-    cd "$PROJECT_ROOT"
-    /usr/bin/node scripts/run-prisma.mjs migrate deploy
+    cd "${runtime_server%/server.js}/release-migrations"
+    export PRISMA_SCHEMA_ENGINE_BINARY="$PWD/schema-engine"
+    # Without a pinned query engine, Prisma can populate its CLI directory
+    # during migrate deploy. That changes the verified release on first boot.
+    set -- "$PWD"/../node_modules/.prisma/client/libquery_engine-*.so.node
+    if [ "$#" -ne 1 ] || [ ! -f "$1" ] || [ ! -r "$1" ]; then
+      echo "固定运行版本缺少唯一可读的 Prisma 查询引擎，未执行迁移。" >&2
+      exit 1
+    fi
+    export PRISMA_QUERY_ENGINE_LIBRARY="$1"
+    /usr/bin/node build/cli.cjs migrate deploy --schema prisma/schema.prisma
   )
 }
 
@@ -83,6 +98,12 @@ select_runtime() {
   if [ -z "$runtime_server" ] && [ ! -f "$PROJECT_ROOT/.next-build/standalone/server.js" ]; then
     echo "未找到平台生产构建或可用的历史版本，请先运行：pnpm build" >&2
     exit 1
+  fi
+  if [ -z "$runtime_server" ] && [ -d "$PROJECT_ROOT/.next-build/standalone/release-migrations" ]; then
+    # First boot with staging only must finish admission before invoking SQL.
+    staged_id="$(cat "$PROJECT_ROOT/.next-build/BUILD_ID")"
+    (cd "$PROJECT_ROOT" && /usr/bin/node scripts/run-next-production.mjs prepare >&2)
+    runtime_server="$(/usr/bin/node "$PROJECT_ROOT/scripts/lib/production-runtime-release.mjs" "$PROJECT_ROOT" "$staged_id")"
   fi
 
 }
@@ -119,6 +140,7 @@ run_app() {
     "$PROJECT_ROOT/.openpbl-data/whiteboards"
 
   export TRUST_PROXY_HEADERS="true"
+  export OPENPBL_HOST_MONITORING="${OPENPBL_HOST_MONITORING:-1}"
   # Keep durable generation owned by the server lifecycle so navigation or a
   # completed route response cannot terminate the task that started it.
   export COURSE_GENERATION_BACKGROUND_ENABLED="true"
@@ -213,7 +235,7 @@ cleanup_data() {
   export UPLOAD_DIR="$PROJECT_ROOT/.openpbl-data/uploads"
   export CLASSROOM_DATA_DIR="$PROJECT_ROOT/.openpbl-data/classrooms"
   cd "$PROJECT_ROOT"
-  exec /usr/local/bin/pnpm exec tsx scripts/cleanup-storage.ts
+  exec /usr/local/bin/pnpm exec tsx scripts/cleanup-storage.ts "$@"
 }
 
 rehydrate_data() {
@@ -242,7 +264,8 @@ case "${1:-}" in
     run_speech_alignment
     ;;
   cleanup-data)
-    cleanup_data
+    shift
+    cleanup_data "$@"
     ;;
   rehydrate-data)
     shift

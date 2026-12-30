@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { createLectureChatTextFilter, lectureChatAnswer } from './lecture-chat-answer';
+import { createLectureChatTextFilter, lectureChatAnswer, lectureChatModelHistory } from './lecture-chat-answer';
+
+it('sends recent complete pairs only, without altering the stored page history', () => {
+  const turn = (n: number) => (['student', 'assistant'] as const).map(role => ({
+    id: role + n, requestId: String(n), content: role + n, createdAt: '', role, position: { actionIndex: 0 },
+  }));
+  const history = [...Array.from({ length: 24 }, (_, n) => turn(n)).flat(), turn(24)[0], ...turn(25)];
+  const result = lectureChatModelHistory(history, '25');
+  expect(result).toHaveLength(16);
+  expect(result[0]).toEqual({ role: 'user', content: 'student16' });
+  expect(result.at(-1)).toEqual({ role: 'assistant', content: 'assistant23' });
+  expect(history).toHaveLength(51);
+  history[47].content = '文'.repeat(8100);
+  expect(lectureChatModelHistory(history, '25')).toHaveLength(2);
+});
 
 const source = { id: 'source-1234abcdef', textbookTitle: '科学观察教材', revisionId: 'revision-1',
   sectionPath: ['公平比较'], quote: '比较时应保持相同的观察时长。' };

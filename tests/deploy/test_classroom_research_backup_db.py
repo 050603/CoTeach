@@ -51,6 +51,58 @@ class ResearchPackageDatabaseTest(unittest.TestCase):
     def rows(self, package, table):
         return [json.loads(line) for line in (package / (table + ".jsonl")).read_text().splitlines()]
 
+    def test_anonymous_receipt_and_individual_answer_delta_never_share_an_archive(self):
+        offering = "00000000-0000-4000-8000-00000000a901"
+        session = {"session": "anonymous-privacy", "offeringId": offering}
+
+        def sql(statement):
+            return subprocess.run([*self.pg, "-v", "offering=" + offering, "-v", "student=" + self.fixture["userId"]],
+                                  input=statement, text=True, capture_output=True, check=True, timeout=15).stdout.strip()
+
+        sql('''INSERT INTO "CourseOffering" (id,name,"updatedAt") VALUES (:'offering','Privacy',now());
+            INSERT INTO "Enrollment" (id,"userId","offeringId","researchKey")
+              VALUES ('anon-enrollment',:'student',:'offering','anon-research-key');
+            INSERT INTO "Chapter" (id,"offeringId",title,position,"updatedAt")
+              VALUES ('anon-chapter',:'offering','Surveys',0,now());
+            INSERT INTO "Activity" (id,"chapterId",type,title,position,"isOpen",config,"updatedAt") VALUES
+              ('private-form','anon-chapter','form','Anonymous',0,true,'{"anonymous":true}',now()),
+              ('named-form','anon-chapter','FORM','Named',1,true,'{"anonymous":false}',now());
+            INSERT INTO "ActivityProgress" (id,"enrollmentId","activityId",status,"updatedAt") VALUES
+              ('anonymous-receipt','anon-enrollment','private-form','NOT_STARTED',now()),
+              ('named-receipt','anon-enrollment','named-form','COMPLETED',now());''')
+        before, first = backup.export_package(session)
+        self.assertEqual([r["id"] for r in self.rows(before, "ActivityProgress")], ["named-receipt"])
+        sql('''BEGIN;
+            INSERT INTO "AnonymousSurveyResponse" (id,"activityId","progressData")
+              VALUES ('hidden-response','private-form','{"answers":{"note":"Only new answer"}}');
+            UPDATE "ActivityProgress" SET status='COMPLETED',"progressData"='{}',"updatedAt"=now()
+              WHERE id='anonymous-receipt';
+            INSERT INTO "LearningEvent" (id,"idempotencyKey","userId","offeringId","activityId","eventType","occurredAt")
+              VALUES ('anon-event','anon-key',:'student',:'offering','private-form','activity.entered',now());
+            INSERT INTO "DomainEvent" (id,"idempotencyKey","actorId","offeringId","eventType",payload)
+              VALUES ('anon-domain','anon-domain-key',:'student',:'offering','fixture','{"activityId":"private-form"}');
+            COMMIT;''')
+        pending, second = backup.export_package(session)
+        self.assertEqual(first["dataDigest"], second["dataDigest"])
+        self.assertEqual(self.rows(pending, "AnonymousSurveyResponse"), [])
+        self.assertEqual(sql('''SELECT count(*) FROM "ActivityProgress"
+                             WHERE id='anonymous-receipt' AND status='COMPLETED';'''), "1")
+        # Simulate a historical form with incomplete mode metadata. Existing
+        # anonymous answers alone must still exclude the personal receipt.
+        sql('''UPDATE "Activity" SET "isOpen"=false,config='{}' WHERE id='private-form';''')
+        locked, third = backup.export_package(session)
+        self.assertNotEqual(first["dataDigest"], third["dataDigest"])
+        self.assertEqual(self.rows(locked, "AnonymousSurveyResponse"),
+                         [{"activityId": "private-form", "answers": {"note": "Only new answer"}}])
+        self.assertEqual([r["id"] for r in self.rows(locked, "ActivityProgress")], ["named-receipt"])
+        for table in ("LearningEvent", "DomainEvent", "ActivitySubmission"):
+            self.assertEqual(self.rows(locked, table), [])
+        backup.verify_package(locked)
+        sql('''UPDATE "Activity" SET "isOpen"=true WHERE id='private-form';''')
+        reopened, _ = backup.export_package(session)
+        self.assertEqual(self.rows(reopened, "AnonymousSurveyResponse"), [])
+        self.assertEqual([r["id"] for r in self.rows(reopened, "ActivityProgress")], ["named-receipt"])
+
     def test_snapshot_fingerprint_preserves_old_digest_and_sorts_only_hashes(self):
         def read(statement):
             result = subprocess.run(self.pg, input=statement, text=True,
@@ -85,7 +137,7 @@ class ResearchPackageDatabaseTest(unittest.TestCase):
         (outbox / "quarantine/failed.json").write_text(json.dumps(batches[:1]))
         package, manifest = backup.export_package(self.session)
         self.assertEqual(backup.verify_package(package), manifest)
-        self.assertEqual(manifest["formatVersion"], 1)
+        self.assertEqual(manifest["formatVersion"], 2)
         self.assertFalse(manifest["fullSystemRecovery"])
         self.assertEqual(manifest["pendingTasks"], 1)
         self.assertEqual(manifest["pendingAuditBatches"], 2)
@@ -99,7 +151,15 @@ class ResearchPackageDatabaseTest(unittest.TestCase):
         self.assertEqual({row["id"] for row in self.rows(package, "AiConversation")}, set(self.fixture["conversations"]))
         self.assertEqual({row["id"] for row in self.rows(package, "AiMessage")}, set(self.fixture["messages"]))
         self.assertEqual({row["id"] for row in self.rows(package, "AiTask")}, {"export-pending", "export-null-offering-task"})
-        self.assertEqual({row["id"] for row in self.rows(package, "ActivitySubmission")}, {"export-submission"})
+        submissions = {"export-submission", "export-resubmission"}
+        self.assertEqual({row["id"] for row in self.rows(package, "ActivitySubmission")}, submissions)
+        self.assertEqual({row["submissionId"] for row in self.rows(package, "AssignmentGrade")}, submissions)
+        self.assertEqual(self.rows(package, "AssignmentAttachment"), [
+            {"submissionId": "export-resubmission", "fileId": "export-file", "fieldId": "attachment"}])
+        self.assertEqual([row["id"] for row in self.rows(package, "AssignmentFile")], ["export-file"])
+        self.assertEqual([row["id"] for row in self.rows(package, "PeerReviewAssignment")], ["export-review"])
+        self.assertEqual(self.rows(package, "AnonymousSurveyResponse"),
+                         [{"activityId": self.fixture["surveyId"], "answers": {"note": "Same anonymous answer"}}] * 2)
         self.assertEqual({row["id"] for row in self.rows(package, "ClassroomInstance")}, {self.fixture["instanceId"]})
         self.assertIn(self.fixture["userId"], {row["id"] for row in self.rows(package, "User")})
         self.assertNotIn(self.fixture["otherUserId"], {row["id"] for row in self.rows(package, "User")})

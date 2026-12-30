@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { prisma, isDatabaseConfigured } from '@/lib/db/client';
+import { getActiveAiSettings } from '@/lib/llm/settings';
+import { getOrganizationAi } from '@/lib/organizations/ai-context';
 import { getKnowledgeLectureTutorSettings } from '@/lib/knowledge-lecture-settings';
 import { resolveModel, type ResolvedModel } from '@openmaic/lib/server/resolve-model';
 import { callLLM } from '@openmaic/lib/ai/llm';
@@ -27,9 +29,13 @@ const evidenceFor = (input: ExplanationInput) => input.sourceEvidence ?? { items
 export const isOrdinaryQuestion = (question: Pick<QuizQuestion, 'type' | 'format'>): boolean =>
   question.format !== 'scenario_task' && (question.type !== 'short_answer' || question.format === 'fill_blank');
 
-export async function resolveKnowledgeTutorModel(): Promise<ResolvedModel> {
+export async function resolveKnowledgeTutorModel(thinkingStage?: 'lecture-chat'): Promise<ResolvedModel> {
+  if (thinkingStage && process.env.OPENPBL_STUDENT_AI_PROVIDER?.trim() && !getOrganizationAi()) {
+    const { providerId, model } = await getActiveAiSettings(thinkingStage);
+    return resolveModel({ modelString: `${providerId}:${model}`, thinkingStage });
+  }
   const settings = await getKnowledgeLectureTutorSettings();
-  return resolveModel(settings.modelString ? { modelString: settings.modelString } : { stage: 'quiz-grade' });
+  return resolveModel({ ...(settings.modelString ? { modelString: settings.modelString } : { stage: 'quiz-grade' }), thinkingStage });
 }
 export function explanationContentKey(input: { classroomId: string; sceneId: string; questionFingerprint: string }): string {
   return hash([EXPLANATION_VERSION, input.classroomId, input.sceneId, input.questionFingerprint]);

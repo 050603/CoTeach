@@ -3,10 +3,10 @@ import { emptyResourcePackageDraft, stagePlanFromResourcePackage } from "./types
 import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
 import { plainMarkdownSkillPackageFixture, skillPackageFixture, splitLectureSkillPackageFixture } from "./__fixtures__/skill-package";
-const mocks = vi.hoisted(() => ({ find: vi.fn(), update: vi.fn(), updateMany: vi.fn(), file: vi.fn(), upsert: vi.fn(), save: vi.fn(), privateFile: vi.fn(), convert: vi.fn(), stat: vi.fn(), read: vi.fn(), presentation: vi.fn(), llm: vi.fn() }));
+const mocks = vi.hoisted(() => ({ candidate: vi.fn(), find: vi.fn(), update: vi.fn(), updateMany: vi.fn(), file: vi.fn(), upsert: vi.fn(), save: vi.fn(), privateFile: vi.fn(), convert: vi.fn(), stat: vi.fn(), read: vi.fn(), presentation: vi.fn(), llm: vi.fn() }));
 vi.mock("@/lib/llm/client", () => ({ callLLM: mocks.llm, parseLLMJson: JSON.parse }));
 vi.mock("@/lib/db/client", () => ({ prisma: { classroomTemplate: { findUnique: async () => ({ status: "ACTIVE" }) }, fileAsset: { findFirst: mocks.file, upsert: mocks.upsert } } }));
-vi.mock("@/lib/course-generation/job-storage", () => ({ resourcePackageJobs: { findUnique: mocks.find, update: mocks.update, updateMany: mocks.updateMany } }));
+vi.mock("@/lib/course-generation/job-storage", () => ({ resourcePackageJobs: { findWorkerCandidate: mocks.candidate, findUnique: mocks.find, update: mocks.update, updateMany: mocks.updateMany } }));
 vi.mock("@/lib/session/server-store", () => ({ updateCourse: mocks.save }));
 vi.mock("./server", () => ({ packageResult: (job: { result: unknown }) => job.result, resourcePackageDataDir: () => "/private/uploads", readPrivatePackageFile: mocks.privateFile }));
 vi.mock("./launch-presentation", () => ({ buildAdaptedLaunchPages: () => [], writeClassroomPresentation: mocks.presentation }));
@@ -17,7 +17,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...actual, ...overrides, default: { ...actual, ...overrides } };
 });
 import { PresentationConversionError } from "@/lib/uploads/presentation-converter";
-import { mergeTeachingRequirementExtraction, runResourcePackageJob } from "./job-runner";
+import { mergeTeachingRequirementExtraction, runResourcePackageJob, startResourcePackageWorker, stopResourcePackageWorker } from "./job-runner";
 import type { Course } from "@/lib/session/types";
 
 let course: Course;
@@ -131,7 +131,7 @@ describe("resource package presentation jobs", () => {
     expect(job.status).toBe("ready");
     expect(course.resources).toEqual([expect.objectContaining({ id: "launch", stageKey: "launch", previewType: "PDF", displayMode: "slides" })]);
     expect(course.content.resourcePackage?.launchResourceId).toBe("launch");
-    expect(mocks.privateFile).toHaveBeenCalledWith("launch", "teacher");
+    expect(mocks.privateFile).toHaveBeenCalledWith("launch", "teacher", undefined);
     errorLog.mockRestore();
   });
   it("reuses an existing PDF and does not duplicate its classroom resource on recovery", async () => {
@@ -196,4 +196,40 @@ describe("resource package presentation jobs", () => {
     expect(course.content.resourcePackage?.documents.launchPresentation?.id).toBe("launch");
     errorLog.mockRestore();
   });
+});
+
+it('drains an in-flight request-bound claim and returns its lease without converting', async () => {
+  let finish!: () => void;
+  mocks.updateMany.mockImplementationOnce(({ data }) => new Promise(resolve => {
+    finish = () => { job = { ...job, ...data }; resolve({ count: 1 }); };
+  }));
+  const run = runResourcePackageJob("job");
+  const drained = vi.fn();
+  const stop = stopResourcePackageWorker().then(drained);
+  await Promise.resolve();
+  expect(drained).not.toHaveBeenCalled();
+  finish();
+  await Promise.all([run, stop]);
+  expect(job).toMatchObject({ status: 'queued', executionId: null, leaseExpiresAt: null });
+  expect(mocks.convert).not.toHaveBeenCalled();
+  expect(mocks.llm).not.toHaveBeenCalled();
+});
+
+it('drains the pending lookup without claiming its candidate, then restarts only once', async () => {
+  let finish!: (job: { id: string }) => void;
+  mocks.candidate.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce({ id: 'job' });
+  await startResourcePackageWorker();
+  await vi.waitFor(() => expect(mocks.candidate).toHaveBeenCalledOnce());
+  const drained = vi.fn();
+  const stopping = stopResourcePackageWorker().then(drained);
+  await Promise.resolve();
+  expect(drained).not.toHaveBeenCalled();
+  finish({ id: 'job' });
+  await stopping;
+  expect(mocks.find).not.toHaveBeenCalled();
+  await startResourcePackageWorker();
+  try {
+    await vi.waitFor(() => expect(job.status).toBe('ready'));
+    expect(mocks.convert).toHaveBeenCalledOnce();
+  } finally { await stopResourcePackageWorker(); }
 });

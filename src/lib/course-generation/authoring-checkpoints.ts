@@ -16,6 +16,27 @@ export function fingerprintStageAuthoringInput(outline: Pick<SceneOutline, 'type
   });
 }
 
+type StageIdentity = Partial<Record<'pageKey' | 'stage' | 'outlineFingerprint' | 'modelFingerprint', unknown>>;
+
+/** A compiled native slide can have a new input fingerprint. Recovery and
+ * explicit replacement must agree on which paid authoring it accepted. */
+export function indexStageAuthoringAcceptances(rows: readonly unknown[]) {
+  const key = (row: StageIdentity, input: string) =>
+    JSON.stringify([row.pageKey, row.stage, row.outlineFingerprint, row.modelFingerprint, input]);
+  const accepted = new Set<string>();
+  for (const value of rows) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const receipt = value as Record<string, unknown>;
+    if (receipt.schemaVersion === 1 && receipt.accepted === true && typeof receipt.pageKey === 'string'
+      && typeof receipt.stage === 'string' && typeof receipt.inputFingerprint === 'string'
+      && typeof receipt.outlineFingerprint === 'string' && typeof receipt.modelFingerprint === 'string') {
+      accepted.add(key(receipt, receipt.inputFingerprint));
+    }
+  }
+  return (attempt: StageIdentity, authoringInput: string | undefined) =>
+    authoringInput !== undefined && accepted.has(key(attempt, authoringInput));
+}
+
 /** Raw drafts are deliberately separate from accepted, playable stage results. */
 export type AuthoringResponseCheckpoint = {
   schemaVersion: 1;

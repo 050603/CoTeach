@@ -1,7 +1,7 @@
 import type { LearningEvent } from '@/lib/session/types';
 import { isLearningAnalysisEvent } from '@/lib/learning-analytics/event-kind';
 import { postLearningEvents } from '@/lib/learning-analytics/telemetry';
-import { acknowledgeLearningWrites, clearLearningWriteRetry, learningWriteRetryError, pauseLearningWriteRetry, scheduleLearningWriteRetry, enqueueLearningWrite, learningWriteScopes, readLearningWrites, type OutboxEntry } from './learning-outbox';
+import { acknowledgeLearningWrites, clearLearningWriteRetry, learningWriteRetryError, pauseLearningWriteRetry, scheduleLearningWriteRetry, enqueueLearningWrite, learningWriteScopes, readLearningWrite, readLearningWrites, type OutboxEntry } from './learning-outbox';
 
 type Lane = {
   pending: Map<string, LearningEvent>; revision: number; flight?: Promise<void>;
@@ -21,7 +21,7 @@ function laneFor(scope: string): Lane {
 function persistPending(scope: string, lane: Lane) {
   try {
     for (const [id, event] of lane.pending) {
-      const old = readLearningWrites<LearningEvent>(scope).find(entry => entry.id === id);
+      const old = readLearningWrite<LearningEvent>(scope, id);
       if (old && JSON.stringify(old.value) !== JSON.stringify(event)) throw new Error('学习事件标识已用于其他内容，请保留原记录。');
       if (!old) enqueueLearningWrite(scope, event, id);
       lane.pending.delete(id);
@@ -44,7 +44,7 @@ export function enqueueLearningEvent(event: LearningEvent): void {
   const pending = lane.pending.get(event.id);
   if (pending && JSON.stringify(pending) !== JSON.stringify(snapshot)) throw new Error('学习事件标识已用于其他内容，请保留原记录。');
   let old: OutboxEntry<LearningEvent> | undefined;
-  try { old = readLearningWrites<LearningEvent>(scope).find(entry => entry.id === event.id); }
+  try { old = readLearningWrite<LearningEvent>(scope, event.id); }
   catch (error) {
     lane.pending.set(event.id, snapshot);
     throw new Error(storageMessage, { cause: error });
@@ -75,7 +75,7 @@ function pendingEvents(courseId: string, studentId: string): StoredEvent[] {
   validateEvents(entries, courseId, studentId);
   // Legacy sources did not share a sequence. Their persisted order is retained;
   // ties between sources use a stable scope order without altering event bodies.
-  return entries.sort((a, b) => a.entry.createdAt - b.entry.createdAt || a.scope.localeCompare(b.scope) || a.entry.id.localeCompare(b.entry.id));
+  return scopes.size === 1 ? entries : entries.sort((a, b) => a.entry.createdAt - b.entry.createdAt || a.scope.localeCompare(b.scope) || a.entry.id.localeCompare(b.entry.id));
 }
 
 function isCompletion(event: LearningEvent) {
@@ -132,8 +132,9 @@ export function flushLearningEvents(courseId: string, studentId: string, options
       // Old checkpoints may mix process evidence with progress. Audit facts
       // must still drain if closure rejects the progress request. Partition
       // only the envelope: every original event body and identity is retained.
+      const pending = pendingEvents(courseId, studentId);
       const availableAudit = [...new Map([
-        ...(checkpoint?.value ?? []), ...pendingEvents(courseId, studentId),
+        ...(checkpoint?.value ?? []), ...pending,
       ].filter(item => !isLearningAnalysisEvent(item.entry.value)).map(item => [`${item.scope}:${item.entry.id}`, item])).values()];
       const auditCheckpoint = batchCheckpoint(auditBatchScope);
       if (auditCheckpoint || availableAudit.length) {
@@ -142,7 +143,7 @@ export function flushLearningEvents(courseId: string, studentId: string, options
         replay = Boolean(auditCheckpoint || originalCheckpoint);
       }
       if (!checkpoint) {
-        let available = pendingEvents(courseId, studentId);
+        let available = pending;
         if (availableAudit.length) available = availableAudit;
         if (!available.length) return;
         const delay = lane.coalesceMs && lane.lastAckAt !== undefined

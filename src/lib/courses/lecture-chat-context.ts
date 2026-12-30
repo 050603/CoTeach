@@ -5,7 +5,7 @@ import { decodePblTemplate } from '@/lib/platform/pbl-template';
 import { PlatformError } from '@/lib/platform/repository';
 import { logger } from '@/lib/observability/logger';
 import type { CourseContent, StudentAiProgress } from '@/lib/session/types';
-import { searchTextbookEvidence } from '@/lib/textbook/service';
+import { createTextbookSearchContext, searchTextbookEvidence } from '@/lib/textbook/service';
 import { resolveCourseQaSources } from '@/lib/textbook/course-qa-sources';
 import type { CourseEvidenceSource, CourseTextbookSelection } from '@/lib/textbook/course-evidence-types';
 import { isValidClassroomId } from '@openmaic/lib/server/classroom-storage';
@@ -316,13 +316,18 @@ async function resolveEvidence(context: EvidenceContext, message: string,
       errorCode: error && typeof error === 'object' && 'code' in error ? String(error.code) : undefined },
     'Lecture chat continues with available evidence and model knowledge');
   };
+  // Share one embedding across books without merging their allowed sections.
+  // This deadline only covers optional retrieval, never the authority lookup.
+  const timeout = AbortSignal.timeout(2_000);
+  const retrieval = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const searchContext = selections.length ? createTextbookSearchContext({ query, signal: retrieval, timeoutMs: 1_800 }) : undefined;
   const results = await Promise.allSettled(selections.map(async selection => {
     const result = await cancellable(searchTextbookEvidence({
       revisionIds: [selection.revisionId], sectionIds: selection.sectionIds.length ? selection.sectionIds : undefined,
-      query, limit: 6,
-    }), signal);
+      query, limit: 6, searchContext,
+    }), retrieval);
     return { selection, result };
-  }));
+  })).finally(() => searchContext?.dispose());
   signal?.throwIfAborted();
   const hits: Array<{ id: string; primary: boolean }> = [];
   for (const [index, result] of results.entries()) {
@@ -343,7 +348,7 @@ async function resolveEvidence(context: EvidenceContext, message: string,
           concept: { include: { evidence: { include: { sourceBlock: { include: { section: true } } } } } },
           example: { include: { sourceBlock: { include: { section: true } } } },
         },
-      }), signal);
+      }), retrieval);
       const byId = new Map(records.map(record => [record.id, record]));
       for (const hit of hits.sort((left, right) => Number(right.primary) - Number(left.primary))) {
         const record = byId.get(hit.id);

@@ -66,6 +66,9 @@ def scope_sql(offering_id):
     offering_id = str(uuid.UUID(offering_id))
     return f'''WITH e AS (SELECT * FROM "Enrollment" WHERE "offeringId"='{offering_id}'),
       a AS (SELECT a.* FROM "Activity" a JOIN "Chapter" c ON c.id=a."chapterId" WHERE c."offeringId"='{offering_id}'),
+      anonymous_activity AS (SELECT a.id FROM a WHERE
+        (upper(a.type)='FORM' AND a.config->'anonymous'='true'::jsonb)
+        OR EXISTS (SELECT 1 FROM "AnonymousSurveyResponse" r WHERE r."activityId"=a.id)),
       i AS (SELECT * FROM "ClassroomInstance" WHERE "activityId" IN (SELECT id FROM a)),
       p AS (SELECT * FROM "ClassroomParticipation" WHERE "instanceId" IN (SELECT id FROM i) AND "enrollmentId" IN (SELECT id FROM e)),
       v AS (SELECT * FROM "ClassroomTemplateVersion" WHERE id IN (SELECT "templateVersionId" FROM i)),
@@ -80,9 +83,10 @@ def scope_sql(offering_id):
       discussions AS (SELECT * FROM "PublicDiscussionSession" WHERE "classroomInstanceId" IN (SELECT id FROM i))'''
 
 
-def selectors(offering_id):
+def selectors(offering_id, version=2):
     o = str(uuid.UUID(offering_id))
-    return {
+    # Keep the v1 inventory readable when verifying archived packages.
+    tables = {
         'CourseOffering': f'''SELECT * FROM "CourseOffering" WHERE id='{o}' ''',
         'Enrollment': 'SELECT * FROM e',
         'User': '''SELECT u.* FROM "User" u WHERE u.id IN (SELECT "userId" FROM e) AND u.role='STUDENT' ''',
@@ -126,6 +130,43 @@ def selectors(offering_id):
         'Intervention': f'''SELECT * FROM "Intervention" WHERE "offeringId"='{o}' ''',
         'TeacherAgentDirective': f'''SELECT * FROM "TeacherAgentDirective" WHERE "offeringId"='{o}' ''',
     }
+    if version == 1:
+        return tables
+    if version != 2:
+        raise RuntimeError('Unsupported research archive')
+    # The anonymous submission transaction still writes an identifiable
+    # completion receipt. Repeated snapshots of those rows would reveal which
+    # enrollment contributed a new answer even if we removed every timestamp.
+    for table in ('ActivityProgress', 'ActivitySubmission', 'LearningEvent', 'Reflection', 'Evaluation', 'WorkPlanItem'):
+        tables[table] = f'''SELECT t.* FROM ({tables[table]}) t WHERE NOT EXISTS (
+            SELECT 1 FROM anonymous_activity anon WHERE anon.id=t."activityId")'''
+    for table, column in (('LearningEvent', 'metadata'), ('DomainEvent', 'payload'), ('LearningSignal', 'payload')):
+        tables[table] = f'''SELECT t.* FROM ({tables[table]}) t WHERE NOT EXISTS (
+            SELECT 1 FROM anonymous_activity anon WHERE anon.id=t."{column}"->>'activityId')'''
+    submitted = tables['ActivitySubmission']
+    attachments = f'''SELECT att.* FROM "AssignmentAttachment" att
+        JOIN ({submitted}) s ON s.id=att."submissionId"
+        JOIN "AssignmentFile" f ON f.id=att."fileId"
+        WHERE f."offeringId"='{o}' AND (f."activityId" IS NULL OR f."activityId"=s."activityId")
+          AND (f."enrollmentId" IS NULL OR f."enrollmentId"=s."enrollmentId")'''
+    # Private draft files and request/receipt identifiers are not submission evidence.
+    tables.update({
+        'AssignmentAttachment': attachments,
+        'AssignmentFile': f'''SELECT id,"offeringId","activityId","enrollmentId","fieldId",status,"previewId","createdAt"
+            FROM "AssignmentFile" WHERE id IN (SELECT "fileId" FROM ({attachments}) att)''',
+        'AssignmentGrade': f'''SELECT * FROM "AssignmentGrade" WHERE "submissionId" IN (SELECT id FROM ({submitted}) s)''',
+        'PeerReviewAssignment': '''SELECT r.* FROM "PeerReviewAssignment" r
+            JOIN p reviewer ON reviewer.id=r."reviewerParticipationId" AND reviewer."instanceId"=r."instanceId"
+            JOIN p target ON target.id=r."targetParticipationId" AND target."instanceId"=r."instanceId"
+            JOIN av ON av.id=r."artifactVersionId"
+            JOIN ar ON ar.id=av."artifactId" AND ar."participationId"=target.id''',
+        # Match the teacher export boundary. No per-submission answer deltas while
+        # open. Sorting only by projected values retains duplicate answers.
+        'AnonymousSurveyResponse': '''SELECT "activityId", "progressData"->'answers' AS answers
+            FROM "AnonymousSurveyResponse" WHERE "activityId" IN (
+              SELECT id FROM a WHERE upper(type)='FORM' AND NOT "isOpen")''',
+    })
+    return tables
 
 
 def canonical(value):
@@ -256,12 +297,14 @@ def export_package(session):
         files = {path.name: {'sha256': local.sha256(path), 'bytes': path.stat().st_size, 'records': counts[path.stem]}
                  for path in sorted(target.glob('*.jsonl'))}
         digest = hashlib.sha256(canonical(files).encode()).hexdigest()
-        manifest = {'formatVersion': 1, 'kind': 'scoped-classroom-research', 'session': session['session'],
+        manifest = {'formatVersion': 2, 'kind': 'scoped-classroom-research', 'session': session['session'],
                     'offeringId': session['offeringId'], 'snapshot': snapshot, 'dataDigest': digest, 'files': files,
                     'counts': counts, 'diagnostics': archive_diagnostics(target),
                     'pendingTasks': pending, 'pendingAuditBatches': len(audit), 'quarantinedAuditBatches': quarantined,
                     'fullSystemRecovery': False, 'containsStudentAccountHashes': True,
-                    'excluded': ['attachment/media bytes', 'textbook vectors', 'source code', 'system/provider credentials'],
+                    'excluded': ['attachment/media bytes', 'textbook vectors', 'source code', 'system/provider credentials',
+                                 'private assignment drafts', 'anonymous survey response IDs and receipt links',
+                                 'open anonymous survey answers', 'personal progress and events tied to anonymous surveys'],
                     'analysis': {'rawRecordsPreserved': True, 'messageTable': 'AiMessage', 'eventsAreNotMessageCounts': True,
                                  'currentProjections': ['ActivityProgress', 'StudentProjectWorkspace', 'ClassroomSubmission', 'Reflection', 'Evaluation'],
                                  'immutableEvidence': ['ActivitySubmission', 'ExperimentAssessmentSubmission', 'ArtifactVersion', 'DomainEvent']}}
@@ -308,24 +351,51 @@ def export_package(session):
 
 def verify_package(directory):
     manifest = json.loads((directory / 'manifest.json').read_text())
-    if manifest['formatVersion'] != 1 or manifest['kind'] != 'scoped-classroom-research':
+    if manifest['kind'] != 'scoped-classroom-research':
         raise RuntimeError('Unsupported research archive')
-    expected = set(selectors(manifest['offeringId'])) | {'AuditOutbox'}
-    if set(manifest['files']) != {name + '.jsonl' for name in expected}:
+    expected = set(selectors(manifest['offeringId'], manifest['formatVersion'])) | {'AuditOutbox'}
+    if set(manifest['counts']) != expected or set(manifest['files']) != {name + '.jsonl' for name in expected}:
         raise RuntimeError('Archive inventory mismatch')
     if {path.name for path in directory.iterdir()} != set(manifest['files']) | {'manifest.json'}:
         raise RuntimeError('Unexpected archive files')
+    anonymous, locked_forms, responses, personal = set(), set(), set(), set()
     for name, item in manifest['files'].items():
         path = directory / name
         if path.is_symlink() or not path.is_file() or path.stat().st_size != item['bytes'] or local.sha256(path) != item['sha256']:
             raise RuntimeError('Research file checksum mismatch: ' + name)
         with path.open() as handle:
-            records = sum(1 for line in handle if isinstance(json.loads(line), dict))
+            records = 0
+            for line in handle:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise RuntimeError('Invalid research record: ' + name)
+                if path.stem == 'AnonymousSurveyResponse' and (
+                        set(row) != {'activityId', 'answers'} or not isinstance(row['answers'], dict)):
+                    raise RuntimeError('Invalid anonymous survey projection')
+                if manifest['formatVersion'] == 2:
+                    if path.stem == 'Activity' and str(row.get('type')).upper() == 'FORM':
+                        if row.get('isOpen') is False:
+                            locked_forms.add(row['id'])
+                        if isinstance(row.get('config'), dict) and row['config'].get('anonymous') is True:
+                            anonymous.add(row['id'])
+                    elif path.stem == 'AnonymousSurveyResponse':
+                        responses.add(row['activityId'])
+                    elif path.stem in ('ActivityProgress', 'ActivitySubmission', 'LearningEvent',
+                                       'Reflection', 'Evaluation', 'WorkPlanItem', 'DomainEvent', 'LearningSignal'):
+                        if row.get('activityId'):
+                            personal.add(row['activityId'])
+                        if path.stem in ('LearningEvent', 'DomainEvent', 'LearningSignal'):
+                            metadata = row.get('metadata' if path.stem == 'LearningEvent' else 'payload')
+                            if isinstance(metadata, dict) and isinstance(metadata.get('activityId'), str):
+                                personal.add(metadata['activityId'])
+                records += 1
         if records != item['records'] or records != manifest['counts'][path.stem]:
             raise RuntimeError('Research record count mismatch: ' + name)
     digest = hashlib.sha256(canonical(manifest['files']).encode()).hexdigest()
     if digest != manifest['dataDigest']:
         raise RuntimeError('Research archive digest mismatch')
+    if responses - locked_forms or personal.intersection(anonymous | responses):
+        raise RuntimeError('Anonymous survey privacy boundary violated')
     return manifest
 
 

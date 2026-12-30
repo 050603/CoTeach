@@ -2,6 +2,7 @@ import { browserLearningEventReceipt } from '../scripts/lib/classroom-acceptance
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { SignJWT } from 'jose';
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from '../src/lib/auth/deployment';
 import type { KnowledgeLectureAttempt, KnowledgeLectureTutorThread } from '../src/lib/session/types';
 import type { KnowledgeLectureExplanation } from '../src/lib/courses/knowledge-explanation-types';
 
@@ -99,9 +100,11 @@ async function mountPreparedLecture(page: Page, audioMode: 'stored' | 'missing' 
   ];
   const secret = (await readFile(process.env.OPENPBL_E2E_JWT_SECRET_FILE || process.env.LAYOUT_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8')).trim();
   const token = await new SignJWT({ role: 'student', sv: 1, userId: studentId, studentName: '讲解验收学生', displayName: '讲解验收学生' })
-    .setProtectedHeader({ alg: 'HS256' }).setSubject(studentId).setIssuer('openpbl').setAudience('openpbl-app')
+    .setProtectedHeader({ alg: 'HS256' }).setSubject(studentId).setIssuer('openpbl').setAudience(authTokenAudience())
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
-  await page.context().addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
+  const scope = new URL('/', baseURL);
+  if (isSecureCookieDeployment()) scope.protocol = 'https:';
+  await page.context().addCookies([{ name: authCookieName('student'), value: token, url: scope.href, httpOnly: true, sameSite: 'Lax' }]);
   await page.addInitScript(() => {
     let browserSpeechCalls = 0;
     window.speechSynthesis.speak = () => { browserSpeechCalls += 1; };
@@ -154,6 +157,12 @@ async function mountPreparedLecture(page: Page, audioMode: 'stored' | 'missing' 
     if (pathname === `/api/courses/${courseId}/presence`) return json({ members: [] });
     if (pathname === `/api/courses/${courseId}/projection`) return json({ courseId, courseVersion: 1, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
     if (pathname === `/api/courses/${courseId}/actions`) return json({ success: true, courseVersion: 1 });
+    // This returning student has no offline manifest. Media loads on demand.
+    if (method === 'GET' && pathname === '/api/openmaic/classroom-preparation'
+      && url.searchParams.get('courseId') === courseId
+      && (!url.searchParams.has('id') || url.searchParams.get('id') === classroomId)) {
+      return json({ success: false }, 404);
+    }
     if (pathname === '/api/openmaic/classroom') return json({ success: true, classroom: {
       stage: { id: classroomId, name: course.name, createdAt: now, updatedAt: now },
       scenes: [{ id: 'prepared-scene', stageId: classroomId, outlineId: 'prepared-quiz', lectureSectionId: 'prepared-section',
@@ -200,7 +209,11 @@ async function mountPreparedLecture(page: Page, audioMode: 'stored' | 'missing' 
     return json({ error: 'FIXTURE_MISSING' }, 404);
   });
   await page.goto(`${baseURL}/student/classroom/${courseId}`);
-  await expect(page.getByRole('button', { name: '助教讲解', exact: true }).first()).toBeVisible();
+  const explain = page.getByRole('button', { name: '助教讲解', exact: true }).first();
+  const reminder = page.getByRole('button', { name: '关闭提醒，继续学习', exact: true });
+  await expect(explain.or(reminder).first()).toBeVisible();
+  if (await reminder.isVisible()) await reminder.click();
+  await expect(explain).toBeVisible();
   return { pageErrors, unexpected, tutorPosts, synthesisPosts, settingsReads };
 }
 

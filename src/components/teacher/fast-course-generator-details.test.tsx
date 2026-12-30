@@ -90,6 +90,25 @@ describe("saved course outline and blueprint details", () => {
     expect(requests.every((method) => method === "GET")).toBe(true);
   });
 
+  it("sends the cached step token only on progress reads and explicitly refreshes open details", async () => {
+    const tokens: (string | null)[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const token = new Headers(init?.headers).get("X-CoTeach-Progress");
+      tokens.push(token);
+      const job = { id: "design", status: "running", step: "lessonOutline", progressToken: "step-1",
+        progress: 85, message: "正在生成", trace: [] };
+      if (token) return Response.json({ backgroundEnabled: true, job });
+      return Response.json({ backgroundEnabled: true, job: { ...job, requestPreview: { generationScope: "full-course" } },
+        outlinePreview: [{ ...outline, title: tokens.length > 1 ? "最新大纲" : outline.title }] });
+    }));
+    render(<FastCourseGenerator course={{ id: "course-1", content: { knowledgePoints: [] } } as unknown as Course} onOpenDetailed={vi.fn()} simplified />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "查看大纲与蓝图" })); });
+    expect(tokens).toEqual([null, "step-1", null]);
+    expect(screen.getByDisplayValue("最新大纲")).toBeDisabled();
+  });
+
   it("shows the canonical lecture and display text without the obsolete authored copies", () => {
     const spoken = structuredClone(blueprint);
     const section = spoken.sections[0]!;

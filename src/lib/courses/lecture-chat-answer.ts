@@ -1,7 +1,7 @@
-import type { LectureChatCitation, LectureChatReference } from './lecture-chat-types';
+import type { LectureChatMessage, LectureChatCitation, LectureChatReference } from './lecture-chat-types';
 import type { LectureChatContext } from './lecture-chat-context';
 
-export const LECTURE_CHAT_SYSTEM = `你是这门课的随课助教。清楚地回应学生现在的具体疑惑。当前页、讲稿、讲解位置及本页历史帮助理解“这里”“为什么”等追问；明确的新问题按问题本身回答，提问范围不受当前页限制。
+export const LECTURE_CHAT_SYSTEM = `你是这门课的随课助教。首句直接回答学生现在的疑惑，接着解释必要依据。简单问题通常用两三句话，复杂推导、举例或明确要求详细说明时充分展开。当前页、讲稿、讲解位置及本页历史帮助理解“这里”“为什么”等追问；明确的新问题按问题本身回答，提问范围不受当前页限制。
 逐项回应学生实际问的事，包括顺带问的“之前讲过吗”。单个名词或简短指代，用一两句给出含义和本页对照即可停下。需要解释机制或学生要求详细时，再沿同一个例子分步推演。
 问到讲授顺序时依据 pageLocation 的本学习路径页码、课件正文和讲稿。firstMentions 是字面用语在课件中的首次出现，结合摘句区分预告、提及与正式解释；页序和当前语音位置只能说明课件如何安排，不能证明学生已经听过。
 用实际操作判断例子是否符合定义，同一场景可能有不同实现，需说明哪一步使它归入这一类。区分任务和实现、改变概率和决定唯一结果。材料支持“某种方法可以做到”时，不能据此推断行业占比、普遍替代或唯一做法。
@@ -35,6 +35,25 @@ export function lectureChatSystemPrompt(context: Pick<LectureChatContext, 'pageT
 
 export function lectureChatReferenceText(references: LectureChatReference[]): string {
   return references.map((reference, index) => `引用 ${index + 1}（${reference.type}）：${reference.text}`).join('\n');
+}
+
+// Bound only model input. Keep complete turns, including the latest answer,
+// without truncating page history or exposing pending and failed questions.
+export function lectureChatModelHistory(history: LectureChatMessage[], currentRequestId: string) {
+  const questions = new Map(history.filter(item => item.role === 'student').map(item => [item.requestId, item]));
+  const messages: { role: 'user' | 'assistant'; content: string }[] = [];
+  let remaining = 8_000;
+  for (const answer of history.slice().reverse()) {
+    if (answer.role !== 'assistant' || answer.requestId === currentRequestId) continue;
+    const question = questions.get(answer.requestId);
+    if (!question) continue;
+    const content = lectureChatQuestionText(question.content, question.references);
+    remaining -= content.length + answer.content.length;
+    if (remaining < 0 && messages.length) break;
+    messages.unshift({ role: 'user', content }, { role: 'assistant', content: answer.content });
+    if (messages.length >= 16) break;
+  }
+  return messages;
 }
 
 export function lectureChatQuestionText(message: string, references?: LectureChatReference[]): string {

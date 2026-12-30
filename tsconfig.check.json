@@ -9,7 +9,8 @@
     "tests/course-generation-acceptance/**/*.ts",
     "*.config.ts",
     "*.config.mts",
-    ".next-build/types/**/*.ts"
+    ".next-build/types/**/*.ts",
+    ".next-build/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

@@ -1,12 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AssignmentBoard, AssignmentRow } from "@/lib/assignments/contract";
-import { readBoard, updateBoard } from "@/lib/assignments/client";
+import { readAssignmentHistory, readBoard, updateBoard } from "@/lib/assignments/client";
 import AssignmentBoardPage from "./board";
 import AssignmentGradingPage from "./grading/grading";
 import AssignmentPresentationPage from "./present/presentation";
 
-vi.mock("@/lib/assignments/client",()=>({readBoard:vi.fn(),updateBoard:vi.fn()}));
+const push = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+vi.mock("@/lib/assignments/client",()=>({readAssignmentHistory:vi.fn(),readBoard:vi.fn(),updateBoard:vi.fn()}));
 vi.mock("@/components/platform/teacher-shell",()=>({
   TeacherPlatformPage:({children}:{children:React.ReactNode})=><main>{children}</main>,
   TeacherPlatformHeader:({backHref}:{backHref:string})=><a href={backHref}>返回</a>,
@@ -36,6 +38,30 @@ it("uses the server time through hydration and refreshes a seeded board only on 
   await act(() => vi.advanceTimersByTimeAsync(12_000));
   expect(readBoard).toHaveBeenCalledTimes(1);
   expect(screen.getByText("已截止")).toBeVisible();
+});
+
+it("loads history only for the selected row and ignores late replies when switching students", async () => {
+  vi.useFakeTimers();
+  const board = fixture();
+  const [first, second] = board.students.map(entry => entry.attempts);
+  for (const student of board.students.slice(0, 2)) {
+    const { id, submittedAt, sequence } = student.attempts[0];
+    student.latest = { id, submittedAt, sequence, fileCount: 1, grade: null };
+    student.attempts = [];
+  }
+  vi.mocked(readBoard).mockResolvedValue(board);
+  let release!: (result: typeof first) => void;
+  vi.mocked(readAssignmentHistory).mockImplementationOnce(() => new Promise(resolve => { release = resolve; })).mockResolvedValueOnce(second);
+  render(<AssignmentBoardPage id="a" initial={board} />);
+  expect(readAssignmentHistory).toHaveBeenCalledWith("a", "1", expect.any(AbortSignal));
+  expect(screen.getByRole("link", { name: "导出全班文件" })).toBeVisible();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: /张华/ })); });
+  expect(vi.mocked(readAssignmentHistory).mock.calls[0][2].aborted).toBe(true);
+  await act(async () => release(first));
+  await act(() => vi.advanceTimersByTimeAsync(12_000));
+  expect(readAssignmentHistory).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("张华的作品")).toBeVisible();
+  expect(screen.queryByText("李明的作品")).toBeNull();
 });
 
 it("commits a slow first read even after a poll would have started", async () => {
@@ -99,6 +125,42 @@ it("counts once per student, filters missing work and extends only the checked e
   fireEvent.click(screen.getByRole("button",{name:"保存"}));
   await waitFor(()=>expect(updateBoard).toHaveBeenCalledWith("a",{action:"extend",enrollmentIds:["3"], dueAt:"2026-12-20T10:30:00.000Z"}));
   await screen.findByText("截止时间已更新。");
+});
+
+it("intercepts immediate exit, preserves a failed grade and resumes only after a successful retry", async () => {
+  const saved = fixture();
+  saved.students[0].attempts[0].grade = { score: 90, comment: "", version: 1, publishedAt: null };
+  vi.mocked(updateBoard).mockRejectedValueOnce(new Error("尚未保存")).mockResolvedValueOnce(saved);
+  render(<AssignmentGradingPage id="a" initial={fixture()} />);
+  const score = screen.getByRole("spinbutton");
+  fireEvent.change(score, { target: { value: "90" } });
+  fireEvent.click(screen.getByRole("link", { name: "返回" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("尚未保存");
+  expect(push).not.toHaveBeenCalled();
+  expect(score).toHaveValue(90);
+  fireEvent.click(screen.getByRole("link", { name: "返回" }));
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/teacher/assignments/a"));
+  expect(updateBoard).toHaveBeenCalledTimes(2);
+});
+
+it("waits for the newest edit made during a slow autosave before leaving", async () => {
+  vi.useFakeTimers();
+  const saved = fixture();
+  saved.students[0].attempts[0].grade = { score: 80, comment: "", version: 1, publishedAt: null };
+  const final = structuredClone(saved);
+  final.students[0].attempts[0].grade = { score: 81, comment: "", version: 2, publishedAt: null };
+  let finish!: (result: AssignmentBoard) => void;
+  vi.mocked(updateBoard).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(final);
+  render(<AssignmentGradingPage id="a" initial={fixture()} />);
+  const score = screen.getByRole("spinbutton");
+  fireEvent.change(score, { target: { value: "80" } });
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  fireEvent.change(score, { target: { value: "81" } });
+  fireEvent.click(screen.getByRole("link", { name: "返回" }));
+  expect(push).not.toHaveBeenCalled();
+  await act(async () => finish(saved));
+  expect(updateBoard).toHaveBeenLastCalledWith("a", expect.objectContaining({ score: 81, version: 1 }));
+  expect(push).toHaveBeenCalledOnce();
 });
 
 it("keeps the current draft on failure, saves zero and publishes only the saved version",async()=>{

@@ -3,10 +3,7 @@ import { invalidGeneratedOutput } from '@/lib/openmaic/generation/generated-outp
 import { assertCourseContextCapacity } from '@/lib/openmaic/generation/course-output-budget';
 import {
   classifyCourseDesignFailure,
-  createManagedRecoveryRequest,
-  createTransientInfrastructureRecoveryRequest,
   formatFatalCourseDesignError,
-  transientInfrastructureRetryDelayMs,
 } from "./failure-policy";
 
 describe("course design failure policy", () => {
@@ -49,7 +46,6 @@ describe("course design failure policy", () => {
     expect(message).toContain('备课版本');
     expect(message).not.toContain('系统错误');
     expect(formatFatalCourseDesignError(new Error(message))).toBe(message);
-    expect(createManagedRecoveryRequest({ courseId: 'c', teacherBrief: 'b' }, error)).toBeNull();
   });
   it('reports a spoken source identity conflict as a concrete compilation failure', () => {
     const error = invalidGeneratedOutput(new Error('口播段落引用未知原文：missing-block'), '第4节：小节口播无法编译');
@@ -61,11 +57,9 @@ describe("course design failure policy", () => {
     expect(message).not.toContain('质量验收');
     expect(formatFatalCourseDesignError(new Error(message))).toBe(message);
   });
-  it("does not turn model structure or quality failures into a whole-course rewrite", () => {
+  it("recognizes malformed model structure as a generation failure", () => {
     const error = new Error("主课脚本代理无法生成结构完整的数据：缺少知识点覆盖");
     expect(classifyCourseDesignFailure(error)).toBe("recoverable-generation");
-    expect(createManagedRecoveryRequest({ courseId: "c", teacherBrief: "b" }, error))
-      .toBeNull();
   });
 
   it("recovers malformed model JSON even when wrapped as a cause", () => {
@@ -79,7 +73,6 @@ describe("course design failure policy", () => {
     );
 
     expect(classifyCourseDesignFailure(error)).toBe("terminal-quality");
-    expect(createManagedRecoveryRequest({ courseId: "c", teacherBrief: "b" }, error)).toBeNull();
     expect(formatFatalCourseDesignError(error)).toContain("不会整项重跑");
   });
 
@@ -97,7 +90,6 @@ describe("course design failure policy", () => {
     const error = new Error("个性化学习路径生成失败，未写入空白降级方案", { cause });
 
     expect(classifyCourseDesignFailure(error)).toBe("terminal-quality");
-    expect(createManagedRecoveryRequest({ courseId: "c", teacherBrief: "b" }, error)).toBeNull();
     expect(formatFatalCourseDesignError(error)).toContain("不会整项重跑");
     expect(formatFatalCourseDesignError(error)).toContain("前测题选项重复");
   });
@@ -148,10 +140,7 @@ describe("course design failure policy", () => {
   it("classifies network failures without automatically replaying a paid stage", () => {
     const network = new Error("fetch failed: ECONNRESET");
     expect(classifyCourseDesignFailure(network)).toBe("transient-infrastructure");
-    expect(createTransientInfrastructureRecoveryRequest({
-      courseId: "c",
-      teacherBrief: "b",
-    }, network)).toBeNull();
+    expect(formatFatalCourseDesignError(network)).toContain("主动重生成失败阶段");
     expect(classifyCourseDesignFailure(new Error("LLM 调用失败：401 unauthorized")))
       .toBe("fatal-infrastructure");
     expect(formatFatalCourseDesignError(network)).toContain("网络或 AI 模型服务");
@@ -169,24 +158,8 @@ describe("course design failure policy", () => {
     expect(formatFatalCourseDesignError(new Error(credentialMessage))).toBe(credentialMessage);
   });
 
-  it("uses bounded durable backoff and stops after the infrastructure retry budget", () => {
-    const network = new Error("fetch failed: ECONNREFUSED");
-    expect(transientInfrastructureRetryDelayMs(1)).toBe(15_000);
-    expect(transientInfrastructureRetryDelayMs(2)).toBe(15_000);
-    expect(transientInfrastructureRetryDelayMs(3)).toBe(15_000);
-    expect(createTransientInfrastructureRecoveryRequest({
-      courseId: "c",
-      teacherBrief: "b",
-      transientRecoveryCount: 3,
-    }, network)).toBeNull();
-  });
-
-  it("keeps the legacy managed-recovery export disabled", () => {
+  it("does not expose internal model errors in teacher feedback", () => {
     const error = new Error("课程设计代理未能补齐必要结构");
-    expect(createManagedRecoveryRequest({
-      courseId: "c",
-      teacherBrief: "b",
-    }, error)).toBeNull();
     expect(formatFatalCourseDesignError(error)).not.toContain("必要结构");
   });
 });

@@ -2,6 +2,7 @@ import { browserLearningEventReceipt, createBrowserActionReceipts } from '../scr
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
+import { authCookieName, authTokenAudience, isSecureCookieDeployment } from '../src/lib/auth/deployment';
 import { DEFAULT_STAGES, type ClassroomSubmission, type Course } from '../src/lib/session/types';
 
 // Exercise the shipped Monaco workspace. All business APIs and sockets are
@@ -21,8 +22,9 @@ async function fixture(context: BrowserContext) {
   if (!secret) throw new Error('Acceptance JWT secret is required');
   const token = await new SignJWT({ role: 'student', sv: 1, userId: studentId, studentName: '代码恢复验收学生' })
     .setProtectedHeader({ alg: 'HS256' }).setSubject(studentId).setIssuer('openpbl')
-    .setAudience('openpbl-app').setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
-  await context.addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
+    .setAudience(authTokenAudience()).setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
+  await context.addCookies([{ name: authCookieName('student'), value: token, domain: new URL(baseURL).hostname,
+    path: '/', secure: isSecureCookieDeployment(), httpOnly: true, sameSite: 'Lax' }]);
   const course = {
     id: courseId, name: '代码课堂可靠性验收', version: 1, status: 'teaching',
     subject: '信息科技', grade: '七年级', hours: 1, summary: '', drivingQuestion: '如何用代码计算能源用量？',

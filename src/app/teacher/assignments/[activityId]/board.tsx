@@ -7,7 +7,9 @@ import { TeacherPlatformHeader, TeacherPlatformPage } from "@/components/platfor
 import { teacherLibraryThemeClassName } from "@/components/teacher/library-heading";
 import { PlatformLoading, PlatformError } from "@/components/platform/platform-feedback";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import type { AssignmentBoard, AssignmentInfo, AssignmentRow, TeacherAssignmentAction } from "@/lib/assignments/contract";
+import type { AssignmentAttempt, AssignmentBoard, AssignmentInfo, AssignmentRow, TeacherAssignmentAction } from "@/lib/assignments/contract";
+import { readAssignmentHistory } from "@/lib/assignments/client";
+import { readAssignmentPage } from "@/lib/assignments/page-read";
 import { AssignmentProgress, boardUrl, matches, shortDate, statusLabel, revealSelectedRow, StudentSearch, StudentWork, useAssignmentBoard, useWorkHistory } from "@/components/assignments/teacher-work";
 import styles from "@/components/assignments/teacher.module.css";
 
@@ -23,6 +25,35 @@ function collectionLabel(activity: AssignmentInfo, now:number) {
 }
 
 const filters = ["应交","已交","未交","待批阅"] as const;
+const latest = (row: AssignmentRow) => row.latest ?? row.attempts[0];
+
+function BoardWork({ activity, row, history, attemptId, chooseAttempt }: {
+  activity: AssignmentInfo; row: AssignmentRow; history: ReturnType<typeof useWorkHistory>;
+  attemptId: string; chooseAttempt: (id: string) => void;
+}) {
+  const [attempts, setAttempts] = useState<AssignmentAttempt[] | null>(row.latest ? null : row.attempts);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const { enrollmentId } = row;
+  const summaryOnly = Boolean(row.latest);
+  useEffect(() => {
+    if (!summaryOnly) return;
+    const controller = new AbortController();
+    let active = true;
+    void readAssignmentPage(controller, signal => readAssignmentHistory(activity.id, enrollmentId, signal))
+      .then(result => {
+        if (!result.length) throw new Error("该学生的提交已变更，请刷新收交情况。");
+        if (active) setAttempts(result);
+      })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "读取学生作业失败。"); });
+    return () => { active = false; controller.abort(); };
+  }, [activity.id, enrollmentId, summaryOnly, retry]);
+  if (error) return <PlatformError message={error} onRetry={() => { setError(""); setRetry(value => value + 1); }} />;
+  if (!attempts) return <PlatformLoading label="正在读取学生作业…" />;
+  const attempt = attempts.find(item => item.id === attemptId) ?? attempts[0];
+  return <StudentWork history={history} row={{ ...row, attempts }} activity={activity} attempt={attempt} chooseAttempt={chooseAttempt} />;
+}
+
 export default function Board({ id, initial, initialNow }: { id: string; initial?: AssignmentBoard; initialNow?: number }) {
   const {data,error,busy,refresh,write} = useAssignmentBoard(id, "board", initial);
   const [filter, setFilter] = useState<typeof filters[number]>("应交");
@@ -36,14 +67,14 @@ export default function Board({ id, initial, initialNow }: { id: string; initial
   const history = useWorkHistory();
   const activity = data?.activity;
   const students = data?.students ?? [];
-  const submitted = students.filter(row=>row.attempts.length);
-  const fileCount = submitted.reduce((total, row) => total + row.attempts[0].files.length, 0);
-  const groups = {应交:students,已交:submitted,未交:students.filter(row=>!row.attempts.length),待批阅:submitted.filter(row=>!row.attempts[0]?.grade)};
+  const submitted = students.filter(latest);
+  const fileCount = submitted.reduce((total, row) => total + (row.latest?.fileCount ?? row.attempts[0].files.length), 0);
+  const groups = {应交:students,已交:submitted,未交:students.filter(row=>!latest(row)),待批阅:submitted.filter(row=>!latest(row)?.grade)};
   const rows = groups[filter].filter(row=>matches(row,search));
-  if (sort === "time") rows.sort((a,b)=>(b.attempts[0]?.submittedAt ?? "").localeCompare(a.attempts[0]?.submittedAt ?? ""));
+  if (sort === "time") rows.sort((a,b)=>(latest(b)?.submittedAt ?? "").localeCompare(latest(a)?.submittedAt ?? ""));
   if (sort === "name" || sort === "username") rows.sort((a,b)=>a[sort].localeCompare(b[sort],"zh-CN",{numeric:true}));
-  const selected = rows.find(row=>row.enrollmentId === studentId) ?? rows.find(row=>row.attempts.length) ?? rows[0];
-  const attempt = selected?.attempts.find(item=>item.id===attemptId) ?? selected?.attempts[0];
+  const selected = rows.find(row=>row.enrollmentId === studentId) ?? rows.find(latest) ?? rows[0];
+  const attempt = selected && latest(selected);
   const selectedRows = students.filter(row=>checked.includes(row.enrollmentId));
   const base = boardUrl(id);
   return <TeacherPlatformPage className={teacherLibraryThemeClassName}>
@@ -94,14 +125,15 @@ export default function Board({ id, initial, initialNow }: { id: string; initial
                 {!activity.readOnly && activity.config.dueAt && <label className={styles.check} title="选择学生延期"><input type="checkbox" aria-label={"选择" + row.name + "延期"} checked={checked.includes(row.enrollmentId)} onChange={e=>setChecked(e.target.checked ? [...checked,row.enrollmentId] : checked.filter(item=>item!==row.enrollmentId))}/></label>}
                 <button type="button" className={styles.student} aria-pressed={selected===row} onClick={()=>{setStudent(row.enrollmentId);setAttempt("");}}>
                   <span><strong>{row.name}</strong><small>{row.username}</small>{row.extended && row.dueAt && <small>延期至 {shortDate(row.dueAt)}</small>}</span>
-                  <span className={styles.rowStatus} data-state={statusLabel(row.attempts[0])}><span>{statusLabel(row.attempts[0])}</span>{row.attempts[0] && <small>{shortDate(row.attempts[0].submittedAt)}</small>}</span>
+                  <span className={styles.rowStatus} data-state={statusLabel(latest(row))}><span>{statusLabel(latest(row))}</span>{latest(row) && <small>{shortDate(latest(row).submittedAt)}</small>}</span>
                   <ChevronRight size={16} aria-hidden="true"/>
                 </button>
               </div>)}
             </div>
             {!activity.readOnly && activity.config.dueAt && !checked.length && rows.length > 0 && <p className={styles.hint}>勾选学生可单独延期</p>}
           </section>
-          {selected && attempt ? <StudentWork history={history} row={selected} activity={activity} attempt={attempt} chooseAttempt={setAttempt}/>
+          {selected && attempt ? <BoardWork key={JSON.stringify([selected.enrollmentId, attempt.id, attempt.grade?.version])}
+              history={history} row={selected} activity={activity} attemptId={attemptId} chooseAttempt={setAttempt}/>
             : <div className={styles.blank}><FileSearch size={36} strokeWidth={1.5} aria-hidden="true"/>{selected ? selected.name + " 尚未提交作业" : "暂无可浏览的作品"}</div>}
         </div>
         </div>

@@ -250,7 +250,7 @@ export async function generateRestoredSlideContent(outline: SceneOutline, adapte
   const formulaBoard = sectionLecturePolicy === 'progressive-explanation-v4' && outline.teachingBrief?.teachingPlan?.teachingSurface === 'mixed'
     ? outline.teachingBrief.teachingPlan.formulaWalkthrough : undefined;
   const progressiveExplanation = sectionLecturePolicy === 'progressive-explanation-v1' || sourceGrounded;
-  const concreteEntry = options.nativePromptVersion === 'v17';
+  const concreteEntry = options.nativePromptVersion === 'v17' || options.nativePromptVersion === 'v18';
   const observationLed = concreteEntry || options.nativePromptVersion === 'v16';
   const selectedSourceContract = options.nativePromptVersion === 'v15' || observationLed;
   const wholePage = options.nativePromptVersion === 'v14' || selectedSourceContract;

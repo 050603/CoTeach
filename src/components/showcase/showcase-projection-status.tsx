@@ -10,6 +10,7 @@ export function ShowcaseProjectionStatus({ courseId, presentation }: { courseId:
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 5_000); return () => window.clearInterval(timer); }, []);
   const reports = new Map((presence.showcaseReceipts ?? []).filter(report => report.presentationId === presentation.id
+    && (report.projectionVersion === undefined || report.projectionVersion === presentation.projectionVersion)
     && report.artifactVersionId === presentation.artifactVersionId && now - report.receivedAt < SHOWCASE_RECEIPT_TTL_MS).map(report => [report.studentId, report]));
   const students = presence.members.filter(member => member.role === "student");
   const ready = students.filter(student => reports.get(student.id)?.status === "ready").length;

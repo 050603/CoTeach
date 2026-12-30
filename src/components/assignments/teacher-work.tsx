@@ -68,7 +68,7 @@ export function useAssignmentBoard(id: string, mode: AssignmentBoardMode, initia
 const date = new Intl.DateTimeFormat("zh-CN", {timeZone:"Asia/Shanghai", month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 export const shortDate = (value:string) => date.format(new Date(value));
 export const boardUrl = (id:string) => "/teacher/assignments/" + encodeURIComponent(id);
-export const statusLabel = (attempt?:AssignmentAttempt) => !attempt ? "未提交" : !attempt.grade ? "待批阅" : attempt.grade.publishedAt ? "已发布" : "待发布";
+export const statusLabel = (attempt?:{grade: {publishedAt:string|null} | null}) => !attempt ? "未提交" : !attempt.grade ? "待批阅" : attempt.grade.publishedAt ? "已发布" : "待发布";
 
 // Keep keyboard/scoring navigation visible without scrolling the whole workbench.
 export function revealSelectedRow(node: HTMLDivElement | null) {

@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COLLABORATION_EXECUTION_TIMEOUT_MS, COLLABORATION_REQUEST_LEASE_MS } from "@/lib/ai-collaboration/request-budget";
 const mocks = vi.hoisted(() => ({
-  llm: vi.fn(), background: vi.fn(), append: vi.fn(), claim: vi.fn(), complete: vi.fn(), prepare: vi.fn(), receipt: vi.fn(),
+  settings: vi.fn(), llm: vi.fn(), background: vi.fn(), append: vi.fn(), claim: vi.fn(), complete: vi.fn(), prepare: vi.fn(), receipt: vi.fn(),
   tasks: new Map<string, Record<string, unknown>>(), auth: vi.fn(), context: vi.fn(), course: vi.fn(), thread: vi.fn(), pair: vi.fn(), memories: vi.fn(),
   enqueue: vi.fn(), alias: vi.fn(), assertScope: vi.fn(), findAlias: vi.fn(), resume: vi.fn(),
   boundary: vi.fn(), support: vi.fn(),
@@ -27,8 +27,8 @@ vi.mock("@/lib/ai-collaboration/code-policy", () => ({
   normalizeCodeTaskStarters: (raw: { starters: string[] }) => raw.starters,
 }));
 vi.mock("@/lib/llm/client", () => ({ callLLM: mocks.llm, parseLLMJson: JSON.parse }));
-vi.mock("@/lib/llm/settings", () => ({ getActiveAiSettings: async () => ({ model: "model", endpoint: "provider" }) }));
-vi.mock("@/lib/observability/classroom-ai", () => ({ recordAiCacheEvent: vi.fn(), withClassroomAiUsage: (_scope: unknown, operation: () => unknown) => operation() }));
+vi.mock("@/lib/llm/settings", () => ({ getActiveAiSettings: mocks.settings }));
+vi.mock("@/lib/observability/classroom-ai", () => ({ recordAiCacheEvent: vi.fn(), firstAnswerTimer: () => vi.fn(), withClassroomAiUsage: (_scope: unknown, operation: () => unknown) => operation() }));
 vi.mock("@/lib/ai-collaboration/proactive-review-capacity", async original => ({
   ...await original<typeof import("@/lib/ai-collaboration/proactive-review-capacity")>(),
   withProactiveReviewCapacity: mocks.background,
@@ -43,15 +43,18 @@ vi.mock("@/lib/ai-collaboration/document-request-store", () => ({
   failDocumentRequest: vi.fn(), readDocumentRequestReceipt: mocks.receipt,
 }));
 import { GET, POST } from "./route";
+import { codeRequestDigest } from '@/lib/ai-collaboration/code-request';
+import { SINGLE_GENERATION_VERSION } from '@/lib/ai-collaboration/single-generation';
 import { executeQueuedCodeReview } from '@/lib/ai-collaboration/code-handlers';
 import type { CodeReviewSnapshot } from '@/lib/ai-collaboration/document-review-queue';
 import { BackgroundAiCapacityError } from '@/lib/llm/classroom-capacity';
-async function executeEnqueued(signal = new AbortController().signal, persisted = (snapshot: CodeReviewSnapshot) => snapshot) {
+async function executeEnqueued(signal = new AbortController().signal, persisted = (snapshot: CodeReviewSnapshot) => snapshot,
+  preparedResponse?: Record<string, unknown>) {
   const input = mocks.enqueue.mock.calls.at(-1)![0];
   const snapshot = { ...input, version: 2, kind: 'code-background',
     fingerprintSource: JSON.stringify({ prompts: input.prompts, action: input.body.action, intent: input.body.intent,
       language: input.body.language, context: input.context }), guard: { identity: { sessionVersion: 1 } } } as CodeReviewSnapshot;
-  return executeQueuedCodeReview({ id: 'queued', token: 'lease', attemptCount: 1, snapshot: persisted(snapshot) }, signal);
+  return executeQueuedCodeReview({ id: 'queued', token: 'lease', attemptCount: 1, snapshot: persisted(snapshot), preparedResponse }, signal);
 }
 const artifact = { version: 1, language: "python", activeFileId: "main", files: [{ id: "main", path: "main.py", content: "print(1)" }] };
 const input = { courseId: "course", studentId: "student", stageKey: "make", language: "python", requestId: "request", conversationId: "legacy", intent: "discuss", message: "explain", artifact };
@@ -60,6 +63,7 @@ describe("code AI route receipts", () => {
   afterEach(() => vi.restoreAllMocks());
   beforeEach(() => {
     vi.clearAllMocks(); mocks.tasks.clear();
+    mocks.settings.mockResolvedValue({ model: "model", endpoint: "provider" });
     mocks.auth.mockResolvedValue({ studentId: "student", participationId: "participation", claims: { sub: 'student', role: 'student', sv: 1 } });
     mocks.alias.mockResolvedValue(null); mocks.findAlias.mockResolvedValue(null); mocks.assertScope.mockResolvedValue(undefined);
     mocks.enqueue.mockImplementation(async ({ task }) => ({ kind: 'queued', state: { requestId: task.requestId,
@@ -322,6 +326,20 @@ describe("code AI route receipts", () => {
     expect(mocks.llm.mock.calls[0][0]).toEqual([{ role: 'system', content: original.prompts.system }, { role: 'user', content: original.prompts.user }]);
     expect(mocks.complete).toHaveBeenCalledWith(expect.objectContaining({ requestId: original.task.requestId, token: 'lease' }));
     expect(mocks.assertScope).toHaveBeenCalled();
+  });
+  it('replays paid bytes after a provider change without running a fresh job on the new provider', async () => {
+    await POST(request({ ...input, action: 'code-task-starters' }));
+    expect(mocks.settings).toHaveBeenCalledWith('project-teammate');
+    const { prompts } = mocks.enqueue.mock.calls.at(-1)![0];
+    mocks.settings.mockResolvedValue({ model: 'other', endpoint: 'other-provider' });
+    await expect(executeEnqueued()).rejects.toMatchObject({ code: 'REVIEW_INPUT_CHANGED' });
+    const singleGeneration = { raw: JSON.stringify({ starters: ['saved'] }),
+      fingerprint: codeRequestDigest({ version: SINGLE_GENERATION_VERSION, prompts }) };
+    await expect(executeEnqueued(undefined, undefined, { singleGeneration: { ...singleGeneration, fingerprint: 'stale' } }))
+      .rejects.toMatchObject({ code: 'REVIEW_INPUT_CHANGED' });
+    const response = await executeEnqueued(undefined, undefined, { singleGeneration });
+    expect(await response.json()).toMatchObject({ status: 'completed', starters: ['saved'] });
+    expect(mocks.llm).not.toHaveBeenCalled();
   });
   it.each(['system', 'user', 'context'] as const)('rejects actual immutable %s changes before invoking a model', async field => {
     await POST(request({ ...input, action: 'code-task-starters' }));

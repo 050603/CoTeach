@@ -15,7 +15,7 @@ vi.mock('@openmaic/lib/server/classroom-storage', () => ({
   isValidClassroomId: (id: string) => /^[a-zA-Z0-9_-]+$/.test(id),
 }));
 vi.mock('@openmaic/lib/server/classroom-response-cache', () => ({ readReadonlyClassroom: mocks.read }));
-vi.mock('@/lib/textbook/service', () => ({ searchTextbookEvidence: mocks.search }));
+vi.mock('@/lib/textbook/service', () => ({ searchTextbookEvidence: mocks.search, createTextbookSearchContext: () => ({ dispose: vi.fn() }) }));
 vi.mock('@/lib/platform/repository', () => ({ PlatformError: class extends Error {
   constructor(public code: string, message: string, public status: number) { super(message); }
 } }));
@@ -322,6 +322,9 @@ describe('lecture chat original textbook evidence', () => {
     const result = await resolveLectureChatEvidence(await load(), '什么是惯性');
     expect(mocks.search).toHaveBeenCalledWith(expect.objectContaining({ revisionIds: ['primary-revision'], sectionIds: ['selected-section'] }));
     expect(mocks.search).toHaveBeenCalledWith(expect.objectContaining({ revisionIds: ['secondary-revision'], sectionIds: ['secondary-section'] }));
+    const shared = mocks.search.mock.calls[0][0].searchContext;
+    expect(mocks.search.mock.calls[1][0].searchContext).toBe(shared);
+    expect(shared.dispose).toHaveBeenCalledOnce();
     expect(mocks.records.mock.calls[0][0].where.id.in).toEqual(['primary-revision', 'secondary-revision']);
     expect(result.citations.map(item => item.revisionId)).toEqual(['primary-revision', 'secondary-revision']);
     expect(result.prompt).toContain('primary-revision真实原文');
@@ -373,6 +376,21 @@ describe('lecture chat original textbook evidence', () => {
     expect(result.degraded).toBe(false);
     expect(lectureChatSystemPrompt(await load(), result)).toContain('仍可运用你掌握的可靠通用知识清楚解答');
     expect(mocks.search).not.toHaveBeenCalled();
+  });
+
+  it('stops optional retrieval at its budget and still cites authorized originals', async () => {
+    const context = await load();
+    vi.useFakeTimers();
+    try {
+      mocks.search.mockImplementation(() => new Promise(() => undefined));
+      const deadline = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+      const result = resolveLectureChatEvidence(context, '什么是惯性');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(timeout).toHaveBeenCalledWith(2000);
+      deadline.abort();
+      expect(await result).toMatchObject({ degraded: true, citations: expect.arrayContaining([expect.objectContaining({ revisionId: 'primary-revision' })]) });
+    } finally { vi.restoreAllMocks(); vi.useRealTimers(); }
   });
 
   it('cancels pending retrieval promptly and never misreports cancellation as missing evidence', async () => {

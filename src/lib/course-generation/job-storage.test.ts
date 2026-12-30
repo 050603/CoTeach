@@ -62,31 +62,30 @@ describe("V2 generation job persistence", () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 
-  it('archives the spent native render reservation before an explicit full replacement', async () => {
-    const state = { status: 'claimed', sectionId: 'section', requestFingerprint: 'previous-request',
-      canvasFingerprint: 'original-canvas', modelFingerprint: 'teacher-model' };
-    mocks.drafts.mockResolvedValue([{ step: 'native-render-repair:section', state }]);
-    await contentGenerationJobs.replace({ where: { id: 'job' }, checkpointPolicy: 'all', data: { status: 'queued' } });
-    expect(mocks.drafts).toHaveBeenCalledWith({ where: { jobId: 'job', OR: expect.arrayContaining([
-      { step: { startsWith: 'native-render-repair:' } },
-    ]) } });
-    expect(mocks.saveCheckpoint).toHaveBeenCalledWith(expect.objectContaining({
-      create: { jobId: 'job', step: 'authoring-history:v1:native-render-repair:section', state }, update: {},
-    }));
-    expect(mocks.saveCheckpoint.mock.invocationCallOrder.at(-1)).toBeLessThan(mocks.deleteCheckpoints.mock.invocationCallOrder[0]);
-  });
-  it('archives raw drafts and spent requests before an explicit regeneration reset', async () => {
-    mocks.drafts.mockResolvedValue([{ step: 'authoring-response:page:content', state: { text: '{invalid' } },
-      { step: 'stage-attempt:page:content', state: { attemptsStarted: 1, status: 'response' } }]);
+  it('archives drafts and spent requests in one database operation under the individual job lock', async () => {
     await contentGenerationJobs.replace({ where: { id: 'job' },
       checkpointPolicy: { prefixes: ['authoring-response:', 'stage-attempt:'] }, data: { status: 'queued' } });
-    expect(mocks.saveCheckpoint).toHaveBeenCalledWith(expect.objectContaining({
-      create: { jobId: 'job', step: 'authoring-history:v1:authoring-response:page:content', state: { text: '{invalid' } }, update: {},
-    }));
-    expect(mocks.saveCheckpoint).toHaveBeenCalledWith(expect.objectContaining({
-      create: { jobId: 'job', step: 'authoring-history:v1:stage-attempt:page:content', state: { attemptsStarted: 1, status: 'response' } }, update: {},
-    }));
-    expect(mocks.saveCheckpoint.mock.invocationCallOrder.at(-1)).toBeLessThan(mocks.deleteCheckpoints.mock.invocationCallOrder[0]);
+    const [lock, archive, usage] = mocks.lock.mock.calls;
+    expect(lock[0].join('')).toContain('pg_advisory_xact_lock_shared');
+    expect(lock[0].join('')).toContain('FOR UPDATE OF job');
+    expect(archive[0].join('')).toContain('INSERT INTO "GenerationCheckpoint"');
+    expect(archive[0].join('')).toContain('ON CONFLICT ("jobId", step) DO NOTHING');
+    expect(archive.slice(1)).toEqual(['authoring-history:v1:', 'job', expect.arrayContaining([
+      'native-render-repair:%', 'stage-attempt:%', 'authoring-response:%', 'stage:%', 'page:%',
+    ])]);
+    expect(usage[0].join('')).toContain("jsonb_build_object('request', request)");
+    expect(usage[1]).toBe('authoring-history:v1:usage-summary');
+    expect(mocks.find.mock.calls[0][0].omit).toEqual({ request: true, result: false, qualityReport: true });
+    expect(mocks.drafts).not.toHaveBeenCalled();
+    expect(mocks.lock.mock.invocationCallOrder[1]).toBeLessThan(mocks.deleteCheckpoints.mock.invocationCallOrder[0]);
+  });
+  it('omits large unselected fields and preserves fields needed by a residual filter', async () => {
+    await contentGenerationJobs.findUnique({ where: { courseId: 'template' }, select: { status: true } });
+    await designGenerationJobs.findUnique({ where: { courseId: 'template', AND: [{ result: 'expected' }] },
+      select: { status: true, request: true } });
+    expect(mocks.find.mock.calls.map(([args]) => args.omit)).toEqual([
+      { request: true, result: true, qualityReport: true }, { request: false, result: false, qualityReport: true },
+    ]);
   });
   it.each(['prepared-outlines', 'all'] as const)('archives trusted old classroom origins before %s replacement clears output', async (checkpointPolicy) => {
     mocks.find.mockResolvedValue([{ ...row(), status: 'COMPLETED', result: { id: 'old-test' }, request: { id: 'foreign-injected' } }]);

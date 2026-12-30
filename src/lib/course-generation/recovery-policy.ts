@@ -1,7 +1,7 @@
 import type { CourseGenerationJob } from './job-storage';
 import type { loadGenerationCheckpoints } from './checkpoint-storage';
 import { fingerprintGenerationValue, fingerprintSceneOutline, type SceneGenerationCheckpointStage } from './page-checkpoints';
-import { fingerprintStageAuthoringInput } from './authoring-checkpoints';
+import { fingerprintStageAuthoringInput, indexStageAuthoringAcceptances } from './authoring-checkpoints';
 import { INVALID_SPOKEN_SECTION_STRUCTURE, spokenSectionPagesIssue } from '@/lib/course-design/spoken-section-response';
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import { PROVIDER_ADMISSION_STAGE, PROVIDER_ADMISSION_TIMEOUT, PROVIDER_ADMISSION_TIMEOUT_MESSAGE } from './provider-admission-wait';
@@ -112,6 +112,12 @@ export function generationRecoverySourceFingerprint(request: unknown): string {
   return fingerprintGenerationValue(value);
 }
 
+function hasSavedClassroom(saved: SavedGenerationCheckpoints): boolean {
+  const finalization = recoveryRecord(saved.courseFinalization);
+  const scenes = recoveryRecord(finalization.generated).scenes;
+  return finalization.recoveryHasScenes === true || Array.isArray(scenes) && scenes.length > 0;
+}
+
 function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCheckpoints,
   job: CourseGenerationJob, metadata: Record<string, unknown>,
   pending?: { attempt?: Record<string, unknown>; response: Record<string, unknown>; outline: Record<string, unknown> }): { artifactId: string; stage: string; response: Record<string, unknown>; started: boolean } {
@@ -152,28 +158,52 @@ function unfinishedArtifact(kind: 'design' | 'content', saved: SavedGenerationCh
     && job.error?.includes(`辅助阶段 ${row.key}`));
   if (auxiliary && typeof auxiliary.key === 'string') return { artifactId: `aux:${auxiliary.key}`,
     stage: auxiliary.key, response: auxiliary, started: Number(auxiliary.attemptsStarted) > 0 };
-  const accepted = pending ? [] : (saved.stages ?? []).map(recoveryRecord);
-  const attempts = pending ? (pending.attempt ? [pending.attempt] : []) : (saved.stageAttempts ?? []).map(recoveryRecord);
-  // The reported failure can belong to a different page from the most
-  // recent attempt when generation runs several pages concurrently.
-  const failed = attempts.findLast((row) => (!artifactId || row.pageKey === artifactId) && (!stage || row.stage === stage)
-    && Number(row.attemptsStarted) > 0 && !accepted.some((checkpoint) =>
-      checkpoint.pageKey === row.pageKey && checkpoint.stage === row.stage && checkpoint.outlineFingerprint === row.outlineFingerprint
-      && checkpoint.modelFingerprint === row.modelFingerprint && checkpoint.inputFingerprint === row.inputFingerprint
-      && checkpoint.recoveryFirstDraft !== true
-      && recoveryRecord(recoveryRecord(checkpoint.payload).teachingAnimationGeneration).stage !== 'first-draft'));
-  const responses = pending ? [pending.response] : (saved.authoringResponses ?? []).map(recoveryRecord);
   const requestedOutlines = recoveryRecord(job.request).sceneOutlines;
-  const outline = pending?.outline ?? [...(Array.isArray(requestedOutlines) ? requestedOutlines : []),
-    ...(Array.isArray(saved.preparedOutlines) ? saved.preparedOutlines : [])].map(recoveryRecord).findLast((row) => row.id === failed?.pageKey);
-  // A stage receipt identifies compilation input. Its paid response also
-  // fingerprints the authoring protocol; comparing the two hashes directly
-  // loses complete drafts and incorrectly opens a replacement model request.
-  const authoringInput = failed && typeof failed.inputFingerprint === 'string' && outline
-    && ['slide', 'interactive', 'quiz', 'pbl'].includes(String(outline.type))
-    && ['content', 'reviewed-content', 'narration', 'actions'].includes(String(failed.stage))
-    ? fingerprintStageAuthoringInput(outline as Pick<SceneOutline, 'type'>,
-      failed.stage as SceneGenerationCheckpointStage, failed.inputFingerprint) : undefined;
+  const outlines = new Map((pending ? [pending.outline] : [...(Array.isArray(requestedOutlines) ? requestedOutlines : []),
+    ...(Array.isArray(saved.preparedOutlines) ? saved.preparedOutlines : [])]).map(recoveryRecord).map(row => [row.id, row]));
+  const authoringFingerprint = (row: Record<string, unknown>) => {
+    const outline = outlines.get(row.pageKey);
+    return typeof row.inputFingerprint === 'string' && outline && ['slide', 'interactive', 'quiz', 'pbl'].includes(String(outline.type))
+      && ['content', 'reviewed-content', 'narration', 'actions'].includes(String(row.stage))
+      ? fingerprintStageAuthoringInput(outline as Pick<SceneOutline, 'type'>,
+        row.stage as SceneGenerationCheckpointStage, row.inputFingerprint) : undefined;
+  };
+  const stageKey = (row: Record<string, unknown>) => JSON.stringify([row.pageKey, row.stage]);
+  const compiled = new Map((pending ? [] : saved.stages ?? []).map(recoveryRecord).map(row => [stageKey(row), row]));
+  const accepted = indexStageAuthoringAcceptances(pending ? [] : saved.authoringAcceptances ?? []);
+  const delivered = new Map((!artifactId && hasSavedClassroom(saved) ? saved.pages ?? [] : []).map(recoveryRecord)
+    .filter(row => row.recoveryHasScene === true || row.scene && typeof row.scene === 'object' && !Array.isArray(row.scene))
+    .map(row => [row.pageKey, row]));
+  const attempts = pending ? (pending.attempt ? [pending.attempt] : []) : (saved.stageAttempts ?? []).map(recoveryRecord);
+  // A parallel sibling can finish later than the reported failure. Never
+  // infer a new failure from its native compiler changing the input hash.
+  const failed = attempts.findLast(row => {
+    if ((artifactId && row.pageKey !== artifactId) || (stage && row.stage !== stage) || !(Number(row.attemptsStarted) > 0)) return false;
+    const checkpoint = compiled.get(stageKey(row));
+    if (!checkpoint || checkpoint.modelFingerprint !== row.modelFingerprint || checkpoint.recoveryFirstDraft === true
+      || recoveryRecord(recoveryRecord(checkpoint.payload).teachingAnimationGeneration).stage === 'first-draft') return true;
+    const sameOutline = checkpoint.outlineFingerprint === row.outlineFingerprint;
+    const identity = recoveryRecord(row.requestIdentity);
+    if (sameOutline && (checkpoint.inputFingerprint === row.inputFingerprint
+      || identity.kind === 'local-repair' && typeof identity.parentInputFingerprint === 'string'
+        && checkpoint.inputFingerprint === identity.parentInputFingerprint)) return false;
+    const paidDraftAccepted = accepted(row, authoringFingerprint(row));
+    if (sameOutline && paidDraftAccepted) return false;
+    // Historical completed classrooms can predate per-request receipts. An
+    // already delivered narration or accepted paginated slide is not evidence
+    // that this page failed. Replay still validates the current page identity.
+    const page = delivered.get(row.pageKey);
+    const deliveredStage = page && row.status === 'response' && typeof row.modelFingerprint === 'string'
+      && page.modelFingerprint === row.modelFingerprint && typeof checkpoint.outlineFingerprint === 'string'
+      && page.outlineFingerprint === checkpoint.outlineFingerprint;
+    const legacyNarration = sameOutline && row.stage === 'narration' && row.requestScoped !== true
+      && !saved.authoringResponses?.length && !saved.authoringAcceptances?.length;
+    const paginatedSlide = paidDraftAccepted && row.stage === 'content' && outlines.get(row.pageKey)?.type === 'slide'
+      && typeof checkpoint.inputFingerprint === 'string' && page?.inputFingerprint === checkpoint.inputFingerprint;
+    return !(deliveredStage && (legacyNarration || paginatedSlide));
+  });
+  const responses = pending ? [pending.response] : (saved.authoringResponses ?? []).map(recoveryRecord);
+  const authoringInput = failed && authoringFingerprint(failed);
   const response = failed ? responses.findLast((row) => row.pageKey === failed.pageKey && row.stage === failed.stage
     && row.outlineFingerprint === failed.outlineFingerprint && row.modelFingerprint === failed.modelFingerprint
     && (row.inputFingerprint === failed.inputFingerprint || authoringInput !== undefined
@@ -253,8 +283,7 @@ function planRecovery(kind: 'design' | 'content', job: CourseGenerationJob, save
     target.started = false;
   }
   if (kind === 'content' && failureCode === 'COURSE_REQUIRED_RESOURCES_INCOMPLETE'
-    && (recoveryRecord(saved.courseFinalization).recoveryHasScenes === true
-      || Array.isArray(recoveryRecord(recoveryRecord(saved.courseFinalization).generated).scenes))) {
+    && hasSavedClassroom(saved)) {
     // Resource validation happens after the complete classroom is durable.
     // Restore it and recheck files; old native authoring hashes do not license
     // a replacement of already saved pages, narration or paid requests.
@@ -279,7 +308,8 @@ function planRecovery(kind: 'design' | 'content', job: CourseGenerationJob, save
     && cannotRecompileSpokenSection(target.response, metadata, target.artifactId, job.error);
   const canRecompile = complete && !unexecutableSpokenSection && !attempts.some((attempt) => attempt.strategy === 'recompile');
   const strategy: RecoveryStrategy = canRecompile ? 'recompile' : !target.started && !complete
-    && (category === 'finalization' || category === 'infrastructure')
+    && (category === 'finalization' || category === 'infrastructure'
+      || kind === 'content' && category === 'unknown-result' && target.artifactId === 'course-finalization' && hasSavedClassroom(saved))
     ? 'resume' : spent === 0 ? 'targeted-repair' : 'alternate-generation';
   if (!canRecompile && spent >= 2) return { ...unavailable, action: 'inspect', category, artifactId: target.artifactId,
     stage: target.stage, cycleId, requestState,

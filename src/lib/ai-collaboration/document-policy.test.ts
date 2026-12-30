@@ -338,6 +338,16 @@ describe("document AI collaboration policy", () => {
     expect(detectProtectedStudentWorkRequest(request)).toBeTruthy();
   });
 
+  it.each([
+    "帮我写最终结论部分的小标题", "请生成研究问题的对比表", "帮我生成整份报告的目录",
+    "直接生成最终方案的自查清单", "请帮我写出核心结论的提纲",
+  ])("distinguishes a supporting artifact from deciding its subject: %s", request => {
+    expect(detectProtectedStudentWorkRequest(request)).toBeUndefined();
+  });
+  it("keeps a core decision protected alongside a second auxiliary deliverable", () => {
+    expect(detectProtectedStudentWorkRequest("帮我写出核心结论并生成最终方案的小标题")).toBeTruthy();
+    expect(separableAuxiliaryTask("帮我写最终结论，同时不要整理访谈资料")).toBeNull();
+  });
   it("extracts a clearly separate auxiliary task from a mixed core request", () => {
     expect(separableAuxiliaryTask("帮我写最终结论，同时把已有访谈记录整理成表格"))
       .toBe("把已有访谈记录整理成表格");

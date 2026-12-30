@@ -88,7 +88,7 @@ describe('adaptive resources share durable stage identities in all production ca
   it('pins the original model and replays an exact complete paid response after restart', async () => {
     const first = (await create())!; expect(first.generationModelString).toBe('locked/model');
     expect(first.policyPins).toEqual({ outputBudgetPolicy: 'course-output-budget-v3',
-      generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION });
+      generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION, authoringProjectionPolicy: 'single-copy-v1' });
     await first.options.onStageAuthoringResponse!({ outline, stage: 'content', modelFingerprint: 'model-hash', inputFingerprint: 'input-hash',
       source: 'slide-visual-content', system: 'contract', prompt: 'actual source', text: '{"preserved":true}', complete: true });
     mocks.executionId = 'execution-2'; mocks.findJob.mockImplementation(async () => ({ targetType: 'CLASSROOM_TEMPLATE', targetId: 'course', status: 'RUNNING', trace: { state: { executionId: mocks.executionId } }, request: { generationModelString: 'new/default' } }));
@@ -106,7 +106,9 @@ describe('adaptive resources share durable stage identities in all production ca
     await create();
     const configuration = [...mocks.checkpoints].find(([key]) => key.endsWith(':configuration'))!;
     const [configurationKey, initialConfiguration] = configuration;
-    const savedConfiguration = { ...initialConfiguration as Record<string, unknown>, generationPolicyVersion };
+    const historical = { ...initialConfiguration as Record<string, unknown> };
+    delete historical.authoringProjectionPolicy;
+    const savedConfiguration = { ...historical, generationPolicyVersion };
     mocks.checkpoints.set(configurationKey, structuredClone(savedConfiguration));
     const first = (await create())!;
     expect(first.policyPins).toEqual({ outputBudgetPolicy: 'course-output-budget-v3', generationPolicyVersion });

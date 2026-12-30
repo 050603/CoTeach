@@ -82,6 +82,11 @@ const nextConfig: NextConfig = {
   // cannot remove chunks owned by a concurrently running `.next/dev` server.
   // Containers explicitly keep `.next` because their copy paths use it.
   distDir: process.env.NEXT_DIST_DIR?.trim() || ".next",
+  // A stopped dev server may still have validators for routes since removed.
+  // Check this build's generated routes with the same strict project as typecheck.
+  ...(process.env.NEXT_DIST_DIR?.trim() === ".next-build"
+    ? { typescript: { tsconfigPath: "tsconfig.check.json" } }
+    : {}),
   // Uploads live on a runtime volume and must never be copied into the
   // standalone image. Node file tracing cannot infer this from a dynamic
   // stored filename, so keep project/runtime data out of these route traces.

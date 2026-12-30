@@ -28,7 +28,8 @@ let started = false;
 let stopping = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 const controllers = new Map<string, AbortController>();
-const activeRuns = new Map<string, Promise<void>>();
+let activeTick: Promise<void> | undefined;
+const activeRuns = new Set<Promise<void>>();
 function json(value: unknown): Prisma.InputJsonValue { return JSON.parse(JSON.stringify(value)); }
 function stableId(value: string): string {
   const digest = createHash("sha256").update(value).digest("hex");
@@ -128,7 +129,7 @@ async function ensureLaunchPreview(resourcePackage: CourseResourcePackage, reque
     const id = stableId(`${sourceId}:adapted:${resourcePackage.adaptation.draftSignature}`);
     const storageKey = `${id}.pptx`;
     const target = path.join(resourcePackageDataDir(), storageKey);
-    const original = await readPrivatePackageFile(sourceId, request.requestedBy);
+    const original = await readPrivatePackageFile(sourceId, request.requestedBy, launch.sha256);
     const bytes = await writeClassroomPresentation(buildAdaptedLaunchPages(resourcePackage.draft, launch.format === "pdf" ? undefined : original.bytes), resourcePackage.draft.courseName);
     await writeFile(/* turbopackIgnore: true */ target, bytes, { mode: 0o644 });
     const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -138,7 +139,7 @@ async function ensureLaunchPreview(resourcePackage: CourseResourcePackage, reque
     launch = { id, fileName, url: `/api/uploads/${id}`, sha256 };
     resourcePackage.classroomPresentation = launch;
   }
-  const { file, filePath } = await readPrivatePackageFile(launch.id, request.requestedBy);
+  const { file, filePath } = await readPrivatePackageFile(launch.id, request.requestedBy, launch.sha256);
   if (launch.format === "pdf" || file.mimeType === "application/pdf") {
     signal.throwIfAborted();
     resourcePackage.launchResourceId = file.id;
@@ -181,6 +182,14 @@ async function ensureLaunchPreview(resourcePackage: CourseResourcePackage, reque
 }
 
 export async function runResourcePackageJob(jobId: string): Promise<void> {
+  if (stopping) return;
+  // The request-bound fallback can enter here independently of the polling worker.
+  const run = claimResourcePackageJob(jobId);
+  activeRuns.add(run);
+  try { await run; } finally { activeRuns.delete(run); }
+}
+
+async function claimResourcePackageJob(jobId: string): Promise<void> {
   const executionId = randomUUID();
   const claimed = await resourcePackageJobs.updateMany({ where: { id: jobId, status: "queued" }, data: {
     status: "running", step: "extract", startedAt: new Date(), lastHeartbeatAt: new Date(),
@@ -190,6 +199,11 @@ export async function runResourcePackageJob(jobId: string): Promise<void> {
   if (!claimed.count) return;
   const job = await resourcePackageJobs.findUnique({ where: { id: jobId } });
   if (!job || job.executionId !== executionId) return;
+  if (stopping) {
+    await resourcePackageJobs.updateMany({ where: { id: jobId, status: "running", executionId },
+      data: { status: "queued", executionId: null, executionOwner: null, leaseExpiresAt: null, message: "服务恢复后继续处理资源包" } });
+    return;
+  }
   return runWithGenerationExecution({ jobId, courseId: job.courseId, executionId }, () => processResourcePackage(job, executionId));
 }
 
@@ -217,8 +231,10 @@ async function processResourcePackage(job: CourseGenerationJob, executionId: str
   let result: ResourcePackageResult = packageResult(job);
   try {
     await assertGenerationCourseActive(job.courseId);
+    controller.signal.throwIfAborted();
     if (!result.package || result.package.id !== request.uploadId || result.package.revision !== request.revision) {
-      const { bytes } = await readPrivatePackageFile(request.uploadId, request.requestedBy);
+      const { bytes } = await readPrivatePackageFile(request.uploadId, request.requestedBy, request.source?.sha256);
+      controller.signal.throwIfAborted();
       const identified = identifyResourcePackage(readBoundedZip(bytes), request.selections);
       result = { candidates: identified.candidates };
       if (identified.needsSelection) {
@@ -280,28 +296,25 @@ async function tick(): Promise<void> {
       status: "queued", message: "服务恢复后继续处理资源包",
       executionId: null, executionOwner: null, leaseExpiresAt: null,
     } });
-    const job = await resourcePackageJobs.findFirst({ where: { status: "queued" }, orderBy: { createdAt: "asc" } });
-    if (job) {
-      const run = runResourcePackageJob(job.id);
-      activeRuns.set(job.id, run);
-      try { await run; } finally { if (activeRuns.get(job.id) === run) activeRuns.delete(job.id); }
-    }
+    if (stopping) return;
+    const job = await resourcePackageJobs.findWorkerCandidate({ where: { status: "queued" }, orderBy: { createdAt: "asc" } });
+    if (job && !stopping) await runResourcePackageJob(job.id);
   } catch { console.warn("[resource-package] Queue temporarily unavailable; will retry"); }
-  finally { if (!stopping) { timer = setTimeout(() => void tick(), POLL_MS); timer.unref?.(); } }
+  finally { if (!stopping) { timer = setTimeout(startTick, POLL_MS); timer.unref?.(); } }
+}
+function startTick() {
+  activeTick = tick();
 }
 export async function startResourcePackageWorker(): Promise<void> {
   if (started) return;
   started = true; stopping = false;
-  void tick();
+  startTick();
 }
 export async function stopResourcePackageWorker(): Promise<void> {
-  stopping = true; started = false;
+  stopping = true;
   if (timer) clearTimeout(timer);
   for (const controller of controllers.values()) controller.abort();
-  if (activeRuns.size) {
-    await Promise.race([
-      Promise.allSettled([...activeRuns.values()]),
-      new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
-    ]);
-  }
+  await Promise.allSettled([activeTick, ...activeRuns]);
+  activeTick = undefined;
+  started = false;
 }

@@ -1,3 +1,5 @@
+import { documentRequestFailureDetails } from "./document-request-failure";
+import { firstAnswerTimer } from "@/lib/observability/classroom-ai";
 import { canStudentAccessStage } from "@/lib/classroom/early-project-access";
 import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
 import { randomUUID } from "node:crypto";
@@ -305,7 +307,7 @@ async function callCodeModel(
     return await callLLM(messages, {
       jsonMode: true,
       abortSignal: signal,
-      thinkingScenario: "ai-copilot",
+      thinkingScenario: "project-teammate",
       maxTransientRetries: TRANSIENT_RETRIES,
       ...(text ? { onTextDelta: text.push, onTextReset: text.reset } : {}),
     });
@@ -315,7 +317,7 @@ async function callCodeModel(
     return callLLM(messages, {
       jsonMode: false,
       abortSignal: signal,
-      thinkingScenario: "ai-copilot",
+      thinkingScenario: "project-teammate",
       maxTransientRetries: TRANSIENT_RETRIES,
       ...(text ? { onTextDelta: text.push, onTextReset: text.reset } : {}),
     });
@@ -340,6 +342,11 @@ function failureResponse(error: unknown): Response {
     return Response.json({ error: "AI_NOT_CONFIGURED", message: "AI 服务尚未配置，请联系教师或管理员。" }, { status: 503 });
   }
   if (error instanceof LlmCallFailedError) {
+    if (error.status === 401 || error.status === 403) {
+      const code = "AI_PROVIDER_ACCESS_DENIED";
+      const details = documentRequestFailureDetails(code);
+      return Response.json({ error: code, message: details.failureMessage, retryable: details.retryable }, { status: 503 });
+    }
     return Response.json({ error: "AI_UPSTREAM_FAILED", message: "AI 服务刚才出现短暂波动，请重新发送。本次没有修改代码。" }, { status: error.status === 429 ? 429 : 503 });
   }
   return Response.json({ error: "AI_FAILED", message: "AI 组员暂时无法回应，请稍后重试。本次没有修改代码。" }, { status: 503 });
@@ -434,6 +441,10 @@ async function deleteCode(request: NextRequest) {
   return Response.json({ ok: true, changed });
 }
 
+function codeGenerationFingerprint(prompts: { system: string; user: string }) {
+  return codeRequestDigest({ version: SINGLE_GENERATION_VERSION, prompts });
+}
+
 type QueuedCodeExecution = { job: QueuedCodeReview; signal: AbortSignal; completion: Awaited<ReturnType<typeof resumeCodeRequest>> };
 export async function executeQueuedCodeReview(job: QueuedCodeReview, stopSignal: AbortSignal): Promise<Response> {
   const signal = AbortSignal.any([stopSignal, AbortSignal.timeout(COLLABORATION_EXECUTION_TIMEOUT_MS)]);
@@ -450,7 +461,11 @@ export async function executeQueuedCodeReview(job: QueuedCodeReview, stopSignal:
     || stableCodeDigest(original.context) !== stableCodeDigest(job.snapshot.context)) {
     throw new DocumentReviewScopeChanged('REVIEW_INPUT_CHANGED');
   }
-  if (await codeBackgroundRequestId({ prompts: original.prompts, action: job.snapshot.task.intent,
+  // The provider is part of admission, but a completed generation needs no
+  // provider at all. Only replay the exact paid bytes for these frozen prompts.
+  const saved = job.preparedResponse?.singleGeneration as { raw?: unknown; fingerprint?: unknown } | undefined;
+  const replay = typeof saved?.raw === "string" && saved.fingerprint === codeGenerationFingerprint(job.snapshot.prompts);
+  if (!replay && await codeBackgroundRequestId({ prompts: original.prompts, action: job.snapshot.task.intent,
     language: String(job.snapshot.body.language), context: original.context }) !== (job.snapshot.baseRequestId ?? job.snapshot.task.requestId)) {
     throw new DocumentReviewScopeChanged('REVIEW_INPUT_CHANGED');
   }
@@ -636,7 +651,7 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
   const generateOnce = (task: { preparedResponse?: Record<string, unknown>; checkpoint?: (patch: Record<string, unknown>) => Promise<void> },
     prompts: { system: string; user: string }, text?: ReturnType<typeof createCollaborationTextProjector>,
     support?: Awaited<ReturnType<typeof resolveProjectSupportContext>>) => singleGeneration({
-      fingerprint: codeRequestDigest({ version: SINGLE_GENERATION_VERSION, prompts }), prepared: task.preparedResponse,
+      fingerprint: codeGenerationFingerprint(prompts), prepared: task.preparedResponse,
       generate: () => model(prompts, text), signal,
       checkpoint: patch => task.checkpoint!({ ...patch, ...(support ? { courseSupportSnapshot: support } : {}) }),
       record: async () => { /* Exact paid bytes are retained in the private task checkpoint. */ },
@@ -1016,7 +1031,7 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
 }
 
 export const POST = withReadApiBoundary(async (request: NextRequest) => wantsCollaborationStream(request)
-  ? streamCollaborationResponse(() => postCode(request)) : postCode(request));
+  ? streamCollaborationResponse(() => postCode(request), { observe: firstAnswerTimer("code-collaboration") }) : postCode(request));
 
 export const DELETE = withReadApiBoundary(deleteCode);
 

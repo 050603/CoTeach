@@ -33,6 +33,62 @@ function fixture(edits: unknown[] = [{ elementId: 'text', top: 400, height: 70 }
 }
 
 describe('bounded native render geometry repair', () => {
+  function captionFixture() {
+    const input = fixture();
+    const label = input.content.elements[0]!;
+    Object.assign(label, { top: 140, left: 60 });
+    input.content.elements.push({ id: 'formula', type: 'latex', left: 60, top: 176, width: 400, height: 72,
+      rotate: 0, latex: 'x=2', html: '<span>x=2</span>' });
+    const initialAudit = auditResult(finding('collision-formula'), finding('small-type', 'formula'));
+    initialAudit.measurements = [
+      { id: 'text', type: 'text', box: { left: 60, top: 140, width: 800, height: 40 }, text: '标签',
+        textRects: [{ left: 70, top: 158, width: 100, height: 21 }] },
+      { id: 'formula', type: 'latex', box: { left: 60, top: 176, width: 400, height: 72 }, text: 'x=2',
+        textRects: [{ left: 70, top: 198, width: 100, height: 22 }], fontSize: 15.6 },
+    ];
+    input.audit.mockReset().mockResolvedValue(auditResult());
+    return { ...input, initialAudit, tryMeasuredCaptions: true };
+  }
+  it('verifies a local caption shift and formula frame expansion without claiming the paid attempt', async () => {
+    const input = captionFixture();
+    const original = structuredClone(input.content);
+    const result = await repairNativeRenderOnce(input);
+    expect(result).toMatchObject({ adopted: 'patch', attempted: false, finalAudit: { issues: [] } });
+    expect(result.content.elements).toEqual([{ ...original.elements[0], top: 129 }, { ...original.elements[1], height: 84 }]);
+    expect(input.content).toEqual(original);
+    expect(input.audit).toHaveBeenCalledOnce();
+    expect(input.claimAttempt).not.toHaveBeenCalled();
+    expect(input.aiCall).not.toHaveBeenCalled();
+  });
+
+  it('keeps a formula and its caption together when the next row limits vertical space', async () => {
+    const input = captionFixture();
+    input.initialAudit.measurements!.push({ id: 'next', type: 'table', text: '', textRects: [],
+      box: { left: 60, top: 257, width: 800, height: 150 } });
+    const result = await repairNativeRenderOnce(input);
+    expect(result.content.elements).toEqual([
+      { ...input.content.elements[0], top: 124 }, { ...input.content.elements[1], top: 171, height: 78 },
+    ]);
+    expect(input.claimAttempt).not.toHaveBeenCalled();
+    expect(input.aiCall).not.toHaveBeenCalled();
+  });
+
+  it.each(['new-overlap', 'unavailable', 'locked', 'grouped', 'historical'])(
+    'does not replace the original with an unverified caption adjustment (%s)', async condition => {
+      const input = captionFixture();
+      input.claimAttempt.mockResolvedValue(false);
+      if (condition === 'locked') input.content.elements[0]!.lock = true;
+      if (condition === 'grouped') input.content.elements[0]!.groupId = 'group';
+      if (condition === 'historical') input.tryMeasuredCaptions = false;
+      if (condition === 'new-overlap') input.audit.mockResolvedValue(auditResult(finding('collision-new')));
+      if (condition === 'unavailable') input.audit.mockRejectedValue(new Error('offline'));
+      const original = structuredClone(input.content);
+      const result = await repairNativeRenderOnce(input);
+      expect(result.adopted).toBe('original');
+      expect(result.content).toEqual(original);
+      expect(input.aiCall).not.toHaveBeenCalled();
+    });
+
   it.each(['small-type', 'invisible-text'])('skips uneditable %s without claiming a request', async (kind) => {
     const input = fixture();
     input.audit.mockReset().mockResolvedValue(auditResult(finding(kind)));

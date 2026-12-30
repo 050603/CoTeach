@@ -4,7 +4,7 @@ import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { CLASSROOM_MEDIA_ORIGIN_PREFIX, saveFinalizationMediaOrigins } from './classroom-media-origin';
 import { SECTION_CAPACITY_CHECKPOINT_PREFIX } from './section-capacity-checkpoints';
 import { SOURCE_CONTENT_CHECKPOINT_PREFIX, SOURCE_NARRATION_BASELINE_STEP } from './source-content-acceptance';
-import { readRecoveryCheckpointRows, type CheckpointRow } from './recovery-checkpoint-read';
+import { readDesignResponseEvidence, readRecoveryCheckpointRows, type CheckpointRow } from './recovery-checkpoint-read';
 
 export const PREPARED_OUTLINES_STEP = "prepared-outlines";
 export const TEACHING_BLUEPRINT_STEP = "teaching-blueprint";
@@ -25,6 +25,48 @@ const designCheckpointSteps = {
 };
 type CheckpointRead = { responseMode?: 'full' | 'metadata'; designStage?: never }
   | { designStage: keyof typeof designCheckpointSteps; responseMode?: never };
+
+const designResponseSteps = [
+  [KNOWLEDGE_STRUCTURE_STEP, KNOWLEDGE_STRUCTURE_ATTEMPT_STEP, 'design-authoring:knowledgePoints'],
+  [AI_DURATION_STEP, AI_DURATION_ATTEMPT_STEP, 'design-authoring:aiDurationPlanning'],
+  [TEACHING_BLUEPRINT_STEP, TEACHING_BLUEPRINT_ATTEMPT_STEP, 'design-authoring:teachingBlueprint'],
+] as const;
+
+function checkpointObject(value: Prisma.JsonValue | undefined) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+}
+
+/** Recover only the two gaps between authoring and validation. An interrupted
+ * write can leave the response without a stage row. Older rejected projections
+ * can retain the body but lose its completion flag. Never replace a candidate. */
+async function restoreDesignEvidence(rows: CheckpointRow[], jobId: string,
+  reader?: Pick<Prisma.TransactionClient, '$queryRaw'>, metadataOnly = false) {
+  for (const [stageStep, attemptStep, responseStep] of designResponseSteps) {
+    const attempt = checkpointObject(rows.find(row => row.step === attemptStep)?.state);
+    if (attempt?.schemaVersion !== 1 || typeof attempt.attemptsStarted !== 'number'
+      || !Number.isInteger(attempt.attemptsStarted) || attempt.attemptsStarted < 1
+      || typeof attempt.inputFingerprint !== 'string' || !attempt.inputFingerprint
+      || typeof attempt.modelFingerprint !== 'string' || !attempt.modelFingerprint) continue;
+    const sameRequest = (row: Prisma.JsonObject) => row.schemaVersion === 1
+      && row.inputFingerprint === attempt.inputFingerprint && row.modelFingerprint === attempt.modelFingerprint
+      && row.authoringRequestId === attempt.authoringRequestId;
+    const stageRow = rows.find(row => row.step === stageStep);
+    const stage = checkpointObject(stageRow?.state);
+    if (stageRow && (!stage || !sameRequest(stage) || stage.complete !== undefined
+      || (stage.status !== 'invalid-output' && stage.status !== 'rejected')
+      || (typeof stage.rawResponse !== 'string' && stage.recoveryHasRawResponse !== true))) continue;
+    const original = checkpointObject(reader
+      ? await readDesignResponseEvidence(reader, jobId, responseStep, stageStep, !!stage, metadataOnly || !!stage)
+      : rows.find(row => row.step === responseStep)?.state);
+    if (!original || !sameRequest(original) || original.status !== 'response-complete'
+      || typeof original.complete !== 'boolean') continue;
+    if (!reader && (typeof original.rawResponse !== 'string' || !original.rawResponse
+      || stage && stage.rawResponse !== original.rawResponse)) continue;
+    if (stageRow && stage) stageRow.state = { ...stage, complete: original.complete };
+    else rows.push({ step: stageStep, state: original });
+  }
+}
+
 function authoringHistory(rows: Array<{ step: string; state: Prisma.JsonValue }>) {
   const summaries: Array<{ version: string; request: Prisma.JsonValue | undefined }> = [];
   const stages = new Map<string, Prisma.JsonValue[]>();
@@ -70,6 +112,9 @@ export async function loadGenerationCheckpoints(jobId: string, options: Checkpoi
       ] } : {}) },
       select: { step: true, state: true },
     });
+  if (options.responseMode !== 'metadata') {
+    await restoreDesignEvidence(rows, jobId, options.designStage ? prisma : undefined);
+  }
   return collectGenerationCheckpoints(rows);
 }
 
@@ -108,12 +153,14 @@ function collectGenerationCheckpoints(rows: CheckpointRow[]) {
 
 export async function loadGenerationRecoveryCheckpoints(jobId: string, kind: 'design' | 'content',
   spokenResponseStep?: (saved: ReturnType<typeof collectGenerationCheckpoints>) => string | undefined) {
-  if (!spokenResponseStep) return collectGenerationCheckpoints(await readRecoveryCheckpointRows(prisma, jobId, kind));
+  if (kind === 'content') return collectGenerationCheckpoints(await readRecoveryCheckpointRows(prisma, jobId, kind));
   // Any legacy shape check must inspect the exact raw response from the same
   // snapshot as its attempt and identity. Concurrent teacher commands can retire it.
   return prisma.$transaction(async tx => {
-    const saved = collectGenerationCheckpoints(await readRecoveryCheckpointRows(tx, jobId, kind));
-    const step = spokenResponseStep(saved);
+    const rows = await readRecoveryCheckpointRows(tx, jobId, kind);
+    await restoreDesignEvidence(rows, jobId, tx, true);
+    const saved = collectGenerationCheckpoints(rows);
+    const step = spokenResponseStep?.(saved);
     const section = step && saved.spokenSections.find(row => row.step === step);
     if (section && section.state && typeof section.state === 'object' && !Array.isArray(section.state)) {
       const [draft] = await tx.$queryRaw<Array<{ raw: Prisma.JsonValue }>>`

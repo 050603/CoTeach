@@ -581,6 +581,16 @@ class LocalBackupTest(unittest.TestCase):
         with patch.object(backup, "sql", return_value=json.dumps([{"active": True, "status": "reserved"}])):
             self.assertEqual(backup.status(), 0)
 
+    def test_host_samples_both_filesystems_and_reports_missing_certificate_as_unknown(self):
+        with patch.object(backup, "unit_property", return_value="3"), \
+                patch.dict(backup.os.environ, OPENPBL_MONITORED_CERTIFICATE_FILE="/fixture/not-a-certificate"), \
+                patch.object(backup.subprocess, "run", side_effect=OSError("unavailable")), \
+                patch.object(backup.shutil, "disk_usage", side_effect=[SimpleNamespace(total=100, free=20),
+                                                                       SimpleNamespace(total=200, free=100)]):
+            sample = backup.host_telemetry()
+        self.assertEqual(sample, {"backupFreeRatio": 0.2, "dataFreeRatio": 0.5, "webRestarts": 3,
+                                  "workerRestarts": 3, "certificateConfigured": True})
+
     def test_local_monitor_reports_stale_state_and_recovery_only_on_changes(self):
         def unit_state(_unit, property_name):
             return "success" if property_name == "Result" else "active"

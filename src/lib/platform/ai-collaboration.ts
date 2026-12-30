@@ -139,7 +139,7 @@ export async function mutateAiCollaboration(claims: AuthClaims, participationId:
         { role: "system", content: `课堂资料：${prepared.classroomContext ?? ""}\n学生工作区：${prepared.workspaceContext ?? ""}` },
         ...messages.reverse().filter(m => { const metadata = m.metadata as Record<string, unknown> | null; return (m.role === "user" || m.role === "assistant") && metadata?.visibility !== "teacher-only" && !metadata?.excludedFromAiAt; }).map(m => ({ role: m.role as "user" | "assistant", content: m.content })),
       ], { abortSignal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000),
-        thinkingScenario: "ai-copilot" });
+        thinkingScenario: "project-teammate" });
       if (!answer.trim()) throw new Error("EMPTY_RESPONSE");
       await finishAiTask(prepared.taskId, answer, null);
     } catch {

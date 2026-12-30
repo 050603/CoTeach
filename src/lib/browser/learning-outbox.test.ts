@@ -1,8 +1,39 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { drainLearningWrites, enqueueLearningWrite, readLearningWrites } from './learning-outbox';
+import { drainLearningWriteBatches, drainLearningWrites, enqueueLearningWrite, readLearningWrites } from './learning-outbox';
 
 beforeEach(() => localStorage.clear());
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+it('rejects non-progressing batches and drains v1 snapshots with alternate JSON whitespace', async () => {
+  const key = 'openpbl.learning-outbox.v1:legacy:old';
+  localStorage.setItem(key, JSON.stringify({ id: 'old', createdAt: 1, value: 'kept' }, null, 2));
+  const send = vi.fn(async () => undefined);
+  await expect(drainLearningWriteBatches('legacy', send, 0)).rejects.toThrow(RangeError);
+  expect(send).not.toHaveBeenCalled();
+  await drainLearningWriteBatches('legacy', send);
+  expect(send).toHaveBeenCalledWith(['kept'], ['old']);
+  expect(localStorage.getItem(key)).toBeNull();
+});
+
+it('appends and drains a backlog without enumerating storage for every item or batch', async () => {
+  const keys = vi.spyOn(Storage.prototype, 'key');
+  for (let index = 0; index < 100; index++) enqueueLearningWrite('backlog', index, String(index));
+  expect(keys).not.toHaveBeenCalled();
+  const sent: number[] = [];
+  await drainLearningWrites<number>('backlog', async value => { sent.push(value); });
+  expect(sent).toEqual(Array.from({ length: 100 }, (_, index) => index));
+  expect(keys.mock.calls.length).toBeLessThanOrEqual(100);
+});
+
+it('re-seeds the scope clock after another tab persists a later event', () => {
+  vi.spyOn(Date, 'now').mockReturnValue(100);
+  enqueueLearningWrite('foreign-write', 1, 'first');
+  const key = 'openpbl.learning-outbox.v1:foreign-write:second';
+  const newValue = JSON.stringify({ id: 'second', createdAt: 300, value: 2 });
+  localStorage.setItem(key, newValue);
+  window.dispatchEvent(new StorageEvent('storage', { key, newValue }));
+  expect(enqueueLearningWrite('foreign-write', 3, 'third').createdAt).toBe(301);
+});
 
 it('retains a failed write across a new reader and removes it only after acknowledgement', async () => {
   enqueueLearningWrite('student-a:course-a', { completed: ['scene-1'] }, 'stable-id');

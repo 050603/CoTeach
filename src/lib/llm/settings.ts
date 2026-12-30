@@ -4,6 +4,9 @@ import type { AiProviderSettings, PublicAiProviderSettings } from "@/lib/session
 import type { LlmThinkingScenarioConfigs } from "@openmaic/lib/ai/thinking-scenarios";
 import type { ProviderId } from "@openmaic/lib/types/provider";
 import { getOrganizationAi, getOrganizationProvider, readOrganizationProviderKey } from "@/lib/organizations/ai-context";
+import { LlmNotConfiguredError } from "./errors";
+
+export type StudentAiScenario = "project-teammate" | "lecture-chat";
 
 const DATA_DIR = path.join(process.cwd(), ".openpbl-data");
 const SETTINGS_FILE = path.join(DATA_DIR, "ai-settings.json");
@@ -75,13 +78,14 @@ export function toPublicAiSettings(settings: AiProviderSettings): PublicAiProvid
  * 设置页配置 provider 但未通过 legacy 路径保存 ai-settings.json 时，
  * 由此桥接层让 legacy 路径也能读到设置页的配置。
  */
-async function readSettingsFromServerProviders(): Promise<ActiveAiSettings | null> {
+async function readSettingsFromServerProviders(onlyProvider?: string): Promise<ActiveAiSettings | null> {
   try {
     const { listProviders } = await import("@/lib/openmaic-bridge/provider-config-editor");
     const { PROVIDERS } = await import("@openmaic/lib/ai/providers");
     const { resolveProxy } = await import("@openmaic/lib/server/provider-config");
     const providers = await listProviders("providers");
     for (const [providerId, entry] of Object.entries(providers)) {
+      if (onlyProvider && (providerId !== onlyProvider || !entry.defaultModel?.trim())) continue;
       if (entry.enabled === false) continue;
       if (!entry.apiKey) continue;
       // 优先使用 defaultModel，否则取 server-providers.yml 中 models 列表第一个，
@@ -132,7 +136,7 @@ function defaultBaseUrlForProvider(providerId: string): string | undefined {
   return map[providerId];
 }
 
-export async function getActiveAiSettings(): Promise<ActiveAiSettings> {
+export async function getActiveAiSettings(scenario?: StudentAiScenario): Promise<ActiveAiSettings> {
   if (getOrganizationAi()) {
     const entry = getOrganizationProvider("providers");
     if (!entry) return { endpoint: "", apiKey: "", model: "" };
@@ -146,6 +150,14 @@ export async function getActiveAiSettings(): Promise<ActiveAiSettings> {
       providerId,
       proxy: resolveProxy(providerId),
     };
+  }
+  // Only explicit student entry points opt in. A disabled/missing provider must
+  // never silently send student work to a different service.
+  const studentProvider = scenario && process.env.OPENPBL_STUDENT_AI_PROVIDER?.trim();
+  if (studentProvider) {
+    const selected = await readSettingsFromServerProviders(studentProvider);
+    if (!selected) throw new LlmNotConfiguredError();
+    return selected;
   }
   // 优先级：legacy ai-settings.json > OPENPBL_LLM_* env > server-providers.yml（设置页配置）
   const legacy = await readAiSettings();

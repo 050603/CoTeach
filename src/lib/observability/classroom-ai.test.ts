@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Histogram, register } from 'prom-client';
 const mocks = vi.hoisted(() => ({ info: vi.fn() }));
 vi.mock('./logger', () => ({ logger: { info: mocks.info } }));
-import { recordAiAdmission, startClassroomAiCall, withClassroomAiUsage } from './classroom-ai';
+import { firstAnswerTimer, recordAiAdmission, startClassroomAiCall, withClassroomAiUsage } from './classroom-ai';
 
 describe('classroom AI accounting', () => {
   it('reports unknown usage instead of inventing zero and records once', () => {
@@ -11,6 +11,14 @@ describe('classroom AI accounting', () => {
     expect(mocks.info).toHaveBeenCalledTimes(1);
     expect(mocks.info.mock.calls[0][0]).toMatchObject({ courseId: 'course', feature: 'knowledge-tutor',
       usageSource: 'unknown', inputTokens: null, outputTokens: null, totalTokens: null });
+  });
+  it('times only the first visible answer and logs neither text nor identity', () => {
+    mocks.info.mockClear();
+    const observe = firstAnswerTimer('code-collaboration');
+    observe('   '); observe(undefined); observe('private content'); observe('complete', 'receipt');
+    expect(mocks.info).toHaveBeenCalledTimes(1);
+    expect(mocks.info.mock.calls[0][0]).toEqual({ event: 'classroom-ai-first-answer', feature: 'code-collaboration',
+      delivery: 'stream', durationMs: expect.any(Number) });
   });
   it('keeps provider zero counts and cached tokens without double-counting calls', () => {
     mocks.info.mockClear();

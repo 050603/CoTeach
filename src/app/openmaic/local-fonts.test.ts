@@ -27,12 +27,10 @@ describe('same-origin OpenMAIC font assets', () => {
     expect(bytes.readUInt32BE(20), 'Compressed font data is present').toBeGreaterThan(0);
   });
 
-  it('uses the local font sheet in both student player layouts', () => {
-    for (const page of ['ai-learning', 'micro-lesson']) {
-      const source = readFileSync(path.join(root, `src/app/student/${page}/[id]/layout.tsx`), 'utf8');
-      expect(source).toContain("import '@/app/openmaic/fonts.css'");
-      expect(source).not.toContain('@openmaic/renderer/fonts.css');
-    }
+  it('uses the local font sheet in the student player layout', () => {
+    const source = readFileSync(path.join(root, 'src/app/student/ai-learning/[id]/layout.tsx'), 'utf8');
+    expect(source).toContain("import '@/app/openmaic/fonts.css'");
+    expect(source).not.toContain('@openmaic/renderer/fonts.css');
   });
 
   it('distributes the original font licenses without changing their text', () => {

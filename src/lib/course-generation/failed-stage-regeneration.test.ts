@@ -32,6 +32,33 @@ function fixture(text = fullSource) {
 }
 const request = { sceneOutlines: outlines };
 describe('explicit failed-stage regeneration plan', () => {
+  it('uses recovery metadata to retain only an exact complete parent when the local patch failed', () => {
+    const parent = { ...stage(page, 'actions'), requestScoped: true, attemptsStarted: 1, status: 'response', inputFingerprint: 'draft' };
+    const child = { ...parent, status: 'failed', inputFingerprint: 'patch',
+      requestIdentity: { kind: 'local-repair', parentInputFingerprint: parent.inputFingerprint } };
+    const draft = { ...parent, complete: true, recoveryText: 'present',
+      inputFingerprint: fingerprintStageAuthoringInput(page, 'actions', parent.inputFingerprint) };
+    const patch = { ...draft, complete: false, recoveryText: 'empty',
+      inputFingerprint: fingerprintStageAuthoringInput(page, 'actions', child.inputFingerprint) };
+    const saved = { stages: [], pages: [], sourceContents: [], stageAttempts: [child, parent], authoringResponses: [patch, draft] };
+    const plan = (input: Parameters<typeof planFailedStageRegeneration>[0]['saved']) =>
+      planFailedStageRegeneration({ saved: input, request, reviewContent: false }).resetSteps;
+    const key = (input: string) => sceneStageRequestCheckpointKey(page.id, 'actions', input);
+    expect(plan(saved)).toEqual([`authoring-response:${key(patch.inputFingerprint)}`, `stage-attempt:${key(child.inputFingerprint)}`]);
+    for (const ambiguous of [
+      { ...saved, authoringResponses: [{ ...draft, complete: false }] },
+      { ...saved, authoringResponses: [{ ...draft, recoveryText: 'empty' }] },
+      { ...saved, authoringResponses: [{ ...draft, inputFingerprint: 'wrong' }] },
+      { ...saved, authoringResponses: [{ ...draft, modelFingerprint: 'other' }] },
+      { ...saved, authoringResponses: [{ ...draft, outlineFingerprint: 'other' }] },
+      { ...saved, authoringResponses: [draft, { ...patch, complete: true }] },
+      { ...saved, authoringAcceptances: [{ ...draft, accepted: false }] },
+      { ...saved, stageAttempts: [parent, { ...child, requestIdentity: { ...child.requestIdentity, parentInputFingerprint: 'other' } }] },
+      { ...saved, stageAttempts: [parent, child, { ...child, inputFingerprint: 'another-patch' }] },
+      { ...saved, stageAttempts: [parent, { ...child, requestScoped: undefined }] },
+    ]) expect(plan(ambiguous)).toContain(`stage-attempt:${key(parent.inputFingerprint)}`);
+  });
+
   it('resets every exact request slot only for the explicitly failed page stage', () => {
     const first = { ...stage(page, 'actions'), requestScoped: true, inputFingerprint: 'first', attemptsStarted: 1 };
     const repair = { ...first, inputFingerprint: 'repair', requestIdentity: { kind: 'local-repair', parentInputFingerprint: 'first' } };

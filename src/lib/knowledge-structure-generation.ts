@@ -52,6 +52,8 @@ export const KNOWLEDGE_STRUCTURE_COMPATIBLE_POLICY_VERSIONS: readonly string[] =
 ];
 
 export type KnowledgeStructureGenerationContext = {
+  /** Pin transport projection in the knowledge checkpoint, ahead of dispatch. */
+  authoringProjectionPolicy?: 'single-copy-v1';
   interactiveGenerationPolicy?: InteractiveGenerationPolicy;
   /** Fresh v70 requests opt in; absent on already paid planning requests. */
   learningEntryPolicy?: 'budgeted-concrete-learning-entry-v1';

@@ -264,7 +264,9 @@ groups:
         annotations:
           summary: PostgreSQL client backend sessions exceed 80% of max_connections
       - alert: OpenPblRedisMemoryHigh
-        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.8
+        expr: |
+          ((redis_memory_used_bytes / redis_memory_max_bytes > 0.8) and (redis_memory_max_bytes > 0))
+          or ((openpbl_host_redis_used_bytes / openpbl_host_redis_limit_bytes > 0.8) and (openpbl_host_redis_limit_bytes > 0))
         for: 5m
         labels: { severity: warning }
         annotations:
@@ -391,3 +393,61 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: Invalid AI audit batches are retained in quarantine and need repair
+      - alert: OpenPblAiAuditReplayStalled
+        expr: |
+          (time() - openpbl_ai_audit_oldest_timestamp_seconds > 300)
+          or (openpbl_ai_audit_replay_consecutive_failures >= 4)
+          or (openpbl_ai_audit_outbox_pending > 256)
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: Durable audit replay is delayed and may prevent research sealing
+      - alert: OpenPblMediaNewMissing
+        expr: openpbl_storage_media_new_missing > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: New missing classroom media references detected
+      - alert: OpenPblStorageCleanupFailure
+        expr: |
+          (openpbl_storage_cleanup_failed > 0)
+          or (openpbl_storage_cleanup_enumeration_failed == 1)
+          or (openpbl_storage_cleanup_plan_changed == 1)
+          or (openpbl_storage_cleanup_available == 0)
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: Daily storage verification is missing, failed or paused for review
+      - alert: OpenPblBackupMonitorFailed
+        expr: (openpbl_local_backup_monitor_available == 0) or (openpbl_local_backup_healthy == 0)
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: Local backup monitoring is stale or reports a recovery problem
+      - alert: OpenPblBackupLoadHigh
+        expr: (openpbl_local_backup_snapshot_seconds > 240) or (openpbl_local_backup_wal_lag_bytes > 1073741824)
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: Local backup duration or WAL retention is persistently elevated
+      - alert: OpenPblStorageDiskLow
+        expr: (openpbl_data_disk_free_ratio < 0.15) or (openpbl_backup_disk_free_ratio < 0.15)
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: Application data or local backup filesystem has less than 15% free
+      - alert: OpenPblHostSampleMissing
+        expr: |
+          (openpbl_host_storage_sample_available == 0)
+          or (openpbl_host_restart_sample_available == 0)
+          or (openpbl_certificate_sample_available == 0)
+          or (openpbl_host_redis_sample_available == 0)
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: A configured host monitor is not reporting valid samples
+      - alert: OpenPblServiceRestarting
+        expr: (increase(openpbl_host_web_restarts_total[15m]) > 2) or (increase(openpbl_host_worker_restarts_total[15m]) > 2)
+        labels: { severity: warning }
+        annotations:
+          summary: Web or generation worker service is repeatedly restarting

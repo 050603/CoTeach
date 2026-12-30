@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), read: vi.fn(), outbox: vi.fn(), review: vi.fn(), saves: vi.fn() }));
 vi.mock("node:fs/promises", () => ({ readFile: mocks.read }));
+vi.mock("@/lib/redis/client", () => ({ getRedisClient: async () => ({
+  info: async () => "# Memory\r\nused_memory:84\r\nmaxmemory:100\r\n",
+}) }));
 vi.mock("@/lib/db/client", () => ({ prisma: { $queryRaw: mocks.query } }));
 vi.mock("@/lib/ai-collaboration/audit-outbox", () => ({ readAiAuditOutboxCounts: mocks.outbox }));
 vi.mock("@/lib/llm/classroom-capacity", () => ({ classroomAiCapacitySnapshot: () => ({ active: 3, pending: 2 }) }));
@@ -28,6 +31,30 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
 
 describe("classroom health telemetry truthfulness", () => {
+  it("distinguishes new and known missing paths, host samples, and an expired or malformed monitor", async () => {
+    vi.stubEnv('OPENPBL_HOST_MONITORING', '1');
+    vi.stubEnv('REDIS_URL', 'redis://fixture.invalid');
+    const checkedEpoch = Math.floor(Date.now() / 1000) - 1;
+    const host = { dataFreeRatio: 0.18, backupFreeRatio: 0.25, webRestarts: 2, workerRestarts: 0,
+      certificateConfigured: true, certificateExpiring: false };
+    const health = { checkedEpoch, state: 'ok', backup: { snapshotSeconds: 123, wal: [{ lagBytes: 14 }] }, host };
+    mocks.read.mockImplementation(async (file: string) => JSON.stringify(file.endsWith('health.json') ? health :
+      { checkedEpoch, enumerationFailed: false, failed: 0, newMissing: 2, knownMissing: 9, missing: 11, changedSinceReview: false }));
+    await refreshClassroomHealthMetrics();
+    expect(await value('openpbl_storage_media_known_missing')).toBe(9);
+    expect(await value('openpbl_storage_media_new_missing')).toBe(2);
+    expect(await value('openpbl_local_backup_wal_lag_bytes')).toBe(14);
+    expect(await value('openpbl_data_disk_free_ratio')).toBe(0.18);
+    expect(await value('openpbl_host_redis_used_bytes')).toBe(84);
+    expect(await value('openpbl_certificate_sample_available')).toBe(1);
+    health.checkedEpoch -= 301;
+    mocks.read.mockImplementation(async (file: string) => file.endsWith('health.json') ? JSON.stringify(health) : 'invalid');
+    await refreshClassroomHealthMetrics();
+    expect(await value('openpbl_local_backup_monitor_available')).toBe(0);
+    expect(await value('openpbl_storage_cleanup_available')).toBe(0);
+    expect(await value('openpbl_storage_media_new_missing')).toBeNaN();
+    expect(await value('openpbl_data_disk_free_ratio')).toBeNaN();
+  });
   it("keeps an old running review visible to the five minute settlement alert when no pending job remains", async () => {
     const oldest = Date.now() - 6 * 60_000;
     mocks.review.mockReturnValue({ initialized: true, running: true, active: 1, queued: 0, lastTickAt: Date.now(), lastErrorAt: null, oldestQueuedAt: oldest });

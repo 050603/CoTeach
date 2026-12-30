@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { appendAiInteractionEvents, type AiInteractionEventInput } from './audit-store';
@@ -22,17 +22,35 @@ const eventSchema = z.object({
 }).passthrough().refine(event => Boolean(event.id || event.requestId));
 const batchSchema = z.array(eventSchema).min(1);
 
-export async function readAiAuditOutboxCounts(): Promise<{ pending: number; quarantined: number }> {
+const replay = { consecutiveFailures: 0, directlyWritten: 0, deferred: 0, replayed: 0 };
+
+export async function readAiAuditOutboxCounts(telemetry = false) {
   const count = async (directory: string) => {
-    try { return (await readdir(directory)).filter(name => batchFilename.test(name)).length; }
+    try { return (await readdir(directory)).filter(name => batchFilename.test(name)); }
     catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return 0;
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
       throw error;
     }
   };
   const directory = auditOutboxDirectory();
   const [pending, quarantined] = await Promise.all([count(directory), count(path.join(directory, 'quarantine'))]);
-  return { pending, quarantined };
+  const counts = { pending: pending.length, quarantined: quarantined.length };
+  if (!telemetry) return { ...counts, telemetry: undefined };
+  // Bound scrape work during an outage. For larger backlogs report age as
+  // unknown and alert on the count separately. Never read event content.
+  let oldest = Number.POSITIVE_INFINITY;
+  if (pending.length <= 256) {
+    for (let offset = 0; offset < pending.length; offset += 16) {
+      await Promise.all(pending.slice(offset, offset + 16).map(async name => {
+        try {
+          const info = await lstat(path.join(directory, name));
+          oldest = Math.min(oldest, info.mtimeMs);
+        }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }));
+    }
+  }
+  return { ...counts, telemetry: { ...replay, oldestMs: Number.isFinite(oldest) ? oldest : Number.NaN } };
 }
 
 async function quarantineBatch(directory: string, name: string, reason: string): Promise<void> {
@@ -50,7 +68,7 @@ async function quarantineBatch(directory: string, name: string, reason: string):
 /** Database failures may defer the audit write, but never discard the event. */
 export async function appendDurableAiInteractionEvents(input: AiInteractionEventInput[]): Promise<void> {
   const events = input.map(event => event.id || event.requestId ? event : { ...event, id: randomUUID() });
-  try { await appendAiInteractionEvents(events); return; }
+  try { await appendAiInteractionEvents(events); replay.directlyWritten += events.length; return; }
   catch {
     const directory = auditOutboxDirectory();
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -61,6 +79,7 @@ export async function appendDurableAiInteractionEvents(input: AiInteractionEvent
     await rename(temporary, filename);
     const directoryHandle = await open(directory, 'r');
     try { await directoryHandle.sync(); } finally { await directoryHandle.close(); }
+    replay.deferred += events.length;
     console.warn('[ai-audit] events retained in durable outbox', { count: events.length });
   }
 }
@@ -70,7 +89,13 @@ export function drainAiAuditOutbox(): Promise<void> {
   if (draining) return draining;
   draining = (async () => {
     const directory = auditOutboxDirectory();
-    const names = await readdir(directory).catch(() => []);
+    let names;
+    try { names = await readdir(directory); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') replay.consecutiveFailures = 0;
+      else replay.consecutiveFailures++;
+      return;
+    }
     for (const name of names.filter(name => batchFilename.test(name)).slice(0, 100)) {
       const filename = path.join(directory, name);
       try {
@@ -96,8 +121,13 @@ export function drainAiAuditOutbox(): Promise<void> {
           throw error;
         }
         await unlink(filename);
-      } catch { break; /* Preserve the batch and retry after dependencies recover. */ }
+        replay.replayed += batch.data.length;
+      } catch {
+        replay.consecutiveFailures++;
+        return; // Preserve the batch and retry after dependencies recover.
+      }
     }
+    replay.consecutiveFailures = 0;
   })().finally(() => { draining = undefined; });
   return draining;
 }

@@ -1,10 +1,9 @@
-import { Prisma } from '@prisma/client';
+import { durableClassroomReferences } from './lib/classroom-storage-references';
 import { prisma } from '../src/lib/db/client';
 import { cleanupExpiredFiles, cleanupOrphanFiles, type CleanupResult } from '../src/lib/uploads/cleanup';
-import { cleanupClassroomStorage, type ClassroomCleanupResult } from '../src/lib/openmaic/server/classroom-cleanup';
-
-const classroomDir = process.env.CLASSROOM_DATA_DIR?.trim();
-if (!classroomDir) throw new Error('CLASSROOM_DATA_DIR is required');
+import path from 'node:path';
+import { runStorageSweep } from './lib/storage-cleanup-monitor';
+import type { ClassroomCleanupResult } from '../src/lib/openmaic/server/classroom-cleanup';
 
 function uploadSummary(label: string, result: CleanupResult) {
   console.log(`${label}: deleted=${result.deleted.length} failed=${result.failed.length}`);
@@ -19,68 +18,29 @@ function classroomSummary(result: ClassroomCleanupResult) {
   result.missingReferences.forEach((item) => console.error(`  missing ${item}`));
 }
 
-const page = { take: 24, orderBy: { id: 'asc' } } as const;
-
-async function* readReferenceRows<T extends { id: string }>(read: (after: string) => Promise<T[]>) {
-  let after = '';
-  for (;;) {
-    const rows = await read(after);
-    yield* rows;
-    if (rows.length < page.take) return;
-    after = rows[rows.length - 1].id;
-  }
-}
-
-async function* durableClassroomReferences() {
-  yield* readReferenceRows(after => prisma.classroomTemplateVersion.findMany({
-    ...page,
-    where: { id: { gt: after }, OR: [
-      { template: { status: { not: 'DELETED', mode: 'insensitive' } } },
-      { instances: { some: {} } },
-      { libraryEntries: { some: {} } },
-    ] },
-    select: { id: true, snapshot: true, mediaRefs: true, libraryAssets: true },
-  }));
-  yield* readReferenceRows(after => prisma.courseOffering.findMany({
-    ...page,
-    where: { id: { gt: after }, archivedAt: null, status: { not: 'DELETED' } },
-    select: { id: true, coverImageUrl: true },
-  }));
-  yield* readReferenceRows(after => prisma.generationJob.findMany({
-    ...page,
-    where: { id: { gt: after }, status: { in: ['PENDING', 'QUEUED', 'RUNNING', 'REVIEW_AVAILABLE', 'PAUSED', 'CANCELLING'] } },
-    select: { id: true, request: true, result: true, trace: true, qualityReport: true },
-  }));
-  // Archiving cancels execution while keeping saved content recoverable.
-  // Read media-bearing checkpoints in bounded pages, without loading raw model ledgers.
-  yield* readReferenceRows(after => prisma.generationJob.findMany({
-    ...page,
-    where: { id: { gt: after }, targetType: 'CLASSROOM_TEMPLATE', result: { not: Prisma.AnyNull } },
-    select: { id: true, result: true },
-  }));
-  yield* readReferenceRows(after => prisma.generationCheckpoint.findMany({
-    ...page,
-    where: { id: { gt: after }, job: { targetType: 'CLASSROOM_TEMPLATE' }, OR: [
-      { step: { in: ['course-finalization', 'source-narration-baseline'] } },
-      { step: { startsWith: 'classroom-media-origin:' } },
-      { step: { startsWith: 'page:' } },
-      { step: { startsWith: 'authoring-history:', contains: ':page:' } },
-      { step: { startsWith: 'adaptive-resource:v1:' }, OR: [
-        { step: { endsWith: ':generated' } }, { step: { endsWith: ':split' } }, { step: { contains: ':page:' } },
-      ] },
-    ] },
-    select: { id: true, state: true },
-  }));
-}
-
 async function main() {
-  await prisma.$connect();
-  uploadSummary('upload-orphans', await cleanupOrphanFiles());
-  uploadSummary('upload-tombstones-7d', await cleanupExpiredFiles(7));
-  classroomSummary(await cleanupClassroomStorage({
-    rootDir: classroomDir,
-    durableReferences: durableClassroomReferences(),
-  }));
+  const classroomDir = process.env.CLASSROOM_DATA_DIR?.trim();
+  if (!classroomDir) throw new Error('CLASSROOM_DATA_DIR is required');
+  const args = process.argv.slice(2);
+  if (args.length && (args.length !== 1 || args[0] !== '--preview')) throw new Error('Usage: cleanup-storage.ts [--preview]');
+  const { result, report } = await runStorageSweep({
+    rootDir: classroomDir, references: durableClassroomReferences,
+    statusDir: process.env.STORAGE_CLEANUP_STATUS_DIR || path.resolve(classroomDir, '../storage-cleanup'),
+    preview: args.includes('--preview'),
+    playbackBudgetBytes: process.env.OPENPBL_PLAYBACK_CACHE_BYTES?.trim()
+      ? Number(process.env.OPENPBL_PLAYBACK_CACHE_BYTES) : undefined,
+    uploads: async () => {
+      const orphans = await cleanupOrphanFiles();
+      uploadSummary('upload-orphans', orphans);
+      if (orphans.failed.length) return orphans.failed.length;
+      const expired = await cleanupExpiredFiles(7);
+      uploadSummary('upload-tombstones-7d', expired);
+      return expired.failed.length;
+    },
+  });
+  classroomSummary(result);
+  console.log('storage sweep', report);
+  if (report.failed || report.newMissing || report.changedSinceReview) process.exitCode = 1;
 }
 
 main()

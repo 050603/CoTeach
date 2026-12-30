@@ -52,7 +52,7 @@ describe("student assignment entry", () => {
 
 describe("student questionnaire", () => {
   const anonymousSurvey = {
-    id: "activity", type: "Form", title: "学期反馈", isOpen: true,
+    id: "activity", type: "Form", version: 2, title: "学期反馈", isOpen: true,
     offering: { id: "offering", name: "课程", status: "open" }, chapter: { title: "章节" },
     config: { anonymous: true, questions: [
       { id: "teaching", title: "教学方式怎么改？", type: "short-text", required: false },
@@ -76,10 +76,30 @@ describe("student questionnaire", () => {
     fireEvent.change(input, { target: { value: "字幕" } });
     fireEvent.click(submitButton);
     expect(await screen.findByText(/已匿名提交/)).toHaveAttribute("role", "status");
-    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ anonymous: true, answer: "", answers: { features: "字幕" } });
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ activityVersion: 2, anonymous: true, answer: "", answers: { features: "字幕" } });
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.getByRole("link", { name: "返回课程" })).toHaveAttribute("href", "/student/courses/offering");
+  });
+
+  it("refreshes a changed questionnaire without reusing an answer for a rewritten prompt", async () => {
+    const revised = structuredClone(anonymousSurvey);
+    revised.version++;
+    revised.config.questions[0].title = "哪些方法值得保留？";
+    fetcher.mockResolvedValueOnce(Response.json({ activity: anonymousSurvey }))
+      .mockResolvedValueOnce(Response.json({ code: "VERSION_CONFLICT" }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ activity: revised }))
+      .mockResolvedValueOnce(Response.json({ progress: { status: "completed" } }));
+    render(<Page />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "教学方式怎么改？" }), { target: { value: "旧题回答" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "想改进哪个功能？" }), { target: { value: "字幕" } });
+    fireEvent.click(screen.getByRole("button", { name: "提交匿名反馈" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("题目已更新");
+    expect(screen.getByRole("textbox", { name: "哪些方法值得保留？" })).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "想改进哪个功能？" })).toHaveValue("字幕");
+    fireEvent.click(screen.getByRole("button", { name: "提交匿名反馈" }));
+    await screen.findByText(/已匿名提交/);
+    expect(JSON.parse(fetcher.mock.calls[3][1].body)).toEqual({ activityVersion: 3, anonymous: true, answer: "", answers: { features: "字幕" } });
   });
 
   it("never restores a completed anonymous response on revisit", async () => {

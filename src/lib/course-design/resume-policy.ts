@@ -73,6 +73,7 @@ function normalizedRequest(value: unknown): {
   courseId: string;
   outputBudgetPolicy: string;
   generationPolicyVersion: string;
+  authoringProjectionPolicy?: CourseGenerationPolicyPins['authoringProjectionPolicy'];
   interactiveGenerationPolicy?: import('@openmaic/generation').InteractiveGenerationPolicy;
   generationModelString: string | null;
   imageGuidanceVersion: string | null;

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { readFile, stat } from "node:fs/promises";
 import { Prisma } from "@prisma/client";
@@ -102,13 +103,19 @@ export async function assertResourcePackageEditable(courseId: string): Promise<v
   ]);
   if (design || content) throw new ResourcePackageError("课程正在生成或等待审阅，请先结束本次生成再修改资源包。", "RESOURCE_PACKAGE_GENERATION_ACTIVE", 409);
 }
-export async function readPrivatePackageFile(id: string, userId: string) {
+export async function readPrivatePackageFile(id: string, userId: string, expectedSha256?: string) {
   const file = await prisma.fileAsset.findFirst({ where: { id, ...(await isActiveAdministrator(userId) ? {} : { uploadedById: userId }), offeringId: null, deletedAt: null } });
   if (!file || path.basename(file.storageKey) !== file.storageKey) throw new ResourcePackageError("资源文件不存在或无权访问。", "RESOURCE_PACKAGE_FILE_NOT_FOUND", 404);
   const filePath = path.join(resourcePackageDataDir(), file.storageKey);
   const info = await stat(/* turbopackIgnore: true */ filePath).catch(() => null);
   if (!info?.isFile() || info.size > 50 * 1024 * 1024 || info.size !== Number(file.size)) throw new ResourcePackageError("资源文件缺失、过大或已损坏，请重新上传。", "RESOURCE_PACKAGE_FILE_UNAVAILABLE", 422);
-  return { file, bytes: await readFile(/* turbopackIgnore: true */ filePath), filePath };
+  const bytes = await readFile(/* turbopackIgnore: true */ filePath);
+  const digests = [file.sha256, expectedSha256].filter((value): value is string => Boolean(value));
+  const actual = digests.length ? createHash("sha256").update(bytes).digest("hex") : undefined;
+  if (bytes.length !== info.size || digests.some(value => value.toLowerCase() !== actual)) {
+    throw new ResourcePackageError("资源文件与已保存的原件不一致，请核对原件后重试。", "RESOURCE_PACKAGE_FILE_CORRUPTED", 422);
+  }
+  return { file, bytes, filePath };
 }
 async function requireOwnedTemplate(courseId: string, userId: string) {
   const template = await prisma.classroomTemplate.findUnique({ where: { id: courseId }, select: { ownerId: true, status: true } });
@@ -250,7 +257,7 @@ export async function resolveConfirmedResourcePackage(courseId: string, id: stri
   for (const role of ["knowledge", "lessonPlan"] as const) {
     const document = resourcePackage.documents[role];
     if (!document) throw new ResourcePackageError("资源包缺少必要的课程文档。", "RESOURCE_PACKAGE_INVALID_DRAFT", 422);
-    const { file, bytes } = await readPrivatePackageFile(document.id, sourceUserId);
+    const { file, bytes } = await readPrivatePackageFile(document.id, sourceUserId, document.sha256);
     if (file.sourceAssetId !== resourcePackage.source.id) throw new ResourcePackageError("资源包文档来源不匹配。", "RESOURCE_PACKAGE_FILE_NOT_FOUND", 404);
     const isMarkdown = document.format === "markdown" || file.mimeType === "text/markdown" || /\.md$/i.test(file.originalName);
     const text = isMarkdown ? readMarkdown(bytes, file.originalName).text : readDocx(bytes).text;

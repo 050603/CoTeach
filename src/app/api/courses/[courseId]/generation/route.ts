@@ -1,3 +1,4 @@
+import { progressToken, readGenerationProgress } from "@/lib/course-generation/progress-read";
 import { courseQueueMessage, readCourseQueueStatus } from '@/lib/course-generation/course-queue';
 import { templateGenerationPermissions, getOrganizationAi, getOrganizationProvider, organizationCapabilityResponse, withOrganizationAiRequest } from "@/lib/organizations/ai-context";
 import { withOrganizationMediaPermissions } from "@/lib/organizations/media-policy";
@@ -16,7 +17,6 @@ import { isBackgroundCourseGenerationEnabled } from "@/lib/course-generation/cap
 import {
   cancelCourseGeneration,
   estimatePersistedCourseGenerationSeconds,
-  resumeRecoverableCourseGenerationJob,
   runQueuedCourseGenerationToCompletion,
   type PersistedCourseGenerationRequest,
 } from "@/lib/course-generation/job-runner";
@@ -54,12 +54,12 @@ function teachingInputFingerprint(input: PersistedCourseGenerationRequest): stri
     ? [] : [[key, key === 'requirement' ? input.requirement.trim() : input[key]]])));
 }
 
-async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.findUnique>>) {
+async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.findUnique>>, compact = false) {
   if (!job) return null;
   const queue = await readCourseQueueStatus(job);
   const recovery = await courseGenerationRecoveryCapability("content", job);
   const error = job.status === "failed" ? teacherGenerationFailureMessage(recovery) : null;
-  const persistedRequest = job.request as unknown as Partial<PersistedCourseGenerationRequest>;
+  const persistedRequest = (job.request ?? {}) as unknown as Partial<PersistedCourseGenerationRequest>;
   const testOutlineIds = persistedRequest.generationScope === "test-lesson"
     ? new Set(persistedRequest.testLesson?.sceneOutlineIds ?? [])
     : null;
@@ -68,6 +68,7 @@ async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.
     : [];
   return {
     id: job.id,
+    progressToken: progressToken(job),
     queue,
     version: job.version,
     recovery: error && recovery ? { ...recovery, reason: error } : recovery,
@@ -89,8 +90,8 @@ async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.
     stageProgress: job.stageProgress,
     currentStage: job.currentStage,
     events: job.events,
-    result: job.result,
-    qualityReport: job.qualityReport,
+    result: compact ? undefined : job.result,
+    qualityReport: compact ? undefined : job.qualityReport,
     delivery: job.status === 'completed' ? {
       status: job.qualityReport && typeof job.qualityReport === 'object' && !Array.isArray(job.qualityReport)
         && job.qualityReport.ok === true ? 'ready' : 'needs-review',
@@ -106,7 +107,7 @@ async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.
     lastHeartbeatAt: job.lastHeartbeatAt?.toISOString() ?? null,
     completedAt: job.completedAt?.toISOString() ?? null,
     updatedAt: job.updatedAt.toISOString(),
-    requestPreview: {
+    requestPreview: compact ? undefined : {
       courseTitle: persistedRequest.courseTitle,
       generationScope: persistedRequest.generationScope === "test-lesson" ? "test-lesson" : "full-course",
       testLesson: persistedRequest.testLesson,
@@ -132,11 +133,8 @@ export async function GET(request: NextRequest, context: { params: Promise<{ cou
   const requestedBy = await authorizeTemplateRequest(request, courseId);
   if (requestedBy instanceof Response) return requestedBy;
   const backgroundEnabled = isBackgroundCourseGenerationEnabled();
-  let job = await contentGenerationJobs.findUnique({ where: { courseId } });
-  if (job?.status === "failed") {
-    job = await resumeRecoverableCourseGenerationJob(courseId);
-  }
-  return Response.json({ backgroundEnabled, job: await responseJob(job) });
+  const { job, compact } = await readGenerationProgress(contentGenerationJobs, courseId, request.headers.get("X-CoTeach-Progress"));
+  return Response.json({ backgroundEnabled, job: await responseJob(job, compact) });
 }
 
 async function handlePatch(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {

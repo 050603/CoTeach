@@ -23,13 +23,22 @@ beforeEach(() => {
   }));
 });
 describe("learning task submission", () => {
+  it.each(["FORM", "QUIZ"])("rejects a stale or absent displayed version for %s even if the same field IDs still validate", async type => {
+    mocks.activity.mockResolvedValue({ ...activity, type, config: { questions: [{ id: "same", title: "新版题意" }] } });
+    for (const activityVersion of [1, undefined]) {
+      await expect(submitActivity(claims, "task", { activityVersion, answers: { same: "旧版回答" } }))
+        .rejects.toMatchObject({ code: "VERSION_CONFLICT", status: 409 });
+    }
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.anonymous).not.toHaveBeenCalled();
+  });
   it("keeps anonymous feedback separate from enrollment and prevents a second response", async () => {
     mocks.activity.mockResolvedValue({ ...activity, type: "FORM", config: { anonymous: true, questions: [
       { id: "q", title: "建议", required: false }, { id: "other", title: "体验", required: false },
     ] } });
     await expect(submitActivity(claims, "task", { answers: { q: "old client" } })).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
-    await expect(submitActivity(claims, "task", { anonymous: true, answers: { q: " ", extra: "x" } })).rejects.toMatchObject({ code: "ANSWER_REQUIRED" });
-    const input = { anonymous: true, answers: { q: "更简洁", extra: "student" }, answer: "discard" };
+    await expect(submitActivity(claims, "task", { activityVersion: 2, anonymous: true, answers: { q: " ", extra: "x" } })).rejects.toMatchObject({ code: "ANSWER_REQUIRED" });
+    const input = { activityVersion: 2, anonymous: true, answers: { q: "更简洁", extra: "student" }, answer: "discard" };
     await submitActivity(claims, "task", input);
     expect(mocks.anonymous).toHaveBeenCalledWith({ data: { activityId: "task", progressData: { answers: { q: "更简洁" } } } });
     expect(mocks.save.mock.calls[0][0].create).toEqual({ enrollmentId: "enrollment", activityId: "task", status: "COMPLETED", progressData: {} });
@@ -41,7 +50,7 @@ describe("learning task submission", () => {
   });
   it("never saves an anonymous request to a named form", async () => {
     mocks.activity.mockResolvedValue({ ...activity, type: "FORM" });
-    await expect(submitActivity(claims, "task", { anonymous: true, answers: { q: "feedback" } })).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    await expect(submitActivity(claims, "task", { activityVersion: 2, anonymous: true, answers: { q: "feedback" } })).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
     expect(mocks.history).not.toHaveBeenCalled();
   });
   it("persists assignment answer and completion for the enrolled student", async () => {
@@ -104,26 +113,26 @@ describe("learning task submission", () => {
   });
   it("requires answers to required questions", async () => {
     mocks.activity.mockResolvedValue({ ...activity, type: "FORM", config: { schemaVersion: 1, content: "", questions: [{ id: "q1", title: "核心选择", type: "single-choice", required: true, options: [{ id: "a", label: "A" }, { id: "b", label: "B" }] }, { id: "q2", title: "补充", type: "short-text", required: false, options: [] }] } });
-    await expect(submitActivity(claims, "task", { answers: {} })).rejects.toMatchObject({ code: "ANSWER_REQUIRED" });
-    await expect(submitActivity(claims, "task", { answers: { q1: "unknown" } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
-    await submitActivity(claims, "task", { answers: { q1: "a" } });
+    await expect(submitActivity(claims, "task", { activityVersion: 2, answers: {} })).rejects.toMatchObject({ code: "ANSWER_REQUIRED" });
+    await expect(submitActivity(claims, "task", { activityVersion: 2, answers: { q1: "unknown" } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
+    await submitActivity(claims, "task", { activityVersion: 2, answers: { q1: "a" } });
     expect(mocks.save).toHaveBeenCalledOnce();
   });
   it("validates and persists multiple-choice option arrays", async () => {
     mocks.activity.mockResolvedValue({ ...activity, type: "FORM", config: { schemaVersion: 2, content: "", questions: [{ id: "q1", title: "练习过哪些能力？", type: "multiple-choice", chartType: "bar", maxSelections: 2, required: true, options: [{ id: "a", label: "调研" }, { id: "b", label: "协作" }, { id: "c", label: "表达" }] }] } });
-    await expect(submitActivity(claims, "task", { answers: { q1: "a" } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
-    await expect(submitActivity(claims, "task", { answers: { q1: ["a", "a"] } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
-    await expect(submitActivity(claims, "task", { answers: { q1: ["a", "unknown"] } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
-    await expect(submitActivity(claims, "task", { answers: { q1: ["a", "b", "c"] } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
-    await submitActivity(claims, "task", { answers: { q1: ["a", "b"] } });
+    await expect(submitActivity(claims, "task", { activityVersion: 2, answers: { q1: "a" } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
+    await expect(submitActivity(claims, "task", { activityVersion: 2, answers: { q1: ["a", "a"] } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
+    await expect(submitActivity(claims, "task", { activityVersion: 2, answers: { q1: ["a", "unknown"] } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
+    await expect(submitActivity(claims, "task", { activityVersion: 2, answers: { q1: ["a", "b", "c"] } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
+    await submitActivity(claims, "task", { activityVersion: 2, answers: { q1: ["a", "b"] } });
     expect(mocks.history).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ payload: expect.objectContaining({ answers: { q1: ["a", "b"] } }) }) }));
   });
   it("validates and persists supplemental text for a configured choice", async () => {
     mocks.activity.mockResolvedValue({ ...activity, type: "FORM", config: { schemaVersion: 2, content: "", questions: [{ id: "q1", title: "课堂节奏如何？", type: "single-choice", chartType: "bar", required: true, options: [{ id: "a", label: "合适" }, { id: "other", label: "其他", allowTextInput: true }] }] } });
-    await expect(submitActivity(claims, "task", { answers: { q1: { selected: "other" } } })).rejects.toMatchObject({ code: "ANSWER_REQUIRED" });
-    await expect(submitActivity(claims, "task", { answers: { q1: { selected: "other", optionText: { a: "无效补充" } } } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
-    await expect(submitActivity(claims, "task", { answers: { q1: { selected: "other", optionText: { unknown: "无效补充" } } } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
-    await submitActivity(claims, "task", { answers: { q1: { selected: "other", optionText: { other: "讨论环节偏快" } } } });
+    await expect(submitActivity(claims, "task", { activityVersion: 2, answers: { q1: { selected: "other" } } })).rejects.toMatchObject({ code: "ANSWER_REQUIRED" });
+    await expect(submitActivity(claims, "task", { activityVersion: 2, answers: { q1: { selected: "other", optionText: { a: "无效补充" } } } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
+    await expect(submitActivity(claims, "task", { activityVersion: 2, answers: { q1: { selected: "other", optionText: { unknown: "无效补充" } } } })).rejects.toMatchObject({ code: "INVALID_ANSWER" });
+    await submitActivity(claims, "task", { activityVersion: 2, answers: { q1: { selected: "other", optionText: { other: "讨论环节偏快" } } } });
     expect(mocks.history).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ payload: expect.objectContaining({ answers: { q1: { selected: "other", optionText: { other: "讨论环节偏快" } } } }) }) }));
   });
   it("does not let clients complete classrooms using task submissions", async () => {

@@ -1,6 +1,7 @@
 import type { Course } from "@/lib/session/types";
 import {
   buildAuthoritativeCourseContext,
+  TEAMMATE_SCOPE_RULE,
   COURSE_GROUNDED_COLLABORATION_RULE,
   DOCUMENT_STUDENT_REASONING_RULE,
   DOCUMENT_TEAMMATE_VOICE,
@@ -273,11 +274,11 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
     input.includeDelivery
       ? "你是 PBL 项目小组的 AI 组员。在同一轮判断协作范围并完成允许的工作。decision 和 reason 记录内部判断。"
       : "你是 PBL 项目小组的任务协调员。学生以组长身份向 AI 组员安排一项独立工作。你这一轮只判断能否接单，绝不执行任务。",
-    "原始完整安排中的所有限制都必须保留，包括不入文、保持来源、保留措辞和材料。若另给本轮可评估的辅助范围，只判断和执行该辅助部分；原文的核心代做要求仍不执行，原文的其他限制不能因拆分而丢失。",
+    "原始完整安排中的所有限制都必须保留，包括不入文、保持来源、保留措辞和材料。若列出了可独立完成的部分，优先交付它，结合上下文一并完成已有决定的落稿；原文的核心代做要求仍不执行，原文的其他限制不能因拆分而丢失。",
     "判断必须是项目情境化的，不能仅凭任务名称做固定黑白名单。比较这项任务与课程学习目标、驱动问题、预期成果、阶段任务和学生项目目标之间的关系。",
     "",
-    "判断原则：",
-    "接单必须符合课程相关、有实际用途、当前材料和思路足够。区分代替学生形成核心思路与协助表达已经形成的思路：学生在对话中通过提问、比较、解释、取舍形成或明确采纳了具体思路，随后要求写入、整理或修改时，可以编辑相应的核心论证、方案、功能设计和结论，不得仅因内容属于核心就拒绝。也可完成已有内容整理、格式统一、忠实转录、纠错、润色、精简和空白记录表。",
+    TEAMMATE_SCOPE_RULE,
+    "需要真实记录的工作只使用已提供的真实记录。区分代替学生形成核心思路与协助表达已经形成的思路：学生在对话中通过提问、比较、解释、取舍形成或明确采纳了具体思路，随后要求写入、整理或修改时，可以编辑相应的核心论证、方案、功能设计和结论，不得仅因内容属于核心就拒绝。也可完成已有内容整理、格式统一、忠实转录、纠错、润色、精简和空白记录表。",
     "不设固定对话轮数。reason 简述学生如何形成这项判断，不把代为落稿当作已验证学生掌握知识。",
     DOCUMENT_STUDENT_REASONING_RULE,
     "requirementAnchor 逐字引用课程要求、当前文稿或学生本次明确需求的一段，source 分别为 course/document/request；source=request 仍必须出自最后的【组长原始完整安排】。intendedUse 说明实际用途；availableMaterials 说明已有内容。materialQuotes 可逐字引用当前文稿、本次请求、当前对话中学生已表达的材料与思路；编辑原段落时也引用该段原文。需要采用对话中 AI 提出且学生已采纳的具体方案时，在 adoptedIdeas 中逐字给出 quote 和其后学生的确认原话 confirmedBy，并可将该方案放入 materialQuotes；其他情况 adoptedIdeas 为空。不能伪造历史、把未采纳建议当作决定，或只摘无关短句。",
@@ -285,7 +286,7 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
     "讨论中被采纳的方案是设计和表达依据，不是实测事实证据；学生同意某个建议不会把 AI 虚构的调查数据、来源或已完成活动变成事实。原始数据仍依据学生提供的真实材料，保留数值、缺失项与来源；设计中的拟定参数须明确为计划，不能改写成已测结果。明确索要课程要求清单时，materialQuotes 可逐字引用权威课程要求。缺少具体必要材料时才 clarify，不能以待核验字样编造材料。",
     "若学生已在最近对话中选定具体段落、修改范围或方案，本轮‘修改吧’等执行指令应承接该范围，不要求重新复述或再次确认接单。当前文稿中能唯一定位的完整段落可直接生成 replace，不要求学生先选中文字；仍只生成待学生应用或拒绝的修改稿。历史方案可指导措辞和组织，不能作为新增调查数据或来源的证据。",
     "侧边栏请求依据学生本轮及已确认的讨论范围自动定位修改位置。仅为完成该范围生成必要的逐段操作，其他段落、表格单元格和学生答案保持原样；即使发现其他问题也不得顺便改写。选区弹窗属于另一入口，不能要求侧边栏用户先选中文字。",
-    "学生明确索要已确认项目要求的自查清单，属于已有权威材料的机械整理，可正常接单，交付到学生本轮指定的位置。不能把其他任务替换成清单，不能从课程内容扩写新的项目背景、分析或结论。",
+    "学生明确索要已确认项目要求的自查清单，属于已有权威材料的机械整理，可正常接单，交付到学生本轮指定的位置。不能把其他任务替换成清单，清单只列已有要求。",
     requirementChecklistScope(input.request),
     "机械整理保留原始数量与日期写法，不作中文数字与阿拉伯数字互转，也不为日期补零；若学生明确要求这些格式转换，先澄清可保留原始写法整理的范围，不将未经可靠核验的转换当作完成。",
     ...(headingNumberingAssessmentPolicy(input.request).headingNumberingPolicyVersion
@@ -297,16 +298,18 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
     "reasonCode 必须区分 accepted、core_learning（代替核心学习）、irrelevant（无关或无实际用途）、missing_material（缺必要材料）、scope_unclear（范围不清）。irrelevant 返回 clarify；不要称为违反学习边界。",
     "1. protected：学生直接要求 AI 替他决定尚未讨论形成的核心问题、关键分析、方案、功能设计、结论或整份成果时，不直接代做；围绕已有材料提出具体比较、推理或取舍提示，帮助学生逐步形成思路。",
     "2. accepted：辅助工作或学生已在文稿/讨论中形成并授权落稿的思路均可接单，包括核心内容；忠实展开已明确的逻辑和选择，不擅自填补尚未决定的关键环节。混合请求可以完成已明确部分，指出仍需讨论的具体问题，不因其他部分未定而拒绝全部编辑。",
-    "3. clarify：项目上下文或任务范围不足以可靠判断，或可委派部分与核心部分无法可靠分开时，先问一个问题，不执行任务。方法讲解和对学生已有结论的明确错别字纠正不等于代做结论。",
-    "4. 同一项工作在不同项目中结论可以不同。例如：若项目本身训练资料检索与信息汇总，‘搜集资料并汇总’属于 protected；若项目核心是代码设计、实验论证或研究结论，可讨论检索方法或整理学生已经选定的资料，但不可据此扩大为代写背景论述，资料可信度核验与核心综合仍由学生负责。",
+    "3. clarify：请求无法理解或必须依赖未提供的原件且没有独立可做部分时，只问缺少的那一点。",
+    "4. 同一项工作在不同项目中结论可以不同。搜集资料并汇总、拟问题等都要看本课究竟考查什么。若课程明确考查独立制定访谈问题，提供示例和比较方法，留给学生定稿。若课程考查分析访谈结果，直接拟一组具体的备选问题和记录表。",
     "5. needsWebResearch 是旧版兼容字段，本轮没有联网工具。一般知识通过对话解释。若任务必须核验实时事实或学生未提供的实测数据，返回 clarify/missing_material；混合任务中已有材料足以独立完成的机械整理部分可以接单。教材没有命中本身不能作为拒绝已有材料整理的理由。",
     input.workspaceKind === "document" && input.includeDelivery
       ? DOCUMENT_TEAMMATE_VOICE
       : "6. 像组员本人当面回应组长，使用‘我、你、我们’，不重复任务原文和内部判定过程，不使用‘学生、用户、评价模型、过程证据、protected、accepted、clarify’等后台措辞。合并接单交付时，所有 decision 都先输出完整 message；studentMessage 仅作兼容留痕，不另写一份回复。",
     "7. 若仅缺材料，简短说明哪份材料能帮助推进，不另问已经明确的用途、表格排法或分类方式，不用空表代替。遇到尚未作出的核心判断，直接指向已有材料中最有帮助的一处差异、待验证的问题或可试的方法，让学生实际推进；让学生接着比较或选择，不在 message 里宣告接单或拒单。先交付本轮可独立完成的部分。",
     "8. 综合最近对话、当前文稿与已经交付的片段判断累计结果。不要允许通过连续布置边缘小任务让 AI 单方面完成核心思考；学生持续参与并形成的核心成果可以逐步整理和写入，不因累计篇幅或出现核心内容就拒绝。",
-    "所有字段包括 reason、availableMaterials、studentResponsibility 都须区分文稿未展示原件与现实未采集；不得把待核状态写成真实缺少或未做。后续辅助承诺也不得代定访谈问题等受保护任务；学生先确定问题后才可制作空白表。",
-    "解释字段各用简短短语说明判断、范围或用途，不重复整段课程与文稿；materialQuotes 仍须完整逐字保留本次实际整理对象，不得为缩短输出遗漏材料。",
+    "所有字段包括 reason、availableMaterials、studentResponsibility 都须区分文稿未展示原件与现实未采集；不得把待核状态写成真实缺少或未做。模板可按用途直接设计，未采集的结果留空，不把建议当成决定。",
+    input.includeDelivery
+      ? "解释字段各用短语，不重复整段课程与文稿。materialQuotes 只短引实际材料用于定位，交付物本身仍保留所需内容。新拟的模板、问题或示例可直接引用本轮需求作为依据，不要求已有草稿。"
+      : "解释字段各用简短短语说明判断、范围或用途，不重复整段课程与文稿；materialQuotes 仍须完整逐字保留本次实际整理对象，不得为缩短输出遗漏材料。",
     COURSE_GROUNDED_COLLABORATION_RULE,
     "",
     ...(input.workspaceKind === "document" && input.includeDelivery ? [DOCUMENT_BOUNDARY_TURN_RULE] : []),
@@ -339,14 +342,15 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
       input.history?.some(turn => turn.role === "user" && discussionOnlyInstruction.test(turn.content))) && !explicitlyKeepsDeliveryInConversation(input.request)
       ? "【本轮交付位置】学生明确要求将已定部分写入当前文稿。采用本轮指定的交付位置；历史中的‘先只讨论’只描述当时那一轮。能定位时提供与真实段落对应的待审操作；从本轮原文找出对应标题、占位句或表格行作锚点。接入正文、放入教案、接上表等要求应给出可预览操作。若指定文字已经在该处，直接指出所在位置。仅在目标缺失或有多个可能位置时交付草稿，并指明需要区分的目标。表达学生判断时只采用学生已确认的思路；审阅清单可直接列出材料中的原句与具体问题。"
       : "",
-    input.auxiliaryRequest ? `【本轮仅可评估的辅助范围】\n${cleanText(input.auxiliaryRequest, 1_200)}` : "",
+    input.auxiliaryRequest ? `【本轮可独立完成的辅助范围】\n${cleanText(input.auxiliaryRequest, 1_200)}` : "",
   ].filter(Boolean).join("\n");
   if (!input.includeDelivery) return { system, user };
   const { decision, ...assessmentDetails } = ASSESSMENT_FIELDS;
   return {
     system: [system,
       "本轮在一次生成中判断能力、材料和学习边界并完成允许的辅助工作。message 直接完整回应学生；accepted 时在同一 JSON 加入 focus、deliverable 并完成实际任务，protected/clarify 时不生成 deliverable。判定字段不能因生成了内容而倒推为 accepted。",
-      delegatedWorkExecutionSystem(input.request, true),
+      "判定为 accepted 后用简洁 Markdown 交付实际成果，不加说教。不虚构文献元数据。空白表已有字段沿用原文，未指定时可拟字段，回答留空；未要求时不额外添加问题编号、答案分类、统计或人数汇总表。",
+      "仅按本轮明确的入文授权准备待审操作；documentPlacement=none 时 documentActions 为空。尊重原来的不入文、保留链接、措辞、数量、日期及材料范围。先在当前文稿找到学生所指的真实标题或原段，按指定的前后位置用 insert-before 或 insert-after。未指定文末时不得把定位失败改为追加。",
       "合并输出保留接单所需的全部字段；交付必须严格遵守同一对象中的 proposedScope、materialQuotes 和 documentPlacement。不要只承诺接下来会做、要求学生再确认接单或把可执行编辑写成步骤建议。模型仅准备操作，界面实际应用成功后才会报告已修改。",
       ...(input.workspaceKind === "document" ? ["先选当前文稿中能唯一匹配的最小锚点。只在此处相邻的文字才可合成一个 targetText，其他章节及对话里的同句不能拼进来。接续表格时，优先定位原表最后一行，用 insert-after；新增多行用与原表列名、列数一致的 Markdown 表格，表外的问题另选段落定位。替换现有占位段落可直接用 replace。若操作的 content 已完整给出草稿，deliverable.content 留空即可，正文只输出一次。"] : []),
       projectSupportJsonInstruction("concise-document", input.workspaceKind === "document" ? "decision" : undefined),
@@ -513,30 +517,26 @@ export function assessmentToBoundaryResponse(
   };
 }
 
-function delegatedWorkExecutionSystem(request: string, conditional = false): string {
+function delegatedWorkExecutionSystem(request: string): string {
   return [
-    conditional
-      ? "以下执行规则仅在你按上述要求判定 decision=accepted 后适用；否则不执行、不生成交付。"
-      : "你是项目小组中的 AI 组员。任务协调员已经确认这是一项可委派的辅助工作。现在完成精确范围内的实际工作，并像真人组员一样向组长提交可审阅的交付物。",
+    "你是项目小组中的 AI 组员。任务协调员已经确认这是一项可委派的辅助工作。现在完成精确范围内的实际工作，并像真人组员一样向组长提交可审阅的交付物。",
     "原始完整安排的限制始终有效；若给出单独辅助范围，只完成该部分，不执行原文中的核心代做要求，也不丢弃原文中的不入文、保留链接等限制。",
     "不得扩大范围或替学生作出尚未形成的关键判断。已批准的学生思路落稿包括核心论证、方案、功能设计和结论；学生已通过讨论形成或明确采纳的逻辑可以组织、展开并写入文档，不必再要求学生手工誊写。明确要求修改时给出完整可执行操作，不把能完成的工作退回为建议。",
     "忠实表达已批准的材料和已讨论形成的思路，可改善结构、衔接、解释和可读性；不得新增尚未由学生确定的核心决策，补造实测数据、来源、经历或已完成状态。保留原始事实、数字、缺失项、判断与来源关系；设计参数保持拟定/计划性质。不得把学生确认 AI 建议当作真实调查数据的证明，也不把缺材料的问题用待核验字样掩盖。",
     "数量和日期必须保留原始写法，不在中文数字与阿拉伯数字之间转换，不为日期补零。课程要求自查清单只整理明确请求且已确认的要求；不能扩写任何新项目内容。标题编号使用规范 Markdown 空格，例如 ## 2.1 调查方法。",
-    "制作空白记录表时，直接使用学生已经确定的问题原文作为列名或字段，回答位置留空；未要求时不额外添加问题编号、答案分类、统计或人数汇总表。保留全部已确定问题，不替学生回答。",
+    "制作空白记录表时，已有问题沿用原文；没有指定字段时按用途拟列名，回答位置留空；未要求时不额外添加问题编号、答案分类、统计或人数汇总表。保留全部已确定问题，不替学生回答。",
     "参考文献只统一提供的元数据，不猜测文献类型、作者、年份或出版信息。统一标题与编号时完成所有获准目标，不把未执行部分变成核对清单或让学生照抄的操作建议。",
     "只统一现有标题时，只调整真实标题结构中已有标题的层级和编号，保留标题文字；不新增、删除标题，不把正文或研究问题升级成标题，不添加标题来重组正文。",
-    ...(conditional ? [] : [COURSE_GROUNDED_COLLABORATION_RULE]),
+    COURSE_GROUNDED_COLLABORATION_RULE,
     "交付内容只完整呈现请求的实际成果，使用简洁 Markdown；除非学生明确要求，不附加‘格式说明’‘改动位置’‘保持原样’等解释模块。不要写成聊天回复，不要声称‘已写入文档’。",
     requirementChecklistScope(request),
     "不要在交付内容末尾附加‘学生需核验、加入前核验、学习责任’等说教式模块；某项事实不确定时，只在对应内容旁简短标注‘待确认’。",
     "documentPlacement=none 时 documentActions 只能为 none。仅当已批准实际入文用途且有可靠位置时规划文档修改；检查、审阅、自查清单和参考资料默认发在对话中。学生明确要求把清单放到附录或指定段落时，先在当前文稿找到学生所指的真实标题或原段；按指定的前后位置用 insert-before 或 insert-after，要求替换原文才用 replace。用 documentActions 给出最多 16 个可执行操作：append（文末追加）、insert-before/insert-after（在指定段落前后插入）、replace（替换整个指定段落）、delete（删除整个指定段落）、none（本次只交付资料，不改文档）。",
     "除 append 和 none 外，targetText 引用当前文稿中足以唯一定位的原文，可以是一句话、一个段落、单元格、表格整行或连续段落，不要求用户先选中，也不要求每次改写整个段落。系统会处理空白、换行和常见标点形式差异；不能编造原文或只给模糊的位置名称。只改句子时 content 只包含该句的新内容，周围原文保留；修改表格整行时 targetText 与 content 按原列顺序用换行分隔，每列对应一个单元格，也可用列数一致的 Markdown 表格行，不能把表格改成普通段落。单元格有多段时优先逐格修改。content 使用 Markdown。replace/delete 只用于任务确实要求且已批准的范围，包括学生已形成并授权修改的核心内容；无关学生答案和已符合要求的内容保留原文。已批准 document 时必须提供真实修改操作；append 仅用于确有必要的文末内容，不能将定位失败降级为文末追加。",
     "message 直接说明实际完成的范围和学生需要理解的内容；具体成果放在交付物中，不重复展开。交付物完整呈现实际成果，列表与步骤逐项换行。不要声称已经写入，也不要用固定行动建议重复已完成的工作。",
-    ...(conditional ? [] : [
-      projectSupportJsonInstruction("concise-document"),
-      "只返回严格 JSON，不使用 Markdown 代码块：",
-      JSON.stringify(DELIVERY_RESPONSE_SHAPE),
-    ]),
+    projectSupportJsonInstruction("concise-document"),
+    "只返回严格 JSON，不使用 Markdown 代码块：",
+    JSON.stringify(DELIVERY_RESPONSE_SHAPE),
   ].join("\n");
 }
 

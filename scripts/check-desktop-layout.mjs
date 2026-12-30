@@ -3,6 +3,7 @@
 // Optional filters: LAYOUT_SCENARIOS=home,student-courses LAYOUT_DEVICES=phone-portrait,pad-landscape
 // Engine and viewport emulation check responsive behavior; they do not replace Windows/macOS hardware testing.
 import { workspaceReminderFixture } from './lib/workspace-reminder-fixture.mjs';
+import { layoutAuthCookies, stopLayoutTrace } from './lib/layout-auth-fixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -70,15 +71,7 @@ fixtures['/api/knowledge-lecture/settings'] = { settings: {} };
 fixtures['/api/course-quality-review/settings'] = { settings: {} };
 
 (async () => {
-  const { SignJWT } = await import('jose');
-  // Only needed for the optimistic page gate. Fixture identities do not exist in the database.
-  const secret = process.env.LAYOUT_JWT_SECRET || fs.readFileSync(process.env.LAYOUT_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8').trim();
-  const cookies = [];
-  for (const role of ['teacher', 'student']) {
-    const sub = `layout-${role}`;
-    const token = await new SignJWT({ role, sv: 1, username: 'layout', displayName: '布局测试', userId: sub, studentName: '布局测试' }).setProtectedHeader({ alg: 'HS256' }).setSubject(sub).setIssuer('openpbl').setAudience('openpbl-app').setExpirationTime('1h').sign(new TextEncoder().encode(secret));
-    cookies.push({ name: `openpbl_${role}`, value: token, url: baseURL });
-  }
+  const cookies = await layoutAuthCookies(baseURL);
   const buildId = await deployedLayoutBuild(baseURL);
   const reports = [];
   const profiles = [
@@ -384,7 +377,7 @@ fixtures['/api/course-quality-review/settings'] = { settings: {} };
         }
         report.failed = Boolean(isFailure(report));
         report.trace = report.failed ? path.join(output, `${browserName}-${id}-${device}-zoom${zoom}-dpr${dpr}.zip`) : undefined;
-        await context.tracing.stop(report.trace ? { path: report.trace } : undefined);
+        await stopLayoutTrace(context, report.trace, cookies);
         reports.push(report);
         fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ baseURL, buildId, browser: browserLabel, engine: browserName, browserVersion: reports[0]?.identity.version ?? browser?.version(), dpr, zoom, sourceCss: process.argv.includes('--source-css'), reports }, null, 2));
         await page.close();

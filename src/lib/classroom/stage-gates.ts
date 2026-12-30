@@ -1,5 +1,5 @@
 import type { Course, Stage } from "@/lib/session/types";
-import { isReliableAiProgress } from "@openmaic/lib/progress/completion-model";
+import { summarizeAiLearningClass } from "./ai-learning-summary";
 import { isReadyMadeDeliverableRequest } from "@/lib/learning-evidence/ai-policy";
 import { normalizePblCourseConfig } from "@/lib/pbl-course-config";
 
@@ -98,16 +98,22 @@ export function evaluateStageGate(course: Course, stageIndex = course.currentSta
   } else {
     completed.push("知识讲授内容可用");
   }
-  const unmet = Object.entries(course.aiLearningProgress ?? {})
-    .filter(([, progress]) =>
-      !isReliableAiProgress(progress)
-      || progress.unmetGoals?.length
-      || progress.masteryLevel === "not-started")
-    .map(([studentId]) => studentId);
+  // Use the same participants, current classroom and credited scenes as the dashboard.
+  const unmet: string[] = [];
+  const counts = { 未开始: 0, 记录待核实: 0, 学习中: 0, 已完成但目标待核实: 0 };
+  for (const { student, preciseProgress, hasEvidence } of summarizeAiLearningClass(course)) {
+    const entry = course.aiLearningProgress?.[student.id];
+    if (preciseProgress === undefined) counts.记录待核实++;
+    else if (preciseProgress === 0 && !hasEvidence) counts.未开始++;
+    else if (preciseProgress < 100) counts.学习中++;
+    else if (entry?.unmetGoals?.length || entry?.masteryLevel === "not-started") counts.已完成但目标待核实++;
+    else continue;
+    unmet.push(student.id);
+  }
   if (unmet.length) {
     warnings.push({
       code: "unmet-goals",
-      message: `${unmet.length} 名学生仍有未达成目标，需要教师处理或说明覆盖`,
+      message: `${unmet.length} 名学生需要关注（${Object.entries(counts).filter(([, count]) => count).map(([label, count]) => `${label} ${count} 人`).join("、")}）`,
       targetIds: unmet,
     });
   }

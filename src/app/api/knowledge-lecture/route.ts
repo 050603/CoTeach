@@ -577,7 +577,7 @@ async function handlePost(request: NextRequest) {
       }
       token = claim.token;
     }
-  const resolvedModel = await resolveKnowledgeTutorModel();
+  const resolvedModel = await resolveKnowledgeTutorModel(authorization.claims?.role === "student" ? "lecture-chat" : undefined);
   const resultSource = "personalized" as const;
     const updatedEvidence = await resolveUpdatedLectureChatEvidence({ courseId,
       classroomId: progress!.classroomId, sceneId: attempt.runtimeSceneId, content: course.content,

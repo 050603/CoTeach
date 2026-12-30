@@ -5,6 +5,7 @@ import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFi
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolvePreparedRuntimeBuild } from './production-runtime-release.mjs';
+import { writeReleaseAssetManifest, writeReleaseReady } from './production-assets.mjs';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 const legacyBuild = 'nnqWCt3nGF7C-B5617Dl4';
@@ -27,7 +28,12 @@ async function fixture(t) {
 set -eu
 case "$1" in
   -e) printf 'tcp-ready:%s\\n' "$4" >> "$FIXTURE_CALL_FILE"; exit 0 ;;
-  scripts/run-prisma.mjs|*/scripts/run-prisma.mjs)
+  scripts/run-prisma.mjs|*/scripts/run-prisma.mjs) exit 90 ;;
+  build/cli.cjs)
+    test "$PWD" = "$FIXTURE_ROOT/.openpbl-runtime/releases/$OPENPBL_RUNTIME_BUILD_ID/release-migrations"
+    test "$PRISMA_SCHEMA_ENGINE_BINARY" = "$PWD/schema-engine"
+    test "$PRISMA_QUERY_ENGINE_LIBRARY" = "$PWD/../node_modules/.prisma/client/libquery_engine-linux.so.node"
+    test "$4" = "--schema" && test "$5" = "prisma/schema.prisma"
     printf 'migration:%s:%s\\n' "$2" "$3" >> "$FIXTURE_CALL_FILE"
     exit "\u0024{FIXTURE_MIGRATION_EXIT:-0}" ;;
   *) exec "$FIXTURE_NODE_EXECUTABLE" "$@" ;;
@@ -89,7 +95,7 @@ esac
     await rm(callFile, { force: true });
     const result = spawnSync('/bin/sh', [launcher, 'run-app'], {
       timeout: 5000, encoding: 'utf8',
-      env: { PATH: '/usr/bin:/bin', OPENPBL_SECRET_DIR: secrets,
+      env: { PATH: '/usr/bin:/bin', OPENPBL_SECRET_DIR: secrets, FIXTURE_ROOT: root,
         FIXTURE_NODE_EXECUTABLE: process.execPath, FIXTURE_PROOF_FILE: proofFile, FIXTURE_CALL_FILE: callFile,
         OPENPBL_HOSTNAME: '127.0.0.1', OPENPBL_OUTBOUND_PROXY: 'http://fixture.invalid:19999',
         OPENPBL_PUBLIC_BASE_URL: 'https://teaching.example.invalid',
@@ -127,7 +133,7 @@ test('the launcher accepts the standard site URL and gives the explicit service 
     assert.equal(result.proof.selected, 'configured-build');
     assert.equal(result.proof.pin, 'configured-build');
     assert.equal(result.proof.sharedConfigurationLoaded, true);
-    assert.match(result.calls, /migration:migrate:deploy/);
+    assert.doesNotMatch(result.calls, /migration:/);
   }
 });
 
@@ -199,7 +205,7 @@ test('the actual launcher pins the older release while retaining shared configur
   assert.equal(result.proof.selected, legacyBuild); assert.equal(result.proof.cwd, selected);
   assert.equal(result.proof.distDirectory, '.next-build');
   assert.equal(result.proof.sharedConfigurationLoaded, true);
-  assert.equal(result.calls, 'tcp-ready:15432\ntcp-ready:16379\nmigration:migrate:deploy\n');
+  assert.equal(result.calls, 'tcp-ready:15432\ntcp-ready:16379\n');
   assert.equal(result.proof.port, '3000'); assert.equal(result.proof.host, '127.0.0.1');
   assert.equal(result.proof.keepAlive, '65000'); assert.equal(result.proof.generationBackground, 'true');
   assert.equal(result.proof.publicDiscussion, undefined); assert.equal(result.proof.websocket, 'true');
@@ -270,8 +276,29 @@ test('the launcher skips a damaged newer release and preserves a complete fallba
   assert.equal(result.proof.selected, 'complete');
 });
 
-test('a valid pin still stops before the server when the existing migration step fails', async t => {
-  const f = await fixture(t); await f.release(legacyBuild);
+test('a valid pin applies only release migrations and stops before the server if they fail', async t => {
+  const f = await fixture(t);
+  const release = await f.release(legacyBuild);
+  await mkdir(path.join(release, 'release-migrations'));
+  await writeFile(path.join(release, 'release-migrations/schema-engine'), 'fixture');
+  await assert.rejects(resolvePreparedRuntimeBuild(f.root, legacyBuild), /未验证的迁移/);
+  await mkdir(path.join(release, '.next-build/static'));
+  await writeFile(path.join(release, '.next-build/static/chunk.js'), 'fixture');
+  await mkdir(path.join(release, 'public/vendor/pdfjs/4.8.69'));
+  for (const name of ['pdf.legacy.min.mjs', 'pdf.worker.legacy.min.mjs']) {
+    await writeFile(path.join(release, 'public/vendor/pdfjs/4.8.69', name), 'fixture');
+  }
+  await writeReleaseAssetManifest(release, '.next-build', { public: {}, buildId: legacyBuild, pdfVersion: '4.8.69',
+    workers: {}, static: { 'chunk.js': { bytes: 7, sha256: 'f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d' } },
+    migrations: { 'schema-engine': { bytes: 7, sha256: 'f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d' } } });
+  await writeReleaseReady(release, '.next-build');
+  const missing = await f.run({ OPENPBL_RUNTIME_BUILD_ID: legacyBuild });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Prisma 查询引擎/);
+  assert.doesNotMatch(missing.calls, /migration:/);
+  const client = path.join(release, 'node_modules/.prisma/client');
+  await mkdir(client, { recursive: true });
+  await writeFile(path.join(client, 'libquery_engine-linux.so.node'), 'fixture');
   const result = await f.run({ OPENPBL_RUNTIME_BUILD_ID: legacyBuild, FIXTURE_MIGRATION_EXIT: '3' });
   assert.equal(result.status, 3, result.stderr); assert.equal(result.proof, null);
   assert.equal(result.calls, 'tcp-ready:15432\ntcp-ready:16379\nmigration:migrate:deploy\n');

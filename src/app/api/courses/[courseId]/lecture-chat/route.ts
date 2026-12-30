@@ -4,7 +4,7 @@ import { authenticateRequest, requireSameOrigin } from '@/lib/auth/request-guard
 import { PlatformError } from '@/lib/platform/repository';
 import { withHttpMetrics } from '@/lib/observability/http';
 import { logger } from '@/lib/observability/logger';
-import { withClassroomAiUsage } from '@/lib/observability/classroom-ai';
+import { firstAnswerTimer, withClassroomAiUsage } from '@/lib/observability/classroom-ai';
 import { withClassroomAiCapacity } from '@/lib/llm/classroom-capacity';
 import { streamLLM } from '@openmaic/lib/ai/llm';
 import { resolveKnowledgeTutorModel } from '@/lib/courses/knowledge-explanations';
@@ -14,7 +14,7 @@ import { loadLectureChatContext, resolveLectureChatEvidence, resolveLectureChatR
 import type { LectureChatContext } from '@/lib/courses/lecture-chat-context';
 import { claimLectureChatRequest, failLectureChatRequest, finishLectureChatRequest, readLectureChatHistory, retainLectureChatAnswer } from '@/lib/courses/lecture-chat-store';
 import type { LectureChatRequest, RetainedLectureChatAnswer } from '@/lib/courses/lecture-chat-store';
-import { createLectureChatTextFilter, lectureChatAnswer, lectureChatQuestionText, lectureChatSystemPrompt } from '@/lib/courses/lecture-chat-answer';
+import { createLectureChatTextFilter, lectureChatAnswer, lectureChatModelHistory, lectureChatQuestionText, lectureChatSystemPrompt } from '@/lib/courses/lecture-chat-answer';
 import type { LectureChatInput, LectureChatStreamEvent } from '@/lib/courses/lecture-chat-types';
 import { MAX_LECTURE_REFERENCES } from '@/lib/courses/lecture-chat-references';
 import { resolveLectureChatReferenceImages } from '@/lib/courses/lecture-chat-reference-images';
@@ -94,6 +94,7 @@ async function getHistory(request: Request, route: RouteContext): Promise<Respon
 }
 
 async function postQuestion(request: Request, route: RouteContext): Promise<Response> {
+  const started = performance.now();
   const csrf = requireSameOrigin(request);
   if (csrf) return csrf;
   let rawInput: unknown;
@@ -139,6 +140,7 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
       return Response.json({ error: claim.error ?? 'LECTURE_CHAT_REQUEST_FAILED',
         message: '上次答复未完成，请重新发送问题。' }, { status: 409, headers: privateHeaders });
     }
+    const observe = firstAnswerTimer(teacherPreview ? 'teacher-preview-lecture-chat' : 'lecture-chat', started);
     const encoder = new TextEncoder();
     let cancelDelivery: () => void;
     const stream = new ReadableStream<Uint8Array>({
@@ -156,7 +158,10 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
         }
         const emit = (event: LectureChatStreamEvent) => {
           if (disconnected) return;
-          try { controller.enqueue(encoder.encode(JSON.stringify(event) + '\n')); }
+          try {
+            controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
+            if (event.type === 'delta') observe(event.text);
+          }
           catch { cancelDelivery(); }
         };
         // Keep quiet retrieval/model periods below proxy idle timeouts. Heartbeats
@@ -187,12 +192,12 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
             const activeReferences = stored.references ?? [];
             const currentQuestion = lectureChatQuestionText(input.message, activeReferences);
             const evidenceQuery = priorQuestion ? `当前问题：${currentQuestion}\n本页上一问题：${lectureChatQuestionText(priorQuestion.content, priorQuestion.references)}` : currentQuestion;
-            const evidence = await resolveLectureChatEvidence(context, evidenceQuery, signal);
+            const [evidence, model] = await Promise.all([
+              resolveLectureChatEvidence(context, evidenceQuery, signal),
+              withTeacherOrganizationAi(auth.claims.role === 'teacher' ? auth.claims.sub : undefined, () => resolveKnowledgeTutorModel(teacherPreview ? undefined : 'lecture-chat')),
+            ]);
             signal.throwIfAborted();
-            const messages = history.thread.messages.filter(message => completeRequests.has(message.requestId) && message.requestId !== input.requestId)
-              .slice(-80).map(message => ({ role: message.role === 'student' ? 'user' as const : 'assistant' as const,
-                content: message.role === 'student' ? lectureChatQuestionText(message.content, message.references) : message.content }));
-            const model = await withTeacherOrganizationAi(auth.claims.role === 'teacher' ? auth.claims.sub : undefined, resolveKnowledgeTutorModel);
+            const messages = lectureChatModelHistory(history.thread.messages, input.requestId);
             const visualReferences = activeReferences.some(reference => reference.type === 'image' || reference.type === 'chart');
             const currentContent: UserModelMessage['content'] = [{ type: 'text', text: currentQuestion }];
             if (visualReferences) {
@@ -266,13 +271,16 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
                 emit({ type: 'done', thread });
               }, signal));
           } catch (error) {
+            const status = error && typeof error === 'object' && 'statusCode' in error ? error.statusCode : undefined;
             const code = error instanceof PlatformError ? error.code : saving ? 'LECTURE_CHAT_SAVE_FAILED'
+              : status === 401 || status === 403 ? 'AI_PROVIDER_ACCESS_DENIED'
               : signal.aborted ? 'LECTURE_CHAT_TIMEOUT' : 'LECTURE_CHAT_GENERATION_FAILED';
             let persisted = true;
             try { await failLectureChatRequest(stored, claim.token, code, raw, retained); }
             catch { persisted = false; logger.error({ event: 'lecture-chat-failure-save-failed', courseId, requestId: input.requestId }, 'Lecture chat failure could not be saved'); }
             emit({ type: 'error', error: persisted ? code : 'LECTURE_CHAT_SAVE_FAILED',
               message: !persisted ? '答复状态保存失败，请稍后回看本页问答确认结果。'
+                : code === 'AI_PROVIDER_ACCESS_DENIED' ? 'AI 答疑暂时不可用，请联系教师检查模型服务授权。问题已保留。'
                 : code === 'LECTURE_CHAT_SAVE_FAILED' ? '答复保存失败，请重试以恢复已经生成的回答。'
                 : signal.aborted ? '答复超时，请重新发送问题。'
                 : error instanceof PlatformError ? error.message : '答复未完成，请重新发送问题。' });

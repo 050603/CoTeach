@@ -154,7 +154,7 @@ export async function POST(request: NextRequest) {
             ].join('\n') },
             { role: 'user', content: JSON.stringify({ project: course.name, request: userInstruction,
               selectedText: selectedText.slice(0, 12000), history: formatTextFromMessages(messages).slice(-12000) }) },
-          ], { abortSignal: request.signal, thinkingScenario: 'ai-copilot' })) response += delta;
+          ], { abortSignal: request.signal, thinkingScenario: 'project-teammate' })) response += delta;
           const output = response.trim();
           if (!output) throw new Error('没有收到这次讨论的回复。');
           const draft = output.match(/^【选区草稿】[ \t]*\r?\n([\s\S]+)$/u)?.[1]?.trim();
@@ -212,7 +212,7 @@ export async function POST(request: NextRequest) {
             { role: 'system', content: system },
             { role: 'user', content: promptInstruction },
           ],
-          { abortSignal: request.signal, thinkingScenario: 'ai-copilot' },
+          { abortSignal: request.signal, thinkingScenario: 'project-teammate' },
         )) {
           generated += delta;
           writer.write({ delta, id: textId, type: 'text-delta' });

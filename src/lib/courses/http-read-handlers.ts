@@ -6,6 +6,7 @@ import { authenticateRequest } from "@/lib/auth/request-guards";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
 import { scopeCourseForClaims } from "@/lib/auth/course-scope";
 import { loadCourse, loadSessionState, stateFor } from "@/lib/db/session-read-repository";
+import { mapWithConcurrencySettledOnError } from "@openmaic/lib/utils/concurrency";
 import { prisma } from "@/lib/db/client";
 import type { Course } from "@/lib/session/types";
 import { timeProgress } from "@/lib/observability/progress-request-timing";
@@ -31,7 +32,7 @@ export async function getCourses(request: Request) {
     const participations = await timeProgress("courses-scope", () => prisma.classroomParticipation.findMany({ where: { ...(requested ? { instanceId: requested } : {}), enrollment: { userId: claims.sub, status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } }, orderBy: { lastEnteredAt: "desc" }, select: { instanceId: true } }));
     const bootstrap = requested && participations.some(p => p.instanceId === requested)
       ? await captureBootstrap(requested, true) : undefined;
-    const courses = (await timeProgress("courses-read", () => Promise.all(participations.map(p => loadCourse(p.instanceId, prisma, { studentId: claims.sub! }))))).filter((course): course is Course => Boolean(course)).map(course => scopeCourseForClaims(course, claims));
+    const courses = (await timeProgress("courses-read", () => mapWithConcurrencySettledOnError(participations, 4, p => loadCourse(p.instanceId, prisma, { studentId: claims.sub! })))).filter((course): course is Course => Boolean(course)).map(course => scopeCourseForClaims(course, claims));
     return noStore({ ...stateFor(courses), ...(bootstrap && courses.some(course => course.id === requested) ? { bootstrap } : {}), user: { role: "student", name: claims.studentName }, studentId: claims.sub, studentName: claims.studentName, joinedCourseId: requested ?? courses[0]?.id });
   } catch (error) {
     console.error("[v2-courses] projection read failed", error instanceof Error ? error.message : "unknown");

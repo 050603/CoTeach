@@ -114,6 +114,47 @@ describe('restored native display compatibility', () => {
     expect(nativeContext(prepared.prompt).originalFormulaLatex).toBe('A=bh');
   });
 
+  it('projects one exact duty and catalog after budgeting without weakening geometry, examples or the original page', async () => {
+    const page = nativeVersionPage(false);
+    const before = structuredClone(page);
+    const budget = createCourseOutputBudget({ resource: 'slide' });
+    const request = async (nativePromptVersion: 'v17' | 'v18') => {
+      const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify(text(page.keyPoints[0]!)));
+      await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true, adoptedDisplayText: 'references-v1',
+        nativePromptVersion, textMeasure: async input => ({ naturalWidth: 200, height: 48, lines: [input.text] }) });
+      const [system, prompt] = call.mock.calls[0]!;
+      return { system, prompt, allocation: budget(system, prompt), prepared: prepareRestoredSlidePrompt(system, prompt) };
+    };
+    const previous = await request('v17'), current = await request('v18');
+    expect(page).toEqual(before);
+    expect(current.prompt).toBe(previous.prompt);
+    expect(current.allocation).toBeGreaterThanOrEqual(previous.allocation);
+    const { system, prompt } = current.prepared;
+    expect(prepareRestoredSlidePrompt(system, prompt)).toEqual(current.prepared);
+    expect(system).toContain('When rendering a supplied outline');
+    expect(system).not.toContain('Before returning the first page plan');
+    expect(system).toContain('two lines at 18px with these defaults require 74px');
+    expect(system).not.toContain('16px or larger');
+    expect(system).toContain('shape.width = text.width - 20');
+    expect(system).not.toContain('line.width = text.width - 20');
+    expect(system).toContain('width` is STROKE THICKNESS');
+    expect(system).toContain('## Pre-Output Checklist');
+    const examples = (value: string) => Array.from(value.matchAll(/^```json\n([\s\S]*?)\n```$/gmu), match => {
+      try { return JSON.parse(match[1]!); } catch { return match[1]; }
+    });
+    expect(examples(system).length).toBeGreaterThan(10);
+    expect(examples(system)).toEqual(examples(previous.prepared.system));
+    expect(system.length).toBeLessThan(previous.prepared.system.length);
+    const original = nativeContext(previous.prepared.prompt);
+    expect(nativeContext(prompt).coreVisibleResponsibilities).toEqual(original.pageContract.visibleResponsibilities);
+    expect(nativeContext(prompt).pageContract).not.toHaveProperty('visibleResponsibilities');
+    expect(nativeContext(prompt).sourceEvidenceCatalog).toEqual(original.sourceEvidenceCatalog);
+    expect(prompt.split(JSON.stringify(original.sourceEvidenceCatalog))).toHaveLength(2);
+    expect(previous.prepared.prompt.split(JSON.stringify(original.sourceEvidenceCatalog))).toHaveLength(3);
+    const changed = current.prompt.replace(JSON.stringify(original.sourceEvidenceCatalog), '[{"id":"teacher-edit"}]');
+    expect(prepareRestoredSlidePrompt(current.system, changed).prompt).toContain('[{"id":"teacher-edit"}]');
+  });
+
   it.each(['v15', 'v16', 'v17'] as const)('prepares %s with selected-source scope and freely composed concepts while retaining protected materials', async nativePromptVersion => {
     const page = nativeVersionPage(false);
     page.teachingMaterialDisplayGroups = [page.displayGroups![0]!];

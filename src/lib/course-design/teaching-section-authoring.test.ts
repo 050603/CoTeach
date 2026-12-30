@@ -4828,9 +4828,14 @@ describe('page-owned continuous spoken sections', () => {
     const source = input(), request = buildSpokenSectionRequest(source, 0);
     const raw = pageOwnedResponse();
     raw.pages[1].segments[0].id = raw.pages[0].segments[0].id;
+    raw.pages[1].casePresentation = { title: '训练任务', origin: 'fictional',
+      parts: [{ text: '训练任务包含两类留言。', segmentIds: ['s1'] }], analysisSegmentId: 's1' };
     const section = compileSpokenSection(JSON.stringify(raw), source, 0, request);
     expect(new Set(section.pages.flatMap(page => page.introducesNodeIds)).size).toBe(2);
     expect(section.pages[0]!.introducesNodeIds).not.toEqual(section.pages[1]!.introducesNodeIds);
+    const second = section.pages[1]!;
+    expect(second.casePresentation?.parts[0]?.segmentIds).toEqual(second.introducesNodeIds);
+    expect(second.casePresentation?.analysisSegmentId).toBe(second.introducesNodeIds![0]);
   });
 
   it('accepts a consistent duplicate representation without changing text or ownership', () => {
@@ -4842,6 +4847,32 @@ describe('page-owned continuous spoken sections', () => {
       page.segmentIds = page.segments.map(segment => segment.id);
     });
     expect(compileSpokenSection(JSON.stringify(raw), source, 0, request)).toEqual(expected);
+  });
+
+  it('retains root-owned speech when a page declares teaching materials without inline segments', () => {
+    const source = input(), request = buildSpokenSectionRequest(source, 0);
+    const raw = JSON.parse(response(0));
+    raw.pages[0].teachingMaterials = [{ id: 'optional', origin: 'adapted', sourceRefs: ['e1:b2'],
+      displayGroups: [{ kind: 'statement', text: '训练任务包含两类留言。' }] }];
+    const section = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    expect(section.units[0]!.explanationNodes!.map(node => node.content)).toEqual(raw.segments.map((s: { text: string }) => s.text));
+  });
+
+  it('compares duplicate manuscripts before deriving material references and original source bindings', () => {
+    const source = input(), request = buildSpokenSectionRequest(source, 0), raw = pageOwnedResponse();
+    raw.pages[1].teachingMaterials = [{ id: 'task', origin: 'adapted', sourceRefs: ['e1:b2'],
+      displayGroups: [{ kind: 'statement', text: '训练任务包含两类留言。' }] }];
+    raw.pages[1].segments[0].materialIds = ['task'];
+    const expected = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    expect(expected.units[0]!.explanationNodes![1]).toMatchObject({ caseOrigin: 'adapted', materialRefs: ['task'],
+      sourceBindings: [{ evidenceItemId: 'e1', sourceBlockIds: ['b2'] }] });
+    raw.segments = structuredClone(raw.pages.flatMap((page: { segments: unknown[] }) => page.segments));
+    expect(compileSpokenSection(JSON.stringify(raw), source, 0, request)).toEqual(expected);
+
+    // The compiler would derive these same fields from the material. The two
+    // archived declarations still disagree and cannot stand in for each other.
+    Object.assign(raw.segments[1], { sourceRefs: ['e1:b2'], materialRefs: ['task'], caseOrigin: 'adapted' });
+    expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, request)).toThrow('页内讲稿与根级');
   });
 
   it.each(['missing-page', 'non-array-page', 'root-text', 'root-order', 'root-non-array', 'page-ownership'] as const)(

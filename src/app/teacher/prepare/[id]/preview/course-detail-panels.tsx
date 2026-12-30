@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { browserAppUrl } from "@/lib/browser/campus-path";
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Download, Edit3, FileText, Maximize2, Minimize2, PlayCircle } from "lucide-react";
 import { OpenMaicResourcePlayer } from "@/components/openmaic-bridge/openmaic-resource-player";
 import { StudentPdfResourceViewer } from "@/components/classroom/simple-stage-resources";
@@ -151,28 +151,45 @@ export function CourseDetailContent({ course, stageKey, selectedOutline, returnT
   </div>;
 }
 
+function coverPreviewSiblings(preview: HTMLElement) {
+  // Body portals stay available for the player's dialogs in fullscreen.
+  const covered = new Map<HTMLElement, boolean>();
+  let current = preview;
+  while (current.parentElement) {
+    for (const sibling of current.parentElement.children) {
+      if (sibling !== current && sibling instanceof HTMLElement) {
+        covered.set(sibling, sibling.inert);
+        sibling.inert = true;
+      }
+    }
+    current = current.parentElement;
+    if (current === document.body) break;
+  }
+  return () => covered.forEach((inert, element) => { element.inert = inert; });
+}
+
 function CourseLessonPreview({ course, selectedOutline, returnTo, children }: {
   course: Course; selectedOutline?: OpenMaicSceneOutlineSnapshot; returnTo: string; children: ReactNode;
 }) {
   const fullscreen = useTeacherPresentation();
   const previewRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (fullscreen.active) return;
+    const workspace = previewRef.current?.closest<HTMLElement>("[data-course-detail-workspace]");
+    const detail = workspace?.closest<HTMLElement>("main[data-view]");
+    if (!workspace || !detail) return;
+    const align = () => {
+      if (getComputedStyle(detail).overflowY !== "auto") return;
+      detail.scrollTop += workspace.getBoundingClientRect().top - detail.getBoundingClientRect().top;
+    };
+    align();
+    const orientation = window.matchMedia("(orientation: portrait)");
+    orientation.addEventListener("change", align);
+    return () => orientation.removeEventListener("change", align);
+  }, [fullscreen.active]);
   useEffect(() => {
     if (!fullscreen.active || !previewRef.current) return;
-    // Keep body portals available for the player's dialogs, while taking the
-    // covered course navigation out of the keyboard and accessibility trees.
-    const covered = new Map<HTMLElement, boolean>();
-    let current: HTMLElement = previewRef.current;
-    while (current.parentElement) {
-      for (const sibling of current.parentElement.children) {
-        if (sibling !== current && sibling instanceof HTMLElement) {
-          covered.set(sibling, sibling.inert);
-          sibling.inert = true;
-        }
-      }
-      current = current.parentElement;
-      if (current === document.body) break;
-    }
-    return () => covered.forEach((inert, element) => { element.inert = inert; });
+    return coverPreviewSiblings(previewRef.current);
   }, [fullscreen.active]);
   return (
       <div className={styles.lessonMain} ref={previewRef} data-course-preview-fullscreen={fullscreen.active || undefined}>

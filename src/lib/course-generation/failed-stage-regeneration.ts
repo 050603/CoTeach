@@ -1,7 +1,7 @@
 import type { GeneratedSlideContent, SceneOutline } from '@/lib/openmaic/types/generation';
 import type { Scene } from '@/lib/openmaic/types/stage';
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
-import { AUTHORING_RESPONSE_PREFIX, fingerprintStageAuthoringInput } from './authoring-checkpoints';
+import { AUTHORING_RESPONSE_PREFIX, fingerprintStageAuthoringInput, indexStageAuthoringAcceptances } from './authoring-checkpoints';
 import { randomUUID } from 'node:crypto';
 import { deserializeCourseGenerationFailure } from './failure-policy';
 import { fingerprintSceneOutline, sceneStageRequestCheckpointKey, type PageCheckpointSnapshot, type SceneGenerationCheckpointStage,
@@ -50,6 +50,33 @@ function sceneContent(scene: Scene | undefined): GeneratedSlideContent | undefin
   return scene?.content?.type === 'slide' ? nativeContent(scene.content.canvas) : undefined;
 }
 
+/** A failed local call can interrupt action compilation before any validation
+ * receipt exists. Only an unambiguous pair can reuse the paid parent draft. */
+function isolatedActionRepair(saved: SavedRegenerationCheckpoints, outline: SceneOutline) {
+  const belongs = (value: unknown): value is Record<string, unknown> =>
+    record(value) && value.pageKey === outline.id && value.stage === 'actions';
+  const attempts = saved.stageAttempts.filter(belongs);
+  if (attempts.length !== 2 || saved.stages.some(belongs) || saved.authoringAcceptances?.some(belongs)) return;
+  const child = attempts.find(row => row.status === 'failed');
+  const parent = attempts.find(row => row.status === 'response');
+  if (!child || !parent || !record(child.requestIdentity) || child.requestIdentity.kind !== 'local-repair'
+    || parent.requestIdentity !== undefined || child.requestIdentity.parentInputFingerprint !== parent.inputFingerprint
+    || typeof parent.inputFingerprint !== 'string' || !parent.inputFingerprint
+    || typeof child.inputFingerprint !== 'string' || !child.inputFingerprint || child.inputFingerprint === parent.inputFingerprint
+    || !attempts.every(row => Number.isInteger(row.attemptsStarted) && Number(row.attemptsStarted) > 0)) return;
+  const responses = (saved.authoringResponses ?? []).filter(belongs);
+  if (![...attempts, ...responses].every(row => row.requestScoped === true && isStage(row)
+    && row.modelFingerprint && row.outlineFingerprint
+    && row.modelFingerprint === parent.modelFingerprint && row.outlineFingerprint === parent.outlineFingerprint)) return;
+  const draftKey = fingerprintStageAuthoringInput(outline, 'actions', parent.inputFingerprint);
+  const patchKey = fingerprintStageAuthoringInput(outline, 'actions', child.inputFingerprint);
+  const draft = responses.find(row => row.inputFingerprint === draftKey);
+  const patch = responses.find(row => row.inputFingerprint === patchKey);
+  if (draft?.complete !== true || (typeof draft.text === 'string' ? !draft.text.trim() : draft.recoveryText !== 'present')
+    || responses.length !== (patch ? 2 : 1) || (patch && patch.complete !== false)) return;
+  return { attempt: child.inputFingerprint, response: patch ? patchKey : undefined };
+}
+
 /** Plan an explicitly authorized replacement of failed authoring. This pure
  * function neither archives nor deletes anything; the storage transaction owns
  * history and retains all media records. A changed hash is not new permission. */
@@ -63,12 +90,19 @@ export function planFailedStageRegeneration(input: {
   const reset = new Set<string>();
   const issues: string[] = [];
   const accepted = new Map(saved.stages.filter(isStage).map((item) => [`${item.pageKey}:${item.stage}`, item]));
-  const authoringAccepted = (saved.authoringAcceptances ?? []).filter((value): value is SceneStageCheckpointSnapshot =>
-    record(value) && value.accepted === true && isStage(value));
+  const authoringAccepted = indexStageAuthoringAcceptances(saved.authoringAcceptances ?? []);
   const authoringOutlines = new Map([
     ...(input.request.sceneOutlines ?? []),
     ...(Array.isArray(saved.preparedOutlines) ? saved.preparedOutlines as SceneOutline[] : []),
   ].map((outline) => [outline.id, outline]));
+  const failedRepairs = new Map<string, NonNullable<ReturnType<typeof isolatedActionRepair>>>();
+  for (const value of saved.stageAttempts) {
+    if (!record(value) || value.stage !== 'actions' || value.status !== 'failed' || typeof value.pageKey !== 'string'
+      || !record(value.requestIdentity) || value.requestIdentity.kind !== 'local-repair') continue;
+    const outline = authoringOutlines.get(value.pageKey);
+    const repair = outline?.type === 'slide' && isolatedActionRepair(saved, outline);
+    if (repair) failedRepairs.set(value.pageKey, repair);
+  }
   const resetAuthoring = (id: string, stage: SceneGenerationCheckpointStage) => {
     reset.add(`stage-attempt:${id}:${stage}`);
     reset.add(`${AUTHORING_RESPONSE_PREFIX}${id}:${stage}`);
@@ -89,22 +123,22 @@ export function planFailedStageRegeneration(input: {
     if (!isStage(value)) continue;
     const attempt = value as unknown as SceneStageAttemptSnapshot;
     if (!Number.isInteger(attempt.attemptsStarted) || attempt.attemptsStarted < 1) continue;
+    const repair = attempt.stage === 'actions' && failedRepairs.get(attempt.pageKey);
+    if (repair) {
+      if (attempt.inputFingerprint === repair.attempt) {
+        reset.add(`stage-attempt:${sceneStageRequestCheckpointKey(attempt.pageKey, 'actions', repair.attempt)}`);
+        if (repair.response) reset.add(`${AUTHORING_RESPONSE_PREFIX}${sceneStageRequestCheckpointKey(attempt.pageKey, 'actions', repair.response)}`);
+      }
+      continue;
+    }
     const stage = accepted.get(`${attempt.pageKey}:${attempt.stage}`);
-    if (stage && stage.outlineFingerprint === attempt.outlineFingerprint
-      && stage.modelFingerprint === attempt.modelFingerprint && (stage.inputFingerprint === attempt.inputFingerprint
-        || attempt.requestIdentity?.kind === 'local-repair' && stage.inputFingerprint === attempt.requestIdentity.parentInputFingerprint)) continue;
-    const outline = authoringOutlines.get(attempt.pageKey);
-    const receipt = authoringAccepted.find((value) => value.pageKey === attempt.pageKey && value.stage === attempt.stage
-      && value.outlineFingerprint === attempt.outlineFingerprint && value.modelFingerprint === attempt.modelFingerprint
-      && outline && typeof attempt.inputFingerprint === 'string'
-      && value.inputFingerprint === fingerprintStageAuthoringInput(outline, attempt.stage, attempt.inputFingerprint));
-    // Native compilation can change the stage input hash while retaining the
-    // same validated authoring response. Preserve that exact paid draft; a
-    // different source/model/request or unaccepted response still resets.
-    if (stage && receipt && outline && typeof attempt.inputFingerprint === 'string'
-      && stage.outlineFingerprint === attempt.outlineFingerprint && stage.modelFingerprint === attempt.modelFingerprint
-      && receipt.outlineFingerprint === attempt.outlineFingerprint && receipt.modelFingerprint === attempt.modelFingerprint
-      && receipt.inputFingerprint === fingerprintStageAuthoringInput(outline, attempt.stage, attempt.inputFingerprint)) continue;
+    if (stage && stage.outlineFingerprint === attempt.outlineFingerprint && stage.modelFingerprint === attempt.modelFingerprint) {
+      if (stage.inputFingerprint === attempt.inputFingerprint || attempt.requestIdentity?.kind === 'local-repair'
+        && stage.inputFingerprint === attempt.requestIdentity.parentInputFingerprint) continue;
+      const outline = authoringOutlines.get(attempt.pageKey);
+      if (outline && typeof attempt.inputFingerprint === 'string'
+        && authoringAccepted(attempt, fingerprintStageAuthoringInput(outline, attempt.stage, attempt.inputFingerprint))) continue;
+    }
     resetAuthoring(attempt.pageKey, attempt.stage);
   }
   const completed = new Map(saved.pages.filter((value): value is PageCheckpointSnapshot => record(value)

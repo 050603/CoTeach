@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
+import { clientUUID } from "@/lib/uuid";
 import type { PblEvaluationCommand, PblEvaluationSnapshot } from "@/lib/evaluation/pbl-contract";
 import { useEvaluationRefresh } from "./use-evaluation-refresh";
 
@@ -32,7 +33,7 @@ export function useEvaluation(instanceId: string, enabled = true, role: "teacher
   const refresh = useCallback(async () => {
     const current = ++revision.current.value;
     try {
-      const next = await readResponse(await boundedFetch(endpoint, { cache: "no-store", headers: { "x-auth-role": role } }, 15_000));
+      const next = await readResponse(await boundedFetch(endpoint, { cache: "no-store", headers: { "X-OpenPBL-Role": role } }, 15_000));
       if (mounted.current && current === revision.current.value) { setSnapshot(next); setError(""); }
       return next;
     } catch (reason) {
@@ -44,12 +45,12 @@ export function useEvaluation(instanceId: string, enabled = true, role: "teacher
   }, [endpoint, role]);
   const command = useCallback(async (input: EvaluationInput) => {
     const signature = JSON.stringify(input);
-    const idempotencyKey = retries.current.get(signature) ?? crypto.randomUUID();
+    const idempotencyKey = retries.current.get(signature) ?? clientUUID();
     retries.current.set(signature, idempotencyKey);
     ++revision.current.value;
     try {
       const next = await readResponse(await boundedFetch(endpoint, {
-        method: "POST", headers: { "Content-Type": "application/json", "x-auth-role": role },
+        method: "POST", headers: { "Content-Type": "application/json", "X-OpenPBL-Role": role },
         body: JSON.stringify({ ...input, idempotencyKey }),
       }, 20_000));
       retries.current.delete(signature);

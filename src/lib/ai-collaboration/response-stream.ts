@@ -59,14 +59,25 @@ export function publishCollaborationText(text: string): void {
 }
 
 /** The persisted request owns execution; disconnecting only closes its live view. */
-export function streamCollaborationResponse(execute: () => Promise<Response>, options?: { key: string }): Response {
-  if (options) {
-    const existing = joinCollaborationStream(options.key);
+export function streamCollaborationResponse(execute: () => Promise<Response>, options?: { key?: string; observe?: (text: unknown, delivery?: "stream" | "receipt") => void }): Response {
+  const observe = (event: CollaborationEvent) => {
+    if (event.type === "text") options?.observe?.(event.text);
+    if (event.type === "done" && event.status === 200 && "result" in event.body) {
+      const result = event.body.result;
+      if (result && typeof result === "object" && "message" in result) options?.observe?.(result.message, "receipt");
+    }
+  };
+  const key = options?.key;
+  if (key) {
+    const existing = joinCollaborationStream(key);
     if (existing) return existing;
     const execution: LiveExecution = { listeners: new Set() };
-    liveExecutions.set(options.key, execution);
+    liveExecutions.set(key, execution);
     const response = liveResponse(execution);
-    const emit = (event: CollaborationEvent) => { for (const listener of execution.listeners) listener(event); };
+    const emit = (event: CollaborationEvent) => {
+      if (execution.listeners.size) observe(event);
+      for (const listener of execution.listeners) listener(event);
+    };
     void responseStream.run({ publish(text) {
       if (execution.text === text) return;
       execution.text = text;
@@ -79,7 +90,7 @@ export function streamCollaborationResponse(execute: () => Promise<Response>, op
         emit({ type: 'done', status: completed.status, body });
       } catch {
         emit({ type: 'done', status: 500, body: { error: 'AI_REQUEST_FAILED', message: 'AI 组员暂时无法完成回复，请稍后重试。' } });
-      } finally { if (liveExecutions.get(options.key) === execution) liveExecutions.delete(options.key); }
+      } finally { if (liveExecutions.get(key) === execution) liveExecutions.delete(key); }
     });
     return response;
   }
@@ -91,7 +102,7 @@ export function streamCollaborationResponse(execute: () => Promise<Response>, op
     start(controller) {
       const send = (event: CollaborationEvent) => {
         if (!connected) return;
-        try { controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)); }
+        try { controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)); observe(event); }
         catch { connected = false; }
       };
       // Next flushes response headers with the first body chunk. A prompt

@@ -726,8 +726,10 @@ def backup(force_base=False):
         write_json(target / "manifest.json", manifest)
         # Flush the filesystem before acknowledging the recovery point.
         os.sync()
+        completed = time.time()
         write_json(ROOT / "status/last-success.json", {"snapshot": target.name, "startedEpoch": started,
-                    "completedEpoch": time.time(), "fileCount": len(files), "assetCount": len(assets)})
+                    "completedEpoch": completed, "snapshotSeconds": round(completed - started, 2),
+                    "fileCount": len(files), "assetCount": len(assets)})
         prune()
         print(json.dumps({"snapshot": target.name, "seconds": round(time.time() - started, 2),
                           "tables": len(records), "files": len(files), "assets": len(assets)}), flush=True)
@@ -749,6 +751,35 @@ def status():
 
 def unit_property(unit, property_name):
     return output(["systemctl", "--user", "show", unit, "--property", property_name, "--value"])
+
+
+def host_telemetry():
+    # Never include filenames, unit environments, or certificate contents.
+    sample = {}
+    for label, directory in (("backup", ROOT), ("data", PROJECT / ".openpbl-data")):
+        try:
+            usage = shutil.disk_usage(directory)
+            sample[label + "FreeRatio"] = usage.free / usage.total
+        except (OSError, ZeroDivisionError):
+            pass
+    for label, service in (("web", "openpbl"), ("worker", "openpbl-course-generation")):
+        try:
+            sample[label + "Restarts"] = int(unit_property(service + ".service", "NRestarts"))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    certificate = os.environ.get("OPENPBL_MONITORED_CERTIFICATE_FILE")
+    if certificate:
+        sample["certificateConfigured"] = True
+        try:
+            result = subprocess.run(["openssl", "x509", "-in", certificate, "-noout", "-checkend", "172800"],
+                                    text=True, capture_output=True, timeout=5)
+            if result.returncode == 0:
+                sample["certificateExpiring"] = False
+            elif "Certificate will expire" in result.stdout:
+                sample["certificateExpiring"] = True
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return sample
 
 
 def monitor():
@@ -775,7 +806,8 @@ def monitor():
         previous = json.loads(path.read_text())
     except (OSError, ValueError):
         previous = {}
-    write_json(path, {"checkedEpoch": time.time(), "state": state, "reasons": reasons, "backup": details})
+    write_json(path, {"checkedEpoch": time.time(), "state": state, "reasons": reasons, "backup": details,
+                      "host": host_telemetry()})
     if previous.get("state") != state or previous.get("reasons") != reasons:
         print(json.dumps({"event": "local-backup-health-change", "state": state, "reasons": reasons}), flush=True)
     return 1 if reasons else 0

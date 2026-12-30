@@ -60,6 +60,7 @@ case "$name:$1" in
             done < "$XDG_CONFIG_HOME/systemd/user/$3.d/90-openpbl-release.conf"
           fi ;;
         *--property=UnsetEnvironment*) printf '%s' "${TEST_UNSET_ENVIRONMENT:-}" ;;
+        *--property=InvocationID*) printf '%032d' 1 ;;
         *--property=MainPID*)
           if [ "$3" = openpbl.service ]; then printf '%s\\n' "${TEST_WEB_PID:-123}"
           else printf '%s\\n' "${TEST_WORKER_PID:-456}"; fi ;;
@@ -79,6 +80,10 @@ case "$name:$1" in
     printf '%s/.openpbl-runtime/releases/%s/server.js\n' "$2" "$3"
     exit "${TEST_PREPARED_EXIT:-0}" ;;
   node:scripts/lib/deployment-campus-entry.mjs) exec "$TEST_REAL_NODE" "$TEST_CAMPUS_CHECK" "$2" ;;
+  node:deploy/check-release-ready.mjs) exit "${TEST_READINESS_EXIT:-0}" ;;
+  journalctl:--user)
+    [[ "${TEST_WORKER_READY:-1}" = 1 ]] || exit 1
+    echo 'Course generation worker ready; durable design/content queues are active' ;;
   python3:scripts/setup-survey-nlp.py) exit "${TEST_NLP_EXIT:-0}" ;;
   python3:scripts/setup-speech-alignment.py) exit "${TEST_ALIGNMENT_EXIT:-0}" ;;
   python3:-) exec "$TEST_REAL_PYTHON" "$@" ;;
@@ -101,7 +106,7 @@ case "$name:$1" in
   flock:*) exit "${TEST_LOCK_EXIT:-0}" ;;
 esac
 '''
-        for command in ['git', 'pnpm', 'node', 'python3', 'systemctl', 'curl', 'sleep', 'flock', 'readlink']:
+        for command in ['git', 'pnpm', 'node', 'python3', 'systemctl', 'journalctl', 'curl', 'sleep', 'flock', 'readlink']:
             p = bin_dir / command
             p.write_text(fake)
             p.chmod(0o755)
@@ -198,6 +203,15 @@ esac
         self.assertIn('http://127.0.0.1:3003/health/live', calls)
         self.assertIn('/vendor/pdfjs/pdf.legacy.min.mjs', calls)
         self.assertIn('/vendor/pdfjs/pdf.worker.legacy.min.mjs', calls)
+        self.assertIn('_SYSTEMD_INVOCATION_ID=' + '0' * 31 + '1 _PID=456', calls)
+        self.assertIn('node deploy/check-release-ready.mjs 3000 3002', calls)
+
+    def test_current_worker_log_and_authenticated_readiness_are_required(self):
+        for env in (dict(TEST_WORKER_READY='0'), dict(TEST_READINESS_EXIT='1')):
+            with self.subTest(env=env):
+                result, _ = self.run_deploy(**env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('Healthy deployment:', result.stdout)
 
     def test_incomplete_prepared_release_preserves_running_services(self):
         result, calls = self.run_deploy(TEST_PREPARED_EXIT='1')

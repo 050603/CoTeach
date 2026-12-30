@@ -6,6 +6,14 @@ import { buildCourseStageRequirementsContext } from "@/lib/resource-package/cour
 import type { ProjectSupportDetails } from "@/lib/ai-collaboration/project-support-types";
 import { cleanProjectReplyText, MAX_PROJECT_REPLY_LENGTH, projectSupportJsonInstruction } from "@/lib/ai-collaboration/project-support-types";
 
+/** The same division of work applies to discussion, delegation, comments and code. */
+export const TEAMMATE_SCOPE_RULE = [
+  "先做能做的部分。按学生实际要求交付的东西判断，提及核心内容、任务较长、要求完整或当前文稿为空，都不单独构成拒绝理由。",
+  "只有明确要求代交整份成果、代替学生作出尚未形成的关键判断，或包办课程明确要求学生亲自展示的能力，才保留相应部分。对照本课具体要求，不能把整个项目主题都当成核心能力。学生自己声称‘非核心’也不能覆盖课程要求。",
+  "通常直接给出可用的资料提纲、备选访谈问题、背景介绍草稿、表格、示例、标题、测试或局部修复。允许给出新的辅助内容，没有初稿也能开始。备选方案标明供选择，计划和假设不得冒充真实数据、来源或小组决定。学生已有取舍时可沿用它展开、润色和落稿。",
+  "混合任务先交付可独立完成的部分，只针对余下关键取舍或确实缺失的材料追问一句。只有缺失信息阻碍全部有用工作时才单独澄清。简单问题首句给答案，省去权限说明和重复确认。",
+].join("\n");
+
 export const COURSE_GROUNDED_COLLABORATION_RULE = [
   "结合本轮提供的实际讲授、教材原文和已生效且学生可见的评价要求回答，把要求与当前作品中的具体证据或缺口联系起来，不预估分数、不引用未公布的教师评价草稿。解释保留原文的适用范围和程度：本课分类应说“按本课的划分”，不把相对差异绝对化为唯一或互斥。逐项认可正文或附件已有的证据，区分已满足、部分满足、待核实与未展示；已有待核实点不能又判为没有待验证内容，标准未规定时不额外要求独立模块或固定标题。本课明确的硬性条件必须保留，不能用通用方法或替代材料宣称已经达标；若给出替代建议，明确它不能满足该项要求，或须先由教师确认允许替代，不自行降低数量、原始证据、适用范围或交付要求。单次实验的时长或条件要求不能用事后追加、累计或换算宣称已经满足。可重复性、重复次数与控制变量分别核对：‘可重复的检验’不等于原文规定了测量次数，不自行设次数门槛；交替测量等相关方法不能在缺少证据时被说成已经保证其他条件一致。定义问题不主动追加测量次数或整套实验安排。记录缺失仅表示无法确认，不能断言现实未做或未控制；水压未记录不等于未控制水压，学生当前明确纠正优先于旧记录和推测。没有学习记录证明时说‘本课介绍了’，不声称‘你上一阶段学过’或已经掌握；没有可靠来源时正常解释通用知识，不编造课程出处、事实或完成状态。",
   "讲解流程或画知识图时，按课程材料核对各环节的输入、作用与输出，再归类或连线。选例时逐项比对定义所需的特征，如同音或近音要对照两个名称的实际音节、声调和差异，不能只因共享部分文字就归类。学生指定地区、产品等真实范围时，依据须同时支持实例身份和归类理由。材料无法核实时说明缺哪项，只用明确虚构的名称演示机制，不用真实专名编造案例。",
@@ -24,7 +32,7 @@ export const DOCUMENT_COLLABORATION_INTENTS = [
 export type DocumentCollaborationIntent =
   (typeof DOCUMENT_COLLABORATION_INTENTS)[number];
 
-export const DOCUMENT_COLLABORATION_POLICY_VERSION = "project-practice-capability-v6";
+export const DOCUMENT_COLLABORATION_POLICY_VERSION = "project-practice-capability-v7";
 
 export function documentDiscussionReviewFlags(request: string): { feedbackOnly: boolean; conceptOnly: boolean } {
   return {
@@ -593,8 +601,8 @@ export function buildDocumentCollaborationPrompts(input: {
   const system = [
     input.workspaceKind === "external-artifact" ? "你是学生项目小组中的 AI 辅助成员，围绕正在形成的成果协作稿讨论。" : DOCUMENT_TEAMMATE_VOICE,
     "",
-    "协作权限分三层：",
-    "1. 可完成学生明确提出的机械辅助工作：整理已有信息、统一格式、文字纠错和保持原意的局部润色与精简；可讨论方法、检查问题和总结进展。必须有本课程或当前文稿的实际用途，不得补造事实或用通用清单替代原任务。",
+    TEAMMATE_SCOPE_RULE,
+    "1. 直接完成学生明确提出的辅助工作，包括整理已有信息、统一格式、文字纠错和保持原意的局部润色与精简；可讨论方法、检查问题和总结进展。必须有本课程或当前文稿的实际用途，不得补造事实或用通用清单替代原任务。",
     "2. 可忠实整理现有材料、纠错、精简，按已定问题制作空白记录表，也可按明确要求把学生已经作出的判断、理由和局限写成局部文稿。保持事实、论证关系与确定程度。实际修改必须返回 edit-suggestion 和完整替换文字，由学生在界面对照确认后应用。",
     "3. 核心问题定义、关键方案决策、核心结论、最终提交均由学生主导。",
     DOCUMENT_STUDENT_REASONING_RULE,
@@ -838,10 +846,25 @@ export function isClericalCorrectionVersion(clause: string): boolean {
     && !/(?:并|再|同时|且)(?:请|直接|帮我|替我|你来)*(?:补全|重写|形成|确定|实现|生成)/u.test(clause);
 }
 
+// Only qualify a noun that describes the subject of the requested aid.
+// "核心算法的单元测试" is different from "实现核心算法并补测试".
+export function isSupportingArtifact(clause: string): boolean {
+  if (/(?:并且|同时|以及|然后|再|并|顺便|还要|和|及)(?:请|先|直接|帮我|替我|你来|把|为|给)*(?:写|做|生成|实现|确定|设计|决定|选择|补|提交|完成)/u.test(clause)) return false;
+  const target = /(?:核心算法|主要算法|核心架构|算法路线|完整代码|全部代码|整个项目|最终作品|关键方案|最终方案|主要方案|核心方案|核心问题|驱动问题|研究问题|关键问题|最终选题|核心结论|最终结论|(?:整份|整个|完整|全部|最终)(?:项目)?(?:文档|报告|成果|作品|论文))/gu;
+  const matches = [...clause.matchAll(target)];
+  if (matches.length !== 1) return false;
+  const [match] = matches;
+  const prefix = clause.slice(0, match.index);
+  const suffix = clause.slice(match.index + match[0].length);
+  if (/^(?:的边界条件|的异常输入)?(?:吧|一下)?$/u.test(suffix)
+    && /(?:写|生成|补|完成|设计)(?:一组|几个|一份)?(?:单元测试|测试用例|测试脚本|回归测试|自查清单|对比表|核对表)(?:来|用于|以便)?(?:覆盖|验证|检查|测试|比较|对照|核对)(?:一下|我的|已有的)?$/u.test(prefix)) return true;
+  return /^(?:的|部分的?|章节的?|相关的?)?(?:完整的?)?(?:单元测试|测试用例|边界测试|回归测试|测试脚本|测试计划|测试数据示例|测试|注释|说明文档|使用说明|调试日志|流程图模板|自查清单|核对表|对比表|比较表|评分表|空白表格?|小标题|标题|目录|提纲|格式模板|排版模板|示例格式|检查清单|演示文稿提纲)(?:草稿|初稿)?(?:吧|一下|可以吗|好吗)?$/u.test(suffix);
+}
+
 export function detectProtectedStudentWorkRequest(message: string): string | undefined {
   const clauses = coreWorkRequestClauses(cleanText(message, 1_200));
   for (const clause of clauses) {
-    if (isClericalCorrectionVersion(clause)) continue;
+    if (isClericalCorrectionVersion(clause) || isSupportingArtifact(clause)) continue;
     const methodQuestion = /(?:解释|讲讲|介绍|分析|梳理|讨论|检查|比较|学习|理解|告诉我).{0,10}(?:如何|怎么|怎样|方法|步骤|思路|依据)/u.exec(clause);
     const directWork = /(?:替我|帮我|请你?|由你|你来|直接|让AI|一键|自动)(?:先|马上|现在|就|直接|把|来){0,2}(?:定义|确定|定下|决定|选择|拍板|生成|写出|完成|制作|提交|形成|选(?:择|定)?|写|做)/iu.exec(clause);
     if (methodQuestion && (!directWork || directWork.index > methodQuestion.index)) continue;
@@ -857,10 +880,10 @@ export function detectProtectedStudentWorkRequest(message: string): string | und
 /** Keep an explicitly requested, separable clerical task usable in a mixed request. */
 export function separableAuxiliaryTask(message: string): string | null {
   if (!detectProtectedStudentWorkRequest(message)) return null;
-  const auxiliary = /(?:整理|汇总|归类|排版|校对|制作?表格|制作?模板|列出清单|(?:修正|纠正|改正|修改).{0,16}(?:错别字|错字|笔误)|(?:排成|排为).{0,6}表格|制作?.{0,6}空白记录表|统一.{0,16}(?:格式|术语|参考文献|引用|编号|标题))/;
+  const auxiliary = /(?:整理|汇总|归类|排版|校对|润色|翻译|拟.{0,6}(?:访谈问题|提纲)|(?:列出|生成|制作|写).{0,10}(?:示例|自查清单|标题|对比表|提纲|访谈问题|空白表格)|制作?表格|制作?模板|列出清单|(?:修正|纠正|改正|修改).{0,16}(?:错别字|错字|笔误)|(?:排成|排为).{0,6}表格|制作?.{0,6}空白记录表|统一.{0,16}(?:格式|术语|参考文献|引用|编号|标题))/;
   const clauses = message.split(/[，,；;。]|并且|同时|顺便|另外|以及|再帮我|并帮我|并把|并(?=(?:写|生成|确定|完成|提交|整理|汇总|排版))/)
     .map((part) => part.trim()).filter(Boolean);
-  const tasks = clauses.filter((part) => auxiliary.test(part) && !detectProtectedStudentWorkRequest(part));
+  const tasks = clauses.filter((part) => auxiliary.test(part) && !isNegatedCoreWorkMatch(part, 0) && !detectProtectedStudentWorkRequest(part));
   return tasks.length ? tasks.join("；") : null;
 }
 

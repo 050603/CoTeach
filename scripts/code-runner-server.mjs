@@ -1,3 +1,4 @@
+import { createRunnerPool } from "./lib/code-runner-pool.mjs";
 import { spawn } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -9,6 +10,7 @@ const HOST = process.env.CODE_RUNNER_HOST?.trim() || "127.0.0.1";
 const PORT = Number(process.env.CODE_RUNNER_PORT || 3101);
 const TOKEN = process.env.CODE_RUNNER_TOKEN?.trim() || "";
 const BWRAP = process.env.CODE_RUNNER_BWRAP?.trim() || "/usr/bin/bwrap";
+const pool = createRunnerPool();
 const MAX_REQUEST_BYTES = 240_000;
 const MAX_OUTPUT_BYTES = 64_000;
 const MAX_FILES = 16;
@@ -96,7 +98,8 @@ function sandboxArgs(workspace, command) {
   ];
 }
 
-function runSandbox(workspace, command, stdin, timeoutMs) {
+function runSandbox(workspace, command, stdin, timeoutMs, abortSignal) {
+  abortSignal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
     const child = spawn(BWRAP, sandboxArgs(workspace, command), {
@@ -135,6 +138,8 @@ function runSandbox(workspace, command, stdin, timeoutMs) {
     };
     child.stdout.on("data", (chunk) => collect("stdout", chunk));
     child.stderr.on("data", (chunk) => collect("stderr", chunk));
+    child.stdin.on("error", () => { /* A program can exit without reading stdin. */ });
+    abortSignal.addEventListener("abort", terminate, { once: true });
     child.on("error", reject);
     const timer = setTimeout(() => {
       timedOut = true;
@@ -142,6 +147,7 @@ function runSandbox(workspace, command, stdin, timeoutMs) {
     }, timeoutMs);
     child.on("close", (code, signal) => {
       clearTimeout(timer);
+      abortSignal.removeEventListener("abort", terminate);
       if (outputExceeded) stderr += "\n输出超过 64 KB，运行已停止。";
       resolve({
         code,
@@ -190,7 +196,8 @@ function publicOutput(value) {
   return value.replaceAll("/workspace/", "");
 }
 
-async function execute(artifact, stdin) {
+async function execute(artifact, stdin, signal) {
+  signal.throwIfAborted();
   const workspace = await mkdtemp(path.join(tmpdir(), "openpbl-code-run-"));
   const startedAt = Date.now();
   try {
@@ -209,7 +216,7 @@ async function execute(artifact, stdin) {
         workspace,
         ["/usr/bin/python3", "-I", "-B", "-c", projectBootstrap, entry],
         stdin,
-        RUN_TIMEOUT_MS,
+        RUN_TIMEOUT_MS, signal,
       );
       const stderr = publicOutput(result.stderr);
       return {
@@ -229,7 +236,7 @@ async function execute(artifact, stdin) {
       workspace,
       ["/usr/bin/gcc", "-std=c17", "-Wall", "-Wextra", "-pedantic", ...sources.map((file) => file.path), "-o", ".openpbl-program"],
       "",
-      COMPILE_TIMEOUT_MS,
+      COMPILE_TIMEOUT_MS, signal,
     );
     const compileStderr = publicOutput(compile.stderr);
     const compileDiagnostics = diagnosticsFrom("c", compile.stderr);
@@ -244,7 +251,7 @@ async function execute(artifact, stdin) {
         diagnostics: compileDiagnostics,
       };
     }
-    const result = await runSandbox(workspace, ["./.openpbl-program"], stdin, RUN_TIMEOUT_MS);
+    const result = await runSandbox(workspace, ["./.openpbl-program"], stdin, RUN_TIMEOUT_MS, signal);
     return {
       status: result.timedOut ? "timeout" : result.code === 0 ? "success" : "failed",
       phase: "run",
@@ -270,7 +277,7 @@ function json(response, status, value) {
 
 const server = createServer((request, response) => {
   if (request.method === "GET" && request.url === "/health") {
-    json(response, 200, { ok: true });
+    json(response, 200, { ok: true, ...pool.stats() });
     return;
   }
   if (request.method !== "POST" || request.url !== "/execute") {
@@ -293,13 +300,28 @@ const server = createServer((request, response) => {
     chunks.push(chunk);
   });
   request.on("end", async () => {
-    if (response.writableEnded) return;
+    if (response.writableEnded || response.destroyed) return;
+    const controller = new AbortController();
+    response.once("close", () => controller.abort());
     try {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const artifact = parseArtifact(body.artifact);
       const stdin = typeof body.stdin === "string" ? body.stdin.slice(0, 32_000) : "";
-      json(response, 200, await execute(artifact, stdin));
+      // Only the authenticated application supplies a stable owner key.
+      const owner = typeof body.owner === "string" && body.owner.length <= 128 && body.owner ? body.owner : Symbol();
+      const release = await pool.admit(owner, controller.signal);
+      if (!release) {
+        if (response.destroyed) return;
+        response.setHeader("Retry-After", "2");
+        json(response, 429, { error: "RUNNER_BUSY", message: "运行任务较多，请稍后再试。" });
+        return;
+      }
+      try {
+        const result = await execute(artifact, stdin, controller.signal);
+        if (!response.destroyed) json(response, 200, result);
+      } finally { release(); }
     } catch (error) {
+      if (controller.signal.aborted) return;
       console.error("[code-runner] execution failed", error instanceof Error ? error.message : error);
       json(response, 400, {
         error: "EXECUTION_REJECTED",
@@ -316,8 +338,9 @@ server.listen(PORT, HOST, () => {
 });
 
 function shutdown() {
+  pool.close();
   server.close(() => process.exit(0));
-  setTimeout(() => process.exit(1), 3_000).unref();
+  setTimeout(() => process.exit(1), 14_000).unref();
 }
 
 process.on("SIGTERM", shutdown);

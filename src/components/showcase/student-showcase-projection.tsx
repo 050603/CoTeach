@@ -28,11 +28,11 @@ export function StudentShowcaseProjection({ presentation }: { presentation: Show
   const record = useCallback((status: ShowcaseLoadState) => {
     setLoadState(status);
     const current = currentRef.current;
-    setShowcaseReceipt(current.courseId, { presentationId: current.id, artifactVersionId: current.artifactVersionId, revision: current.revision, status });
+    setShowcaseReceipt(current.courseId, { presentationId: current.id, artifactVersionId: current.artifactVersionId, projectionVersion: current.projectionVersion, revision: current.revision, status });
   }, []);
   useEffect(() => {
     const current = presentation;
-    setShowcaseReceipt(current.courseId, { presentationId: current.id, artifactVersionId: current.artifactVersionId, revision: current.revision, status: loadState });
+    setShowcaseReceipt(current.courseId, { presentationId: current.id, artifactVersionId: current.artifactVersionId, projectionVersion: current.projectionVersion, revision: current.revision, status: loadState });
   }, [presentation, loadState]);
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;

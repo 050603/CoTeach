@@ -5,11 +5,11 @@
 // TEACHING_NATIVE_ZOOM=1 uses real browser zoom with a fixed outer window.
 // Without it, TEACHING_ZOOM only models equivalent CSS viewports, not acceptance.
 import { workspaceReminderFixture } from './lib/workspace-reminder-fixture.mjs';
+import { layoutAuthCookies, stopLayoutTrace } from './lib/layout-auth-fixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium, firefox, webkit } from '@playwright/test';
-import { SignJWT } from 'jose';
 import katex from 'katex';
 import { browserLearningEventReceipt, createBrowserActionReceipts } from './lib/classroom-acceptance-action-receipts.mjs';
 import { desktopSizes, selectLayoutCases, runLayoutCases, deployedLayoutBuild, settleLayoutAssets, openLayoutContext, measureLayoutEnvironment, captureLayoutScreenshot, resizeLayoutWindow } from './lib/layout-browser.mjs';
@@ -64,16 +64,41 @@ const profiles = [
   ['desktop-split', 768, 576, false], ['desktop-laptop', 1024, 576, false], ['desktop', 1440, 900, false], ['desktop-4k', 3840, 2160, false], ['pad-portrait', 768, 1024, true], ['pad-landscape', 1024, 768, true],
   ['phone-portrait', 390, 844, true], ['phone-landscape', 844, 390, true], ['phone-small', 320, 568, true], ['phone-small-landscape', 568, 320, true],
 ];
+const launchResources = [
+  { title: '项目任务与观察记录.txt', url: '/api/layout-launch-brief.txt', text: '比较前先固定观察时长，保留地点与原始记录。' },
+  { title: '资料阅读说明.txt', url: '/api/layout-launch-instructions.txt', text: '按地点整理访谈记录并注明资料来源。' },
+];
 const scenarios = [
-  ['student-launch', '/student/classroom/layout-teaching', '.classroom-split-layout', async page => {
-    await page.getByText('比较前先固定观察时长，保留地点与原始记录。', { exact: true }).waitFor();
-    const reading = await page.locator('.classroom-split-layout').evaluate(element => ({
-      viewport: innerWidth,
-      contentWidth: element.firstElementChild.getBoundingClientRect().width,
-    }));
-    if (reading.contentWidth < Math.min(320, reading.viewport * .75)) throw new Error(`The resource reader is too narrow (${reading.contentWidth}px)`);
-    if (reading.viewport < 768) await page.getByRole('combobox', { name: '选择学习资料', exact: true }).waitFor({ state: 'visible' });
-    return reading;
+  ['student-launch', '/student/classroom/layout-teaching', 'section[aria-label="学习资料"]', async page => {
+    const workspace = page.getByRole('region', { name: '学习资料', exact: true });
+    const directory = workspace.getByRole('complementary', { name: '学习资料目录' });
+    const pane = workspace.getByRole('region', { name: '资料阅读区' });
+    await directory.waitFor({ state: 'visible' });
+    const items = directory.locator('button[aria-pressed]');
+    if (await items.count() !== launchResources.length) throw new Error('The resource directory is incomplete');
+    const readings = [];
+    for (const [index, resource] of launchResources.entries()) {
+      const item = items.filter({ hasText: resource.title });
+      if (index) await item.click();
+      const active = directory.getByRole('button', { pressed: true });
+      await active.getByText(resource.title, { exact: true }).waitFor();
+      if (await active.count() !== 1) throw new Error('The resource directory has multiple active items');
+      await workspace.getByRole('heading', { level: 1, name: resource.title, exact: true }).waitFor({ state: 'attached' });
+      const text = pane.getByText(resource.text, { exact: true });
+      await text.waitFor({ state: 'visible' });
+      const reading = await text.evaluate(element => {
+        const bounds = element.getBoundingClientRect();
+        return { viewport: innerWidth, contentWidth: Math.min(bounds.right, innerWidth) - Math.max(bounds.left, 0) };
+      });
+      if (reading.contentWidth < Math.min(320, reading.viewport * .75)) throw new Error(`The resource reader is too narrow (${reading.contentWidth}px)`);
+      readings.push(reading);
+    }
+    await workspace.getByRole('button', { name: '收起资料目录' }).click();
+    await directory.waitFor({ state: 'hidden' });
+    await workspace.getByRole('button', { name: '展开资料目录' }).click();
+    await directory.waitFor({ state: 'visible' });
+    await pane.getByText(launchResources[1].text, { exact: true }).waitFor();
+    return { ...readings[0], switchedContentWidth: readings[1].contentWidth, directoryToggled: true };
   }],
   ['student-player', '/student/classroom/layout-teaching', '[aria-label="AI 授课字幕与播放控制"]', async page => {
     const close = page.getByRole('button', { name: '收起页面目录' });
@@ -174,12 +199,7 @@ const scenarios = [
   }],
 ];
 const select = (items, env) => selectLayoutCases(items, env, item => item[0]);
-const secret = process.env.LAYOUT_JWT_SECRET || fs.readFileSync(process.env.LAYOUT_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8').trim();
-const cookies = await Promise.all(['teacher', 'student'].map(async role => ({
-  name: `openpbl_${role}`, url: baseURL,
-  value: await new SignJWT({ role, sv: 1, username: 'layout', displayName: '布局测试', userId: `layout-${role}`, studentName: '布局测试' })
-    .setProtectedHeader({ alg: 'HS256' }).setSubject(`layout-${role}`).setIssuer('openpbl').setAudience('openpbl-app').setExpirationTime('1h').sign(new TextEncoder().encode(secret)),
-})));
+const cookies = await layoutAuthCookies(baseURL);
 const buildId = await deployedLayoutBuild(baseURL);
 const browser = nativeZoom ? null : await ({ chromium, firefox, webkit })[browserName].launch(executablePath ? { executablePath } : {});
 const reports = [];
@@ -212,9 +232,9 @@ try {
       });
       const role = route.startsWith('/teacher') ? 'teacher' : 'student';
       const course = structuredClone(fixtureCourse);
-      if (id === 'student-launch') course.resources = ['项目任务与观察记录', '资料阅读说明'].map((name, index) => ({
-        id: `layout-launch-${index}`, title: `${name}.txt`, type: 'TXT', size: '1 KB',
-        url: '/api/layout-launch-brief.txt', stageKey: 'launch', downloadedBy: [],
+      if (id === 'student-launch') course.resources = launchResources.map(({ title, url }, index) => ({
+        id: `layout-launch-${index}`, title, type: 'TXT', size: '1 KB',
+        url, stageKey: 'launch', downloadedBy: [],
       }));
       const actionReceipts = createBrowserActionReceipts(course.id, course.createdAt);
       if (id === 'teacher-classroom') course.students = Array.from({ length: 12 }, (_, index) => ({ ...course.students[0], id: `layout-student-${index}`, name: `跨学科项目测试学生${index + 1}` }));
@@ -239,13 +259,16 @@ try {
       await context.route('**/api/**', async intercepted => {
         const request = intercepted.request(), url = new URL(request.url()), pathname = url.pathname;
         if (request.method() === 'GET' && pathname.startsWith('/api/openmaic/interactive-runtime/')) return intercepted.continue();
-        if (pathname === '/api/layout-launch-brief.txt') return intercepted.fulfill({ status: 200, contentType: 'text/plain', body: '比较前先固定观察时长，保留地点与原始记录。' });
+        if (id === 'student-launch' && request.method() === 'GET') {
+          const resource = launchResources.find(item => item.url === pathname);
+          if (resource) return intercepted.fulfill({ status: 200, contentType: 'text/plain', body: resource.text });
+        }
         let body;
         if (pathname === '/api/courses') body = state;
         else if (request.method() === 'GET' && pathname === workspaceReminderFixture.path) body = workspaceReminderFixture.empty;
         else if (pathname === '/api/auth/me') body = { user: { id: `layout-${role}`, role, displayName: '布局测试', username: 'layout' } };
         else if (pathname.endsWith('/presence')) body = { members: [] };
-        else if (pathname.endsWith('/events')) body = { events: [], nextCursor: 0 };
+        else if (pathname.endsWith('/events')) body = { events: [], nextCursor: url.searchParams.get('after') ?? '0', hasMore: false, courseVersion: course.version ?? 0 };
         else if (pathname.endsWith('/state')) body = { course, eventCursor: '0' };
         else if (pathname.endsWith('/projection')) body = { courseId: course.id, courseVersion: 0, projectionVersion: 0, projectionUpdatedAt: course.updatedAt, serverTime: new Date().toISOString() };
         else if (pathname.endsWith('/design-workspace')) body = { course, sections: [], statuses: Object.fromEntries(['materials', 'stage-plan', 'knowledge', 'timing', 'blueprint', 'classroom'].map(key => [key, 'missing'])), pendingUpdates: [], publication: { latestVersion: null, publishedVersion: null, draftVersion: null }, jobs: { design: null, classroom: null } };
@@ -257,6 +280,11 @@ try {
           let submissionVersion;
           if (action?.type === 'UPDATE_COURSE' && action.payload?.patch) Object.assign(course, action.payload.patch);
           else if (action?.type === 'SET_UI_STATE') Object.assign(course.uiState, action.payload?.patch);
+          else if (id === 'student-launch' && action?.type === 'MARK_RESOURCE_DOWNLOADED' && action.payload?.courseId === course.id && action.payload.studentId === state.studentId) {
+            const resource = course.resources.find(item => item.id === action.payload.resourceId);
+            if (!resource) missingFixtures.push(`${pathname}: unknown resource`);
+            else if (!resource.downloadedBy.includes(state.studentId)) resource.downloadedBy.push(state.studentId);
+          }
           else if (action?.type === 'UPSERT_SUBMISSION' && action.payload?.submission) {
             const saved = action.payload.submission;
             submissionVersion = (course.submissions.find(item => item.id === saved.id)?.version ?? 0) + 1;
@@ -273,7 +301,18 @@ try {
         else if (pathname === '/api/ai-collaboration/memory') body = { memories: [], continuation: null };
         else if (pathname === '/api/openmaic/classroom-preparation') return intercepted.fulfill({ status: 404, json: { success: false } });
         else if (pathname === '/api/openmaic/classroom') body = { success: true, classroom: { stage: { id: 'layout-player', name: title, createdAt: 1, updatedAt: 1 }, scenes: [scene] } };
-        else if (pathname === '/api/openmaic/progress') body = { data: { progress: {} } };
+        else if (pathname === '/api/openmaic/progress' && request.method() === 'GET') body = { success: true, data: { progress: course.aiLearningProgress ?? {} } };
+        else if (pathname === '/api/openmaic/progress' && request.method() === 'POST') {
+          const saved = request.postDataJSON();
+          if (role !== 'student' || saved?.studentId !== state.studentId || saved.courseId !== course.id
+            || saved.classroomId !== course.aiLearningClassroomId || !Array.isArray(saved.completedScenes)
+            || saved.completedScenes.some(sceneId => sceneId !== scene.id)) {
+            missingFixtures.push(`${pathname}: unexpected progress scope`);
+            return intercepted.fulfill({ status: 400, json: { success: false } });
+          }
+          course.aiLearningProgress = { [state.studentId]: saved };
+          body = { success: true, data: { progress: saved } };
+        }
         else if (pathname.endsWith('/lecture-chat') && request.method() === 'GET') body = { thread: { id: 'layout-lecture-chat', page: { classroomId: 'layout-player', sceneId: scene.id }, pageTitle: scene.title, messages: [] }, requests: [], writable: true };
         else if (pathname === '/api/textbooks' || pathname === '/api/textbooks/recommendations') {
           const book = { id: 'layout-textbook', title: '社区调查教程', currentRevision: { id: 'layout-revision', version: 1, status: 'READY', format: 'PDF' } };
@@ -414,6 +453,9 @@ try {
           });
           const headingIssues = [...document.querySelectorAll('h1,h2,h3')].filter(visible).filter(el => {
             const style = getComputedStyle(el), width = el.getBoundingClientRect().width;
+            // The reader announces its selection through an accessible-only h1, checked above.
+            if (el.matches('section[aria-label="学习资料"] > h1.sr-only') && style.position === 'absolute'
+              && style.overflow === 'hidden' && el.clientWidth <= 1 && el.clientHeight <= 1) return false;
             return (style.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 2) || (el.textContent.trim().length >= 8 && width < parseFloat(style.fontSize) * 4);
           }).map(el => el.textContent.slice(0, 100));
           const controlIssues = [...document.querySelectorAll('[data-subtitle-controls] button')].filter(visible).filter(el => {
@@ -436,7 +478,7 @@ try {
       try { await captureLayoutScreenshot(page, report.screenshot, nativeZoom); }
       catch (error) { errors.push(`Screenshot: ${error.message}`); report.failed = true; }
       report.trace = report.failed ? path.join(output, `${browserLabel}-${id}-${device}-dpr${dpr}-zoom${zoom}.zip`) : undefined;
-      await context.tracing.stop(report.trace ? { path: report.trace } : undefined);
+      await stopLayoutTrace(context, report.trace, cookies);
       reports.push(report);
       fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(reports, null, 2));
       console.log(`${report.failed ? 'FAIL' : 'PASS'} ${id}@${device}`);

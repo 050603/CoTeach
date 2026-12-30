@@ -17,6 +17,16 @@ describe('teacher thinking scenarios', () => {
     );
   });
 
+  it.each([['lecture-chat', 'classroom-interaction'], ['project-teammate', 'ai-copilot']])(
+    'defaults %s to fast responses while retaining configured presets', (stage, key) => {
+      expect(resolveScenarioThinkingConfig({}, stage)).toMatchObject({ mode: 'disabled', effort: 'none' });
+      expect(resolveScenarioThinkingConfig({ [key]: 'high' }, stage)).toMatchObject({ effort: 'high' });
+      expect(resolveScenarioThinkingConfig({ [key]: 'baseline' }, stage)).toBeUndefined();
+      expect(resolveScenarioThinkingConfig({}, 'quiz-grade')).toBeUndefined();
+      expect(resolveScenarioThinkingConfig({}, 'maic-agent')).toBeUndefined();
+    },
+  );
+
   it('keeps baseline undefined and only resolves explicit overrides', () => {
     expect(resolveScenarioThinkingConfig({}, 'scene-content')).toBeUndefined();
     expect(

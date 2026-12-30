@@ -81,6 +81,53 @@ describe('durable generation recovery policy', () => {
     });
   });
 
+  it('selects the failed sibling in any row order when native compilation changed accepted input hashes', () => {
+    const original = { schemaVersion: 1, pageKey: 'slide', stage: 'content', attemptsStarted: 1,
+      modelFingerprint: 'model', outlineFingerprint: 'outline', inputFingerprint: 'authored' };
+    const receipt = { ...original, accepted: true,
+      inputFingerprint: fingerprintStageAuthoringInput({ type: 'slide' }, 'content', 'authored') };
+    const parent = { ...original, pageKey: 'animation', stage: 'actions', inputFingerprint: 'parent' };
+    const repair = { ...parent, inputFingerprint: 'patch', requestIdentity: { kind: 'local-repair', parentInputFingerprint: 'parent' } };
+    const failed = { ...original, pageKey: 'quiz', status: 'failed' };
+    const snapshots = saved({ preparedOutlines: [{ id: 'slide', type: 'slide' }], authoringAcceptances: [receipt],
+      stages: [{ ...original, inputFingerprint: 'compiled' }, parent], stageAttempts: [failed, original, repair] });
+    const first = planGenerationRecovery('content', job(), snapshots);
+    expect(first).toMatchObject({ artifactId: 'quiz', stage: 'content', requestState: 'unknown' });
+    snapshots.stageAttempts.reverse();
+    expect(planGenerationRecovery('content', job(), snapshots)).toEqual(first);
+    snapshots.stageAttempts = [failed, original];
+    for (const mismatch of [{ accepted: false }, { inputFingerprint: 'other' }, { modelFingerprint: 'other' },
+      { pageKey: 'other' }, { outlineFingerprint: 'other' }, { stage: 'actions' }]) {
+      expect(planGenerationRecovery('content', job(), { ...snapshots, authoringAcceptances: [{ ...receipt, ...mismatch }] }))
+        .toMatchObject({ artifactId: 'slide' });
+    }
+    snapshots.stageAttempts = [failed, repair];
+    snapshots.stages = [{ ...parent, recoveryFirstDraft: true }];
+    expect(planGenerationRecovery('content', job(), snapshots)).toMatchObject({ artifactId: 'animation' });
+  });
+
+  it.each(['narration', 'content'])('does not infer a failure from already delivered %s without a reported target', stage => {
+    const attempt = { schemaVersion: 1, pageKey: 'slide', stage, attemptsStarted: 1, status: 'response',
+      modelFingerprint: 'model', outlineFingerprint: 'source', inputFingerprint: 'authored' };
+    const compiled = { ...attempt, inputFingerprint: 'compiled', outlineFingerprint: stage === 'content' ? 'paginated' : 'source' };
+    const page = { ...compiled, recoveryHasScene: true };
+    const snapshots = saved({ preparedOutlines: [{ id: 'slide', type: 'slide' }], stageAttempts: [attempt],
+      stages: [compiled], pages: [page], courseFinalization: { recoveryHasScenes: true },
+      authoringAcceptances: stage === 'content' ? [{ ...attempt, accepted: true,
+        inputFingerprint: fingerprintStageAuthoringInput({ type: 'slide' }, 'content', 'authored') }] : [],
+    });
+    const initial = job({ error: 'LLM_RETRY_BUDGET_EXHAUSTED' });
+    expect(planGenerationRecovery('content', initial, snapshots)).toMatchObject({
+      artifactId: 'course-finalization', strategy: 'resume', remainingContentCalls: 2,
+    });
+    for (const patch of [{ failureMetadata: { artifactId: 'slide', stage } }, { pages: [] }, { courseFinalization: null },
+      { courseFinalization: { generated: { scenes: [] } } }, { stageAttempts: [{ ...attempt, status: 'failed' }] },
+      { stages: [{ ...compiled, modelFingerprint: 'other' }] }, { pages: [{ ...page, outlineFingerprint: 'other' }] },
+      stage === 'content' ? { pages: [{ ...page, inputFingerprint: 'other' }] } : { stageAttempts: [{ ...attempt, requestScoped: true }] }]) {
+      expect(planGenerationRecovery('content', initial, { ...snapshots, ...patch })).toMatchObject({ artifactId: 'slide', stage });
+    }
+  });
+
   it('resumes resource validation from the saved full classroom without replacing paid page content', () => {
     const snapshots = attempted();
     snapshots.failureMetadata = { code: 'COURSE_REQUIRED_RESOURCES_INCOMPLETE' };

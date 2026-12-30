@@ -25,8 +25,10 @@ describe("course design checkpoint identity migration", () => {
       teachingCapacity: buildKnowledgePlanningCapacity({ courseHours: 1 }) };
     const previousIdentities = compatibleCourseDesignKnowledgeFingerprints(input, previousContext);
     const context = { ...previousContext, learningEntryPolicy: 'budgeted-concrete-learning-entry-v1' as const };
+    const projected = compatibleCourseDesignKnowledgeFingerprints(input, { ...context, authoringProjectionPolicy: 'single-copy-v1' });
     const identities = compatibleCourseDesignKnowledgeFingerprints(input, context,
       { ...context, teachingCapacity: buildKnowledgePlanningCapacity({ courseHours: 1 }, { legacyStageTime: true }) });
+    expect(identities.some(identity => projected.includes(identity))).toBe(false);
     expect(identities.some(identity => previousIdentities.includes(identity))).toBe(false);
     const saved = { schemaVersion: 1, status: 'response-complete', inputFingerprint: previousIdentities[0],
       modelFingerprint, rawResponse: '已付费的原选材', attemptsStarted: 1 };

@@ -6,6 +6,8 @@ export interface InlineReport {
 export interface InlineOptions {
   fetchImpl?: typeof fetch;
   maxAssetBytes?: number;
+  /** Shared by every scene and nested import using this fetcher. */
+  maxTotalBytes?: number;
   fetcher?: FetchAsset;
 }
 

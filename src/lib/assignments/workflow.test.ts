@@ -4,7 +4,7 @@ import type { AuthClaims } from "@/lib/auth/session";
 import type { StudentAssignmentAction } from "./contract";
 import { assignmentConfig } from "./config";
 import { validateAssignmentEdit } from "./management";
-import { getAssignmentSettings, getBoard, getNewAssignmentTarget, getStudentAssignment } from "./read";
+import { getAssignmentHistory, getAssignmentSettings, getBoard, getNewAssignmentTarget, getStudentAssignment } from "./read";
 import { saveStudentAssignment } from "./student";
 import { changeBoard } from "./teacher";
 
@@ -133,17 +133,27 @@ describe("versioned hand-in and review",()=>{
   it("limits grading to the latest work but preserves the real attempt number and the full board history", async () => {
     const member = { id: "e", user: { displayName: "学生", username: "private-id" }, assignmentStates: [] };
     mocks.db.enrollment.findMany.mockResolvedValueOnce([{ ...member, submissions: [record], _count: { submissions: 4 } }])
-      .mockResolvedValueOnce([{ ...member, submissions: [record, { ...record, id: "oldest" }] }]);
+      .mockResolvedValueOnce([{ ...member, submissions: [{ ...record, _count: { assignmentAttachments: 3 } }], _count: { submissions: 2 } }]);
     const grading = await getBoard(teacher, "a", "grading");
     expect(grading.students[0].attempts[0]).toMatchObject({ sequence: 4, grade: { score: 98 } });
     expect(mocks.db.enrollment.findMany.mock.calls[0][0].select.submissions.take).toBe(1);
     const board = await getBoard(teacher, "a");
-    expect(board.students[0].attempts.map(a => a.sequence)).toEqual([2, 1]);
-    expect(mocks.db.enrollment.findMany.mock.calls[1][0].select.submissions.take).toBeUndefined();
+    expect(board.students[0]).toMatchObject({ latest: { sequence: 2, fileCount: 3, grade: { version: 2 } }, attempts: [] });
+    const query = mocks.db.enrollment.findMany.mock.calls[1][0].select.submissions;
+    expect(query.take).toBe(1);
+    expect(query.select).not.toHaveProperty("assignmentAttachments");
+    expect(query.select).not.toHaveProperty("payload");
+    expect(JSON.stringify(board)).not.toMatch(/上次正式提交|修改中的教师评语/);
+    mocks.db.activitySubmission.findMany.mockResolvedValueOnce([record, { ...record, id: "oldest" }]);
+    const history = await getAssignmentHistory(teacher, "a", "e");
+    expect(history.map(a => a.sequence)).toEqual([2, 1]);
+    expect(mocks.db.activitySubmission.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { activityId: "a", enrollmentId: "e", enrollment: { offeringId: "course", status: { in: ["ACTIVE"] } } },
+    }));
   });
   it("orders only the presentation by numeric student number and redacts the numbers", async () => {
     const members = ["S10", "S02", "S1"].map((username, i) => ({
-      id: "e" + i, user: {displayName: "学生" + i, username}, submissions: [record], assignmentStates: [],
+      id: "e" + i, user: {displayName: "学生" + i, username}, submissions: [{ ...record, _count: { assignmentAttachments: 0 } }], _count: { submissions: 1 }, assignmentStates: [],
     }));
     mocks.db.enrollment.findMany.mockResolvedValue(members);
     const result = await getBoard(teacher, "a", "present");

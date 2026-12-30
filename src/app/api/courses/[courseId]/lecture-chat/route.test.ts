@@ -22,7 +22,7 @@ vi.mock('@/lib/courses/knowledge-explanations', () => ({ resolveKnowledgeTutorMo
 vi.mock('@openmaic/lib/ai/llm', () => ({ streamLLM: mocks.stream }));
 vi.mock('@/lib/llm/classroom-capacity', () => ({ withClassroomAiCapacity: mocks.capacity }));
 vi.mock('@/lib/observability/http', () => ({ withHttpMetrics: (_method: string, _route: string, handler: unknown) => handler }));
-vi.mock('@/lib/observability/classroom-ai', () => ({ withClassroomAiUsage: (_scope: unknown, operation: () => unknown) => operation() }));
+vi.mock('@/lib/observability/classroom-ai', () => ({ firstAnswerTimer: () => vi.fn(), withClassroomAiUsage: (_scope: unknown, operation: () => unknown) => operation() }));
 vi.mock('@/lib/observability/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn() } }));
 
 import { GET, POST } from './route';
@@ -224,6 +224,7 @@ describe('lecture reference requests', () => {
       { id: 'cleared-a', role: 'assistant', content: '新回答', requestId: 'cleared', position: context.position, createdAt: '' },
     );
     await events(await POST(request({ ...input, requestId: 'after-clear' }), route));
+    expect(mocks.model).toHaveBeenCalledWith('lecture-chat');
     expect(mocks.claim.mock.calls.at(-1)![0].references).toBeUndefined();
     expect(mocks.stream.mock.calls.at(-1)![0].system).not.toContain('学生本轮所指页面内容');
     previous.thread.messages = previous.thread.messages.filter((message: { id: string }) => message.id !== 'cleared-a');
@@ -243,6 +244,7 @@ describe('private page-scoped lecture chat route', () => {
     const response = await POST(request({ ...input, teacherPreview: true, studentId: 'intruder' }), route);
     expect((await events(response)).at(-1)?.type).toBe('done');
     expect(mocks.context).not.toHaveBeenCalled();
+    expect(mocks.model).toHaveBeenCalledWith(undefined);
     expect(mocks.claim.mock.calls[0][0]).toMatchObject({ teacherPreview: true, studentId: 'teacher', participationId: null, offeringId: null });
     expect(mocks.previewContext).toHaveBeenCalledWith('course', { sub: 'teacher', role: 'teacher', sv: 2 }, expect.anything(), expect.anything(), tx);
     expect(mocks.stream.mock.calls[0][0].system).toContain('已授权的任课教师');
@@ -411,6 +413,17 @@ describe('private page-scoped lecture chat route', () => {
       .mockResolvedValue({ ...context, blockedByQuiz: true, writable: false });
     const finished = await events(await POST(request({ ...input, requestId: 'accepted' }), route));
     expect(finished.some(event => event.type === 'done')).toBe(true);
+  });
+
+  it('distinguishes a denied model credential from a retryable network interruption', async () => {
+    mocks.stream.mockReturnValueOnce({ fullStream: (async function* () {
+      yield { type: 'error', error: Object.assign(new Error('private vendor detail'), { statusCode: 401 }) };
+    })() });
+    const output = await events(await POST(request(), route));
+    expect(output.find(event => event.type === 'error')).toMatchObject({ error: 'AI_PROVIDER_ACCESS_DENIED',
+      message: expect.stringContaining('模型服务授权') });
+    expect(JSON.stringify(output)).not.toContain('private vendor detail');
+    expect(mocks.finish).not.toHaveBeenCalled();
   });
 
   it('marks partial provider errors, missing finish signals and non-stop finishes as failures', async () => {

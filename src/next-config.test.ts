@@ -12,6 +12,33 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 
+it('checks the current production routes without importing stale development validators', async () => {
+  const ts = await import('typescript');
+  const root = await mkdtemp(path.join(tmpdir(), 'openpbl-route-types-'));
+  try {
+    vi.stubEnv('NEXT_DIST_DIR', '.next-build');
+    vi.resetModules();
+    const config = (await import('../next.config')).default;
+    expect(config.typescript?.ignoreBuildErrors).not.toBe(true);
+    for (const project of ['tsconfig.json', 'tsconfig.check.json']) await copyFile(project, path.join(root, project));
+    for (const dir of ['.next/dev', '.next-build/dev', '.next-build']) {
+      await mkdir(path.join(root, dir, 'types'), { recursive: true });
+      await writeFile(path.join(root, dir, 'types/validator.ts'), 'export {};');
+    }
+    const filename = path.resolve(root, config.typescript?.tsconfigPath ?? 'tsconfig.json');
+    const parsed = ts.getParsedCommandLineOfConfigFile(filename, {}, {
+      ...ts.sys,
+      onUnRecoverableConfigFileDiagnostic: error => { throw new Error(String(error.messageText)); },
+    });
+    expect(parsed?.options.strict).toBe(true);
+    expect(parsed?.fileNames.map(file => path.relative(root, file))).toEqual([path.join('.next-build', 'types', 'validator.ts')]);
+  } finally {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('uses App Router client types only while all Pages Router entries are native APIs', async () => {
   const entries = await readdir(new URL('./pages/', import.meta.url), { recursive: true });
   const pages = entries.filter(entry => /\.(?:tsx?|jsx?)$/.test(entry));

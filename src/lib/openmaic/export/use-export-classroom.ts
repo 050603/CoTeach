@@ -117,39 +117,42 @@ export function useExportClassroom() {
 
       const aggregateReport: InlineReport = { inlined: [], failed: [] };
       const sharedFetcher = createAssetFetcher({ fetchImpl: createProxiedFetch() });
-      const manifestScenes: ManifestScene[] = await Promise.all(
-        scenes.map(async (scene) => {
-          const { content, report } = await inlineSceneContent(scene.content, {
-            fetcher: sharedFetcher,
-          });
-          for (const u of report.inlined)
-            if (!aggregateReport.inlined.includes(u)) aggregateReport.inlined.push(u);
-          for (const f of report.failed)
-            if (!aggregateReport.failed.some((g) => g.url === f.url))
-              aggregateReport.failed.push(f);
-          return {
-            type: scene.type,
-            title: scene.title,
-            order: scene.order,
-            content,
-            actions: scene.actions
-              ? actionsToManifest(scene.actions, audioIdToPath, agentIdToIndex)
-              : undefined,
-            whiteboards: scene.whiteboards,
-            ...(scene.multiAgent?.enabled
-              ? {
-                  multiAgent: {
-                    enabled: true,
-                    agentIndices: (scene.multiAgent.agentIds ?? [])
-                      .map((id) => agentIdToIndex.get(id))
-                      .filter((i): i is number => i !== undefined),
-                    directorPrompt: scene.multiAgent.directorPrompt,
-                  },
-                }
-              : {}),
-          };
-        }),
-      );
+      // Serialize each scene before loading the next. Keeping both all expanded
+      // HTML and a pretty-printed copy of the entire manifest exhausts browser memory.
+      const sceneParts: BlobPart[] = [];
+      for (const scene of scenes) {
+        const { content, report } = await inlineSceneContent(scene.content, {
+          fetcher: sharedFetcher,
+        });
+        for (const u of report.inlined)
+          if (!aggregateReport.inlined.includes(u)) aggregateReport.inlined.push(u);
+        for (const f of report.failed)
+          if (!aggregateReport.failed.some((g) => g.url === f.url))
+            aggregateReport.failed.push(f);
+        const entry: ManifestScene = {
+          type: scene.type,
+          title: scene.title,
+          order: scene.order,
+          content,
+          actions: scene.actions
+            ? actionsToManifest(scene.actions, audioIdToPath, agentIdToIndex)
+            : undefined,
+          whiteboards: scene.whiteboards,
+          ...(scene.multiAgent?.enabled
+            ? {
+                multiAgent: {
+                  enabled: true,
+                  agentIndices: (scene.multiAgent.agentIds ?? [])
+                    .map((id) => agentIdToIndex.get(id))
+                    .filter((i): i is number => i !== undefined),
+                  directorPrompt: scene.multiAgent.directorPrompt,
+                },
+              }
+            : {}),
+        };
+        if (sceneParts.length) sceneParts.push(',');
+        sceneParts.push(new Blob([JSON.stringify(entry)]));
+      }
 
       // 7. Build mediaIndex
       const mediaIndex: Record<string, MediaIndexEntry> = {};
@@ -185,17 +188,18 @@ export function useExportClassroom() {
       }
 
       // 8. Assemble manifest
-      const manifest: ClassroomManifest = {
+      const manifest: Omit<ClassroomManifest, 'scenes'> = {
         formatVersion: CLASSROOM_ZIP_FORMAT_VERSION,
         exportedAt: new Date().toISOString(),
         appVersion,
         stage: manifestStage,
         agents: manifestAgents,
-        scenes: manifestScenes,
         mediaIndex,
       };
 
-      zip.file('manifest.json', JSON.stringify(manifest, null, 2));
+      const metadata = JSON.stringify(manifest);
+      zip.file('manifest.json', new Blob([metadata.slice(0, -1), ',"scenes":[', ...sceneParts, ']}'],
+        { type: 'application/json' }));
 
       // 9. Add media blobs to ZIP
       for (const af of audioFiles) {
@@ -209,7 +213,7 @@ export function useExportClassroom() {
       }
 
       // 10. Generate and download
-      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      const zipBlob = await zip.generateAsync({ type: 'blob', streamFiles: true });
       const safeName = latestName.replace(/[\\/:*?"<>|]/g, '_') || 'classroom';
       saveAs(zipBlob, `${safeName}${CLASSROOM_ZIP_EXTENSION}`);
 

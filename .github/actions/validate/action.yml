@@ -43,6 +43,12 @@ runs:
         pnpm exec prisma format --schema "$schema_check_dir/schema.prisma"
         diff -u prisma/schema.prisma "$schema_check_dir/schema.prisma"
 
+    - name: Verify release migrations and scoped research export on disposable PostgreSQL
+      shell: bash
+      env:
+        OPENPBL_VERIFY_RESEARCH_EXPORT_ONLY: '1'
+      run: pnpm test:db:research
+
     - name: Type check application
       shell: bash
       env:
@@ -65,11 +71,14 @@ runs:
       run: |
         mkdir -p test-results
         free --mebi
+        export OPENPBL_E2E_JWT_SECRET_FILE="$(mktemp)"
+        openssl rand -hex 32 > "$OPENPBL_E2E_JWT_SECRET_FILE"
         DATABASE_URL= PROVIDER_CONFIG_DATABASE_URL= OPENPBL_COURSE_READ_WORKERS=0 \
+          JWT_SECRET="$(cat "$OPENPBL_E2E_JWT_SECRET_FILE")" \
           NEXT_DIST_DIR=.next-ci-layout NODE_OPTIONS=--max-old-space-size=4096 \
           setsid pnpm dev --turbopack --hostname 127.0.0.1 --port 3037 > test-results/ci-layout-renderer.log 2>&1 &
         export CI_LAYOUT_RENDERER_PID=$!
-        trap 'kill -- -"$CI_LAYOUT_RENDERER_PID" 2>/dev/null || true' EXIT
+        trap 'kill -- -"$CI_LAYOUT_RENDERER_PID" 2>/dev/null || true; rm -f "$OPENPBL_E2E_JWT_SECRET_FILE"' EXIT
         node --input-type=module <<'NODE'
         import { chromium } from 'playwright';
         const browser = await chromium.launch();
@@ -106,6 +115,8 @@ runs:
         NODE
         free --mebi
         pnpm test:ci
+        OPENPBL_RESOURCE_E2E_BASE_URL=http://127.0.0.1:3037 \
+          pnpm exec playwright test e2e/prepared-question-explanation.spec.ts --workers=1 --trace=off
 
     - name: OpenMAIC package tests and types
       shell: bash
@@ -127,4 +138,11 @@ runs:
         node --test scripts/run-production-task.test.mjs scripts/lib/document-browser-release.test.mjs scripts/lib/production-runtime-release.test.mjs scripts/lib/course-read-worker-artifact.test.mjs scripts/lib/course-generation-worker-dependencies.test.mjs scripts/lib/course-generation-worker-runtime.test.mjs scripts/monaco-static-runtime.test.mjs scripts/lib/nginx-static-cache.test.mjs scripts/lib/nginx-template-render.test.mjs
         python3 tests/deploy/test_systemd_deploy.py
         python3 tests/deploy/test_local_backup.py
+        python3 tests/deploy/test_classroom_research_backup.py
+        python3 tests/deploy/test_release_retention.py
+        node --test tests/deploy/check-release-ready.test.mjs
+        docker run --rm --network none --entrypoint /bin/promtool \
+          -v "$PWD/deploy/monitoring:/rules:ro" -w /rules prom/prometheus:v3.5.0 \
+          test rules storage.rules.test.yml postgres-connections.rules.test.yml course-read-worker.rules.test.yml \
+          edge-ingress.rules.test.yml static-resource.rules.test.yml
         python3 -B -m unittest discover -s scripts -p test_speech_alignment_server.py

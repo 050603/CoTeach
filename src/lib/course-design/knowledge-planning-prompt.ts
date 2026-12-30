@@ -3,12 +3,61 @@ const RECORD_FORMAT = 'course-input-records-v1';
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
+type SelectionCatalog = ReturnType<typeof import('./teaching-material-selection').teachingSelectionCatalog>;
+
+/** Each excerpt ID already carries its exact UTF-16 start and end. Keep the
+ * original ID verbatim, with one list of valid choices per book/revision/block.
+ * Project only the server-built catalog, never arbitrary JSON from a teacher. */
+function indexExcerptChoices(prompt: string, catalog: SelectionCatalog): string {
+  const { sourceBlocks, evidenceItems } = catalog;
+  if (!sourceBlocks.length) return prompt;
+  const original = JSON.stringify(catalog);
+  const start = prompt.indexOf('\n' + original);
+  if (start < 0 || start !== prompt.lastIndexOf('\n' + original)) return prompt;
+  const end = start + 1 + original.length;
+  if (end !== prompt.length && prompt[end] !== '\n') return prompt;
+
+  const key = (book: { textbookId: string; revisionId: string }, blockId: string) =>
+    JSON.stringify([book.textbookId, book.revisionId, blockId]);
+  const blocks = new Map<string, { sourceBlockId: string; textbookId: string; revisionId: string;
+    wholeBlockExcerptId?: string; excerptIds: string[] }>();
+  for (const { textbookId, revisionId, sourceBlockId, excerpts } of sourceBlocks) {
+    if (!excerpts.every(({ excerptId, start, end }) => excerptId.startsWith(`${start}:${end}:`))) return prompt;
+    const id = key({ textbookId, revisionId }, sourceBlockId);
+    if (blocks.has(id)) return prompt;
+    blocks.set(id, { sourceBlockId, textbookId, revisionId, excerptIds: excerpts.map(item => item.excerptId) });
+  }
+  for (const item of evidenceItems) for (const ref of item.blocks) {
+    const block = blocks.get(key(item, ref.sourceBlockId));
+    if (!block || block.wholeBlockExcerptId && block.wholeBlockExcerptId !== ref.wholeBlockExcerptId) return prompt;
+    const choices = [...new Set([ref.wholeBlockExcerptId, ...block.excerptIds])];
+    if (choices.length !== ref.excerptIds.length || choices.some((id, i) => id !== ref.excerptIds[i])) return prompt;
+    block.wholeBlockExcerptId = ref.wholeBlockExcerptId;
+  }
+  if ([...blocks.values()].some(block => !block.wholeBlockExcerptId)) return prompt;
+  const indexed = {
+    evidenceItems: evidenceItems.map(({ blocks, ...item }) => ({ ...item, sourceBlockIds: blocks.map(block => block.sourceBlockId) })),
+    sourceBlocks: [...blocks.values()],
+  };
+  const replacement = '先按 evidenceItemId 查允许使用的 sourceBlockIds，再按同一 textbookId、revisionId 和 sourceBlockId 查 sourceBlocks。'
+    + '整块选 wholeBlockExcerptId，句段从 excerptIds 选。编号开头两项为原文起止位置，引用时完整照抄编号。\n'
+    + JSON.stringify(indexed);
+  return replacement.length < original.length ? prompt.slice(0, start + 1) + replacement + prompt.slice(end) : prompt;
+}
+
 /** Share identical source locations and selector lists at the transport boundary.
  * Only complete, canonically serialized JSON lines are projected. Every record
  * can be expanded to the exact original JSON, including order and source IDs.
  * Output allocation must run on the original prompt before this preparation. */
-export function prepareKnowledgePlanningPrompt(system: string, prompt: string): { system: string; prompt: string } {
-  return shareInputRecords(system, prompt, false);
+export function prepareKnowledgePlanningPrompt(system: string, prompt: string, catalog?: SelectionCatalog): { system: string; prompt: string } {
+  const baseline = shareInputRecords(system, prompt, false);
+  if (!catalog || prompt.includes(RECORD_REFERENCE) || prompt.includes(RECORD_FORMAT)) return baseline;
+  const indexed = indexExcerptChoices(prompt, catalog);
+  if (indexed === prompt) return baseline;
+  // Existing record sharing may already be cheaper for small or highly
+  // repetitive catalogs. Compare the two prepared messages, not raw JSON.
+  const projected = shareInputRecords(system, indexed, false);
+  return Buffer.byteLength(projected.prompt) < Buffer.byteLength(baseline.prompt) ? projected : baseline;
 }
 
 function shareInputRecords(system: string, prompt: string, shareText: boolean): { system: string; prompt: string } {

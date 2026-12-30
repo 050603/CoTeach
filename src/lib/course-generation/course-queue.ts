@@ -12,9 +12,16 @@ const entryResource = Prisma.sql`CASE
   WHEN "jobType" = 'COURSE_SPEECH_SYNC' THEN 'tts'
   ELSE 'preparation' END`;
 
+let nextCancellationSweep = 0;
+
 export async function nextCourseQueueCandidate(sources: string[], activeCourses: string[]) {
   const kinds = sources.map(source => sourceKinds[source]).filter(Boolean);
   if (!kinds.length) return null;
+  if (Date.now() >= nextCancellationSweep) {
+    nextCancellationSweep = Date.now() + 30_000;
+    const { settleExpiredCancellations } = await import('./claim-cancellation');
+    await settleExpiredCancellations(activeCourses).catch(error => console.warn('Could not settle expired generation cancellations', error));
+  }
   const now = new Date().toISOString();
   const { generationCapacitySnapshot, noteReadyGenerationWork, reportSuccessfulQueueRead } = await import('./scheduling-controller');
   const pools = generationCapacitySnapshot().pools;

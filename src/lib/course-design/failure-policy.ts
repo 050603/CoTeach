@@ -1,15 +1,6 @@
 import { findCourseContextCapacityFailure, formatCourseContextCapacityErrorForTeacher } from '@/lib/course-generation/failure-policy';
 import { isProviderAdmissionTimeout, PROVIDER_ADMISSION_TIMEOUT_MESSAGE } from '@/lib/course-generation/provider-admission-wait';
 
-export const MAX_TRANSIENT_INFRASTRUCTURE_RECOVERIES = 0;
-
-type RecoverableRequest = {
-  courseId: string;
-  teacherBrief: string;
-  transientRecoveryCount?: number;
-  [key: string]: unknown;
-};
-
 export type CourseDesignFailureKind =
   | "recoverable-generation"
   | "transient-infrastructure"
@@ -68,35 +59,6 @@ export function classifyCourseDesignFailure(error: unknown): CourseDesignFailure
   return chain.some((item) => RECOVERABLE_GENERATION_ERROR.test(messageOf(item)))
     ? "recoverable-generation"
     : "fatal-infrastructure";
-}
-
-export function createTransientInfrastructureRecoveryRequest<T extends RecoverableRequest>(
-  request: T,
-  error: unknown,
-): T | null {
-  // The request boundary alone may retry a confirmed service rejection.
-  // A worker-level replay cannot prove that the previous request was unbilled.
-  void request;
-  void error;
-  return null;
-}
-
-export function transientInfrastructureRetryDelayMs(recoveryCount: number): number {
-  const boundedCount = Math.max(1, Math.min(MAX_TRANSIENT_INFRASTRUCTURE_RECOVERIES, recoveryCount));
-  return [15_000, 45_000, 120_000][boundedCount - 1] ?? 120_000;
-}
-
-export function createManagedRecoveryRequest<T extends RecoverableRequest>(
-  request: T,
-  error: unknown,
-): T | null {
-  // Kept as a compatibility export for older callers and persisted tasks.
-  // Completed course artifacts are never fed back into an automatic whole-job
-  // rewrite. An unusable response can only be repaired through recovery for
-  // its exact saved artifact and immutable request.
-  void request;
-  void error;
-  return null;
 }
 
 export function formatFatalCourseDesignError(error: unknown): string {

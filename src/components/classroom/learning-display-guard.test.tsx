@@ -168,7 +168,7 @@ describe("learning display interruption", () => {
 });
 
 describe("learning-only coverage", () => {
-  it.each(["/student/classroom/example", "/student/ai-learning/example", "/student/ai-collaboration/example", "/student/activities/activity", "/student/activities/activity/assessments/one/pretest", "/student/micro-lesson/one", "/student/participations/one"])("checks %s", path => {
+  it.each(["/student/classroom/example", "/student/ai-learning/example", "/student/ai-collaboration/example", "/student/activities/activity", "/student/activities/activity/assessments/one/pretest", "/student/participations/one"])("checks %s", path => {
     expect(isStudentLearningPath(path)).toBe(true);
   });
   it.each(["/student", "/student/register", "/student/login", "/student/profile", "/student/courses/example", "/teacher/teach/example/classroom"])("leaves browsing and teachers available: %s", path => {

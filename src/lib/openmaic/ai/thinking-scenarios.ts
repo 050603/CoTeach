@@ -19,7 +19,7 @@ export const LLM_THINKING_SCENARIOS = [
   {
     id: 'classroom-interaction',
     label: '课堂实时互动',
-    description: 'PBL 对话、开放任务与课堂模拟',
+    description: '讲授侧栏答疑、PBL 对话、开放任务与课堂模拟',
   },
   {
     id: 'ai-copilot',
@@ -60,6 +60,8 @@ const STAGE_SCENARIOS: Record<string, LlmThinkingScenarioId> = {
   'course-cover-review': 'content-generation',
   'quiz-grade': 'learning-assessment',
   'pbl-v2-runtime:evaluate': 'learning-assessment',
+  'lecture-chat': 'classroom-interaction',
+  'project-teammate': 'ai-copilot',
   'pbl-chat': 'classroom-interaction',
   'pbl-v2-runtime': 'classroom-interaction',
   'chat-adapter': 'ai-copilot',
@@ -101,5 +103,9 @@ export function resolveScenarioThinkingConfig(
   stage?: string,
 ): ThinkingConfig | undefined {
   const scenario = getThinkingScenarioForStage(stage);
-  return scenario ? thinkingConfigFromPreset(configs?.[scenario]) : undefined;
+  if (!scenario) return undefined;
+  // Only student conversations default to short first-token latency. An explicit
+  // preset (including provider baseline) and operator route always take priority.
+  const interactive = stage === 'lecture-chat' || stage === 'project-teammate';
+  return thinkingConfigFromPreset(configs?.[scenario] ?? (interactive ? 'none' : undefined));
 }

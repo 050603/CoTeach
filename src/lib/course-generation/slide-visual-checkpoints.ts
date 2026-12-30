@@ -33,7 +33,7 @@ export function slideVisualContentFingerprint(outline: SceneOutline, pageInputFi
   return usesRestoredSlideAuthoring(outline)
     ? fingerprintGenerationValue({ pageInputFingerprint, slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION,
       ...(adoptedDisplayText === 'references-v1'
-        && (displayGroups?.length || diagramOnlyReference)
+        && (displayGroups?.length || diagramOnlyReference || nativePromptVersion === 'v18')
         ? { adoptedDisplayText, nativePromptVersion: referenceSlidePromptVersion(nativePromptVersion) } : {}) })
     : pageInputFingerprint;
 }

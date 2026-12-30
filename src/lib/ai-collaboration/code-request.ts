@@ -10,7 +10,7 @@ export const codeRequestDigest = (value: unknown) => createHash("sha256").update
 
 /** Bind background reuse to the exact model prompts and response policy, never to a runtime course version. */
 export async function codeBackgroundRequestId(input: { prompts: { system: string; user: string }; action: string; language: string; context?: unknown }) {
-  const settings = await getActiveAiSettings();
+  const settings = await getActiveAiSettings("project-teammate");
   return `code-background:${codeRequestDigest({ ...input, policyVersion: 3,
     endpoint: settings.endpoint || process.env.OPENPBL_LLM_ENDPOINT,
     model: settings.model || process.env.OPENPBL_LLM_MODEL })}`;

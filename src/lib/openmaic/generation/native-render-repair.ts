@@ -113,6 +113,78 @@ function applyPatch(content: GeneratedSlideContent, value: unknown, rigid: boole
   return { content: candidate, patch: value as NativeRenderPatch };
 }
 
+/** Try one measured, vertical adjustment for captions touching the next
+ * formula or table. Never detach labels from grouped drawings or backdrops.
+ * All editable findings must be resolved together before skipping the model. */
+function captionEdits(content: GeneratedSlideContent, initial: SlideLayoutAudit,
+  repairable: SlideLayoutFinding[]): GeometryEdit[] | undefined {
+  if (!initial.measurements?.length) return;
+  const edits = new Map<string, number>();
+  for (const finding of repairable) {
+    const label = content.elements.find(element => element.id === finding.elementId);
+    if (!label || label.type !== 'text' || label.lock || label.rotate || label.fill) return;
+    const measured = initial.measurements.find(item => item.id === label.id);
+    const lines = measured?.inkRects?.length ? measured.inkRects : measured?.textRects;
+    if (!measured || !lines?.length) return;
+    const targets = initial.measurements.filter(item => (item.type === 'table' || item.type === 'latex')
+      && finding.id.endsWith(`:collision-${item.id}:${label.id}`));
+    if (targets.length !== 1 || targets[0]!.box.top <= measured.box.top) return;
+    const boundary = targets[0]!.box.top;
+    const bottom = lines.reduce((value, rect) => Math.max(value, rect.top + rect.height), -Infinity);
+    const shift = Math.ceil(bottom - boundary + 8);
+    if (!Number.isFinite(shift) || shift <= 0 || shift > 16 || label.top - shift < 50) return;
+    if (initial.measurements.some(item => (item.type === 'shape' || item.type === 'image')
+      && lines.some(line => line.left < item.box.left + item.box.width && line.left + line.width > item.box.left
+        && line.top - shift < item.box.top + item.box.height && line.top + line.height > item.box.top))) return;
+    edits.set(label.id, Math.min(edits.get(label.id) ?? label.top, label.top - shift));
+  }
+  const patch: GeometryEdit[] = [...edits].map(([elementId, top]) => ({ elementId, top }));
+  // KaTeX scales its glyphs down to fit an undersized frame. Allow a
+  // small vertical expansion only, never rewrite the formula or its style.
+  for (const finding of initial.findings ?? []) {
+    if (!finding.id.includes(':small-type:')) continue;
+    const element = content.elements.find(element => element.id === finding.elementId);
+    if (!element || element.type !== 'latex' || !element.html || element.lock || element.rotate) continue;
+    const formula = initial.measurements.find(measurement => measurement.id === element.id);
+    const size = formula?.fontSize;
+    if (!formula || !size || !Number.isFinite(size) || size < 14 || size >= 18) continue;
+    let limit = 512.5;
+    for (const other of initial.measurements) {
+      if (other.id === element.id) continue;
+      const offset = (edits.get(other.id) ?? other.box.top) - other.box.top;
+      const rects = other.type === 'text' ? other.inkRects?.length ? other.inkRects : other.textRects : [other.box];
+      for (const rect of rects) {
+        if (rect.left < element.left + element.width && rect.left + rect.width > element.left
+          && rect.top + offset > element.top) limit = Math.min(limit, rect.top + offset - 8);
+      }
+    }
+    const desired = Math.ceil(element.height * 18 / size);
+    // When the next line limits growth below, move the formula together
+    // with its sole caption. Keep the same gap and the same movement cap.
+    const labels = repairable.filter(issue => issue.id.endsWith(`:collision-${element.id}:${issue.elementId}`));
+    const caption = labels.length === 1 ? patch.find(edit => edit.elementId === labels[0]!.elementId) : undefined;
+    const label = caption && content.elements.find(item => item.id === caption.elementId);
+    const upward = caption?.top && label && label.top - caption.top < 16
+      ? Math.min(16 - (label.top - caption.top), caption.top - 50, Math.max(0, Math.ceil(element.top + desired - limit))) : 0;
+    const height = Math.min(desired, Math.floor(limit - element.top + upward));
+    if (height <= element.height || height - element.height > 16) continue;
+    if (caption?.top && upward) caption.top -= upward;
+    patch.push({ elementId: element.id, height, top: element.top - upward });
+  }
+  return patch;
+}
+
+function improvedRender(initial: SlideLayoutAudit, candidate: SlideLayoutAudit): boolean {
+  if (candidate.status !== 'checked') return false;
+  const before = new Set((initial.findings ?? []).map(findingKey));
+  const severe = (audit: SlideLayoutAudit) =>
+    new Set((audit.findings ?? []).filter(finding => SEVERE.test(finding.id)).map(findingKey));
+  const structural = new Set(structuralIssues(initial));
+  return severe(candidate).size < severe(initial).size
+    && !(candidate.findings ?? []).some(finding => !before.has(findingKey(finding)))
+    && !structuralIssues(candidate).some(issue => !structural.has(issue));
+}
+
 /** One optional model call, gated by real renderer findings. The caller owns
  * the durable one-attempt-per-section budget and must reserve it before the
  * request. Provider, cancellation and persistence exceptions propagate. */
@@ -122,6 +194,7 @@ export async function repairNativeRenderOnce(input: {
   aiCall: AICallFn;
   claimAttempt: () => Promise<boolean>;
   initialAudit?: SlideLayoutAudit;
+  tryMeasuredCaptions?: boolean;
   audit?: typeof auditSlideLayout;
   signal?: AbortSignal;
 }): Promise<NativeRenderRepairResult> {
@@ -147,6 +220,26 @@ export async function repairNativeRenderOnce(input: {
   const rigid = Boolean(input.outline.visualIntent?.diagram
     || input.content.elements.some((element) => element.type === 'line' || element.groupId));
   const repairable = editableFindings(input.content, initial, severe, rigid);
+  if (input.tryMeasuredCaptions && !rigid) {
+    const edits = captionEdits(input.content, initial, repairable);
+    if (edits?.length) {
+      const applied = applyPatch(input.content, { baseFingerprint: fingerprintGenerationValue(input.content), edits }, false);
+      if (typeof applied !== 'string') {
+        const verified = await audit(applied.content, input.outline.id, input.signal).catch((error: unknown) => {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          // A local preview is optional. Keep the durable original and the
+          // existing repair path if the renderer cannot verify this guess.
+          return initial;
+        });
+        throwIfAborted(input.signal);
+        const remaining = (verified.findings ?? []).filter(finding => SEVERE.test(finding.id));
+        if (improvedRender(initial, verified) && !editableFindings(applied.content, verified, remaining, false).length) {
+          return { ...result, content: applied.content, adopted: 'patch', patch: applied.patch, finalAudit: verified,
+            diagnostics: remaining.map(finding => `${input.outline.title}：${finding.title}：${finding.evidence}`) };
+        }
+      }
+    }
+  }
   if (!repairable.length) return retain('当前几何补丁不能改善这些渲染问题，不占用小节修复机会');
   if (!await input.claimAttempt()) return retain('本小节的一次排版修复机会已使用，实际渲染问题仍未解决');
   result.attempted = true;
@@ -176,19 +269,14 @@ export async function repairNativeRenderOnce(input: {
   const candidateAudit = await audit(applied.content, input.outline.id, input.signal);
   throwIfAborted(input.signal);
   if (candidateAudit.status !== 'checked') return retain(`修复候选的实际渲染计量不可用：${candidateAudit.reason ?? '未知原因'}`);
-  const before = new Set((initial.findings ?? []).map(findingKey));
-  const previousSevere = new Set(severe.map(findingKey));
-  const after = new Set((candidateAudit.findings ?? []).filter((finding) => SEVERE.test(finding.id)).map(findingKey));
-  const structural = new Set(structuralIssues(initial));
-  if (after.size >= previousSevere.size
-    || (candidateAudit.findings ?? []).some((finding) => !before.has(findingKey(finding)))
-    || structuralIssues(candidateAudit).some((issue) => !structural.has(issue))) {
+  if (!improvedRender(initial, candidateAudit)) {
     return retain('修复候选未减少严重渲染问题或引入了新问题');
   }
   result.content = applied.content;
   result.patch = applied.patch;
   result.adopted = 'patch';
   result.finalAudit = candidateAudit;
+  const after = new Set((candidateAudit.findings ?? []).filter((finding) => SEVERE.test(finding.id)).map(findingKey));
   if (after.size) result.diagnostics.push(`${input.outline.title}：局部几何修复后仍有 ${after.size} 项严重渲染问题，已记录诊断并继续`);
   return result;
 }

@@ -7,6 +7,9 @@ vi.mock('@/lib/db/client', () => ({ prisma: { $executeRaw: mocks.write,
 vi.mock('@openmaic/lib/ai/llm', () => ({ callLLM: mocks.provider, callStreamingLLMText: vi.fn() }));
 import { loadGenerationCheckpoints, saveGenerationCheckpoint } from './checkpoint-storage';
 import { sceneStageAuthoringCheckpointCallbacks } from './job-runner';
+import { planFailedStageRegeneration } from './failed-stage-regeneration';
+import { planGenerationRecovery } from './recovery-policy';
+import type { CourseGenerationJob } from './job-storage';
 import { fingerprintStageAuthoringInput, indexSceneStageAuthoringCheckpoints, deferAuthoringResponse,
   type AuthoringResponseCheckpoint } from './authoring-checkpoints';
 import { fingerprintSceneOutline, sceneStageRequestCheckpointKey, type SceneStageRequestIdentity } from './page-checkpoints';
@@ -172,6 +175,32 @@ describe('production stage authoring request persistence', () => {
     expect(await request(resumed, 'first')).toBe('original first draft');
     await expect(request(resumed, 'repair', repair)).rejects.toMatchObject({ code: 'LLM_RETRY_BUDGET_EXHAUSTED' });
     expect(mocks.provider).not.toHaveBeenCalled();
+  });
+
+  it('replays the paid action draft after a 401 and only sends the explicitly retried local patch', async () => {
+    const draft = JSON.stringify({ pageId: outline.id, cues: [] });
+    const patch = JSON.stringify({ pageId: outline.id, cues: [{ type: 'laser' }] });
+    const denied = Object.assign(new Error('Unauthorized'), { code: 'UNAUTHORIZED', statusCode: 401 });
+    mocks.provider.mockResolvedValueOnce({ text: draft }).mockRejectedValueOnce(denied);
+    const cb = await callbacks();
+    await request(cb, 'first');
+    await expect(request(cb, 'repair', repair)).rejects.toThrow('Unauthorized');
+    const saved = await loadGenerationCheckpoints('job');
+    const teachingInput = { sceneOutlines: [outline] };
+    const failed: Partial<CourseGenerationJob> = { id: 'job', status: 'failed', version: 2, error: denied.message,
+      request: { sceneOutlines: [{ id: outline.id, type: outline.type }] } };
+    expect(planGenerationRecovery('content', failed as CourseGenerationJob, { ...saved, failureMetadata: {
+      code: denied.code, artifactId: outline.id, stage: 'actions',
+    } })).toMatchObject({ action: 'configure', strategy: 'targeted-repair', artifactId: outline.id, stage: 'actions' });
+    const plan = planFailedStageRegeneration({ saved, request: teachingInput, reviewContent: false });
+    for (const step of plan.resetSteps) rows.delete(step);
+    const resumed = await callbacks('replacement-worker');
+    mocks.provider.mockClear().mockResolvedValue({ text: patch });
+    const replayed = await request(resumed, 'first');
+    expect(await request(resumed, 'repair', repair)).toBe(patch);
+    expect(mocks.provider).toHaveBeenCalledTimes(1);
+    expect(replayed).toBe(draft);
+    expect(plan.resetSteps).toEqual([`stage-attempt:${sceneStageRequestCheckpointKey(outline.id, 'actions', 'repair')}`]);
   });
 
   it('preserves the original response when publishing the repair response fails', async () => {

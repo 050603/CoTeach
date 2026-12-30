@@ -50,7 +50,7 @@ describe("teacher process evaluation status and evidence", () => {
     await screen.findByText("已排队，等待生成过程报告…");
     expect(screen.getByRole("button", { name: "生成或更新此人报告" })).toBeDisabled();
     const post = mocks.fetch.mock.calls.find(([, init]) => init.method === "POST")!;
-    expect(post[1].headers["x-auth-role"]).toBe("teacher");
+    for (const [, init] of mocks.fetch.mock.calls) expect(new Headers(init.headers).get("X-OpenPBL-Role")).toBe("teacher");
     expect(JSON.parse(post[1].body)).toEqual({ participationId: "p1", retryFailed: true, failedJobId: "job" });
     expect(screen.getByText("旧报告保留")).toBeTruthy();
   });
@@ -77,6 +77,7 @@ describe("teacher process evaluation status and evidence", () => {
     expect(screen.getByText(/ · 实践 · 作品修改 · 学生$/)).toBeTruthy();
     expect(screen.getByText("AI 建议本身不代表学生掌握", { exact: true })).toBeTruthy();
     expect(mocks.fetch.mock.calls.some(([url]) => url.endsWith("?participationId=p1"))).toBe(true);
+    for (const [, init] of mocks.fetch.mock.calls) expect(new Headers(init.headers).get("X-OpenPBL-Role")).toBe("teacher");
     expect(mocks.hook.mock.results[0].value.refresh).not.toHaveBeenCalled();
   });
   it("groups students with a documented gap by dimension and opens the selected dossier", async () => {

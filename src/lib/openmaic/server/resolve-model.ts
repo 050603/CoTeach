@@ -50,6 +50,8 @@ export async function resolveModel(params: {
    * lib/server/model-routes.ts.
    */
   stage?: LlmStage;
+  /** Reuse a configured model route without inheriting another feature's reasoning budget. */
+  thinkingStage?: 'lecture-chat';
   apiKey?: string;
   baseUrl?: string;
   providerType?: string;
@@ -114,7 +116,7 @@ export async function resolveModel(params: {
   // Thinking precedence is explicit operator route > teacher application
   // scenario > per-request client choice > provider baseline. A routed model
   // still drops a client choice that belonged to another model.
-  const teacherScenarioThinking = resolveServerThinkingConfig(providerId, params.stage);
+  const teacherScenarioThinking = resolveServerThinkingConfig(providerId, params.thinkingStage ?? params.stage);
   const thinkingConfig: ThinkingConfig | undefined = stageRoute?.thinking
     ?? teacherScenarioThinking
     ?? (routed ? undefined : params.thinkingConfig);

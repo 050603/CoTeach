@@ -1,0 +1,39 @@
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  - name: New media loss alerts, historical loss alone and recovery do not
+    interval: 15s
+    input_series:
+      - series: 'openpbl_storage_media_known_missing{job="openpbl"}'
+        values: '800+0x40'
+      - series: 'openpbl_storage_media_new_missing{job="openpbl"}'
+        values: '0+0x4 3+0x8 0+0x20'
+      - series: 'openpbl_storage_cleanup_enumeration_failed{job="openpbl"}'
+        values: '1+0x11 0+0x20'
+      - series: 'openpbl_ai_audit_replay_consecutive_failures{job="openpbl"}'
+        values: '4+0x11 0+0x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OpenPblMediaNewMissing
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: OpenPblMediaNewMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: openpbl}
+            exp_annotations: {summary: New missing classroom media references detected}
+      - eval_time: 4m
+        alertname: OpenPblMediaNewMissing
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: OpenPblStorageCleanupFailure
+        exp_alerts:
+          - exp_labels: {severity: warning, job: openpbl}
+            exp_annotations: {summary: "Daily storage verification is missing, failed or paused for review"}
+      - eval_time: 2m
+        alertname: OpenPblAiAuditReplayStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: openpbl}
+            exp_annotations: {summary: Durable audit replay is delayed and may prevent research sealing}
+      - eval_time: 4m
+        alertname: OpenPblAiAuditReplayStalled
+        exp_alerts: []

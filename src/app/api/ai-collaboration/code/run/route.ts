@@ -8,6 +8,7 @@ import {
 } from "@/lib/auth/rate-limit";
 import { authenticateLegacyAiStudent } from "@/lib/ai-collaboration/legacy-scope";
 import {
+  CodeRunnerBusyError,
   CodeRunnerUnavailableError,
   executeCodeArtifact,
 } from "@/lib/code-runner/client";
@@ -68,9 +69,13 @@ export async function POST(request: NextRequest) {
   if (!limit.allowed) return rateLimitedResponse(limit.retryAfterMs);
 
   try {
-    const result = await executeCodeArtifact({ artifact, stdin, signal: request.signal });
+    const result = await executeCodeArtifact({ artifact, stdin, owner: studentId, signal: request.signal });
     return Response.json(result);
   } catch (error) {
+    if (error instanceof CodeRunnerBusyError) {
+      return Response.json({ error: "RUNNER_BUSY", message: "当前运行任务较多，请稍等两秒再试。代码仍保留在编辑器中。" },
+        { status: 429, headers: { "Retry-After": "2" } });
+    }
     if (error instanceof CodeRunnerUnavailableError) {
       return Response.json({
         error: "RUNNER_UNAVAILABLE",

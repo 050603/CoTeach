@@ -1,3 +1,4 @@
+import { readClaimedGeneration } from '@/lib/course-generation/claim-cancellation';
 import { isCompleteSupplementScene } from './interactive-supplement-plan';
 import { hasPblRoutingMetadata, isStudentAiLearningScene } from '@openmaic/lib/pbl/scene-routing';
 import { withTeacherOrganizationAi } from "@/lib/organizations/ai-context";
@@ -48,6 +49,7 @@ import {
   type ClassroomAssetGenerationProgress,
 } from "@openmaic/lib/server/classroom-asset-generation";
 import { reusePersistedSceneAssets } from "@openmaic/lib/server/classroom-asset-recovery";
+import { usesSelectedSlideSources } from '@/lib/openmaic/generation/restored-slide-prompt';
 import { INTERACTIVE_HOST_MICROCOURSE_POLICY, nativePromptVersionForPolicy, resolveCourseGenerationPolicyPins, usesFirstPassInteractiveMicrocourse, usesParallelInteractiveMicrocourse, usesPlayerManagedInteractiveMicrocourse } from '@/lib/openmaic/generation/course-generation-policy';
 import { readClassroom } from "@openmaic/lib/server/classroom-storage";
 import { signFirstPassCourseDelivery } from '@/lib/course-quality-review/review-service';
@@ -1911,7 +1913,7 @@ async function claimCourseGenerationJob(
     },
   });
   return claimed.count === 1
-    ? contentGenerationJobs.findUnique({ where: { id: candidate.id, status: 'running', executionId } })
+    ? readClaimedGeneration(contentGenerationJobs, candidate.id, executionId)
     : null;
 }
 
@@ -1942,11 +1944,6 @@ export async function runQueuedCourseGenerationToCompletion(
   const job = await claimCourseGenerationJob(candidate);
   if (job) await runJob(job);
   return contentGenerationJobs.findUnique({ where: { id: candidate.id } });
-}
-
-/** Legacy read endpoint: recovery now requires explicit continuation. */
-export async function resumeRecoverableCourseGenerationJob(courseId: string): Promise<CourseGenerationJob | null> {
-  return contentGenerationJobs.findUnique({ where: { courseId } });
 }
 
 /**
@@ -2156,7 +2153,8 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       items: await hydrateCourseEvidenceFigureReferences(course.content.courseEvidence.items,
         { includeAncestorIntroductions: true, includeSectionContext: true }) } : undefined;
     const { sourceKnowledgePoints, teachingAuthoringKnowledge } = buildCourseGenerationKnowledgeContext(course?.content.knowledgePoints,
-      ['v15', 'v16', 'v17'].includes(nativePromptVersionForPolicy(generationInput.generationPolicyVersion)) ? 'selected-materials-v1' : undefined);
+      usesSelectedSlideSources(nativePromptVersionForPolicy(generationInput.generationPolicyVersion, generationInput.authoringProjectionPolicy))
+        ? 'selected-materials-v1' : undefined);
     const sourceSequenceContracts = scopeSourceSequenceContracts(sourceEvidence
       ? resolveCourseSourceSequenceContracts(sourceEvidence, course!.content.knowledgePoints)
       : [], generationInput.sceneOutlines ?? checkpointState.preparedOutlines);
@@ -3070,18 +3068,6 @@ export async function startCourseGenerationWorker(): Promise<void> {
   if (workerStarted) return;
   workerStarted = true;
   stopping = false;
-  await contentGenerationJobs.updateMany({
-    where: { status: "cancelling" },
-    data: {
-      status: "cancelled",
-      step: "cancelled",
-      message: "课程生成已中断",
-      completedAt: new Date(),
-      leaseExpiresAt: null,
-      executionId: null,
-      executionOwner: null,
-    },
-  });
   courseWorkerScheduler.register("content", {
     claim: claimNextJob,
     run: job => runJob(job as CourseGenerationJob),

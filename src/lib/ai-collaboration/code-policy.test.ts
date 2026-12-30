@@ -292,6 +292,11 @@ describe("code collaboration policy", () => {
       .toEqual(["补 main.py 的空输入测试", "检查输出格式"]);
   });
 
+  it.each(["帮我生成单元测试覆盖核心算法", "帮我生成核心算法的单元测试", "帮我完成整个项目的使用说明", "直接生成全部代码的注释",
+    "帮我生成核心算法的边界测试", "帮我设计关键方案对比表"])("allows concrete support for a core subject: %s", request => {
+    expect(detectProtectedCodeWorkRequest(request)).toBeUndefined();
+  });
+
   it("detects requests that hand the project's core implementation to AI", () => {
     expect(detectProtectedCodeWorkRequest("请你直接帮我完成整个项目的全部代码和核心算法"))
       .toBe("项目核心算法或完整代码");

@@ -463,49 +463,33 @@ describe("confirmed resource package generation", () => {
     expect(isSameCourseDesignRequest(request, { courseId: request.courseId, teacherBrief: "" })).toBe(false);
   });
 
-  it("does not automatically revive a legacy failed task while the first package is still parsing", async () => {
-    const { resumeRecoverableCourseDesignJob } = await import("./job-runner");
-    const { designGenerationJobs, resourcePackageJobs } = await import("@/lib/course-generation/job-storage");
+  it("keeps legacy and package tasks separate while a new package is being parsed", () => {
     const legacy = { courseId: "course-1", teacherBrief: "旧课程要求" };
-    const job = { id: "old-design", courseId: "course-1", status: "failed", error: "生成的数据结构不完整", request: legacy };
-    const update = vi.spyOn(designGenerationJobs, "updateMany");
-    vi.spyOn(designGenerationJobs, "findUnique").mockResolvedValue(job as never);
-    vi.spyOn(resourcePackageJobs, "findUnique").mockResolvedValue({ id: "new-import", status: "running" } as never);
-    try {
-      expect(await resumeRecoverableCourseDesignJob("course-1")).toEqual(job);
-      expect(update).not.toHaveBeenCalled();
-      expect(canResumeCourseDesignWithPackageState(legacy, null)).toBe(true);
-      expect(canResumeCourseDesignWithPackageState({ ...legacy, resourcePackage: confirmedPackage() }, { status: "running" })).toBe(false);
-      expect(canResumeCourseDesignWithPackageState({ ...legacy, resourcePackage: confirmedPackage() }, { status: "ready" })).toBe(true);
-    } finally {
-      vi.restoreAllMocks();
-    }
+    const packaged = { ...legacy, resourcePackage: confirmedPackage() };
+    expect(canResumeCourseDesignWithPackageState(legacy, null)).toBe(true);
+    expect(canResumeCourseDesignWithPackageState(legacy, { status: "running" })).toBe(false);
+    expect(canResumeCourseDesignWithPackageState(packaged, { status: "running" })).toBe(false);
+    expect(canResumeCourseDesignWithPackageState(packaged, { status: "ready" })).toBe(true);
   });
 
-  it("keeps the failed first draft without an automatic whole-job infrastructure replay", async () => {
-    const { resumeRecoverableCourseDesignJob } = await import("./job-runner");
-    const { designGenerationJobs, resourcePackageJobs } = await import("@/lib/course-generation/job-storage");
-    const job = {
-      id: "recoverable-design",
-      courseId: "course-1",
-      status: "failed",
-      version: 7,
-      stepIndex: 1,
-      error: "network connection timed out",
-      request: { courseId: "course-1", teacherBrief: "保留已有阶段", transientRecoveryCount: 1 },
-    };
+  it.each([0, 1])("reads the latest design after a pause affects %i rows", async (count) => {
+    const { pauseCourseDesignForOutlineReview } = await import("./job-runner");
+    const { designGenerationJobs } = await import("@/lib/course-generation/job-storage");
+    const job = { id: "design", status: "review_available", step: "knowledgeReview" };
+    const latest = { ...job, status: count ? "paused" : "running" };
     const find = vi.spyOn(designGenerationJobs, "findUnique")
-      .mockResolvedValueOnce(job as never)
-      .mockResolvedValueOnce({ ...job, status: "queued" } as never);
-    const replace = vi.spyOn(designGenerationJobs, "replace").mockResolvedValue({ ...job, status: "queued" } as never);
-    const packageFind = vi.spyOn(resourcePackageJobs, "findUnique").mockResolvedValue(null);
+      .mockResolvedValueOnce(job as never).mockResolvedValueOnce(latest as never);
+    const pause = vi.spyOn(designGenerationJobs, "updateMany").mockResolvedValue({ count });
     try {
-      expect(await resumeRecoverableCourseDesignJob("course-1")).toEqual(job);
-      expect(replace).not.toHaveBeenCalled();
+      expect(await pauseCourseDesignForOutlineReview("course-1")).toEqual(latest);
+      expect(pause).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: job.id, status: "review_available" },
+        data: expect.objectContaining({ status: "paused" }),
+      }));
+      expect(find).toHaveBeenLastCalledWith({ where: { id: job.id } });
     } finally {
       find.mockRestore();
-      replace.mockRestore();
-      packageFind.mockRestore();
+      pause.mockRestore();
     }
   });
 

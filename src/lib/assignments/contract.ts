@@ -33,12 +33,16 @@ export type AssignmentInfo = {
 export type AssignmentRow = {
   enrollmentId: string; name: string; username: string; dueAt: string | null; extended: boolean;
   rosterOrder?: number;
+  latest?: Pick<AssignmentAttempt, "id" | "submittedAt" | "sequence"> & {
+    fileCount: number; grade: Pick<AssignmentGrade, "version" | "publishedAt"> | null;
+  };
   attempts: AssignmentAttempt[];
 };
 export type AssignmentBoardMode = "board" | "grading" | "present";
 export type AssignmentBoard = { activity: AssignmentInfo; students: AssignmentRow[] };
 export type StudentAssignment = {
   activity: AssignmentInfo; status: AssignmentStatus; attempts: AssignmentAttempt[];
+  lastRequestId?: string;
   draft: {answers: AssignmentAnswers; files: AssignmentFileInfo[]; version: number} | null;
 };
 export type AssignmentEdit = { title: string; description: string; config: AssignmentConfig; isOpen: boolean; opensAt: string | null };

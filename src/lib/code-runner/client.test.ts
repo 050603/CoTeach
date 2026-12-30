@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCodeArtifact } from "@/lib/ai-collaboration/code-artifact";
 import {
+  CodeRunnerBusyError,
   CodeRunnerUnavailableError,
   executeCodeArtifact,
 } from "@/lib/code-runner/client";
@@ -22,6 +23,14 @@ describe("code runner client", () => {
     delete process.env.CODE_RUNNER_TOKEN;
     await expect(executeCodeArtifact({ artifact: createCodeArtifact("python"), stdin: "" }))
       .rejects.toBeInstanceOf(CodeRunnerUnavailableError);
+  });
+
+  it("propagates runner saturation separately from service failure", async () => {
+    process.env.CODE_RUNNER_URL = "http://127.0.0.1:3101";
+    process.env.CODE_RUNNER_TOKEN = "secret";
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ error: "RUNNER_BUSY" }, { status: 429 }));
+    await expect(executeCodeArtifact({ artifact: createCodeArtifact("python"), stdin: "", owner: "student" }))
+      .rejects.toBeInstanceOf(CodeRunnerBusyError);
   });
 
   it("forwards a bounded artifact to the authenticated loopback runner", async () => {

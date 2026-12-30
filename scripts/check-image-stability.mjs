@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { chromium, webkit, devices } from '@playwright/test';
-import { SignJWT } from 'jose';
+import { layoutAuthCookies } from './lib/layout-auth-fixture.mjs';
 import { selectLayoutCases, deployedLayoutBuild, openLayoutContext, measureLayoutEnvironment, captureLayoutScreenshot } from './lib/layout-browser.mjs';
 
 const baseURL = process.env.LAYOUT_BASE_URL || 'http://127.0.0.1:3000';
@@ -18,9 +18,7 @@ const executablePath = process.env.LAYOUT_EXECUTABLE_PATH;
 const browserLabel = process.env.LAYOUT_BROWSER_LABEL || browserName;
 if (executablePath && browserName !== 'chromium') throw new Error('Branded image checks require Chromium');
 const buildId = await deployedLayoutBuild(baseURL);
-const secret = process.env.LAYOUT_JWT_SECRET || fs.readFileSync(process.env.LAYOUT_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8').trim();
-const token = await new SignJWT({ role: 'teacher', sv: 1, username: 'layout', displayName: '素材测试教师' })
-  .setProtectedHeader({ alg: 'HS256' }).setSubject('layout-teacher').setIssuer('openpbl').setAudience('openpbl-app').setExpirationTime('1h').sign(new TextEncoder().encode(secret));
+const [teacherCookie] = await layoutAuthCookies(baseURL);
 const output = process.env.LAYOUT_OUTPUT_DIR ? path.resolve(process.env.LAYOUT_OUTPUT_DIR) : fs.mkdtempSync(path.join(os.tmpdir(), 'openpbl-image-stability-'));
 fs.mkdirSync(output, { recursive: true });
 const browser = await ({ chromium, webkit })[browserName].launch(executablePath ? { executablePath } : {});
@@ -36,7 +34,7 @@ try {
     delete profile.defaultBrowserType;
     const session = await openLayoutContext({ browser, engine: browserName, executablePath, label: browserLabel, ...profile, reducedMotion: 'reduce', serviceWorkers: 'block' });
     const { context, identity } = session;
-    await context.addCookies([{ name: 'openpbl_teacher', value: token, url: baseURL }]);
+    await context.addCookies([teacherCookie]);
     await context.routeWebSocket('**/*', socket => socket.close());
     const page = await context.newPage();
     page.setDefaultTimeout(15000);

@@ -17,11 +17,11 @@ import type { StudentAssignment } from "@/lib/assignments/contract";
 import { StudentAssignmentPage } from "@/components/assignments/student";
 import { StudentSurveyExperience } from "@/components/platform/student-survey-experience";
 import { StudentPdfResourceViewer } from "@/components/classroom/simple-stage-resources";
-type Activity = StudentClassroomActivity & { type: string; assignment?: StudentAssignment; description: string | null; config?: { anonymous?: boolean; content?: string; url?: string; resourceKind?: "link" | "file"; fileName?: string; questions?: SurveyQuestion[] }; progress: { status: string; progressData?: { answer?: string; answers?: Record<string, SurveyAnswer> } } };
+type Activity = StudentClassroomActivity & { type: string; version: number; assignment?: StudentAssignment; description: string | null; config?: { anonymous?: boolean; content?: string; url?: string; resourceKind?: "link" | "file"; fileName?: string; questions?: SurveyQuestion[] }; progress: { status: string; progressData?: { answer?: string; answers?: Record<string, SurveyAnswer> } } };
 
-async function fetchActivity(activityId: string, signal: AbortSignal): Promise<Activity> {
+async function fetchActivity(activityId: string, signal?: AbortSignal, refresh = false): Promise<Activity> {
   recordWorkspaceRequest("student.activity");
-  const response = await fetch(`/api/platform/activities/${activityId}`, { cache: "no-store", headers: { "X-OpenPBL-View": "activity-page" }, signal });
+  const response = await fetch(`/api/platform/activities/${activityId}${refresh ? "?refresh=1" : ""}`, { cache: "no-store", headers: { "X-OpenPBL-View": "activity-page" }, signal });
   const data = await response.json();
   if (!response.ok) throw new Error(data.message ?? "无法加载活动");
   return data.activity as Activity;
@@ -61,11 +61,26 @@ function StudentActivityContent({ activityId }: { activityId: string }) {
     event.preventDefault();
     if (busy || !activity?.isOpen) return;
     const anonymous = activity.type === "Form" && activity.config?.anonymous === true;
-    const submitted = { answer, answers, ...(anonymous ? { anonymous: true } : {}) };
+    const submitted = { answer, answers, activityVersion: activity.version, ...(anonymous ? { anonymous: true } : {}) };
     setBusy(true); setError(null);
     try {
       const response = await fetch(`/api/platform/activities/${activity.id}/submit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(submitted) });
       const data = await response.json();
+      if (response.status === 409 && data.code === "VERSION_CONFLICT") {
+        const next = await fetchActivity(activity.id, undefined, true);
+        if (!next.isOpen || next.type !== activity.type || Boolean(next.config?.anonymous) !== anonymous) {
+          throw new Error("活动已变更，当前输入仍在本页，请核对活动状态。");
+        }
+        // An id may now refer to a different prompt or a renamed choice.
+        const previous = new Map(activity.config?.questions?.map(question => [question.id, JSON.stringify(question)]));
+        const reusable = new Set(next.config?.questions?.filter(question => previous.get(question.id) === JSON.stringify(question)).map(question => question.id));
+        setAnswers(current => anonymous && next.progress.status === "completed" ? {}
+          : Object.fromEntries(Object.entries(current).filter(([id]) => reusable.has(id))));
+        setActivity(next);
+        setLastSubmission(undefined);
+        setError("题目已更新，未改动题目的回答已保留。请核对后重新提交。");
+        return;
+      }
       if (!response.ok && !(anonymous && data.code === "ALREADY_SUBMITTED")) throw new Error(data.message ?? "提交失败");
       if (anonymous) {
         setAnswers({});

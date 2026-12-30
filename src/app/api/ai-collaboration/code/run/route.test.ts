@@ -7,6 +7,7 @@ vi.mock("@/lib/session/server-store", () => ({ getCourse: mocks.course }));
 vi.mock("@/lib/code-runner/client", async original => ({
   ...await original<typeof import("@/lib/code-runner/client")>(), executeCodeArtifact: mocks.execute,
 }));
+import { CodeRunnerBusyError } from "@/lib/code-runner/client";
 import { POST } from "./route";
 const entry = { windowId: "window", classroomId: "knowledge", enteredAt: "2026-09-27T08:00:00.000Z" };
 const artifact = { version: 1, language: "python", activeFileId: "main", files: [{ id: "main", path: "main.py", content: "print(1)" }] };
@@ -28,7 +29,14 @@ beforeEach(() => {
 it("runs the unchanged project code for an authorized early entrant", async () => {
   const response = await POST(request()); expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ stdout: "1\n" });
-  expect(mocks.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ artifact }));
+  expect(mocks.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ artifact, owner: "student" }));
+});
+it("reports bounded overload separately from service failure", async () => {
+  mocks.execute.mockRejectedValueOnce(new CodeRunnerBusyError());
+  const response = await POST(request());
+  expect(response.status).toBe(429);
+  expect(response.headers.get("retry-after")).toBe("2");
+  expect(await response.json()).toMatchObject({ error: "RUNNER_BUSY" });
 });
 it.each(["missing", "old-window", "other-classroom", "disabled", "finished"])("rejects code execution after early access becomes %s", async state => {
   const current = course();

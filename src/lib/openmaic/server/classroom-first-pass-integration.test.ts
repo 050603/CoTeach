@@ -1988,10 +1988,20 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
       const first = await generateClassroom(pinnedInput, options);
       expect(stream).toHaveBeenCalledTimes(3);
       expect(stream.mock.calls.filter(([request]) => String(request.system).includes('LOCAL_PPT_PROCESS_GUIDANCE_REPAIR'))).toHaveLength(1);
+      const contentDraft = raws.writes.find(record => record.stage === 'content')!;
+      const compiled = stages.stages.get(`${page.id}:content`)!;
+      expect(compiled.inputFingerprint).not.toBe(contentDraft.inputFingerprint);
+      const diagramReceipt = expect.objectContaining({ stage: 'content', accepted: true,
+        inputFingerprint: contentDraft.inputFingerprint, modelFingerprint: contentDraft.modelFingerprint });
+      expect(raws.validated).toHaveBeenCalledWith(diagramReceipt);
       const actionWrites = raws.writes.filter(record => record.stage === 'actions');
       expect(actionWrites.map(record => record.source)).toEqual(['scene-actions', 'scene-ppt-process-guidance-repair']);
       expect(actionWrites.map(record => record.text)).toEqual(savedResponses);
       expect(new Set(actionWrites.map(record => record.inputFingerprint)).size).toBe(2);
+      const actionReceipts = actionWrites.map(record => expect.objectContaining({
+        stage: 'actions', accepted: true, inputFingerprint: record.inputFingerprint, modelFingerprint: record.modelFingerprint,
+      }));
+      for (const receipt of actionReceipts) expect(raws.validated).toHaveBeenCalledWith(receipt);
       expect(actionAttempts).toHaveLength(2);
       expect(actionAttempts[1]).toBe(fingerprintGenerationValue({ actionInputFingerprint: actionAttempts[0],
         pptProcessGuidanceRepairPolicy: 'continuous-lecture-process-guidance-v1' }));
@@ -2002,11 +2012,23 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
       // still replay locally, including the independently saved process repair.
       stages.stages.delete(`${page.id}:actions`);
       stream.mockClear();
+      raws.validated.mockClear();
       const resumed = await generateClassroom(pinnedInput, options);
       expect(stream).not.toHaveBeenCalled();
+      for (const receipt of actionReceipts) expect(raws.validated).toHaveBeenCalledWith(receipt);
       expect(actionAttempts).toHaveLength(2);
       expect(raws.writes.filter(record => record.stage === 'actions')).toHaveLength(2);
       expect(resumed.scenes[0]!.actions).toEqual(first.scenes[0]!.actions);
+
+      // Recompiling the diagram must acknowledge the original paid response
+      // while retaining the separate layout-versioned stage identity.
+      stages.stages.delete(`${page.id}:content`);
+      raws.validated.mockClear();
+      await generateClassroom(pinnedInput, options);
+      expect(stream).not.toHaveBeenCalled();
+      expect(raws.validated).toHaveBeenCalledWith(diagramReceipt);
+      expect(stages.stages.get(`${page.id}:content`)?.inputFingerprint).toBe(compiled.inputFingerprint);
+      expect(raws.writes.filter(record => record.stage === 'content')).toHaveLength(1);
     } finally { stream.mockRestore(); }
   });
 

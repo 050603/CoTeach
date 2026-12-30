@@ -41,7 +41,7 @@ vi.mock("@/lib/ai-collaboration/project-support-types", async original => ({
 }));
 vi.mock("@/lib/ai-collaboration/audit-outbox", () => ({ appendDurableAiInteractionEvents: mocks.audit }));
 vi.mock("@/lib/llm/client", () => ({ callLLM: mocks.model, parseLLMJson: JSON.parse }));
-vi.mock("@/lib/observability/classroom-ai", () => ({ recordAiCacheEvent: vi.fn(), withClassroomAiUsage: (_scope: unknown, operation: () => unknown) => operation() }));
+vi.mock("@/lib/observability/classroom-ai", () => ({ recordAiCacheEvent: vi.fn(), firstAnswerTimer: () => vi.fn(), withClassroomAiUsage: (_scope: unknown, operation: () => unknown) => operation() }));
 vi.mock("@/lib/ai-collaboration/document-request-store", () => ({ claimDocumentRequest: mocks.claim, getDocumentRequest: mocks.receipt,
   cancelDocumentRequest: mocks.cancel, completeDocumentRequest: mocks.complete, failDocumentRequest: mocks.fail,
   readDocumentRequestReceipt: background.receipt, prepareDocumentRequestResponse: mocks.prepare, listDocumentRequests: mocks.requests, readFailedDocumentStudentTurns: mocks.failedStudentTurns, readDelegatedWorkSummary: mocks.delegationSummary }));
@@ -654,6 +654,14 @@ describe("single generation document responses", () => {
     expect(mocks.complete).not.toHaveBeenCalled();
   });
 
+  it("reports a provider authorization failure without asking the student to retry", async () => {
+    mocks.model.mockRejectedValue(new LlmCallFailedError("private vendor detail", { status: 401 }));
+    const result = await (await send()).json();
+    expect(result).toMatchObject({ error: "AI_PROVIDER_ACCESS_DENIED", retryable: false, message: expect.stringContaining("模型服务授权") });
+    expect(JSON.stringify(result)).not.toContain("private vendor detail");
+    expect(mocks.model).toHaveBeenCalledOnce();
+  });
+
   it("does not automatically repeat a provider context error", async () => {
     mocks.model.mockRejectedValue(new LlmCallFailedError("private vendor detail", { status: 400, upstreamSummary: "context length exceeded" }));
     const response = await send();
@@ -825,6 +833,16 @@ describe("single generation delegated delivery and operation boundaries", () => 
     mocks.complete.mockResolvedValue(true);
     mocks.model.mockResolvedValue(JSON.stringify(combined));
     vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+
+  it("renders an explicit empty table without a model or document write and persists the same receipt", async () => {
+    const response = await send({ message: "帮我做一张空白观察记录表，列名：时间、地点、人数", documentHtml: "" });
+    const { result } = await response.json();
+    expect(result.message).toBe("| 时间 | 地点 | 人数 |\n| --- | --- | --- |\n|   |   |   |");
+    expect(result).not.toHaveProperty("suggestion");
+    expect(mocks.model).not.toHaveBeenCalled();
+    expect(mocks.complete).toHaveBeenCalledOnce();
+    expect(mocks.complete.mock.calls[0][0].response.result.message).toBe(result.message);
   });
 
   it("assesses and completes auxiliary work in one paid generation", async () => {
@@ -1003,7 +1021,7 @@ describe("single generation delegated delivery and operation boundaries", () => 
     expect(await response.json()).toMatchObject({ result: { kind: "work-delivery", deliverable: { content: reference, documentActions: [{ operation: "none" }] } } });
     const prompt = mocks.model.mock.calls[0][0][1].content;
     expect(prompt).toContain(mixedRequest);
-    expect(prompt).not.toContain("【本轮仅可评估的辅助范围】");
+    expect(prompt).toContain("【本轮可独立完成的辅助范围】\n统一参考文献");
     expect(mocks.model.mock.calls[0][0][0].content).toContain("原文的其他限制不能因拆分而丢失");
     expect(mocks.model).toHaveBeenCalledOnce();
   });
@@ -1050,7 +1068,7 @@ describe("single generation delegated delivery and operation boundaries", () => 
     const prompt = mocks.model.mock.calls[0][0][1].content;
     for (const message of history) expect(prompt).toContain(message.content);
     expect(prompt).toContain(request);
-    expect(prompt).not.toContain("【本轮仅可评估的辅助范围】");
+    expect(prompt).not.toContain("【本轮可独立完成的辅助范围");
   });
 
   it("accepts a short answer to an unambiguous drafting offer using the claimed history and original request identity", async () => {

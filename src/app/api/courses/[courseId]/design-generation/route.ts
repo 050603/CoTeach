@@ -1,3 +1,4 @@
+import { progressToken, readGenerationProgress } from "@/lib/course-generation/progress-read";
 import { courseQueueMessage, readCourseQueueStatus } from '@/lib/course-generation/course-queue';
 import { SHORT_LECTURE_ASSESSMENT_POLICY } from "@/lib/course-design/lecture-assessment";
 import { CURRENT_SECTION_LECTURE_POLICY } from '@/lib/course-design/section-lecture-policy';
@@ -24,7 +25,6 @@ import {
   promoteTestLessonToFullCourse,
   resumeCourseDesignAfterOutlineReview,
   runCourseDesignJob,
-  resumeRecoverableCourseDesignJob,
   TestLessonPromotionError,
   TestLessonSelectionError,
   initialQuickGenerationEstimateSeconds,
@@ -65,15 +65,16 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 
-async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.findUnique>>) {
+async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.findUnique>>, compact = false) {
   if (!job) return null;
   const queue = await readCourseQueueStatus(job);
   const recovery = await courseGenerationRecoveryCapability("design", job);
   const error = job.status === "failed" ? teacherGenerationFailureMessage(recovery) : null;
-  const request = job.request as unknown as Partial<QuickDesignRequest>;
+  const request = (job.request ?? {}) as unknown as Partial<QuickDesignRequest>;
   const packageDocumentIds = new Set(Object.values(request.resourcePackage?.documents ?? {}).map((document) => document.id));
   return {
     id: job.id,
+    progressToken: progressToken(job),
     queue,
     version: job.version,
     recovery: error && recovery ? { ...recovery, reason: error } : recovery,
@@ -101,7 +102,7 @@ async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.f
     },
     currentCall: job.currentCall,
     trace: job.trace,
-    qualityReport: job.qualityReport,
+    qualityReport: compact ? undefined : job.qualityReport,
     // Failed first drafts remain available until the teacher explicitly
     // replaces them. Polling never opens another authoring request.
     error,
@@ -109,7 +110,7 @@ async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.f
     lastHeartbeatAt: job.lastHeartbeatAt?.toISOString() ?? null,
     completedAt: job.completedAt?.toISOString() ?? null,
     updatedAt: job.updatedAt.toISOString(),
-    requestPreview: {
+    requestPreview: compact ? undefined : {
       teacherBrief: typeof request.teacherBrief === "string" ? request.teacherBrief : "",
       resourcePackage: request.resourcePackage ?? null,
       resourcePackageId: request.resourcePackage?.id,
@@ -208,14 +209,8 @@ export async function GET(request: NextRequest, context: { params: Promise<{ cou
     const { courseId } = await context.params;
     const requestedBy = await authorizeTemplateRequest(request, courseId);
     if (requestedBy instanceof Response) return requestedBy;
-    let job = await designGenerationJobs.findUnique({ where: { courseId } });
-    const systemMode = getOpenPblSystemMode();
-    if (job && persistedJobMode(job) !== systemMode) {
-      job = null;
-    }
-    if (job?.status === "failed") {
-      job = await resumeRecoverableCourseDesignJob(courseId);
-    }
+    const { job, compact } = await readGenerationProgress(designGenerationJobs, courseId, request.headers.get("X-CoTeach-Progress"));
+    if (compact) return Response.json({ backgroundEnabled: isBackgroundCourseGenerationEnabled(), job: await responseJob(job, true) });
     const course = await getCourse(courseId);
     const reviewAvailable = job && ["review_available", "paused"].includes(job.status);
     return Response.json({
@@ -369,6 +364,7 @@ async function handlePost(request: NextRequest, context: { params: Promise<{ cou
         ? previousRequest?.authoringRequestId : randomUUID(),
       generationModelString: previousRequest ? previousRequest.generationModelString : findServerDefaultModelString(),
       ...(previousRequest ? {
+        ...(previousRequest.authoringProjectionPolicy ? { authoringProjectionPolicy: previousRequest.authoringProjectionPolicy } : {}),
         ...(previousRequest.pageGuidancePolicy ? { pageGuidancePolicy: previousRequest.pageGuidancePolicy } : {}),
         ...(previousRequest.spotlightScopeVersion ? { spotlightScopeVersion: previousRequest.spotlightScopeVersion } : {}),
         ...(previousRequest.interactiveGenerationPolicy ? { interactiveGenerationPolicy: previousRequest.interactiveGenerationPolicy } : {}),

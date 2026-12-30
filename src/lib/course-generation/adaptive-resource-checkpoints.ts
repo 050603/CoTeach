@@ -13,7 +13,7 @@ import { adaptiveBranchGenerationSignature } from '@/lib/teacher/adaptive-resour
 import { buildAdaptiveBranchTeachingContext } from './adaptive-teaching-context';
 import { resolveCourseGenerationMode } from '@/lib/openmaic/generation/outline-prompt-plan';
 import { recoveryRecord } from './recovery-policy';
-import { resolveCourseGenerationPolicyPins, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { newCourseGenerationExecutionPins, resolveCourseGenerationPolicyPins, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 
 export const ADAPTIVE_RESOURCE_CHECKPOINT_PREFIX = 'adaptive-resource:v1:';
 const strict = (code: string, message: string) => Object.assign(new Error(message), { code, isRetryable: false });
@@ -68,8 +68,8 @@ export async function durableAdaptiveResource(course: Course, branch: AdaptiveBr
   const model = pinned?.generationModelString ?? recoveryRecord(current?.request).generationModelString
     ?? recoveryRecord(content?.request).generationModelString;
   if (typeof model !== 'string' || !model.trim()) throw strict('ADAPTIVE_RESOURCE_CONFIGURATION_REQUIRED', '个性化资源缺少已锁定的课程模型，请先确认生成配置。');
-  const policyPins = resolveCourseGenerationPolicyPins(pinned as CourseGenerationPolicyPins | undefined,
-    pinned ? 'saved-job' : 'new-request');
+  const policyPins = pinned ? resolveCourseGenerationPolicyPins(pinned as CourseGenerationPolicyPins, 'saved-job')
+    : resolveCourseGenerationPolicyPins({ authoringProjectionPolicy: newCourseGenerationExecutionPins().authoringProjectionPolicy });
   // Freeze the original course's effective mode with a new branch request.
   // A paid historical configuration without this field retains its original
   // input shape; never retrofit the current default into its fingerprints.

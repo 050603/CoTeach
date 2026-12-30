@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { prepareDurationPlanningPrompt, prepareKnowledgePlanningPrompt } from './knowledge-planning-prompt';
+import { teachingSelectionCatalog } from './teaching-material-selection';
 import { assertCourseContextCapacity } from '@/lib/openmaic/generation/course-output-budget';
 
 function expand(prompt: string): string {
@@ -19,6 +20,40 @@ function expand(prompt: string): string {
 }
 
 describe('knowledge planning input records', () => {
+  it('keeps exact choices for the same block ID across textbook revisions and retains the original input on ambiguity', () => {
+    const catalog = teachingSelectionCatalog({ schemaVersion: 2, version: 1, createdAt: '', fingerprint: 'f',
+      selections: [], warnings: [], retrievalMode: 'hybrid', mappings: [],
+      items: ['v1', 'v2'].map(revisionId => ({
+        id: revisionId, kind: 'source-block' as const, title: '电路', content: '保持电压不变。',
+        source: { textbookId: 'physics', textbookTitle: '物理', revisionId, revisionVersion: 1, sectionPath: ['电路'] },
+        completeSourceBlocks: [{ sourceBlockId: 'same-key',
+          content: Array.from({ length: 28 }, (_, i) => `${revisionId} 仅改变第${i}组电阻。测量通过它的电流。`).join('') }],
+      })) });
+    const prompt = `教材全文和条件保留。\n${JSON.stringify(catalog)}\n只选有依据的原文。`;
+    const baseline = prepareKnowledgePlanningPrompt('system', prompt);
+    const result = prepareKnowledgePlanningPrompt('system', prompt, catalog);
+    expect(result.prompt.length).toBeLessThan(baseline.prompt.length);
+    const wire = result.prompt.includes('course-input-records-v1') ? expand(result.prompt) : result.prompt;
+    const indexed = JSON.parse(wire.split('\n')[2]!);
+    expect(indexed.evidenceItems).toEqual(catalog.evidenceItems.map(({ blocks, ...item }) =>
+      ({ ...item, sourceBlockIds: blocks.map(block => block.sourceBlockId) })));
+    for (const [i, block] of catalog.sourceBlocks.entries()) {
+      const { wholeBlockExcerptId, excerptIds } = catalog.evidenceItems[i]!.blocks[0]!;
+      const actual = indexed.sourceBlocks[i];
+      expect(actual).toEqual({ revisionId: block.revisionId, textbookId: 'physics', sourceBlockId: 'same-key',
+        wholeBlockExcerptId, excerptIds: block.excerpts.map(e => e.excerptId) });
+      expect([actual.wholeBlockExcerptId, ...actual.excerptIds]).toEqual(excerptIds);
+    }
+    expect(prepareKnowledgePlanningPrompt('system', result.prompt, catalog)).toEqual(result);
+    expect(prepareKnowledgePlanningPrompt('system', prompt + '\n' + JSON.stringify(catalog), catalog))
+      .toEqual(prepareKnowledgePlanningPrompt('system', prompt + '\n' + JSON.stringify(catalog)));
+    const changed = structuredClone(catalog);
+    changed.evidenceItems[0]!.blocks[0]!.excerptIds.pop();
+    const mismatch = '目录\n' + JSON.stringify(changed);
+    expect(prepareKnowledgePlanningPrompt('system', mismatch, changed)).toEqual(prepareKnowledgePlanningPrompt('system', mismatch));
+    expect(prepareKnowledgePlanningPrompt('system', mismatch, catalog)).toEqual(prepareKnowledgePlanningPrompt('system', mismatch));
+  });
+
   it('losslessly shares hydrated locations and excerpt lists without merging books, versions or teaching responsibilities', () => {
     const source = { textbookId: 'main-book', revisionId: 'revision-1', sectionPath: ['第一章', '完整条件'],
       sectionHierarchy: [{ id: 'chapter', title: '真实章节', kind: 'CHAPTER', level: 1 }],

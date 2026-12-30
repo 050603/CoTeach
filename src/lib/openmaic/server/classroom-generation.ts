@@ -198,7 +198,7 @@ import {
 } from '@/lib/course-generation/teacher-review-items';
 import type { TeacherReviewItem, TeacherReviewVersion } from '@/lib/course-quality-review/types';
 import { measureAuthoredSlideText } from '@/lib/openmaic/generation/slide-spatial-measurement';
-import { prepareRestoredSlidePrompt } from '@/lib/openmaic/generation/restored-slide-prompt';
+import { prepareRestoredSlidePrompt, usesSelectedSlideSources } from '@/lib/openmaic/generation/restored-slide-prompt';
 import { expandCompiledSlidePages } from '../generation/compiled-slide-pages';
 import { IMAGE_GUIDANCE_VERSION, type ImageGuidanceVersion } from '../generation/image-grounded-guidance';
 import { isLocalGenerationFailure } from '../generation/local-generation-failures';
@@ -1230,7 +1230,7 @@ async function generateClassroomInternal(
       instruction: '本小节检测结束后，用简短中性语言请学生回顾本节要点并按课堂安排继续。不得宣布整课结束、转入项目实践，或预告尚未提供的下一页面、活动和讲授细节。' });
   };
   const adoptedDisplayText = adoptedDisplayTextForPolicy(generationPolicyVersion);
-  const nativePromptVersion = nativePromptVersionForPolicy(generationPolicyVersion);
+  const nativePromptVersion = nativePromptVersionForPolicy(generationPolicyVersion, input.authoringProjectionPolicy);
   if (input.enableInteractiveWhiteboard === false) {
     input = { ...input, whiteboardTeachingPolicy: undefined, whiteboardDemonstrationPolicy: undefined,
       teachingAnimationPolicy: undefined };
@@ -2746,7 +2746,7 @@ async function generateClassroomInternal(
             let nativeRenderRepairActive = false;
             const firstDraftDiagnostic: { failure?: { code: string; detail?: string; category?: 'layout-conflict' | 'page-capacity' | 'section-overload'; requestedPageCount?: number } } = {};
             const reportedFirstDraftFailure = () => firstDraftDiagnostic.failure;
-            content = await validateAuthoringResponse(safeOutline, 'content', contentInputFingerprint, async () => {
+            content = await validateAuthoringResponse(safeOutline, 'content', authoringContentFingerprint, async () => {
               const contentAiCall = capacityGuidedCall;
               const trackedContentAiCall: AICallFn = async (system, user, images) => {
                 const manuscript = safeOutline.type !== 'quiz' && safeOutline.teachingBrief?.manuscript
@@ -2913,7 +2913,8 @@ async function generateClassroomInternal(
                 canvasFingerprint: fingerprintGenerationValue(content), status: 'claimed' };
               nativeRenderRepairActive = true;
               const repaired = await repairNativeRenderOnce({ outline: safeOutline, content, aiCall: nativeRepairAiCall,
-                initialAudit: nativeRepairAudit, signal: options.signal, claimAttempt: () => claimNativeRenderRepair(checkpoint) });
+                initialAudit: nativeRepairAudit, tryMeasuredCaptions: nativePromptVersion === 'v18',
+                signal: options.signal, claimAttempt: () => claimNativeRenderRepair(checkpoint) });
               for (const diagnostic of repaired.diagnostics) recordQualityDiagnostic(diagnostic);
               if (repaired.attempted) {
                 const { content: candidate, adopted, diagnostics, patch, initialAudit, finalAudit } = repaired;
@@ -2996,7 +2997,7 @@ async function generateClassroomInternal(
         quizNarrationContext: prepared.quizNarrationContext,
       };
       const originalVisualSources = manuscriptVisualActions ? pageOriginalTeachingSources(safeOutline, { ...options,
-        ...((nativePromptVersion === 'v15' || nativePromptVersion === 'v16' || nativePromptVersion === 'v17') ? { sourceSelectionPolicy: 'selected-materials-v1' as const } : {}) }) : undefined;
+        ...(usesSelectedSlideSources(nativePromptVersion) ? { sourceSelectionPolicy: 'selected-materials-v1' as const } : {}) }) : undefined;
       const referenceVisualSources = manuscriptVisualActions && input.referenceMaterials?.length
         ? selectGenerationReferenceSources(input.referenceMaterials, {
           sourceBlockIds: safeOutline.teachingBrief?.referenceSourceIds,
@@ -3035,7 +3036,7 @@ async function generateClassroomInternal(
       const contextualActionAiCall = recordStageAuthoringResponse(withCourseGenerationAiCallContext(
         actionAiCall, await pageCallContext(index, 'actions', actionInputFingerprint, legacyActionInputFingerprint),
       ), safeOutline, 'actions', actionInputFingerprint, 'scene-actions', [],
-        reasoningPolicy || teachingAnimationPolicy ? actionInputFingerprint : undefined, compatibleOutlines);
+        manuscriptVisualActions || reasoningPolicy || teachingAnimationPolicy ? actionInputFingerprint : undefined, compatibleOutlines);
       const whiteboardRepairFingerprint = fingerprintGenerationValue({ actionInputFingerprint,
         whiteboardRepairPolicy: teachingAnimationPolicy ? `${input.teachingAnimationPolicy}-local-repair` : 'reasoning-board-v1-local-repair' });
       // A bounded local repair is its own durable request. Reusing the initial

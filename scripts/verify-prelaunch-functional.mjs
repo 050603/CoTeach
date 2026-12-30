@@ -1786,7 +1786,8 @@ try {
   for (const [type, activity] of Object.entries(activities)) {
     const data = type === 'Assignment' ? { answer: '我观察到社区河流变清了。' }
       : type === 'Resource' ? { answer: '已阅读资料' }
-      : { answers: { q1: '我观察到社区河流变清了。' } };
+      : { activityVersion: (await checkedRequest(student, 'GET', `/api/platform/activities/${activity.id}`)).activity.version,
+          answers: { q1: '我观察到社区河流变清了。' } };
     await checkedRequest(student, 'POST', `/api/platform/activities/${activity.id}/submit`, data);
     const loaded = await checkedRequest(student, 'GET', `/api/platform/activities/${activity.id}`);
     assert.equal(loaded.activity.progress.status, 'completed');

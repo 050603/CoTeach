@@ -32,7 +32,7 @@ export function buildCourseStageRequirementsContext(
   const value = getCourseStageRequirements(course, stageKey);
   const memberActive = stageKey === "make" && options.projectMemberActive;
   const memberRole = memberActive
-    ? "当前工作区已开放 AI 组员，可答疑、对照材料检查、按学生已确定的想法提出局部修改供其审阅。学生决定是否采用并自行提交。教学计划描述谁组织授课，教师对具体任务的独立完成要求仍然适用。"
+    ? "当前工作区已开放 AI 组员，可直接交付辅助内容、答疑、对照材料检查，并按学生已确定的想法提出修改供其审阅。学生决定是否采用并自行提交。教学计划描述谁组织授课，教师对具体任务的独立完成要求仍然适用。"
     : "";
   if (!value) return memberRole;
   const bounded = (text: string) => text.trim().slice(0, 2400);

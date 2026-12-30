@@ -109,6 +109,9 @@ export type SpokenSectionPolicy = typeof SPOKEN_SECTION_POLICY | typeof PREVIOUS
   | typeof PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_ORAL_SPOKEN_SECTION_POLICY
   | typeof PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY | typeof PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SCOPED_SPOKEN_SECTION_POLICY;
 type RecordValue = Record<string, unknown>;
+type SentSpokenSources = Pick<TeachingBlueprintInput, 'sourceSequences' | 'textbookFigures'> & {
+  additionalSources?: Array<{ id: string }>;
+};
 const object = (value: unknown): RecordValue => {
   if (!isSpokenSectionRecord(value)) throw new Error('小节创作需要 JSON 对象');
   return value;
@@ -264,7 +267,7 @@ function pageResources(value: unknown, input: TeachingBlueprintInput): TeachingB
 
 /** The archived observation owns image requests; display text never invents a picture. */
 function nativePageResources(page: RecordValue, input: TeachingBlueprintInput, diagnostics: Set<string>,
-  request: ReturnType<typeof buildSpokenSectionRequest>) {
+  request: ReturnType<typeof buildSpokenSectionRequest>, offeredFigures: SentSpokenSources['textbookFigures']) {
   const sourceSvgResources = adoptedSourceSvgResources(page.adoptedResources, request, diagnostics, text(page.title));
   // Older joint prompts named non-media resource kinds without specifying an
   // object shape. These are redundant planning hints, not paid-media requests
@@ -387,8 +390,7 @@ function nativePageResources(page: RecordValue, input: TeachingBlueprintInput, d
       throw new Error('观察图引用未知教材图片');
     }
     if (sourceReferenceWithoutKind) {
-      const offered = (JSON.parse(request.prompt) as Pick<TeachingBlueprintInput, 'textbookFigures'>).textbookFigures;
-      if (resolvedIds.some((id) => !inlineIds.has(id) && !offered?.some((figure) => figure.resourceId === id))) {
+      if (resolvedIds.some((id) => !inlineIds.has(id) && !offeredFigures?.some((figure) => figure.resourceId === id))) {
         throw new Error('案例观察引用的教材图片未在本次小节请求中提供');
       }
     }
@@ -449,9 +451,8 @@ export function spokenSectionSources(input: TeachingBlueprintInput, plan: Teachi
 /** Lists already sent in the request contain original passages outside the
  * retrieval anchor. Resolve their real block identities without changing a
  * saved request, inventing a source, or reopening an unadopted evidence item. */
-function spokenSentSequences(input: TeachingBlueprintInput, request: ReturnType<typeof buildSpokenSectionRequest>) {
-  const sent = JSON.parse(request.prompt) as { sourceSequences?: TeachingBlueprintInput['sourceSequences'];
-    textbookFigures?: TeachingBlueprintInput['textbookFigures'] };
+function spokenSentSequences(input: TeachingBlueprintInput, request: ReturnType<typeof buildSpokenSectionRequest>,
+  sent: SentSpokenSources) {
   const adopted = new Set(request.sourceBlocks.map((block) => block.source.evidenceItemId));
   const result: Array<{ item: CourseEvidenceItem; resourceId: string; steps: NonNullable<CourseEvidenceItem['sourceSequences']>[number]['steps'] }> = [];
   for (const item of input.sourceEvidence?.items ?? []) {
@@ -473,10 +474,10 @@ function spokenSentSequences(input: TeachingBlueprintInput, request: ReturnType<
   return result;
 }
 
-function spokenCompilationSources(input: TeachingBlueprintInput,
-  request: ReturnType<typeof buildSpokenSectionRequest>): SpokenSourceBlock[] {
+function spokenCompilationSources(request: ReturnType<typeof buildSpokenSectionRequest>,
+  sequences: ReturnType<typeof spokenSentSequences>): SpokenSourceBlock[] {
   const catalog = new Map(request.sourceBlocks.map((block) => [block.id, block]));
-  for (const { item, steps } of spokenSentSequences(input, request)) {
+  for (const { item, steps } of sequences) {
       for (const step of steps) {
         const passages = [
           { sourceBlockId: step.sourceBlockId, content: step.label },
@@ -2048,11 +2049,15 @@ function coherentSharedStrings(value: unknown, kind: 'caseFacts' | 'stableTerms'
 
 /** Page-owned speech has one canonical order. Normalize only the current
  * response grammar; saved root-segment responses retain their original path. */
-function normalizePageOwnedSpokenSegments(raw: RecordValue, policy: SpokenSectionPolicy): RecordValue {
+function normalizePageOwnedSpokenSegments(raw: RecordValue, policy: SpokenSectionPolicy,
+  projectMaterials?: (page: RecordValue) => RecordValue): RecordValue {
   if (!usesVisibleTeachingMaterials(policy) && policy !== PREVIOUS_SELECTION_SPOKEN_SECTION_POLICY || !Array.isArray(raw.pages)) return raw;
-  const pages = raw.pages.map(object);
-  if (!pages.some((page) => Object.hasOwn(page, 'segments'))) return raw;
-  const originals = pages.flatMap(page => Array.isArray(page.segments) ? page.segments : []);
+  const authoredPages = raw.pages.map(object);
+  const pages = projectMaterials ? authoredPages.map(projectMaterials) : authoredPages;
+  if (!authoredPages.some((page) => Object.hasOwn(page, 'segments'))) return projectMaterials ? { ...raw, pages } : raw;
+  // Compare only the two authored declarations. Derived material/source
+  // bindings belong to compilation and must neither create nor mask a conflict.
+  const originals = authoredPages.flatMap(page => Array.isArray(page.segments) ? page.segments : []);
   const originalIds = new Set(originals.map(segment => text(object(segment).id)));
   const assigned = new Set<string>();
   const segments: unknown[] = [];
@@ -2085,7 +2090,7 @@ function normalizePageOwnedSpokenSegments(raw: RecordValue, policy: SpokenSectio
     }
     // These references are owned by the same page as its inline speech.
     const rebind = (value: unknown, key?: string): unknown => {
-      if (typeof value === 'string' && (key === 'segmentId' || key === 'segmentIds' || key === 'nodeIds')) {
+      if (typeof value === 'string' && (key === 'segmentId' || key === 'segmentIds' || key === 'analysisSegmentId' || key === 'nodeIds')) {
         return aliases.get(value) ?? value;
       }
       if (Array.isArray(value)) return value.map(item => rebind(item, key));
@@ -2133,7 +2138,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   const plan = input.sectionPlans![index]!;
   const native = request.authoringPolicy !== LEGACY_SPOKEN_SECTION_POLICY;
   const allowed = new Set(plan.knowledgePointIds);
-  const sent = object(JSON.parse(request.prompt));
+  const sent = object(JSON.parse(request.prompt)) as RecordValue & SentSpokenSources;
   const interactiveGenerationPolicy = input.generationMode === 'deep-interaction'
     && isInteractiveGenerationPolicy(sent.interactiveGenerationPolicy) ? sent.interactiveGenerationPolicy : undefined;
   const baselineInteraction = interactiveGenerationPolicy !== undefined;
@@ -2159,7 +2164,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   }
   // Requirements are planning instructions, not original passages. Only IDs
   // actually sent in this immutable section request can be reclassified.
-  const sentRequirements = object(JSON.parse(request.prompt)).teachingRequirements;
+  const sentRequirements = sent.teachingRequirements;
   const sentRequirementIds = new Set(sentRequirements && typeof sentRequirements === 'object' && !Array.isArray(sentRequirements)
     && Array.isArray((sentRequirements as RecordValue).items)
     ? ((sentRequirements as RecordValue).items as unknown[]).flatMap((item) => {
@@ -2168,7 +2173,8 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     }) : []);
   const requirementIds = new Set<string>();
   const resolveReferenceSource = createSpokenReferenceResolver(input.referenceMaterials ?? [],
-    object(JSON.parse(request.prompt)).additionalSources, request.sourceBlocks);
+    sent.additionalSources, request.sourceBlocks);
+  let projectMaterials: ((page: RecordValue) => RecordValue) | undefined;
   if (usesVisibleTeachingMaterials(request.authoringPolicy)) {
     for (const diagnostic of list(object(sent.materialSelection).diagnostics)) sourceDiagnostics.add(diagnostic);
     const sourceTexts = new Map(request.sourceBlocks.map(block => [block.id, block.text]));
@@ -2176,14 +2182,14 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       const id = text(object(value).id), original = resolveReferenceSource(id);
       if (original) sourceTexts.set(id, original.text);
     }
-    if (Array.isArray(raw.pages)) raw = { ...raw, pages: raw.pages.map(value => normalizePageTeachingMaterials(object(value), {
-      sourceTexts, diagnose: message => sourceDiagnostics.add(`${text(object(value).title)}：${message}`),
-    })) };
+    projectMaterials = page => normalizePageTeachingMaterials(page, {
+      sourceTexts, diagnose: message => sourceDiagnostics.add(`${text(page.title)}：${message}`),
+    });
   }
-  raw = normalizePageOwnedSpokenSegments(raw, request.authoringPolicy);
+  raw = normalizePageOwnedSpokenSegments(raw, request.authoringPolicy, projectMaterials);
   const referencedOriginalIds = new Set<string>();
-  const sequences = spokenSentSequences(input, request);
-  const sourceCatalog = spokenCompilationSources(input, request);
+  const sequences = spokenSentSequences(input, request, sent);
+  const sourceCatalog = spokenCompilationSources(request, sequences);
   // This catalog can reject a real but unsent identity; it cannot authorize
   // binding extra sources or widen the immutable request's adopted scope.
   const knownSourceIds = new Set((input.sourceEvidence?.items ?? []).flatMap((item) => [
@@ -2419,7 +2425,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
         interactionDecision: raw.interactionDecision, sectionInteractivePageCount,
         sourcePageIds: [page.id, page.pageId, `page-${pageIndex + 1}`] } : {}),
       widgetOutline, pageId: `${request.sectionId}-page-${pageIndex + 1}` }) : undefined;
-    const resources = native ? nativePageResources(page, input, sourceDiagnostics, request)
+    const resources = native ? nativePageResources(page, input, sourceDiagnostics, request, sent.textbookFigures)
       : { ...(page.resourceNeeds ? { resourceNeeds: pageResources(page.resourceNeeds, input) } : {}),
         ...(page.caseObservation ? { caseObservation: page.caseObservation as TeachingBlueprintPage['caseObservation'] } : {}) };
     const formulaBoardRequested = request.sectionLecturePolicy === 'progressive-explanation-v4'
@@ -2590,7 +2596,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     ...(currentMode ? { interactionDecision: { mode: input.generationMode, selected: selectedInteraction,
       reason: text(decision?.reason) } } : {}),
     ...(isScopedSpokenPolicy(request.authoringPolicy) && input.referenceMaterials
-      ? { referenceSourceIds: (JSON.parse(request.prompt).additionalSources ?? []).map((source: { id: string }) => source.id) } : {}),
+      ? { referenceSourceIds: (sent.additionalSources ?? []).map(source => source.id) } : {}),
     ...(native ? { pptPlanningVersion: PPT_PAGE_PLANNING_VERSION } : {}),
     ...(sourceDiagnostics.size ? { qualityDiagnostics: [...sourceDiagnostics] } : {}),
     learningObjective, knowledgePointIds: [...plan.knowledgePointIds],

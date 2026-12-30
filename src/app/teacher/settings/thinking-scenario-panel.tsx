@@ -96,7 +96,7 @@ export function ThinkingScenarioPanel({
               应用场景思考深度
             </div>
             <p className="mt-1 text-xs leading-5 text-stone-500">
-              当前模型的 Baseline：{baselineDescription}。只对单独覆盖的场景发送思考深度参数。
+              模型默认思考深度为{baselineDescription}。未单独设置时，讲授答疑和项目组员优先快速回复，其他任务沿用模型默认值。
             </p>
           </div>
         </div>
@@ -152,7 +152,9 @@ export function ThinkingScenarioPanel({
                 {options.map((option) => (
                   <option key={option} value={option}>
                     {option === "baseline"
-                      ? `Baseline（当前默认：${baselineDescription}）`
+                      ? scenario.id === "classroom-interaction" || scenario.id === "ai-copilot"
+                        ? "默认（学生对话优先快速）"
+                        : `Baseline（当前默认：${baselineDescription}）`
                       : THINKING_PRESET_LABELS[option]}
                   </option>
                 ))}

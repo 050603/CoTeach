@@ -48,7 +48,7 @@ function ProcessEvaluationPanelContent({ course, participationId, studentId, act
     if (!statusEndpoint) return;
     const revision = ++readRevision.current.value;
     try {
-      const response = await boundedFetch(statusEndpoint, { cache: "no-store", headers: { "x-auth-role": "teacher" } }, 15_000);
+      const response = await boundedFetch(statusEndpoint, { cache: "no-store", headers: { "X-OpenPBL-Role": "teacher" } }, 15_000);
       const body = await response.json();
       if (!response.ok) throw new Error(body?.error?.message ?? body?.message ?? "过程报告状态读取失败。");
       if (revision !== readRevision.current.value) return;
@@ -67,7 +67,7 @@ function ProcessEvaluationPanelContent({ course, participationId, studentId, act
     const revision = ++evidenceRevision.current.value;
     setEvidenceLoading(true); setEvidenceError("");
     try {
-      const response = await boundedFetch(`${endpoint}?participationId=${encodeURIComponent(currentId)}`, { cache: "no-store", headers: { "x-auth-role": "teacher" } }, 15_000);
+      const response = await boundedFetch(`${endpoint}?participationId=${encodeURIComponent(currentId)}`, { cache: "no-store", headers: { "X-OpenPBL-Role": "teacher" } }, 15_000);
       const body = await response.json();
       if (!response.ok) throw new Error(body?.error?.message ?? body?.message ?? "过程证据读取失败，请重试。");
       if (revision !== evidenceRevision.current.value) return;
@@ -94,7 +94,7 @@ function ProcessEvaluationPanelContent({ course, participationId, studentId, act
     if ((!all && !currentId) || (all && scoped)) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      const response = await boundedFetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json", "x-auth-role": "teacher" }, body: JSON.stringify(all ? {} : { participationId: currentId, ...(failedJobId ? { retryFailed: true, failedJobId } : {}) }) }, 20_000);
+      const response = await boundedFetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "teacher" }, body: JSON.stringify(all ? {} : { participationId: currentId, ...(failedJobId ? { retryFailed: true, failedJobId } : {}) }) }, 20_000);
       const body = await response.json();
       if (!response.ok) throw new Error(body?.error?.message ?? body?.message ?? "过程报告生成任务未能启动。");
       setNotice(body.queued ? `已安排 ${body.queued} 份报告，${polling ? "生成完成后自动显示。" : "请稍后刷新查看结果。"}` : "当前证据已有报告，或相同任务正在处理。");

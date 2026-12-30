@@ -1,3 +1,4 @@
+import { readClaimedGeneration } from '@/lib/course-generation/claim-cancellation';
 import { deferUnsentCourseGeneration } from '@/lib/course-generation/admission-requeue';
 import { bestDemoInteraction } from '@/lib/openmaic/generation/interaction-mode-policy';
 import { usesLectureEndAssessment, type LectureAssessmentPolicy } from './lecture-assessment';
@@ -37,6 +38,7 @@ import {
   type KnowledgeStructureGenerationContext,
 } from "@/lib/knowledge-structure-generation";
 import { resourcePackageTeachingPoints } from "./resource-package-knowledge";
+import { teachingSelectionCatalog } from './teaching-material-selection';
 import { prepareDurationPlanningPrompt, prepareKnowledgePlanningPrompt } from './knowledge-planning-prompt';
 import { groupKnowledgePointsBySection } from "./learning-boundary";
 import {
@@ -99,11 +101,7 @@ import {
   normalizePblCourseConfig,
 } from "@/lib/pbl-course-config";
 import { runWithCourseGenerationLlmContext } from "@/lib/course-generation/llm-concurrency";
-import {
-  createTransientInfrastructureRecoveryRequest,
-  formatFatalCourseDesignError,
-  transientInfrastructureRetryDelayMs,
-} from "@/lib/course-design/failure-policy";
+import { formatFatalCourseDesignError } from "@/lib/course-design/failure-policy";
 import { createLogger } from "@openmaic/lib/logger";
 import {
   DURABLE_GENERATION_TRANSIENT_RETRIES,
@@ -841,6 +839,7 @@ async function createDesignStreamingAiCall(input: {
   storedAttempt: unknown;
   maxOutputTokens?: number;
   temperature?: number;
+  selectionEvidence?: KnowledgeStructureGenerationContext['textbookEvidence'];
   firstAuthoringContract?: 'blueprint-v5';
   outputResource?: 'planning' | 'narration';
   authoringPolicy?: SpokenSectionPolicy;
@@ -917,7 +916,10 @@ async function createDesignStreamingAiCall(input: {
     : createCourseOutputBudget({ ...budgetOptions, resource: input.outputResource ?? 'planning' });
   const base = createCourseGenerationAiCall({
     model: resolved.model, modelContextWindow: resolved.modelInfo?.contextWindow,
-    ...(input.stage === 'knowledgePoints' ? { preparePrompt: prepareKnowledgePlanningPrompt }
+    ...(input.stage === 'knowledgePoints' ? {
+      preparePrompt: (system: string, prompt: string) => prepareKnowledgePlanningPrompt(system, prompt,
+        input.selectionEvidence ? teachingSelectionCatalog(input.selectionEvidence) : undefined),
+    }
       : input.stage === 'aiDurationPlanning' ? { preparePrompt: prepareDurationPlanningPrompt } : {}),
     vision: false,
     source: input.source,
@@ -1179,7 +1181,7 @@ export async function pauseCourseDesignForOutlineReview(
   const job = await designGenerationJobs.findUnique({ where: { courseId } });
   if (!job || job.status !== "review_available") return job;
   const reviewKind = reviewKindForStep(job.step);
-  const paused = await designGenerationJobs.updateMany({
+  await designGenerationJobs.updateMany({
     where: { id: job.id, status: "review_available" },
     data: {
       status: "paused",
@@ -1194,9 +1196,7 @@ export async function pauseCourseDesignForOutlineReview(
       version: { increment: 1 },
     },
   });
-  return paused.count === 1
-    ? designGenerationJobs.findUnique({ where: { id: job.id } })
-    : designGenerationJobs.findUnique({ where: { id: job.id } });
+  return designGenerationJobs.findUnique({ where: { id: job.id } });
 }
 
 export function reconcileReviewedKnowledgeScopePlan(
@@ -3104,7 +3104,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
     const { generationPolicyVersion } = resolveCourseGenerationPolicyPins(request, 'saved-job');
     const prepared = await prepareTeachingPageCapacity(outlines, {
       nativeLectureAuthoring: true,
-      ...nativeCapacityTypography(nativePromptVersionForPolicy(generationPolicyVersion)),
+      ...nativeCapacityTypography(nativePromptVersionForPolicy(generationPolicyVersion, request.authoringProjectionPolicy)),
       adoptedDisplayText: adoptedDisplayTextForPolicy(generationPolicyVersion),
       nonPptOutlineIds: outlines.filter((page) => usesFullPageTeachingAnimation(page, {
         enableInteractiveWhiteboard: request.options?.enableInteractiveWhiteboard,
@@ -3777,7 +3777,7 @@ async function ensureCourseDesignExecution(
     },
   });
   return claimed.count === 1
-    ? designGenerationJobs.findUnique({ where: { id: job.id } })
+    ? readClaimedGeneration(designGenerationJobs, job.id, executionId)
     : null;
 }
 
@@ -3794,7 +3794,7 @@ Promise<CourseDesignGenerationJob | null> {
       attempt: { increment: 1 }, version: { increment: 1 } },
   });
   return claimed.count === 1
-    ? designGenerationJobs.findUnique({ where: { id: job.id, status: 'running', executionId } }) : null;
+    ? readClaimedGeneration(designGenerationJobs, job.id, executionId) : null;
 }
 
 const runningDesignExecutions = new Map<string, Promise<void>>();
@@ -3831,50 +3831,6 @@ export async function runCourseDesignJob(job: CourseDesignGenerationJob): Promis
       import('@/lib/course-generation/recovery').then(({ continueAuthorizedGenerationRecovery }) => continueAuthorizedGenerationRecovery('design', claimed.courseId, claimed.id, claimed.attempt)))
       .catch((error) => log.warn('Automatic local recovery could not be queued; saved failure remains available', error));
   });
-}
-
-/** Resume only interrupted infrastructure work from durable checkpoints. */
-export async function resumeRecoverableCourseDesignJob(
-  courseId: string,
-): Promise<CourseDesignGenerationJob | null> {
-  const job = await designGenerationJobs.findUnique({ where: { courseId } });
-  if (!job || job.status !== "failed" || !job.error) return job;
-  const request = job.request as unknown as QuickDesignRequest;
-  const packageJob = await resourcePackageJobs.findUnique({ where: { courseId } });
-  if (!canResumeCourseDesignWithPackageState(request, packageJob)) return job;
-  const transientRecoveryRequest = createTransientInfrastructureRecoveryRequest(
-    request,
-    new Error(job.error),
-  );
-  if (!transientRecoveryRequest) return job;
-  const recoveryCount = transientRecoveryRequest.transientRecoveryCount ?? 1;
-  await designGenerationJobs.replace({
-    where: { id: job.id, status: "failed", version: job.version },
-    // This path is automatic infrastructure recovery. Keep both the consumed
-    // stage-attempt budget and the recovery counter. Only an explicit teacher
-    // retry may open a fresh bounded attempt budget for the unfinished stage.
-    checkpointPolicy: {},
-    data: {
-      status: "queued",
-      step: "infrastructure_retry",
-      message: `检测到此前的模型服务连接中断，正在从已保存阶段自动恢复（第 ${recoveryCount} 次）`,
-      request: transientRecoveryRequest as unknown as Prisma.InputJsonValue,
-      error: null,
-      completedAt: null,
-      retryAt: new Date(),
-      estimatedRemainingSeconds: remainingSeconds(
-        Math.max(0, Math.min(job.stepIndex, NEW_SYSTEM_STEP_ESTIMATES.length - 1)),
-        request.options,
-        request.systemMode,
-      ),
-      lastHeartbeatAt: new Date(),
-      executionId: null,
-      executionOwner: null,
-      leaseExpiresAt: null,
-      version: { increment: 1 },
-    },
-  });
-  return designGenerationJobs.findUnique({ where: { id: job.id } });
 }
 
 /** Old repair queues are readable history, never permission to buy more content. */
@@ -4083,6 +4039,8 @@ async function runNewSystemCourseDesign(
     const packageKnowledgeNames = new Set(packageKnowledgePoints.map((point) => point.name.trim()));
     const instructionalDesignPolicy = knowledgeInstructionalDesignPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion);
     const knowledgeContext = {
+      ...(request.authoringProjectionPolicy && request.textbookEvidence && instructionalDesignPolicy === 'teacher-led-selection-v4'
+        ? { authoringProjectionPolicy: request.authoringProjectionPolicy } : {}),
       ...(request.generationMode === 'deep-interaction' && request.interactiveGenerationPolicy
         ? { interactiveGenerationPolicy: request.interactiveGenerationPolicy } : {}),
       ...(request.generationPolicyVersion === 'course-first-pass-v70-concrete-learning-entry' && request.learningEntryPolicy
@@ -4157,6 +4115,8 @@ async function runNewSystemCourseDesign(
         request,
         stage: "knowledgePoints",
         source: "knowledge-structure",
+        ...(knowledgeContext.authoringProjectionPolicy === 'single-copy-v1'
+          ? { selectionEvidence: authoringKnowledgeContext.textbookEvidence } : {}),
         signal: controller.signal,
         inputFingerprint: knowledgeInputFingerprint,
         attemptCheckpointStep: KNOWLEDGE_STRUCTURE_ATTEMPT_STEP,
@@ -4868,38 +4828,7 @@ async function runCourseDesignJobWithGenerationContext(job: CourseDesignGenerati
       return;
     }
     if (await deferUnsentCourseGeneration('design', job, error)) return;
-    const transientRecoveryRequest = createTransientInfrastructureRecoveryRequest(request, error);
-    if (transientRecoveryRequest) {
-      const recoveryCount = transientRecoveryRequest.transientRecoveryCount ?? 1;
-      const delayMs = transientInfrastructureRetryDelayMs(recoveryCount);
-      log.warn(
-        `Transient infrastructure recovery ${recoveryCount} queued for ${request.courseId} in ${delayMs}ms`,
-        error,
-      );
-      await designGenerationJobs.updateMany({
-        where: { id: job.id, status: "running", executionId },
-        data: {
-          status: "queued",
-          step: "infrastructure_retry",
-          message: `模型服务连接暂时中断，将在 ${Math.ceil(delayMs / 1_000)} 秒后从已保存阶段继续（第 ${recoveryCount} 次）`,
-          request: transientRecoveryRequest as unknown as Prisma.InputJsonValue,
-          error: null,
-          retryAt: new Date(Date.now() + delayMs),
-          estimatedRemainingSeconds: remainingSeconds(
-            Math.max(0, Math.min(job.stepIndex, NEW_SYSTEM_STEP_ESTIMATES.length - 1)),
-            request.options,
-            request.systemMode,
-          ) + Math.ceil(delayMs / 1_000),
-          completedAt: null,
-          lastHeartbeatAt: new Date(),
-          leaseExpiresAt: null,
-          executionId: null,
-          executionOwner: null,
-          version: { increment: 1 },
-        },
-      });
-      return;
-    }
+    // An ambiguous provider failure cannot authorize a new paid request.
     await import('@/lib/course-generation/failure-metadata').then(({ saveGenerationFailureMetadata }) => saveGenerationFailureMetadata(job.id, executionId, error))
       .catch((failure) => log.warn('Could not save structured generation failure; original error retained', failure));
     log.error(`Course design failed for ${request.courseId}`, error);
@@ -5012,7 +4941,7 @@ async function claimNextJob(exclusions: import("@/lib/course-generation/job-stor
       version: { increment: 1 },
     },
   });
-  return claimed.count === 1 ? designGenerationJobs.findUnique({ where: { id: candidate.id, status: 'running', executionId } }) : null;
+  return claimed.count === 1 ? readClaimedGeneration(designGenerationJobs, candidate.id, executionId) : null;
 }
 
 
@@ -5020,18 +4949,6 @@ export async function startCourseDesignWorker(): Promise<void> {
   if (workerStarted) return;
   workerStarted = true;
   stopping = false;
-  await designGenerationJobs.updateMany({
-    where: { status: "cancelling" },
-    data: {
-      status: "cancelled",
-      step: "cancelled",
-      message: "课程生成已中断",
-      completedAt: new Date(),
-      leaseExpiresAt: null,
-      executionId: null,
-      executionOwner: null,
-    },
-  });
   courseWorkerScheduler.register("design", {
     claim: claimNextJob,
     run: job => runCourseDesignJob(job as CourseDesignGenerationJob),

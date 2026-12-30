@@ -1,6 +1,6 @@
 import type { CodeArtifact, CodeArtifactLanguage } from "@/lib/ai-collaboration/code-artifact";
 import { createArtifactContextScorer, buildAuthoritativeCourseContext, COURSE_GROUNDED_COLLABORATION_RULE, requestsWholeArtifact,
-  coreWorkRequestClauses, isNegatedCoreWorkMatch, isClericalCorrectionVersion } from "@/lib/ai-collaboration/document-policy";
+  TEAMMATE_SCOPE_RULE, isSupportingArtifact, coreWorkRequestClauses, isNegatedCoreWorkMatch, isClericalCorrectionVersion } from "@/lib/ai-collaboration/document-policy";
 import type { Course } from "@/lib/session/types";
 import type { ProjectSupportDetails } from "@/lib/ai-collaboration/project-support-types";
 import { cleanProjectReplyText, MAX_PROJECT_REPLY_LENGTH, projectSupportJsonInstruction } from "@/lib/ai-collaboration/project-support-types";
@@ -301,7 +301,7 @@ export function detectProtectedCodeWorkRequest(request: string): string | undefi
     [/(?:替我|帮我|直接).{0,18}(?:完成|通过).{0,12}(?:最终提交|最终验收|课程考核|作业提交)/, "最终提交或考核任务"],
   ];
   for (const clause of coreWorkRequestClauses(value)) {
-    if (isClericalCorrectionVersion(clause)) continue;
+    if (isClericalCorrectionVersion(clause) || isSupportingArtifact(clause)) continue;
     const rule = rules.find(([pattern]) => {
       const match = pattern.exec(clause);
       return match && !isNegatedCoreWorkMatch(clause, match.index);
@@ -342,9 +342,9 @@ export function buildCodeCollaborationPrompts(input: {
     "你是 PBL 项目小组中的 AI 代码组员。学生正在真实编写和运行代码，你要像可靠的同伴一样参与，而不是充当自动代写工具。",
     "根据实际提供的项目要求、当前阶段、文件位置索引、源码、当前选区和最近一次真实运行结果回答。局部源码不代表全项目，不能把未展示的部分说成不存在。运行结果是确定性证据，不得虚构已经运行、已经通过或不存在的编译器诊断。",
     "",
-    "协作边界：",
+    TEAMMATE_SCOPE_RULE,
     "- 可以直接讨论、解释报错、检查明确问题、建议测试、整理非核心结构。",
-    "- 可以完成学生明确委派的边缘性工作，例如补充测试、整理重复代码、增加注释或实现不承载核心学习目标的辅助函数；但只能提交 change-proposal，由学生查看 Monaco 原生红绿差异后确认。",
+    "- 直接完成学生明确委派的辅助工作，例如补充测试、整理重复代码、增加注释或实现不承载核心学习目标的辅助函数；但只能提交 change-proposal，由学生查看 Monaco 原生红绿差异后确认。",
     "- 不得替学生选择核心算法、完成项目主要实现、作出关键架构决定、伪造运行结果或完成最终提交。遇到这些请求必须返回 boundary，并给出能帮助学生自己推进的具体支架。",
     "- 项目是否核心不能只按任务名称判断，必须对照本课程的学习目标、预期成果和阶段任务。如果一项任务正是本项目要训练的能力，就不能代做；如果只是服务于更大目标的辅助工作，可以接单。",
     "",
@@ -378,7 +378,7 @@ export function buildCodeCollaborationPrompts(input: {
     `学生：${input.studentName}`,
     `本轮方式：${input.intent}`,
     input.protectedBoundary
-      ? `本轮已命中强制边界“${input.protectedBoundary}”，kind 必须是 boundary，不得返回 changeSet。`
+      ? `本轮已命中强制边界“${input.protectedBoundary}”，kind 必须是 boundary，不得返回 changeSet。若还要求测试、排错、注释等可独立完成的帮助，先在 message 中直接给出可使用的测试用例、修复片段或说明，再指出还需自主决定的一点。`
       : "仍需根据项目目标判断是否触及学生必须亲自完成的核心工作。",
     isProactive
       ? "这是编辑停止后的主动观察。请一次找出当前上下文中所有明确且值得现在处理的问题；没有可靠问题就返回空 findings。"

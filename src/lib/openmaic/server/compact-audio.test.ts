@@ -1,9 +1,10 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCompactAudioCache } from './compact-audio';
+import { compactAudioCacheLocation } from './classroom-media-identity';
 
 let directory: string;
 const signal = () => new AbortController().signal;
@@ -112,4 +113,24 @@ describe('compact classroom playback copies', () => {
     expect(await read(input())).toBeUndefined();
     expect(await readdir(directory)).toEqual([]);
   });
+});
+
+it('refreshes a hot memory hit on disk without touching its source or repeating work', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const encode = vi.fn(async () => mp3);
+  const read = createCompactAudioCache(encode);
+  const { filePath, identity } = input();
+  await writeFile(filePath, wav);
+  const source = await stat(filePath);
+  const { target } = compactAudioCacheLocation(filePath, identity);
+  await read(input());
+  const stale = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+  await utimes(target, stale, stale);
+  const accessTime = Date.now() + 2 * 60 * 60 * 1000;
+  vi.setSystemTime(accessTime);
+  expect(await read(input())).toBe(mp3);
+  await vi.waitFor(async () => expect((await stat(target)).atimeMs).toBeGreaterThanOrEqual(accessTime - 1));
+  expect((await stat(target)).mtimeMs).toBeCloseTo(stale.getTime(), -1);
+  expect((await stat(filePath)).ctimeMs).toBe(source.ctimeMs);
+  expect(encode).toHaveBeenCalledOnce();
 });

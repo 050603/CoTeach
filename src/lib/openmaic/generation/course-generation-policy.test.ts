@@ -28,12 +28,23 @@ describe('shared first-pass course policy', () => {
   beforeEach(() => audit.mockReset());
 
   it('carries the submitted spotlight scope through handoff without adding it to historical requests', () => {
-    const fresh = newCourseGenerationExecutionPins();
+    const fresh = { ...resolveCourseGenerationPolicyPins(), ...newCourseGenerationExecutionPins() };
     expect(resolveCourseGenerationPolicyPins(fresh, 'saved-job').pageGuidancePolicy).toBe('bound-page-guidance-v1');
     expect(resolveCourseGenerationPolicyPins({}, 'saved-job')).not.toHaveProperty('pageGuidancePolicy');
     expect(fresh.spotlightScopeVersion).toBe('spotlight-scope-v1');
     expect(resolveCourseGenerationPolicyPins(fresh, 'saved-job').spotlightScopeVersion).toBe(fresh.spotlightScopeVersion);
     expect(resolveCourseGenerationPolicyPins({}, 'saved-job')).not.toHaveProperty('spotlightScopeVersion');
+  });
+
+  it('keeps the paid v70 renderer for unpinned jobs and adopts v18 only for fresh requests', () => {
+    const fresh = resolveCourseGenerationPolicyPins({ ...resolveCourseGenerationPolicyPins(), ...newCourseGenerationExecutionPins() }, 'saved-job');
+    expect(nativePromptVersionForPolicy(fresh.generationPolicyVersion, fresh.authoringProjectionPolicy)).toBe('v18');
+    const saved = resolveCourseGenerationPolicyPins({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION }, 'saved-job');
+    expect(saved).not.toHaveProperty('authoringProjectionPolicy');
+    expect(nativePromptVersionForPolicy(saved.generationPolicyVersion, saved.authoringProjectionPolicy)).toBe('v17');
+    expect(() => resolveCourseGenerationPolicyPins({ authoringProjectionPolicy: 'single-copy-v1' }, 'saved-job')).toThrow('projection');
+    expect(() => resolveCourseGenerationPolicyPins({ ...fresh, authoringProjectionPolicy: 'future' as never }, 'saved-job')).toThrow('projection');
+    expect(() => resolveCourseGenerationPolicyPins({ ...fresh, generationPolicyVersion: PREVIOUS_OBSERVATION_LED_GENERATION_POLICY_VERSION }, 'saved-job')).toThrow('projection');
   });
 
   it.each([

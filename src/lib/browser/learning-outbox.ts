@@ -3,6 +3,9 @@ import { browserRandomUUID } from './random-uuid';
 const PREFIX = 'openpbl.learning-outbox.v1:';
 export interface OutboxEntry<T> { id: string; createdAt: number; value: T }
 const drains = new Map<string, Promise<void>>();
+// Preserve the exact bytes read for the lifetime of each in-flight snapshot,
+// including older v1 entries serialized with different JSON whitespace.
+const snapshots = new WeakMap<OutboxEntry<unknown>, string>();
 
 type RetryState = {
   attempt: number; serverRetryAt: number; timer?: ReturnType<typeof setTimeout>;
@@ -80,6 +83,20 @@ export function scheduleLearningWriteRetry(scope: string, error: unknown, retry:
 
 function prefix(scope: string): string { return `${PREFIX}${encodeURIComponent(scope)}:`; }
 
+// Keep only a clock, never another copy of a student's answers. A new tab or
+// a cross-tab write re-seeds the clock from the existing v1 queue.
+const clocks = new Map<string, number>();
+if (typeof window !== 'undefined') window.addEventListener('storage', event => {
+  if (event.key === null) clocks.clear();
+  else if (event.key.startsWith(PREFIX) && event.newValue !== null) {
+    const end = event.key.indexOf(':', PREFIX.length);
+    if (end >= 0) {
+      try { clocks.delete(decodeURIComponent(event.key.slice(PREFIX.length, end))); }
+      catch { /* Malformed foreign keys do not own a scope. */ }
+    }
+  }
+});
+
 /** Discover legacy scopes without moving or deleting their durable entries. */
 export function learningWriteScopes(): string[] {
   const scopes = new Set<string>();
@@ -98,15 +115,27 @@ export function learningWriteScopes(): string[] {
 export function acknowledgeLearningWrites<T>(scope: string, entries: OutboxEntry<T>[]): void {
   for (const entry of entries) {
     const key = `${prefix(scope)}${entry.id}`;
-    if (localStorage.getItem(key) === JSON.stringify(entry)) localStorage.removeItem(key);
+    if (localStorage.getItem(key) === (snapshots.get(entry) ?? JSON.stringify(entry))) localStorage.removeItem(key);
   }
 }
 
 /** Each item has its own key, so another tab cannot overwrite the queue. */
 export function enqueueLearningWrite<T>(scope: string, value: T, id = browserRandomUUID()): OutboxEntry<T> {
-  const latest = readLearningWrites<T>(scope).at(-1)?.createdAt ?? 0;
+  const latest = localStorage.length ? clocks.get(scope) ?? readLearningWrites<T>(scope).at(-1)?.createdAt ?? 0 : 0;
   const entry = { id, createdAt: Math.max(Date.now(), latest + 1), value };
   localStorage.setItem(`${prefix(scope)}${id}`, JSON.stringify(entry));
+  clocks.set(scope, entry.createdAt);
+  return entry;
+}
+
+export function readLearningWrite<T>(scope: string, id: string): OutboxEntry<T> | undefined {
+  const raw = localStorage.getItem(`${prefix(scope)}${id}`);
+  if (raw === null) return;
+  const entry = JSON.parse(raw) as OutboxEntry<T>;
+  if (!entry?.id || entry.id !== id || !Number.isFinite(entry.createdAt) || !('value' in entry)) {
+    throw new Error('本地学习记录无法读取，请保留此浏览器并联系教师。');
+  }
+  snapshots.set(entry, raw);
   return entry;
 }
 
@@ -116,13 +145,8 @@ export function readLearningWrites<T>(scope: string): OutboxEntry<T>[] {
   for (let index = 0; index < localStorage.length; index++) {
     const key = localStorage.key(index);
     if (!key?.startsWith(start)) continue;
-    const raw = localStorage.getItem(key);
-    if (!raw) continue;
-    const entry = JSON.parse(raw) as OutboxEntry<T>;
-    if (!entry.id || !Number.isFinite(entry.createdAt) || !('value' in entry)) {
-      throw new Error('本地学习记录无法读取，请保留此浏览器并联系教师。');
-    }
-    entries.push(entry);
+    const entry = readLearningWrite<T>(scope, key.slice(start.length));
+    if (entry) entries.push(entry);
   }
   return entries.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 }
@@ -133,6 +157,7 @@ export function drainLearningWrites<T>(scope: string, send: (value: T, id: strin
 }
 
 export function drainLearningWriteBatches<T>(scope: string, send: (values: T[], ids: string[]) => Promise<void>, batchSize = 20): Promise<void> {
+  if (!Number.isSafeInteger(batchSize) || batchSize <= 0) return Promise.reject(new RangeError('无效的同步批次大小'));
   const cooldown = learningWriteRetryError(scope);
   if (cooldown) return Promise.reject(cooldown);
   pauseLearningWriteRetry(scope);
@@ -145,12 +170,18 @@ export function drainLearningWriteBatches<T>(scope: string, send: (values: T[], 
     // send callbacks that enqueue or request another drain.
     await Promise.resolve();
     try {
-      // Re-read after every acknowledgement to include writes made during send.
+      // Scan once per wave. Recheck each batch against storage in case another
+      // tab acknowledged or replaced it, then pick up concurrent appends.
       for (;;) {
-        const entries = readLearningWrites<T>(scope).slice(0, batchSize);
-        if (!entries.length) { clearLearningWriteRetry(scope); return; }
-        await send(entries.map((entry) => entry.value), entries.map((entry) => entry.id));
-        acknowledgeLearningWrites(scope, entries);
+        const wave = readLearningWrites<T>(scope);
+        if (!wave.length) { clearLearningWriteRetry(scope); return; }
+        for (let offset = 0; offset < wave.length; offset += batchSize) {
+          const entries = wave.slice(offset, offset + batchSize).filter(entry =>
+            localStorage.getItem(`${prefix(scope)}${entry.id}`) === snapshots.get(entry));
+          if (!entries.length) continue;
+          await send(entries.map((entry) => entry.value), entries.map((entry) => entry.id));
+          acknowledgeLearningWrites(scope, entries);
+        }
       }
     } catch (error) {
       scheduleLearningWriteRetry(scope, error, () => drainLearningWriteBatches(scope, send, batchSize));

@@ -298,7 +298,7 @@ function studentClassroomForPath(
   if (/^\/student\/ai-learning\/[^/]+/.test(pathname)) {
     return new URLSearchParams(search).get("courseId") || undefined;
   }
-  return pathname.match(/^\/student\/(?:classroom|ai-collaboration|micro-lesson)\/([^/]+)/)?.[1];
+  return pathname.match(/^\/student\/(?:classroom|ai-collaboration)\/([^/]+)/)?.[1];
 }
 
 type SessionBootstrap = { courseId: string; eventCursor: string };

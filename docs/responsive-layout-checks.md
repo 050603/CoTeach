@@ -17,7 +17,9 @@
 
 ## 运行
 
-先完成生产构建和本机服务同步，再验证实际运行产物：
+平台布局、教学布局和素材检查脚本使用与目标站点相同的登录配置。命名部署运行前，在验收进程中按目标服务设置 `OPENPBL_DEPLOYMENT_ID`、`NODE_ENV` 和 `PUBLIC_BASE_URL`，以便生成对应的测试 Cookie。未命名部署保持部署标识为空。`LAYOUT_BASE_URL` 仍指向本机回环地址。
+
+完成生产构建和本机服务同步后，运行平台页面检查。
 
 ```bash
 node scripts/check-desktop-layout.mjs --assert

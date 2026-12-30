@@ -79,19 +79,55 @@ export async function getNewAssignmentTarget(claims: AuthClaims, offeringId: str
   return newAssignmentTarget(offeringId, chapterId, chapter.offering.name, chapter.title, chapter.offering.status);
 }
 
+export async function getAssignmentHistory(claims: AuthClaims, id: string, enrollmentId: string) {
+  const activity = await teacherAccess(claims, id);
+  const submissions = await prisma.activitySubmission.findMany({
+    where: { activityId: id, enrollmentId, enrollment: { offeringId: activity.chapter.offeringId, status: { in: memberStatuses } } },
+    orderBy, include: submissionInclude,
+  });
+  return submissions.map((row, index) => attempt(row, submissions.length - index, "teacher"));
+}
+
+async function boardSummary(activity: AssignmentActivity): Promise<AssignmentBoard> {
+  const activityId = activity.id;
+  const members = await prisma.enrollment.findMany({
+    where: { offeringId: activity.chapter.offeringId, status: { in: memberStatuses } },
+    orderBy: [{ joinedAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true, user: { select: { displayName: true, username: true } },
+      assignmentStates: { where: { activityId }, select: { extendedUntil: true } },
+      _count: { select: { submissions: { where: { activityId } } } },
+      submissions: { where: { activityId }, orderBy, take: 1, select: {
+        id: true, submittedAt: true, assignmentGrade: true, _count: { select: { assignmentAttachments: true } },
+      } },
+    },
+  });
+  const locked = members.some(row => row.submissions.length) || Boolean(await prisma.activitySubmission.findFirst({ where: { activityId }, select: { id: true } }));
+  const info = await activityInfo(activity, "teacher", locked);
+  return { activity: info, students: members.map(row => {
+    const latest = row.submissions[0];
+    const grade = gradeForRole(latest?.assignmentGrade ?? null, "teacher");
+    const { dueAt, extended } = assignmentWindow(info.config.dueAt, row.assignmentStates[0]?.extendedUntil);
+    return {
+      enrollmentId: row.id, name: row.user.displayName, username: row.user.username, dueAt, extended, attempts: [],
+      latest: latest && { id: latest.id, submittedAt: latest.submittedAt.toISOString(), sequence: row._count.submissions,
+        fileCount: latest._count.assignmentAttachments, grade: grade && { version: grade.version, publishedAt: grade.publishedAt } },
+    };
+  }) };
+}
+
 export async function getBoard(claims: AuthClaims, id: string, mode: AssignmentBoardMode = "board"): Promise<AssignmentBoard> {
   const present = mode === "present";
-  const latestOnly = mode !== "board";
   const activity = await teacherAccess(claims, id);
+  if (mode === "board") return boardSummary(activity);
   const role = present ? "present" : "teacher";
   const members = await prisma.enrollment.findMany({
-    where: {offeringId:activity.chapter.offeringId, status:{in:memberStatuses},
-      ...(latestOnly ? {submissions:{some:{activityId:id}}} : {})},
+    where: {offeringId:activity.chapter.offeringId, status:{in:memberStatuses}, submissions:{some:{activityId:id}}},
     orderBy:[{joinedAt:"asc"},{id:"asc"}],
     select:{id:true, user:{select:{displayName:true,username:true}},
       assignmentStates:{where:{activityId:id},select:{extendedUntil:true}},
       _count: mode === "grading" ? {select:{submissions:{where:{activityId:id}}}} : false,
-      submissions:{where:{activityId:id}, orderBy, ...(latestOnly ? {take:1} : {}),
+      submissions:{where:{activityId:id}, orderBy, take:1,
         include:{...submissionInclude, assignmentGrade:!present}},
     },
   });
@@ -127,6 +163,7 @@ export async function getStudentAssignment(claims: AuthClaims, id: string): Prom
   }) : [];
   return {
     activity:await activityInfo(activity, "student", submissions.length>0),
+    lastRequestId:state?.lastRequestId ?? undefined,
     status:{canSubmit, dueAt, extended, expired, hasDraft:Boolean(answers), submittedAt:attempts[0]?.submittedAt ?? null, published:Boolean(attempts[0]?.grade)},
     attempts, draft:answers ? {answers,files:files.map(fileInfo),version:state!.draftVersion} : null,
   };

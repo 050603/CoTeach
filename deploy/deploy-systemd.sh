@@ -30,7 +30,7 @@ show_stage 1 '检查本机部署环境'
 exec 9>"$(git rev-parse --git-path openpbl-deploy.lock)"
 flock -n 9 || { echo 'Another deployment is running' >&2; exit 1; }
 [[ -z "$(git status --porcelain)" ]] || { echo 'Deployment checkout has local changes' >&2; exit 1; }
-for executable in pnpm node python3 systemctl curl readlink; do command -v "$executable" >/dev/null; done
+for executable in pnpm node python3 systemctl journalctl curl readlink; do command -v "$executable" >/dev/null; done
 required_services=(openpbl.service openpbl-course-generation.service)
 active_auxiliary=()
 for service in "${required_services[@]}"; do
@@ -257,6 +257,20 @@ check_auxiliary_health() {
   fi
 }
 
+check_release_readiness() {
+  local worker=openpbl-course-generation.service pid invocation runner_port=''
+  pid=$(systemctl --user show "$worker" --property=MainPID --value) || return 1
+  invocation=$(systemctl --user show "$worker" --property=InvocationID --value) || return 1
+  [[ "$pid" =~ ^[1-9][0-9]*$ && "$invocation" =~ ^[a-f0-9]{32}$ ]] || return 1
+  # Do not accept a ready line from a previous process, even after PID reuse.
+  journalctl --user -b --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation" "_PID=$pid" \
+    --grep='Course generation worker ready; durable design/content queues are active' -n 1 | \
+    grep -Fq 'Course generation worker ready; durable design/content queues are active' || return 1
+  if has_auxiliary openpbl-code-runner.service; then runner_port=${OPENPBL_CODE_RUNNER_PORT:-3002}; fi
+  node deploy/check-release-ready.mjs "$app_port" "$runner_port" || return 1
+  [[ "$(systemctl --user show "$worker" --property=InvocationID --value)" = "$invocation" ]] || return 1
+}
+
 check_javascript_asset() {
   local metadata status mime
   metadata=$(curl --fail --silent --show-error --max-time 10 --output /dev/null \
@@ -275,7 +289,8 @@ for attempt in {1..60}; do
   if check_running_release && check_auxiliary_health >/dev/null 2>&1 &&
     curl --fail --silent --show-error --max-time 3 "http://127.0.0.1:$app_port/api/health/live" >/dev/null 2>&1 &&
     check_javascript_asset "http://127.0.0.1:$app_port/vendor/pdfjs/pdf.legacy.min.mjs" >/dev/null 2>&1 &&
-    check_javascript_asset "http://127.0.0.1:$app_port/vendor/pdfjs/pdf.worker.legacy.min.mjs" >/dev/null 2>&1; then
+    check_javascript_asset "http://127.0.0.1:$app_port/vendor/pdfjs/pdf.worker.legacy.min.mjs" >/dev/null 2>&1 &&
+    check_release_readiness >/dev/null 2>&1 && check_running_release; then
     printf '\n更新成功 · 服务健康检查通过\n'
     printf '  部署提交  %.8s\n  构建编号  %s\n  部署耗时  %s 分 %02d 秒\n' \
       "$revision" "$build_id" "$((SECONDS / 60))" "$((SECONDS % 60))"

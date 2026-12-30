@@ -1,3 +1,5 @@
+import { explicitBlankTable } from "./explicit-table";
+import { firstAnswerTimer } from "@/lib/observability/classroom-ai";
 import { canStudentAccessStage } from "@/lib/classroom/early-project-access";
 import { DOCUMENT_DISCUSSION_FIDELITY_RULE, documentDeliveryFidelityRule } from "./document-discussion-fidelity";
 import { timeProgress, timeProgressSync } from "@/lib/observability/progress-request-timing";
@@ -22,6 +24,7 @@ import {
   isDocumentCollaborationIntent,
   normalizeDocumentCollaborationResponse,
   protectedBoundaryForPolicy,
+  separableAuxiliaryTask,
   confirmsDocumentDraftOffer,
   selectDocumentDiscussionTurns,
   relevantTextWindow,
@@ -608,6 +611,11 @@ function collaborationFailureResponse(
     );
   }
   if (error instanceof LlmCallFailedError) {
+    if (error.status === 401 || error.status === 403) {
+      const code = "AI_PROVIDER_ACCESS_DENIED";
+      const details = documentRequestFailureDetails(code);
+      return Response.json({ error: code, message: details.failureMessage, retryable: details.retryable }, { status: 503 });
+    }
     if (error.status === 400) {
       const category = upstreamFailureCategory(error);
       if (category !== "context-limit" && category !== "content-policy") {
@@ -680,7 +688,7 @@ async function callCollaborationModel(
       ...options,
       jsonMode: true,
       abortSignal: signal,
-      thinkingScenario: "ai-copilot",
+      thinkingScenario: "project-teammate",
       maxTransientRetries: COLLABORATION_TRANSIENT_RETRIES,
     });
   } catch (error) {
@@ -689,7 +697,7 @@ async function callCollaborationModel(
       ...options,
       jsonMode: false,
       abortSignal: signal,
-      thinkingScenario: "ai-copilot",
+      thinkingScenario: "project-teammate",
       maxTransientRetries: COLLABORATION_TRANSIENT_RETRIES,
     });
   }
@@ -948,6 +956,7 @@ export async function DELETE(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const observe = firstAnswerTimer("document-collaboration");
   let body: DocumentCollaborationRequest;
   try {
     body = await request.json() as DocumentCollaborationRequest;
@@ -1354,7 +1363,7 @@ export async function POST(request: NextRequest) {
         courseId, studentId: scope.student.id, participationId: scope.authentication.participationId,
         stageKey, workspaceKind, threadStageKey: collaborationThreadKey(stageKey, workspaceKind), documentHtml,
         generationPrompts: prompts,
-        model: await getActiveAiSettings(),
+        model: await getActiveAiSettings("project-teammate"),
       });
       const receipt = await cachedDocumentSuggestions(task, async (token, candidateStarters) => {
         // A disconnected browser may retrieve the completed durable result on retry.
@@ -1536,6 +1545,9 @@ export async function POST(request: NextRequest) {
     const savedSupport = jsonRecord(claim.preparedResponse?.courseSupportSnapshot);
     const reusableSupport = savedSupport && typeof savedSupport.promptContext === "string" && Array.isArray(savedSupport.sources)
       ? savedSupport as unknown as Awaited<ReturnType<typeof resolveProjectSupportContext>> : undefined;
+    const table = !proactive && !selectedText && !revisionOf && !claim.preparedResponse?.singleGeneration
+      && (effectiveIntent === "delegate" || effectiveIntent === "discuss")
+      ? explicitBlankTable(message, scope.course, scope.student.id, stageKey) : undefined;
     const [projectSupportContext, deliveredWorkSummary] = await Promise.all([
       timeProgress("document-support-context", () => reusableSupport ? Promise.resolve(reusableSupport) : resolveProjectSupportContext({
       course: scope.course,
@@ -1545,22 +1557,26 @@ export async function POST(request: NextRequest) {
       selectedText, artifactText: documentText,
       history: requestHistory,
       workspace: workspaceKind,
-      allowRetrieval: !proactive && (workspaceKind === "document" && effectiveIntent === "edit"
+      allowRetrieval: !table && !proactive && (workspaceKind === "document" && effectiveIntent === "edit"
         ? "explicit-sources" : ["discuss", "check", "delegate"].includes(effectiveIntent)),
       signal: taskSignal,
       })),
-      contextualDelegation
+      contextualDelegation && !table
         ? timeProgress("document-delegation-history", () => readDelegatedWorkSummary(taskInput, { signal: taskSignal }))
         : Promise.resolve(""),
     ]);
     let result: DocumentCollaborationResponse;
     let memoryCandidates: ProjectMemoryCandidate[] = [];
-    if (contextualDelegation) {
+    if (table) {
+      const { details } = normalizeProjectSupportOutput({ responseVersion: 2 }, [], projectSupportContext);
+      result = { kind: "discussion", focus: "按指定列名排表", message: table, support: details };
+    } else if (contextualDelegation) {
       result = await executeDelegatedWork({
         course: scope.course,
         student: scope.student,
         stageKey,
         request: message,
+        auxiliaryRequest: separableAuxiliaryTask(message) ?? undefined,
         documentText,
         // Plain text deliberately omits markup; preserve heading identity for
         // formatting requests so prose cannot silently become a new heading.
@@ -1706,7 +1722,7 @@ export async function POST(request: NextRequest) {
         idempotencyKey: `document-policy:${taskInput.participationId}:${requestId}`,
         eventType: "policy", actor: "system", content: actualPolicy.reason,
         payload: { schemaVersion: 1, legacy: { stageKey, source, conversationId: currentConversationId },
-          detail: { ...actualPolicy, workspaceKind } },
+          detail: { ...actualPolicy, workspaceKind, ...(table ? { execution: "local-blank-table" } : {}) } },
       }],
     });
     if (!committed) {
@@ -1784,7 +1800,7 @@ export async function POST(request: NextRequest) {
     if (activeDocumentRequests.get(activeKey) === controller) activeDocumentRequests.delete(activeKey);
   }
   };
-  if (wantsCollaborationStream(request)) return streamCollaborationResponse(execute, { key: activeKey });
+  if (wantsCollaborationStream(request)) return streamCollaborationResponse(execute, { key: activeKey, observe });
   if (respondAsync) {
     // Register with Next's response lifecycle. A short acknowledgement must not
     // cancel model work; explicit cancellation still uses the same controller.

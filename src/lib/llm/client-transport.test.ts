@@ -347,6 +347,17 @@ describe("teacher and student LLM network transport", () => {
     expect(init.signal.aborted).toBe(true);
   });
 
+  it.each([
+    ["https://api.deepseek.com/v1", { thinking: { type: "disabled" } }],
+    ["https://deployment.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", { enable_thinking: false }],
+  ] as const)("uses the fast teammate setting on %s without changing evaluation", async (endpoint, expected) => {
+    Object.assign(mocks.settings, { providerId: "deepseek", model: "deepseek-v4.1-flash-1017", endpoint,
+      thinkingScenarioConfigs: { "learning-assessment": "high" } });
+    mocks.transport.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "ok" } }] }));
+    await callLLM([{ role: "user", content: "test" }], { thinkingScenario: "project-teammate" });
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).toMatchObject(expected);
+  });
+
   it("maps both legacy DeepSeek request modes to the official API model without changing thinking depth", async () => {
     mocks.settings.providerId = "deepseek";
     mocks.settings.model = "deepseek-v4.1-flash-1017";

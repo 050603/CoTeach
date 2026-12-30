@@ -1,5 +1,6 @@
 // Read projection boundary shared by HTTP and the optional read-only worker.
 import type { Prisma } from "@prisma/client";
+import { mapWithConcurrencySettledOnError } from "@openmaic/lib/utils/concurrency";
 import { prisma } from "./client";
 import { loadInstanceCourse, type CourseReadScope } from "./v2-course-projection";
 import { loadPblTemplateCourse } from "@/lib/platform/pbl-template-read";
@@ -13,6 +14,6 @@ export async function loadSessionState(ownerId?: string): Promise<SessionState> 
     prisma.classroomTemplate.findMany({ where: { ...(ownerId ? { ownerId } : {}), status: { notIn: ["ARCHIVED", "archived", "DELETED", "deleted"] } }, select: { id: true } }),
     prisma.classroomInstance.findMany({ where: ownerId ? { activity: { chapter: { offering: { teachers: { some: { userId: ownerId } } } } } } : {}, select: { id: true } }),
   ]);
-  const courses = await Promise.all([...templates, ...instances].map(t => loadCourse(t.id)));
+  const courses = await mapWithConcurrencySettledOnError([...templates, ...instances], 4, t => loadCourse(t.id));
   return stateFor(courses.filter((c): c is Course => Boolean(c)));
 }

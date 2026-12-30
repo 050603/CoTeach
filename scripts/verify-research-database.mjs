@@ -9,6 +9,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { PrismaClient } from "@prisma/client";
+import { snapshotReleaseMigrations } from "./lib/production-assets.mjs";
+import { checkReleaseReady } from "../deploy/check-release-ready.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 assert.notEqual(process.env.OPENPBL_VERIFY_BROWSER, "1",
@@ -73,6 +75,18 @@ try {
   delete environment.PRISMA_GENERATE_NO_ENGINE;
   const migrationRoot = path.join(temporary, "prisma");
   cpSync(path.join(root, "prisma"), migrationRoot, { recursive: true });
+  if (process.env.OPENPBL_VERIFY_RESEARCH_EXPORT_ONLY === "1") {
+    // Exercise a clean install independently of the historical upgrade below.
+    command("docker", ["exec", container, "createdb", "-U", "postgres", "fresh_install"]);
+    await snapshotReleaseMigrations(root, temporary);
+    const cwd = path.join(temporary, "release-migrations");
+    const env = { ...environment, DATABASE_URL: databaseUrl.replace("/postgres?", "/fresh_install?"),
+      PRISMA_SCHEMA_ENGINE_BINARY: path.join(cwd, "schema-engine") };
+    for (const action of ["deploy", "status"]) {
+      command(process.execPath, ["build/cli.cjs", "migrate", action, "--schema", "prisma/schema.prisma"], { cwd, env });
+    }
+    console.log("PASS fresh database deploy and migration status");
+  }
   // Deploy the complete historical chain, seed historical facts, then apply the new migration.
   for (const migration of readdirSync(path.join(migrationRoot, "migrations"))) {
     if (migration >= targetMigration && migration !== "migration_lock.toml") {
@@ -167,6 +181,17 @@ try {
   } else if (process.env.OPENPBL_VERIFY_PBL_EVALUATION_ONLY === "1") {
     console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-pbl-evaluation.ts"], { cwd: root, env: { ...environment, REDIS_URL: "", OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));
   } else if (process.env.OPENPBL_VERIFY_RESEARCH_EXPORT_ONLY === "1") {
+    const ready = () => checkReleaseReady({ appPort: "3000", token: "fixture", database: db,
+      request: async () => Response.json({ status: "ready" }) });
+    await assert.rejects(ready(), /leader/);
+    await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT pg_try_advisory_xact_lock(1936749164, 1734702437) AS locked`;
+      await assert.rejects(ready(), /leader/);
+      await tx.$executeRaw`SET LOCAL application_name = 'openpbl-course-worker-leader'`;
+      await ready();
+    });
+    await assert.rejects(ready(), /leader/);
+    console.log("PASS readiness requires an active, named, database-scoped worker leader");
     console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-classroom-research-export.ts"], { cwd: root, env: { ...environment, OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));
   } else if (process.env.OPENPBL_VERIFY_EVENTS_ONLY === "1") {
     console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-course-event-read-worker.ts"], { cwd: root, env: { ...environment, OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));

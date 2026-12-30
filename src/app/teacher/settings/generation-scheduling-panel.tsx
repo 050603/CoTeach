@@ -1,6 +1,7 @@
 'use client';
 
 import { readWorkspaceIdentity } from "@/lib/platform/workspace-identity";
+import { useVisibilityPolling } from '@/hooks/use-visibility-polling';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { generationSchedulingConfigSchema, type GenerationSchedulingConfig, type GenerationSchedulingConstraints, type ProviderQuotaGroup } from '@/lib/course-generation/scheduling-config';
@@ -19,38 +20,39 @@ export function GenerationSchedulingPanel() {
   const [serverRevision, setServerRevision] = useState<number | null>(null);
   const [reloadNeeded, setReloadNeeded] = useState(false);
   const [message, setMessage] = useState('');
-  const [capacityError, setCapacityError] = useState('');
   const [activationMessage, setActivationMessage] = useState('');
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    let capacityTimer: ReturnType<typeof setInterval> | undefined;
-    void readWorkspaceIdentity("teacher", controller.signal).then(async payload => {
-      if (payload?.user?.role !== 'admin' || controller.signal.aborted) return;
-      setAuthorized(true);
-      const response = await fetch('/api/admin/generation-scheduling', { cache: 'no-store', signal: controller.signal });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message ?? '无法读取课程生成调度');
-      if (controller.signal.aborted) return;
-      setSettings(data.settings); setCapacity(data.capacity ?? []); setActivity(data.activity === null ? null : data.activity ?? []); setConstraints(data.constraints ?? null);
-      setServerRevision(data.settings.revision);
-      setActivationMessage(data.activation?.state === 'pending' ? data.activation.message : '');
-      capacityTimer = setInterval(() => {
-        void fetch('/api/admin/generation-scheduling', { cache: 'no-store', signal: controller.signal })
-          .then(async response => { if (!response.ok) throw new Error('运行状态刷新失败，显示上次结果。'); return response.json(); })
-          .then(latest => { if (!controller.signal.aborted) {
-            // Refresh live state without replacing the administrator's draft.
-            setCapacity(latest.capacity ?? []); setActivity(latest.activity === null ? null : latest.activity ?? []); setConstraints(latest.constraints ?? null); setCapacityError('');
-            setServerRevision(current => Math.max(current ?? 0, latest.settings.revision));
-            setActivationMessage(latest.activation?.state === 'pending' ? latest.activation.message : '');
-          } })
-          .catch(error => { if (!controller.signal.aborted) setCapacityError(error instanceof Error ? error.message : '无法刷新运行状态'); });
-      }, data.constraints?.settingsRefreshMs ?? 10_000);
+    void readWorkspaceIdentity("teacher", controller.signal).then(payload => {
+      if (payload?.user?.role === 'admin' && !controller.signal.aborted) setAuthorized(true);
     }).catch(error => { if (!controller.signal.aborted) setMessage(error.message); });
-    return () => { controller.abort(); if (capacityTimer) clearInterval(capacityTimer); };
+    return () => controller.abort();
   }, []);
-  if (!settings) return message ? <p role="alert" className="text-sm text-[var(--pbl-danger)]">{message}</p>
+  const sync = useVisibilityPolling({
+    scopeKey: 'generation-scheduling', enabled: authorized, paused: saving || reloading,
+    intervalMs: constraints?.settingsRefreshMs ?? 10_000,
+    request: async signal => {
+      const response = await fetch('/api/admin/generation-scheduling', { cache: 'no-store', signal });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message ?? '运行状态刷新失败，显示上次结果。');
+      return data;
+    },
+    onData: latest => {
+      if (serverRevision !== null && latest.settings.revision < serverRevision) return;
+      setSettings(draft => draft ?? latest.settings);
+      setCapacity(latest.capacity ?? []);
+      setActivity(latest.activity === null ? null : latest.activity ?? []);
+      setConstraints(latest.constraints ?? null);
+      setServerRevision(latest.settings.revision);
+      setActivationMessage(latest.activation?.state === 'pending' ? latest.activation.message : '');
+    },
+  });
+  const { refresh } = sync;
+  useEffect(() => { if (authorized) void refresh(); }, [authorized, refresh]);
+  const capacityError = sync.error;
+  if (!settings) return message || capacityError ? <p role="alert" className="text-sm text-[var(--pbl-danger)]">{message || capacityError}</p>
     : authorized ? <p role="status" className="text-sm text-[var(--pbl-text-muted)]">正在读取课程生成配置</p> : null;
   const capFor = (kind: keyof typeof labels): number | undefined => {
     const values = [constraints?.deploymentCaps[kind], ...capacity.map(item => item.deploymentCaps?.[kind])]
@@ -74,19 +76,21 @@ export function GenerationSchedulingPanel() {
     setSettings(current => current && ({ ...current, pools: { ...current.pools, [kind]: { ...current.pools[kind], [key]: Number(value) } } }));
   };
   async function reload() {
+    sync.invalidate();
     setReloading(true); setMessage('');
     try {
       const response = await fetch('/api/admin/generation-scheduling', { cache: 'no-store' });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message ?? '无法重新读取配置');
       setSettings(data.settings); setServerRevision(data.settings.revision); setCapacity(data.capacity ?? []); setActivity(data.activity === null ? null : data.activity ?? []);
-      setConstraints(data.constraints ?? null); setReloadNeeded(false); setCapacityError('');
+      setConstraints(data.constraints ?? null); setReloadNeeded(false);
       setActivationMessage(data.activation?.state === 'pending' ? data.activation.message : '');
     } catch (error) { setMessage(error instanceof Error ? error.message : '重新读取失败'); }
     finally { setReloading(false); }
   }
   async function save() {
     if (!settings || saving || configurationIssue) return;
+    sync.invalidate();
     setSaving(true); setMessage('');
     try {
       const response = await fetch('/api/admin/generation-scheduling', { method: 'PUT', headers: { 'Content-Type': 'application/json' },

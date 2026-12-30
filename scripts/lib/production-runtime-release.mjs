@@ -31,6 +31,11 @@ export async function resolvePreparedRuntimeBuild(projectRoot, buildId) {
     }
   }
   const ready = await verifyReleaseReady(release, '.next-build', buildId);
+  if (ready.legacy) {
+    await stat(path.join(release, 'release-migrations')).then(() => {
+      throw new Error('旧版发布标记不能加载未验证的迁移');
+    }, error => { if (error.code !== 'ENOENT') throw error; });
+  }
   // Explicit pins bypass the normal staging launcher. Check their dependencies
   // here too, before secrets, migrations or a service restart are attempted.
   try {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
 import { emptyResourcePackageDraft, resourcePackageDraftErrors, type CourseResourcePackage } from "./types";
@@ -12,7 +13,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, stat: mocks.stat, readFile: mocks.read, default: { ...actual, stat: mocks.stat, readFile: mocks.read } };
 });
-import { assertResourcePackageEditable, authorizeResourcePackageAdaptation, confirmResourcePackage, resolveConfirmedResourcePackage, retryResourcePackage, submitResourcePackage } from "./server";
+import { readPrivatePackageFile, assertResourcePackageEditable, authorizeResourcePackageAdaptation, confirmResourcePackage, resolveConfirmedResourcePackage, retryResourcePackage, submitResourcePackage } from "./server";
 import { inspectPackageCompatibility } from "./compatibility";
 import { normalizePackageStructure, readMarkdown } from "./parser";
 import { parseSkillResourcePackageDraft } from "./skill-parser";
@@ -223,3 +224,14 @@ function modernPackage(): CourseResourcePackage {
   pkg.draft = normalizePackageStructure(pkg.draft);
   return { ...pkg, ...inspectPackageCompatibility("组建小组，每组5人。\n教师评分70%，同伴互评20%，小组自评10%。", []) };
 }
+
+it.each(['asset', 'snapshot'])('rejects same-size package corruption detected by the %s digest', async source => {
+  const hash = createHash('sha256').update('zip').digest('hex');
+  mocks.file.mockResolvedValue({ id: 'source', storageKey: 'source.zip', size: BigInt(3), sha256: source === 'asset' ? hash : null });
+  const read = () => readPrivatePackageFile('source', 'teacher', source === 'snapshot' ? hash : undefined);
+  await expect(read()).resolves.toMatchObject({ bytes: Buffer.from('zip') });
+  mocks.read.mockResolvedValue(Buffer.from('bad'));
+  await expect(read()).rejects.toMatchObject({ code: 'RESOURCE_PACKAGE_FILE_CORRUPTED' });
+  expect(mocks.upsert).not.toHaveBeenCalled();
+  expect(mocks.save).not.toHaveBeenCalled();
+});

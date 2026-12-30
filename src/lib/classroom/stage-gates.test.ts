@@ -54,6 +54,20 @@ function evidence<Kind extends LearningEvidenceKind>(
 }
 
 describe("evaluateStageGate", () => {
+  it("warns for the current roster including students without progress, without blocking advancement", () => {
+    const progress = { classroomId: "current", studentId: "done", completionModelVersion: 2, currentSceneIndex: 0,
+      totalScenes: 2, completedScenes: ["a", "b"], lastActiveAt: now, masteryLevel: "completed" as const };
+    const gate = evaluateStageGate(course({
+      stages: getStagesForSystemMode("new"), currentStageIndex: 1, aiLearningClassroomId: "current",
+      students: ["new", "old", "started", "done"].map(id => ({ id, name: id, joinedAt: now, stageProgress: {} })),
+      aiLearningProgress: { done: progress, old: { ...progress, studentId: "old", classroomId: "previous" },
+        started: { ...progress, studentId: "started", completedScenes: ["a"] },
+        removed: { ...progress, studentId: "removed", completedScenes: [] } },
+    }));
+    expect(gate.canAdvance).toBe(true);
+    expect(gate.warnings).toMatchObject([{ code: "unmet-goals", targetIds: ["new", "old", "started"],
+      message: expect.stringContaining("未开始 1 人、记录待核实 1 人、学习中 1 人") }]);
+  });
   it("uses lightweight resource gates for the new system and requires a real practice artifact", () => {
     const previousMode = process.env.NEXT_PUBLIC_OPENPBL_SYSTEM_MODE;
     process.env.NEXT_PUBLIC_OPENPBL_SYSTEM_MODE = "new";

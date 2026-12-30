@@ -63,38 +63,74 @@ const DEFAULT_MAX_ASSET_BYTES = 8 * 1024 * 1024;
 export function createAssetFetcher(options?: InlineOptions): FetchAsset {
   const fetchImpl = options?.fetchImpl ?? fetch;
   const maxBytes = options?.maxAssetBytes ?? DEFAULT_MAX_ASSET_BYTES;
-  const cache = new Map<string, Promise<{ bytes: Uint8Array; contentType: string } | null>>();
+  // This allowance covers unique external assets, not the teacher's original
+  // audio or video blobs. Oversized URLs keep the existing partial-export warning.
+  let remaining = options?.maxTotalBytes ?? 64 * 1024 * 1024;
+  const cache = new Map<string, ReturnType<FetchAsset>>();
+  let slots = 4;
+  const waiting: Array<() => void> = [];
 
-  return function fetchAsset(url: string) {
-    const cached = cache.get(url);
-    if (cached) return cached;
-    const promise = (async () => {
-      const MAX_ATTEMPTS = 3;
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        try {
-          const res = await fetchImpl(url);
-          if (!res.ok) {
-            // permanent client errors (e.g. 404, 403): don't retry
-            if (res.status !== 429 && res.status < 500) return null;
-            // transient server/rate-limit error: fall through to retry
-            if (attempt === MAX_ATTEMPTS) return null;
-          } else {
-            const buf = new Uint8Array(await res.arrayBuffer());
-            if (buf.byteLength > maxBytes) return null;
-            const contentType =
-              res.headers.get('content-type')?.split(';')[0]?.trim() || guessMime(url);
-            return { bytes: buf, contentType };
-          }
-        } catch {
-          // network error (connection reset, ECONNRESET, etc.)
-          if (attempt === MAX_ATTEMPTS) return null;
+  async function read(response: Response) {
+    const declared = Number(response.headers.get('content-length'));
+    if (!response.body || declared > Math.min(maxBytes, remaining)) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (size + value.byteLength > maxBytes || value.byteLength > remaining) {
+          await reader.cancel().catch(() => {});
+          return null;
         }
-        // backoff before next attempt (150ms, 300ms)
-        await new Promise((r) => setTimeout(r, 150 * attempt));
+        remaining -= value.byteLength;
+        size += value.byteLength;
+        chunks.push(value);
+      }
+    } finally { reader.releaseLock(); }
+    if (chunks.length === 1) return chunks[0]!;
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+    return bytes;
+  }
+  async function fetchUncached(url: string) {
+    if (slots > 0) slots--;
+    else await new Promise<void>(resolve => waiting.push(resolve));
+    try {
+      for (let attempt = 1; attempt <= 3 && remaining > 0; attempt++) {
+        try {
+          const res = await fetchImpl(url, { signal: AbortSignal.timeout(30_000) });
+          if (res.ok) {
+            const bytes = await read(res);
+            if (!bytes) return null;
+            const contentType = res.headers.get('content-type')?.split(';')[0]?.trim() || guessMime(url);
+            return { bytes, contentType };
+          }
+          await res.body?.cancel().catch(() => {});
+          if (res.status !== 429 && res.status < 500) return null;
+        } catch {
+          // Retry transient network failures within the same byte allowance.
+        }
+        if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 150 * attempt));
       }
       return null;
-    })();
-    cache.set(url, promise);
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else slots++;
+    }
+  }
+  return function fetchAsset(url: string) {
+    let promise = cache.get(url);
+    if (!promise) {
+      promise = fetchUncached(url);
+      cache.set(url, promise);
+    }
     return promise;
   };
 }

@@ -355,7 +355,7 @@ export async function resumeSavedCourseDesignFirstDraft(
       const { generationPolicyVersion } = resolveCourseGenerationPolicyPins(request, 'saved-job');
       const capacity = await prepareTeachingPageCapacity(outlines, {
         nativeLectureAuthoring: true,
-        ...nativeCapacityTypography(nativePromptVersionForPolicy(generationPolicyVersion)),
+        ...nativeCapacityTypography(nativePromptVersionForPolicy(generationPolicyVersion, request.authoringProjectionPolicy)),
         adoptedDisplayText: adoptedDisplayTextForPolicy(generationPolicyVersion),
         nonPptOutlineIds: outlines.filter((page) => usesFullPageTeachingAnimation(page, {
           enableInteractiveWhiteboard: request.options?.enableInteractiveWhiteboard,

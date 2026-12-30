@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { OpenMaicResourcePlayer } from '@/components/openmaic-bridge/openmaic-resource-player';
 import { PreparationShell, preparationThemeClassName } from "@/components/teacher/preparation-shell";
+import { useVisibilityPolling } from "@/hooks/use-visibility-polling";
 import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
 import { courseEditorHref, resolvePreparationReturnHref } from "@/lib/courses/preparation-navigation";
 import { CourseCoverSettings } from "@/components/teacher/course-cover-settings";
@@ -128,6 +129,10 @@ function MissingArtifact({ courseId, label }: { courseId: string; label: string 
 
 export function CourseDesignWorkspace() {
   const params = useParams<{ id: string }>();
+  return <WorkspaceEditor key={params.id} params={params} />;
+}
+
+function WorkspaceEditor({ params }: { params: { id: string } }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user, refresh } = useSession();
@@ -139,7 +144,7 @@ export function CourseDesignWorkspace() {
   const [draft, setDraft] = useState<Course | null>(null);
   const [active, setActive] = useState<CourseDesignWorkspaceSectionKey>(initialSection);
   const [dirty, setDirty] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const cleanRevision = useRef(0);
   const [saving, setSaving] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string>();
@@ -164,37 +169,34 @@ export function CourseDesignWorkspace() {
     return lectureSectionId ? [lectureSectionId] : [];
   });
 
-  async function loadWorkspace(quiet = false) {
-    if (!params?.id) return;
-    if (!quiet) setLoading(true);
-    try {
-      const response = await fetch(`/api/courses/${encodeURIComponent(params.id)}/design-workspace`, { cache: "no-store" });
-      const body = await response.json() as WorkspacePayload & { message?: string };
-      if (!response.ok) throw new Error(body.message || "无法读取课程设计");
-      setPayload(body);
-      if (!dirty) setDraft(cloneCourse(body.course));
-      setError(undefined);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "无法读取课程设计");
-    } finally {
-      if (!quiet) setLoading(false);
-    }
-  }
-
-  async function onLaunchUpdated() {
-    await Promise.all([loadWorkspace(true), refresh("teacher")]);
-  }
-
-  useEffect(() => { void loadWorkspace(); }, [params?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const classroomJobActive = payload?.jobs.classroom
     && ["queued", "running", "cancelling"].includes(payload.jobs.classroom.status);
-  useEffect(() => {
-    if (!classroomJobActive) return;
-    const timer = window.setInterval(() => void loadWorkspace(true), 2_500);
-    return () => window.clearInterval(timer);
-  }, [classroomJobActive, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
-
+  const sync = useVisibilityPolling({
+    scopeKey: params.id,
+    paused: saving || working,
+    intervalMs: classroomJobActive ? 2_500 : false,
+    request: async (signal) => {
+      const revision = editRevision.current;
+      const response = await fetch(`/api/courses/${encodeURIComponent(params.id)}/design-workspace`, { cache: "no-store", signal });
+      const body = await response.json() as WorkspacePayload & { message?: string };
+      if (!response.ok) throw new Error(body.message || "无法读取课程设计");
+      return { body, revision };
+    },
+    onData: ({ body, revision }) => {
+      setPayload(body);
+      if (revision === editRevision.current && cleanRevision.current === revision) {
+        setDraft(cloneCourse(body.course));
+        setError(undefined);
+      }
+    },
+  });
+  async function loadWorkspace() {
+    sync.invalidate();
+    await sync.refresh();
+  }
+  async function onLaunchUpdated() {
+    await Promise.all([loadWorkspace(), refresh("teacher")]);
+  }
 
   const statuses = useMemo(() => {
     if (!payload) return null;
@@ -240,6 +242,7 @@ export function CourseDesignWorkspace() {
   }
 
   async function request(body: Record<string, unknown>, adopt = true): Promise<WorkspacePayload> {
+    sync.invalidate();
     const response = await fetch(`/api/courses/${encodeURIComponent(params.id)}/design-workspace`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -248,22 +251,25 @@ export function CourseDesignWorkspace() {
     const result = await response.json() as WorkspacePayload & { message?: string };
     if (!response.ok) throw new Error(result.message || "操作失败，请重试");
     setPayload(result);
-    if (adopt) setDraft(cloneCourse(result.course));
+    if (adopt && cleanRevision.current === editRevision.current) setDraft(cloneCourse(result.course));
     return result;
   }
 
   async function save(section = active): Promise<boolean> {
     if (!draft || section === "classroom") return true;
-    if (saving) return false;
+    if (saving || working) return false;
     const submittedRevision = editRevision.current;
     setSaving(true);
     setError(undefined);
     try {
-      const result = await request({ action: "save", section, expectedVersion: payload?.course.version, data: dataForSection(draft, section) }, false);
+      const result = await request({ action: "save", section, expectedVersion: draft.version, data: dataForSection(draft, section) }, false);
       if (submittedRevision !== editRevision.current) {
+        // Only our own acknowledged save may advance the base of subsequent edits.
+        setDraft(current => current && ({ ...current, version: result.course.version }));
         toast.success("已保存提交的修改", { description: "保存期间的新修改仍保留在当前页面，请继续保存。" });
         return false;
       }
+      cleanRevision.current = submittedRevision;
       setDraft(cloneCourse(result.course));
       setDirty(false);
       toast.success("课程设计已保存", { description: `${COURSE_DESIGN_WORKSPACE_SECTIONS.find((item) => item.key === section)?.label}已写入课程草稿。` });
@@ -319,6 +325,7 @@ export function CourseDesignWorkspace() {
     if (!payload || (!pendingNavigation && !pendingHref)) return;
     const target = pendingNavigation;
     const href = pendingHref;
+    cleanRevision.current = ++editRevision.current;
     setDraft(cloneCourse(payload.course));
     setDirty(false);
     setPendingNavigation(null);
@@ -333,10 +340,13 @@ export function CourseDesignWorkspace() {
     }
   }
 
+  const requiresCleanDraft = dirty || saving || working;
+
   async function confirmCurrent(target: CourseDesignWorkspaceSectionKey) {
+    if (!draft || requiresCleanDraft || cleanRevision.current !== editRevision.current) return;
     setWorking(true);
     try {
-      await request({ action: "confirm-current", target, expectedVersion: payload?.course.version });
+      await request({ action: "confirm-current", target, expectedVersion: draft.version });
       toast.success("已保留当前内容", { description: "该环节已经核对，待更新标记已清除。" });
     } catch (cause) {
       toast.error("操作失败", { description: cause instanceof Error ? cause.message : "请稍后重试" });
@@ -371,9 +381,11 @@ export function CourseDesignWorkspace() {
     }
   }
 
-  if (loading) return <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare"><div className="grid min-h-[60vh] place-items-center text-sm text-stone-500"><LoaderCircle className="mr-2 animate-spin" size={18} />正在打开课程设计工作台…</div></PreparationShell>;
-  if (!draft || !payload || !statuses) return <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare"><div className="grid min-h-[60vh] place-items-center px-6 text-center text-sm text-red-700">{error || "课程设计无法打开"}</div></PreparationShell>;
+  if (!payload && !sync.error) return <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare"><div className="grid min-h-[60vh] place-items-center text-sm text-stone-500"><LoaderCircle className="mr-2 animate-spin" size={18} />正在打开课程设计工作台…</div></PreparationShell>;
+  if (!draft || !payload || !statuses) return <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare"><div className="grid min-h-[60vh] place-items-center px-6 text-center text-sm text-red-700">{error || sync.error || "课程设计无法打开"}</div></PreparationShell>;
 
+  const conflict = dirty && draft.version !== payload.course.version;
+  const alert = error || (conflict ? "课程已在其他页面更新。当前修改仍保留，请核对新版本后再保存。" : sync.error);
   const current = COURSE_DESIGN_WORKSPACE_SECTIONS.find((item) => item.key === active)!;
   const currentPending = payload.pendingUpdates.filter((item) => item.target === active);
   const generationFailure = savedGenerationFailure(payload.jobs);
@@ -424,12 +436,12 @@ export function CourseDesignWorkspace() {
           </ol>
         </section>
 
-        {error ? <div className="mb-4 rounded-[10px] border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">{error}</div> : null}
-        {currentPending.length ? <ImpactNotice pending={currentPending} onConfirm={() => void confirmCurrent(active)} onOpen={(target) => selectSection(target)} working={working} /> : null}
+        {alert ? <div role="alert" className="mb-4 rounded-[10px] border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">{alert}</div> : null}
+        {currentPending.length ? <ImpactNotice pending={currentPending} onConfirm={() => void confirmCurrent(active)} onOpen={(target) => selectSection(target)} disabled={requiresCleanDraft} /> : null}
 
-        <section className="overflow-hidden rounded-[14px] border border-stone-200 bg-white">
+        <fieldset disabled={working} className="min-w-0 overflow-hidden rounded-[14px] border border-stone-200 bg-white">
           <SectionHeader eyebrow={`${current.phase} · ${STATUS_LABEL[statuses[active]]}`} title={current.label} description={current.description} />
-          {active === "materials" ? <MaterialsEditor course={draft} edit={edit} onCoverUpdated={() => loadWorkspace(true)} onLaunchUpdated={onLaunchUpdated} replaceDisabled={dirty || saving || working} /> : null}
+          {active === "materials" ? <MaterialsEditor course={draft} edit={edit} onCoverUpdated={loadWorkspace} onLaunchUpdated={onLaunchUpdated} replaceDisabled={requiresCleanDraft} /> : null}
           {active === "stage-plan" ? <StagePlanEditor course={draft} edit={edit} /> : null}
           {active === "knowledge" ? <KnowledgeEditor course={draft} edit={edit} /> : null}
           {active === "timing" ? <TimingEditor course={draft} edit={edit} /> : null}
@@ -446,14 +458,14 @@ export function CourseDesignWorkspace() {
               working={working}
             />
           ) : null}
-        </section>
+        </fieldset>
       </main>
 
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-stone-200 bg-white/95 px-4 py-3 shadow-[0_-10px_30px_rgba(28,25,23,0.08)] backdrop-blur">
         <div className="mx-auto flex max-w-[1500px] flex-wrap items-center justify-between gap-3">
           <SaveStatus state={saving ? "saving" : error && dirty ? "error" : dirty ? "unsaved" : "saved"} onRetry={() => void save()} />
           <div className="flex items-center gap-2">
-            {active !== "classroom" ? <button className="inline-flex min-h-11 items-center gap-2 rounded-[8px] bg-[var(--pbl-teacher)] px-5 text-sm font-bold text-white disabled:opacity-50" disabled={!dirty || saving} onClick={() => void save()} type="button">{saving ? <LoaderCircle className="animate-spin" size={16} /> : <Save size={16} />}保存{current.shortLabel}</button> : null}
+            {active !== "classroom" ? <button className="inline-flex min-h-11 items-center gap-2 rounded-[8px] bg-[var(--pbl-teacher)] px-5 text-sm font-bold text-white disabled:opacity-50" disabled={!dirty || saving || working} onClick={() => void save()} type="button">{saving ? <LoaderCircle className="animate-spin" size={16} /> : <Save size={16} />}保存{current.shortLabel}</button> : null}
           </div>
         </div>
       </div>
@@ -475,7 +487,7 @@ export function CourseDesignWorkspace() {
   );
 }
 
-function ImpactNotice({ pending, onConfirm, onOpen, working }: { pending: CourseDesignWorkspacePendingUpdate[]; onConfirm: () => void; onOpen: (key: CourseDesignWorkspaceSectionKey) => void; working: boolean }) {
+function ImpactNotice({ pending, onConfirm, onOpen, disabled }: { pending: CourseDesignWorkspacePendingUpdate[]; onConfirm: () => void; onOpen: (key: CourseDesignWorkspaceSectionKey) => void; disabled: boolean }) {
   const sourceLabels = [...new Set(pending.map((item) => COURSE_DESIGN_WORKSPACE_SECTIONS.find((section) => section.key === item.source)?.label ?? item.source))];
   const manual = pending.some((item) => item.includesManualEdits);
   return (
@@ -490,7 +502,7 @@ function ImpactNotice({ pending, onConfirm, onOpen, working }: { pending: Course
         </div>
         <div className="flex gap-2">
           <button className="min-h-10 rounded-[8px] border border-amber-400 bg-white px-3 text-xs font-bold text-amber-900" onClick={() => onOpen(pending[0]!.target)} type="button">核对本环节</button>
-          <button className="min-h-10 rounded-[8px] bg-amber-800 px-3 text-xs font-bold text-white disabled:opacity-50" disabled={working} onClick={onConfirm} type="button">确认沿用当前内容</button>
+          <button className="min-h-10 rounded-[8px] bg-amber-800 px-3 text-xs font-bold text-white disabled:opacity-50" disabled={disabled} onClick={onConfirm} type="button">确认沿用当前内容</button>
         </div>
       </div>
     </aside>
@@ -525,13 +537,15 @@ function MaterialsEditor({ course, edit, onCoverUpdated, onLaunchUpdated, replac
           <p className="mt-3 text-sm text-stone-600">已选择 {course.content.textbookSelections?.length ?? 0} 个教材版本</p>
           <p className="mt-1 text-sm text-stone-600">{course.content.courseEvidence?.mappings?.length ?? 0} 条知识依据映射</p>
         </div>
-        <CourseCoverSettings
-          key={course.id}
-          courseId={course.id}
-          courseName={course.name}
-          coverImageUrl={course.coverImageUrl}
-          onUpdated={onCoverUpdated}
-        />
+        <fieldset className="min-w-0" disabled={replaceDisabled}>
+          <CourseCoverSettings
+            key={course.id}
+            courseId={course.id}
+            courseName={course.name}
+            coverImageUrl={course.coverImageUrl}
+            onUpdated={onCoverUpdated}
+          />
+        </fieldset>
         {course.content.teachingRequirements?.items.length ? <div className="rounded-[10px] border border-violet-200 bg-violet-50 p-4"><div className="flex items-center gap-2 text-sm font-bold text-violet-950"><ShieldCheck size={17} />教学要求与阶段任务</div><ul className="mt-3 space-y-2 text-xs leading-5 text-violet-900">{course.content.teachingRequirements.items.map((item) => <li key={item.id}>• {teachingRequirementResponsibility(item, pack) === "learner-activity" ? "学生阶段任务" : "讲授责任"}：{item.text}</li>)}</ul>{course.content.teachingRequirements.conflicts.length ? <p className="mt-3 border-t border-violet-200 pt-3 text-xs font-bold text-amber-800">还有 {course.content.teachingRequirements.conflicts.length} 项来源冲突需要在资源包中处理。</p> : null}</div> : null}
       </aside>
     </div>

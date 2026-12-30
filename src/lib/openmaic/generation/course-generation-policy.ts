@@ -79,6 +79,8 @@ export type CourseGenerationPolicyPins = {
   interactiveGenerationPolicy?: InteractiveGenerationPolicy;
   spotlightScopeVersion?: SpotlightScopeVersion;
   pageGuidancePolicy?: 'bound-page-guidance-v1';
+  /** New authoring only. Missing on paid requests using the original wire format. */
+  authoringProjectionPolicy?: 'single-copy-v1';
   outputBudgetPolicy?: CourseOutputBudgetVersion;
   generationPolicyVersion?: CourseGenerationPolicyVersion;
   /** Retired experiments: new requests clear these; saved requests are refused. */
@@ -119,7 +121,13 @@ export function usesConfirmedMicrocourseBudget(policy?: HostMicrocoursePolicy): 
  * client/previous-job values after object spread. Saved requests are resolved
  * separately so retired experiments cannot silently buy different input. */
 export function newCourseGenerationExecutionPins() {
-  return { pageGuidancePolicy: 'bound-page-guidance-v1' as const, inputEncodingPolicy: undefined, generationSchedulingVersion: undefined, spotlightScopeVersion: SPOTLIGHT_SCOPE_VERSION as SpotlightScopeVersion };
+  return {
+    pageGuidancePolicy: 'bound-page-guidance-v1' as const,
+    authoringProjectionPolicy: 'single-copy-v1' as const,
+    inputEncodingPolicy: undefined,
+    generationSchedulingVersion: undefined,
+    spotlightScopeVersion: SPOTLIGHT_SCOPE_VERSION as SpotlightScopeVersion,
+  };
 }
 
 /** Only durable pre-pin jobs interpret absence as the exact previous contract.
@@ -130,7 +138,7 @@ export function resolveCourseGenerationPolicyPins(
   input: CourseGenerationPolicyPins = {},
   context: 'new-request' | 'saved-job' = 'new-request',
 ): Required<Pick<CourseGenerationPolicyPins, 'outputBudgetPolicy' | 'generationPolicyVersion'>>
-  & Pick<CourseGenerationPolicyPins, 'interactiveGenerationPolicy' | 'spotlightScopeVersion' | 'pageGuidancePolicy' | 'demoInteractionPolicy'> {
+  & Pick<CourseGenerationPolicyPins, 'interactiveGenerationPolicy' | 'spotlightScopeVersion' | 'pageGuidancePolicy' | 'demoInteractionPolicy' | 'authoringProjectionPolicy'> {
   if (input.spotlightScopeVersion !== undefined && input.spotlightScopeVersion !== SPOTLIGHT_SCOPE_VERSION) {
     throw Object.assign(new Error('Unsupported saved spotlight scope policy'), { code: 'GENERATION_POLICY_UNSUPPORTED' });
   }
@@ -144,6 +152,10 @@ export function resolveCourseGenerationPolicyPins(
     ? LEGACY_COURSE_OUTPUT_BUDGET_VERSION : COURSE_OUTPUT_BUDGET_VERSION);
   const generationPolicyVersion = input.generationPolicyVersion ?? (context === 'saved-job'
     ? LEGACY_COURSE_GENERATION_POLICY_VERSION : COURSE_GENERATION_POLICY_VERSION);
+  if (input.authoringProjectionPolicy !== undefined && (input.authoringProjectionPolicy !== 'single-copy-v1'
+    || generationPolicyVersion !== COURSE_GENERATION_POLICY_VERSION)) {
+    throw Object.assign(new Error('Unsupported saved authoring projection'), { code: 'GENERATION_POLICY_UNSUPPORTED' });
+  }
   if (![COURSE_OUTPUT_BUDGET_VERSION, LEGACY_COURSE_OUTPUT_BUDGET_VERSION].includes(outputBudgetPolicy)
     || ![COURSE_GENERATION_POLICY_VERSION, PREVIOUS_OBSERVATION_LED_GENERATION_POLICY_VERSION, PREVIOUS_COHERENT_PRESENTATION_GENERATION_POLICY_VERSION, PREVIOUS_VISIBLE_MATERIALS_GENERATION_POLICY_VERSION, PREVIOUS_SELECTION_GENERATION_POLICY_VERSION, PREVIOUS_MATERIAL_LIBRARY_GENERATION_POLICY_VERSION, PREVIOUS_TEXTBOOK_PROGRESSION_GENERATION_POLICY_VERSION, PREVIOUS_GOAL_LED_GENERATION_POLICY_VERSION, PREVIOUS_COHERENT_CASE_GENERATION_POLICY_VERSION, PREVIOUS_TEACHING_ARC_GENERATION_POLICY_VERSION, PREVIOUS_CONCISE_TOPIC_GENERATION_POLICY_VERSION, PREVIOUS_PPT_CASE_CONTEXT_GENERATION_POLICY_VERSION, PREVIOUS_TEACHER_EXPLANATION_GENERATION_POLICY_VERSION, PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION, PREVIOUS_BACKGROUND_GENERATION_POLICY_VERSION, PREVIOUS_VISUAL_TEACHING_GENERATION_POLICY_VERSION, PREVIOUS_CASE_STATE_GENERATION_POLICY_VERSION, PREVIOUS_ILLUSTRATED_GENERATION_POLICY_VERSION, PREVIOUS_GUIDED_GENERATION_POLICY_VERSION, PREVIOUS_MANUSCRIPT_FIRST_GENERATION_POLICY_VERSION, PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION, PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION, PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION, PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION, PREVIOUS_LEARNING_BOUNDARY_GENERATION_POLICY_VERSION, PREVIOUS_AUTHORITATIVE_GENERATION_POLICY_VERSION, PREVIOUS_SCOPED_DISPLAY_GENERATION_POLICY_VERSION, PREVIOUS_BOUND_DISPLAY_GENERATION_POLICY_VERSION, PREVIOUS_COURSE_GENERATION_POLICY_VERSION,
       PREVIOUS_PAGE_GENERATION_POLICY_VERSION,
@@ -152,6 +164,7 @@ export function resolveCourseGenerationPolicyPins(
     throw Object.assign(new Error('Unsupported saved course generation policy'), { code: 'GENERATION_POLICY_UNSUPPORTED' });
   }
   return { outputBudgetPolicy, generationPolicyVersion,
+    ...(input.authoringProjectionPolicy ? { authoringProjectionPolicy: input.authoringProjectionPolicy } : {}),
     ...(input.demoInteractionPolicy === 'single-best-page-v1' ? { demoInteractionPolicy: input.demoInteractionPolicy } : {}),
     ...(input.pageGuidancePolicy === 'bound-page-guidance-v1' ? { pageGuidancePolicy: input.pageGuidancePolicy } : {}),
     ...(input.spotlightScopeVersion ? { spotlightScopeVersion: input.spotlightScopeVersion } : {}),
@@ -189,7 +202,9 @@ export function usesActualQuizTiming(version: CourseGenerationPolicyVersion): bo
 }
 
 /** Pin native authoring bytes independently from deterministic draft handling. */
-export function nativePromptVersionForPolicy(version: CourseGenerationPolicyVersion): 'v8' | 'v9' | 'v10' | 'v11' | 'v12' | 'v13' | 'v14' | 'v15' | 'v16' | 'v17' {
+export function nativePromptVersionForPolicy(version: CourseGenerationPolicyVersion,
+  projection?: CourseGenerationPolicyPins['authoringProjectionPolicy']): import('./restored-slide-prompt').NativeReferencePromptVersion {
+  if (version === COURSE_GENERATION_POLICY_VERSION && projection === 'single-copy-v1') return 'v18';
   return version === COURSE_GENERATION_POLICY_VERSION ? 'v17'
     : version === PREVIOUS_OBSERVATION_LED_GENERATION_POLICY_VERSION ? 'v16'
     : version === PREVIOUS_COHERENT_PRESENTATION_GENERATION_POLICY_VERSION ? 'v15'

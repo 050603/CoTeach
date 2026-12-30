@@ -25,12 +25,13 @@ const mocks = vi.hoisted(() => {
   class PreparationError extends Error {
     constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
   }
-  return { speechKey: vi.fn(), speechVoice: vi.fn(), speechProviders: vi.fn(), after: vi.fn(), background: vi.fn(() => true), claim: vi.fn(), run: vi.fn(), find: vi.fn(), packageJob: vi.fn(), create: vi.fn(), update: vi.fn(), replace: vi.fn(), resolve: vi.fn(), preparation: vi.fn(), references: vi.fn(), promote: vi.fn(), resume: vi.fn(), savedResume: vi.fn(), checkpoints: vi.fn(), authorize: vi.fn(), course: vi.fn(), recover: vi.fn(), managedRecover: vi.fn(), recoveryCapability: vi.fn(), textbookEvidence: vi.fn(), GenerationRecoveryError, TestLessonPromotionError, TestLessonSelectionError, SavedCourseDesignFirstDraftResumeError, PreparationError };
+  return { speechKey: vi.fn(), speechVoice: vi.fn(), speechProviders: vi.fn(), after: vi.fn(), background: vi.fn(() => true), claim: vi.fn(), run: vi.fn(), find: vi.fn(), packageJob: vi.fn(), create: vi.fn(), update: vi.fn(), replace: vi.fn(), resolve: vi.fn(), preparation: vi.fn(), references: vi.fn(), promote: vi.fn(), resume: vi.fn(), savedResume: vi.fn(), checkpoints: vi.fn(), authorize: vi.fn(), course: vi.fn(), managedRecover: vi.fn(), recoveryCapability: vi.fn(), textbookEvidence: vi.fn(), GenerationRecoveryError, TestLessonPromotionError, TestLessonSelectionError, SavedCourseDesignFirstDraftResumeError, PreparationError };
 });
 vi.mock('next/server', async (importOriginal) => ({ ...await importOriginal<typeof import('next/server')>(), after: mocks.after }));
 vi.mock("@/lib/platform/template-access", () => ({ authorizeTemplateRequest: mocks.authorize }));
 vi.mock("@/lib/platform/pbl-template-repository", () => ({ loadPblTemplateCourse: vi.fn().mockResolvedValue({ id: "course-1" }) }));
 vi.mock("@/lib/course-generation/job-storage", () => ({ designGenerationJobs: { findUnique: mocks.find, create: mocks.create, update: mocks.update, replace: mocks.replace }, resourcePackageJobs: { findUnique: mocks.packageJob } }));
+vi.mock("@/lib/course-generation/course-queue", () => ({ readCourseQueueStatus: async () => null, courseQueueMessage: () => undefined }));
 vi.mock("@/lib/course-generation/capability", () => ({ isBackgroundCourseGenerationEnabled: mocks.background }));
 vi.mock('@/lib/course-generation/checkpoint-storage', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/course-generation/checkpoint-storage')>(),
@@ -44,7 +45,6 @@ vi.mock("@/lib/course-design/job-runner", () => ({
   resumeCourseDesignAfterOutlineReview: mocks.resume,
   claimQueuedCourseDesignJob: mocks.claim,
   runCourseDesignJob: mocks.run,
-  resumeRecoverableCourseDesignJob: mocks.recover,
   TestLessonPromotionError: mocks.TestLessonPromotionError,
   TestLessonSelectionError: mocks.TestLessonSelectionError,
 }));
@@ -110,7 +110,6 @@ describe("saved course design details", () => {
     mocks.authorize.mockResolvedValue("teacher-1");
     mocks.find.mockResolvedValue(null);
     mocks.checkpoints.mockResolvedValue({});
-    mocks.recover.mockResolvedValue(null);
     mocks.course.mockResolvedValue({ id: "course-1", content });
   });
 
@@ -261,12 +260,34 @@ describe("saved course design details", () => {
       complete: typeof tokenUsageIncomplete === 'boolean' ? !tokenUsageIncomplete : null });
   });
 
+  it.each(['queued', 'running'])('polls a %s step without loading the course, then refreshes details at review', async status => {
+    const teacherBrief = "课堂".repeat(20_000);
+    const running = { ...storedJob({ courseId: "course-1", teacherBrief }, status),
+      step: "knowledgePoints", queueTicketId: 4, executionId: status === "running" ? "execution-1" : null };
+    mocks.find.mockResolvedValue(running);
+    const url = "http://localhost/api/courses/course-1/design-generation";
+    const first = await (await GET(new NextRequest(url), context)).json();
+    expect(first.job.progressToken).toBeTruthy();
+    const poll = () => GET(new NextRequest(url, { headers: { "X-CoTeach-Progress": first.job.progressToken } }), context);
+    mocks.find.mockResolvedValue({ ...running, request: null, progress: 42 });
+    const progress = await (await poll()).json();
+    expect(progress.job.progress).toBe(42);
+    expect(progress.job).not.toHaveProperty("requestPreview");
+    expect(progress).not.toHaveProperty("blueprintPreview");
+    expect(JSON.stringify(progress).length).toBeLessThan(JSON.stringify(first).length / 10);
+    expect(mocks.course).toHaveBeenCalledOnce();
+    mocks.find.mockResolvedValue({ ...running, status: "review_available" });
+    const detail = await (await poll()).json();
+    expect(detail.job.requestPreview.teacherBrief).toEqual(teacherBrief);
+    expect(detail.blueprintPreview).toEqual(blueprintPreview);
+    expect(mocks.course).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["queued", "running", "completed", "failed", "cancelling", "cancelled", null])(
     "keeps saved page outlines and blueprints available outside the review window (%s)",
     async (status) => {
       const job = status ? storedJob({ courseId: "course-1" }, status) : null;
       mocks.find.mockResolvedValue(job);
-      mocks.recover.mockResolvedValue(job);
 
       const response = await GET(new NextRequest("http://localhost/api/courses/course-1/design-generation"), context);
 
@@ -275,11 +296,8 @@ describe("saved course design details", () => {
       expect(body).toMatchObject({ knowledgePreview: null, outlinePreview, blueprintPreview });
       expect(body.job?.status ?? null).toBe(status);
       expect(mocks.course).toHaveBeenCalledWith("course-1");
-      if (status === "failed") {
-        expect(mocks.recover).toHaveBeenCalledWith("course-1");
-      } else {
-        expect(mocks.recover).not.toHaveBeenCalled();
-      }
+      expect(mocks.find).toHaveBeenCalledOnce();
+      expect(mocks.managedRecover).not.toHaveBeenCalled();
     },
   );
 
@@ -304,7 +322,6 @@ describe("saved course design details", () => {
   it("returns teacher feedback without revealing stored failure or recovery diagnostics", async () => {
     const failed = { ...storedJob({ courseId: "course-1" }, "failed"), error: "JSON parse error at byte 42" };
     mocks.find.mockResolvedValue(failed);
-    mocks.recover.mockResolvedValue(failed);
     mocks.recoveryCapability.mockResolvedValue({ available: true, action: 'recover', strategy: 'recompile',
       reason: '优先复用完整首稿并重新编译；必要时只修复失败部分。', category: 'invalid-output', remainingContentCalls: 2 });
     const response = await GET(new NextRequest("http://localhost/api/courses/course-1/design-generation"), context);
@@ -314,20 +331,24 @@ describe("saved course design details", () => {
     expect(JSON.stringify(body.job)).not.toMatch(/JSON parse error|重新编译/);
   });
 
-  it("returns saved details alongside the job resumed by the existing recovery flow", async () => {
-    mocks.find.mockResolvedValue(storedJob({ courseId: "course-1" }, "failed"));
-    mocks.recover.mockResolvedValue(storedJob({ courseId: "course-1" }, "queued"));
-
-    const response = await GET(new NextRequest("http://localhost/api/courses/course-1/design-generation"), context);
-
-    expect(await response.json()).toMatchObject({
-      job: { status: "queued" },
-      knowledgePreview: null,
-      outlinePreview,
-      blueprintPreview,
-    });
-    expect(mocks.recover).toHaveBeenCalledWith("course-1");
-  });
+  it.each(["network connection timed out", "生成的数据结构不完整"])(
+    "reads a failed design once without requeueing it after %s", async (error) => {
+      const job = { ...storedJob({ courseId: "course-1", teacherBrief: "保留已有阶段", transientRecoveryCount: 1 }, "failed"), error };
+      mocks.find.mockResolvedValue(job);
+      const response = await GET(new NextRequest("http://localhost/api/courses/course-1/design-generation"), context);
+      expect(await response.json()).toMatchObject({
+        job: { status: "failed", version: job.version, requestPreview: { teacherBrief: "保留已有阶段" } },
+        knowledgePreview: null,
+        outlinePreview,
+        blueprintPreview,
+      });
+      expect(mocks.find).toHaveBeenCalledExactlyOnceWith({ where: { courseId: "course-1" } });
+      expect(mocks.recoveryCapability).toHaveBeenCalledWith("design", job);
+      for (const action of [mocks.packageJob, mocks.managedRecover, mocks.update, mocks.replace, mocks.create, mocks.run]) {
+        expect(action).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("returns empty previews before any course design has been saved", async () => {
     mocks.course.mockResolvedValue(undefined);
@@ -360,7 +381,7 @@ describe("saved course design details", () => {
     expect(await response.json()).toEqual({ error: "ACCESS_DENIED" });
     expect(mocks.find).not.toHaveBeenCalled();
     expect(mocks.course).not.toHaveBeenCalled();
-    expect(mocks.recover).not.toHaveBeenCalled();
+    expect(mocks.recoveryCapability).not.toHaveBeenCalled();
   });
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -539,6 +560,7 @@ describe("resource-package design generation admission", () => {
     expect(mocks.resolve).not.toHaveBeenCalled();
     expect(mocks.create.mock.calls[0][0].data.request).toMatchObject({ confirmedPreparation, teacherBrief: '保留推理过程', generationContractVersion: 3,
       outputBudgetPolicy: 'course-output-budget-v3', generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION,
+      authoringProjectionPolicy: 'single-copy-v1',
       learningEntryPolicy: 'budgeted-concrete-learning-entry-v1',
       sectionLecturePolicy: 'progressive-explanation-v4',
       studentTimeReservePercent: 15 });

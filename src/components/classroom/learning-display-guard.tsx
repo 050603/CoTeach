@@ -12,7 +12,7 @@ const DISMISSED_STORAGE_KEY = "openpbl.learning-display.dismissed.v1";
 type DisplayIssueKind = NonNullable<ReturnType<typeof getLearningDisplayIssue>>["kind"];
 
 export function isStudentLearningPath(pathname: string) {
-  return /^\/student\/(?:classroom|ai-learning|ai-collaboration|micro-lesson|activities|participations)\//u.test(pathname);
+  return /^\/student\/(?:classroom|ai-learning|ai-collaboration|activities|participations)\//u.test(pathname);
 }
 
 function readDisplay(): LearningDisplaySnapshot {

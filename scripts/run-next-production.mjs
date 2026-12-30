@@ -11,7 +11,7 @@ import { verifyCourseReadWorkerRuntime } from "./check-course-read-worker.mjs";
 import { materializeCourseReadPrismaRuntime } from "./lib/course-read-worker-artifact.mjs";
 import { materializeCourseGenerationWorkerRuntime } from './lib/course-generation-worker-dependencies.mjs';
 import { hasProductionLock, runProductionTask } from "./run-production-task.mjs";
-import { retainPdfRuntimeVersions, snapshotProductionAssets, verifyBuildAssetSnapshot, verifyProductionAssets, verifyReleaseReady, writeReleaseAssetManifest, writeReleaseReady } from "./lib/production-assets.mjs";
+import { retainPdfRuntimeVersions, snapshotProductionAssets, snapshotReleaseMigrations, verifyBuildAssetSnapshot, verifyProductionAssets, verifyReleaseReady, writeReleaseAssetManifest, writeReleaseReady } from "./lib/production-assets.mjs";
 
 const args = process.argv.slice(2);
 if (args.length === 0) {
@@ -167,6 +167,7 @@ child.on("exit", async (code, signal) => {
       await materializeCourseReadPrismaRuntime(path.resolve(distDir, "standalone"));
       const manifest = await publishMonacoRuntime({ distDir: path.resolve(distDir) });
       console.log(`Monaco browser runtime verified and published: ${manifest.version}/${manifest.treeSha256} (${manifest.fileCount} files)`);
+      await snapshotReleaseMigrations(process.cwd(), path.resolve(distDir, 'standalone'));
       await snapshotProductionAssets(process.cwd(), distDir);
     } catch (error) {
       console.error(`Could not finalize production runtime artifacts: ${error.message}`);

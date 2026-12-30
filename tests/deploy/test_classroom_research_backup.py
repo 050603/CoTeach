@@ -39,7 +39,7 @@ class ClassroomResearchBackupTest(unittest.TestCase):
     def package(self, name="fixture", classrooms=1, pending=0):
         target = backup.ROOT / "packages" / name
         target.mkdir(parents=True)
-        rows = {table: [] for table in backup.selectors(OFFERING)}
+        rows = {table: [] for table in backup.selectors(OFFERING, 1)}
         rows.update(CourseOffering=[{"id": OFFERING}], AiMessage=[{"id": "message", "content": "完整研究消息"}],
                     ClassroomInstance=[{"id": "instance"}] if classrooms else [], AuditOutbox=[])
         files = {}
@@ -58,6 +58,53 @@ class ClassroomResearchBackupTest(unittest.TestCase):
 
     def state_path(self, kind="session"):
         return backup.ROOT / "status" / (self.session["session"] + "-" + kind + ".json")
+
+    def test_legacy_inventory_and_anonymous_projection(self):
+        old, manifest = self.package()
+        self.assertEqual(backup.verify_package(old)["formatVersion"], 1)
+        extra = {"AnonymousSurveyResponse", "PeerReviewAssignment", "AssignmentGrade", "AssignmentFile", "AssignmentAttachment"}
+        self.assertEqual(set(backup.selectors(OFFERING)) - set(manifest["counts"]), extra)
+        manifest["formatVersion"] = 2
+        backup.write_json(old / "manifest.json", manifest)
+        with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+            backup.verify_package(old)
+        for table in extra:
+            file = old / (table + ".jsonl")
+            records = int(table == "AnonymousSurveyResponse")
+            file.write_text('{"activityId":"a","answers":{},"id":"linkable"}\n' if records else "")
+            manifest["counts"][table] = records
+            manifest["files"][file.name] = {"sha256": backup.local.sha256(file), "bytes": file.stat().st_size, "records": records}
+        manifest["dataDigest"] = hashlib.sha256(backup.canonical(manifest["files"]).encode()).hexdigest()
+        backup.write_json(old / "manifest.json", manifest)
+        with self.assertRaisesRegex(RuntimeError, "anonymous survey projection"):
+            backup.verify_package(old)
+
+    def test_rehashed_archive_still_rejects_personal_survey_receipts_and_open_answers(self):
+        target, manifest = self.package()
+
+        def replace(table, rows):
+            file = target / (table + ".jsonl")
+            file.write_text("".join(backup.canonical(row) + "\n" for row in rows))
+            manifest["counts"][table] = len(rows)
+            manifest["files"][file.name] = {"sha256": backup.local.sha256(file), "bytes": file.stat().st_size, "records": len(rows)}
+            manifest["dataDigest"] = hashlib.sha256(backup.canonical(manifest["files"]).encode()).hexdigest()
+            backup.write_json(target / "manifest.json", manifest)
+
+        survey = {"id": "private", "type": "FORM", "isOpen": False, "config": {"anonymous": True}}
+        replace("Activity", [survey])
+        replace("ActivityProgress", [{"activityId": "private", "enrollmentId": "identified"}])
+        self.assertEqual(backup.verify_package(target)["formatVersion"], 1)
+        manifest["formatVersion"] = 2
+        for table in set(backup.selectors(OFFERING)) - set(manifest["counts"]):
+            replace(table, [])
+        replace("AnonymousSurveyResponse", [{"activityId": "private", "answers": {"q": "response"}}])
+        with self.assertRaisesRegex(RuntimeError, "privacy boundary"):
+            backup.verify_package(target)
+        replace("ActivityProgress", [])
+        self.assertEqual(backup.verify_package(target)["formatVersion"], 2)
+        replace("Activity", [{**survey, "isOpen": True}])
+        with self.assertRaisesRegex(RuntimeError, "privacy boundary"):
+            backup.verify_package(target)
 
     def test_manifest_verification_detects_changed_bytes_inventory_counts_and_digest(self):
         target, manifest = self.package()

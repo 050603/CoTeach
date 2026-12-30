@@ -143,13 +143,19 @@ pnpm sync:update
 
 必需服务为 Web 和课程生成 worker；只重启部署前已运行且属于本项目的辅助服务，避免将校园 NAT64 和本地模型要求强加给公网主机。相应活跃服务才参与辅助健康检查。首次安装辅助服务或依赖发生变化时，仍按[首次部署](#首次部署)安装，更新工具不替代环境安装。
 
-成功须同时满足健康接口、PDF.js 资源以及两服务 MainPID 的实际工作目录与本次 `BUILD_ID` 一致。之后还应从本站域名验收登录及受影响功能。构建失败不会重启当前服务，但源码 checkout 已指向目标 SHA；排查完成前不要另行重启依赖源码的辅助服务。迁移使用本站数据库执行 `migrate deploy`，不清库；切旧代码不能撤销已执行的数据库迁移，失败不会自动宣称回滚成功。
+部署验收检查两个 MainPID 实际目录和构建编号、存活与带令牌的就绪探针、PDF.js 资源、当前 worker 的 PID 和 systemd InvocationID 对应的就绪日志，并核对本站 PostgreSQL 中唯一的课程生成领导锁及持锁连接名称。已启用且属于本站的代码运行器还须通过 `/health`。更新用户需要能读取自己的用户服务日志。探针默认读取项目的 `deploy/secrets`，代码运行器默认使用 3002 端口，站点覆盖时在执行更新命令的环境同步设置 `OPENPBL_SECRET_DIR`、`OPENPBL_CODE_RUNNER_PORT`。探针从文件读取令牌，不将其放入参数或日志。之后还应从本站域名验收登录及受影响功能。构建失败不会重启当前服务，但源码 checkout 已指向目标 SHA；排查完成前不要另行重启依赖源码的辅助服务。迁移使用本站数据库执行 `migrate deploy`，不清库；切旧代码不能撤销已执行的数据库迁移，失败不会自动宣称回滚成功。
+
+### 运行目录留存预览
+
+运行 `python3 deploy/preview-release-retention.py` 只输出本项目的候选清单和估计字节数。默认保留最近 30 天、最新 3 个有完成标记的构建、当前 staging、同用户进程工作目录和打开文件所用版本、用户服务与站点配置里的显式固定版本。不完整或无法辨认的目录也保留。用 `--days 60` 延长保留期，用多个 `--keep BUILD_ID` 指定外部站点、手工回滚点和静态资源仍在使用的构建。
+
+估计值只计单链接普通文件占用的磁盘块。共享块、快照、压缩和挂载点会影响实际回收量。应用外的代理、动态环境文件、其他用户以及仍在旧页面的浏览器需要另行核对。报告没有删除命令，不能用它直接批准清理。回收前先核对全部站点、历史 PDF.js 模块及 worker 的完整配对、回滚演练和备份回读。
 
 ## 更新流程
 
 1. 备份 PostgreSQL、上传文件、课堂数据和 `deploy/.deploy.env`。保留原 `PROVIDER_ENCRYPTION_KEY` 与 `JWT_SECRET`。
 2. 首次安装或辅助模型依赖变化时，运行 `python3 scripts/setup-survey-nlp.py` 和 `python3 scripts/setup-speech-alignment.py`。应用更新运行 `pnpm install --frozen-lockfile`，完成相关检查后执行 `pnpm build`。
-3. 构建成功后运行 `node scripts/run-next-production.mjs prepare`，生成不可变运行目录。核对待执行迁移；应用启动脚本从部署 Secret 加载目标数据库后自动执行已提交迁移。单独迁移使用 `pnpm db:migrate:prod`，执行环境必须明确指向相同目标库。
+3. 构建成功后运行 `node scripts/run-next-production.mjs prepare`，生成不可变运行目录。核对待执行迁移；新版本将 Prisma CLI、平台对应的 schema engine、schema、迁移目录与锁文件一起封存到 `release-migrations/` 并校验摘要。systemd 只执行所选不可变版本内的迁移。历史版本没有迁移包时跳过迁移，要求对应 schema 已存在。工作区的 `pnpm db:migrate:prod` 是独立管理命令，不能用于重启历史版本。
 4. 安装或更新 `deploy/systemd/` 下的应用、代码运行器、`openpbl-survey-nlp.service`、`openpbl-speech-alignment.service` 和 `openpbl-outbound-proxy.service`，执行 `systemctl --user daemon-reload` 后重启服务。
 5. 检查上表服务健康、应用实际运行版本，再完成教师登录、学生加入与相关课堂功能冒烟。代码运行器变化时同时重启并验证其独立服务。
 
@@ -189,7 +195,7 @@ runtime_server=$(node scripts/lib/production-runtime-release.mjs "$PWD" "${OPENP
 test -s "${runtime_server%/*}/workers/course-generation-worker.mjs"
 ```
 
-校验通过后，手动切换时更新两个服务各自生效的版本配置。常规部署管理的是两个 `90-openpbl-release.conf`。执行 `systemctl --user daemon-reload`，核实两项服务的有效版本相同，再执行 `systemctl --user restart openpbl.service openpbl-course-generation.service`。检查网页健康、worker 就绪和两个进程的运行目录，完成任务恢复检查。服务继续通过原 launcher 加载配置、等待依赖并应用已提交迁移。
+校验通过后，手动切换时更新两个服务各自生效的版本配置。常规部署管理的是两个 `90-openpbl-release.conf`。执行 `systemctl --user daemon-reload`，核实两项服务的有效版本相同，再执行 `systemctl --user restart openpbl.service openpbl-course-generation.service`。检查网页健康、worker 就绪和两个进程的运行目录，完成任务恢复检查。服务继续通过原 launcher 加载配置、等待依赖，并按所选版本的迁移包启动。
 
 解除固定版本前先验收待运行构建。同步恢复两项服务的原版本配置，再重新加载、重启并核对运行目录和健康。保留原有的其他 drop-in。隔离回归入口为 `node --test scripts/lib/production-runtime-release.test.mjs scripts/lib/course-generation-worker-runtime.test.mjs`。
 
@@ -210,6 +216,8 @@ AI 课堂右侧编辑接口 `/api/openmaic/agent/edit` 使用 SSE。所有 Nginx
 ## 后台任务与健康检查
 
 学生文档的自动段落批注已停用，`DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED` 不再控制或恢复该功能。旧自动批注和恢复接口返回 HTTP 410 与 `DOCUMENT_AUTOMATIC_REVIEW_RETIRED`；共享执行器启动时将遗留待执行文档审阅标为取消，保留原输入、历史批注与审计。学生主动发起的文稿检查、讨论和辅助任务继续可用，编程工作区不受影响。共享后台执行器的故障保留在就绪检查的 `documentReview` 诊断中，但不单独导致就绪失败。
+
+Web 服务可单独设置 `OPENPBL_STUDENT_AI_PROVIDER=openai`，将学生随课答疑、题后个性化追问及项目组员请求交给站点中已启用并指定默认模型的该供应商。未设置时沿用原路由。只使用服务端配置，保留组织边界，缺少指定配置时不回退到其他供应商。教师预览、统一讲题、评分和课程生成继续使用原配置。变更前核实代码后台队列无待恢复任务，确认供应商代理可用，重启 Web 后用合成问题分别核对两类请求。独立运行的课程生成 worker 无需设置此变量。
 
 代码主动审阅和代码任务建议由应用进程内的共享持久执行器处理，HTTP 202 表示任务已接收，最终完成以持久回执为准。默认合计最多8个后台执行，另有80个等待位置，每名学生串行，交互模型请求优先。等待与执行占位分别检查，不能在空闲时将执行位置当成额外等待位置；租约恢复或降低并发配置时保留全部已接收任务，暂时超出等待上限则停止接收新任务。输入、执行租约和准备结果保存在 `AiTask`，应用重启后接管未完成任务；准备结果已保存时只恢复数据库提交。真实模型执行最多自动恢复三轮，每轮保留原有模型与结构修复预算；仍失败时页面保留输入和明确重试入口。本地容量等待不消耗模型失败预算。
 
@@ -368,6 +376,10 @@ docker compose --env-file deploy/.deploy.env \
 ```
 
 启动后检查实际采集目标健康、至少两轮 `up{job="openpbl"}=1`、正数采集样本及规则评估健康；面板存活不能代替采集成功。宿主配置只列已启用的应用采集，未部署 exporter 的指标仍是未知。当前没有外部通知目的地，规则状态可在本机面板/API 查看，不能称作外部通知已经送达。停止时使用相同三个 Compose 文件，仅执行 `stop prometheus`，保留数据目录。
+
+systemd Web 默认启用 `OPENPBL_HOST_MONITORING=1`。本机备份的每分钟监测写出业务及备份卷可用比例、Web 与生成 worker 的重启次数，Web 读取本地状态并采集 Redis 内存。启用 TLS 时可在 `openpbl-local-backup-health.service` 的服务环境设置可读的 `OPENPBL_MONITORED_CERTIFICATE_FILE` 指向公开证书链文件，不要指定私钥。未配置的证书指标未知，已配置但无法读出的证书会触发缺采告警。挂载路径、作业身份、媒体文件名和凭据都不会进入指标标签。没有安装本机定时任务的站点可在 Web 环境设置 `OPENPBL_HOST_MONITORING=0`，并独立接入相应监测。
+
+日常存储扫描先记录候选，再重新枚举数据库与文件身份。发现新增缺失、候选变化、枚举不完整或删除失败时返回非零，并暂停后续清理。首次运行没有历史基线，会将当时的缺失全部报为新增。此后按路径摘要区分新增缺失与持续缺失，观察两项指标后再判断是否恢复。运行 `scripts/openpbl-production-service.sh cleanup-data --preview` 只扫描并更新仅属主可读的候选清单，不删除、不执行上传清理、不修改日常基线或运行状态。状态默认位于 `.openpbl-data/storage-cleanup/`，自定义 `STORAGE_CLEANUP_STATUS_DIR` 时需对 Web 和清理服务设置同一目录。验收可在 `deploy/monitoring/` 中运行 `promtool test rules *.rules.test.yml`，检查模拟故障触发与恢复。接通外部通知仍需独立配置和验证。
 
 完整 bridge 网络的 observability profile 仍使用 [原采集配置](monitoring/prometheus.yml)。不要在当前宿主直接启动整个 profile：Grafana 默认映射 `127.0.0.1:3002`，与代码运行器冲突，其余 exporter 也需适配实际端口后才能启用。异地支持绑定正式教学班的单次课堂研究备份，并保留旧账号与首课问卷手动入口，范围和有限调度见[备份说明](backup/README.md)。Nginx 的应用、WebSocket 和内部检查端口须与已安装服务一致。
 

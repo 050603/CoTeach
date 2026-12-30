@@ -38,6 +38,26 @@ const wait = getOrCreateRegisteredMetric(register, 'classroom_ai_admission_secon
   return histogram;
 });
 
+const firstAnswer = getOrCreateRegisteredMetric(register, 'classroom_ai_first_answer_seconds', () => new Histogram({
+  name: 'classroom_ai_first_answer_seconds', help: 'Time from request handling to the first answer text sent by the server.',
+  labelNames: ['feature', 'delivery'] as const, buckets: [0.25, 0.5, 1, 2, 3, 5, 8, 12, 20, 30, 60, 120],
+}));
+
+/** Excludes status, heartbeat and internal JSON. This is server timing, not browser paint. */
+export function firstAnswerTimer(feature: 'lecture-chat' | 'teacher-preview-lecture-chat' | 'document-collaboration' | 'code-collaboration',
+  started = performance.now()) {
+  let recorded = false;
+  return (text: unknown, delivery: 'stream' | 'receipt' = 'stream') => {
+    if (recorded || typeof text !== 'string' || !text.trim()) return;
+    recorded = true;
+    const durationMs = Math.round(performance.now() - started);
+    try {
+      firstAnswer.observe({ feature, delivery }, durationMs / 1000);
+      logger.info({ event: 'classroom-ai-first-answer', feature, delivery, durationMs }, 'First classroom AI answer sent');
+    } catch { /* Do not interrupt an answer if the metrics backend fails. */ }
+  };
+}
+
 export function recordAiCacheEvent(feature: string, outcome: 'hit' | 'miss' | 'joined'): void {
   try {
     cache.inc({ feature, outcome });

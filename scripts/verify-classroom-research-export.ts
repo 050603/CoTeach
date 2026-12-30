@@ -65,7 +65,8 @@ async function main() {
       ["export-09-no-membership", noMembership], ["export-10-explicit-foreign", explicitForeign]] as const) await message(id, owner.id);
     await message("export-11-bad-message-owner", valid.id, bob.id);
     await prisma.enrollment.update({ where: { id: enrollment.id }, data: { status: "WITHDRAWN" } });
-    const claims: AuthClaims = { sub: teacher.id, role: "teacher", sv: teacher.sessionVersion };
+    const claims: AuthClaims = { sub: teacher.id, role: "teacher", sv: teacher.sessionVersion,
+      username: teacher.username, displayName: teacher.displayName };
     const query = { type: "ai_messages", since: "2026-10-20T00:00:00Z", until: "2026-10-21T00:00:00Z" };
     const all = await exportOfferingResearch(claims, offering.id, query);
     const expected = ["export-01-valid", "export-02-valid", "export-03-null-offering", "export-04-offering-only"];
@@ -97,7 +98,8 @@ async function main() {
     const ai = await exportOfferingResearch(claims, offering.id, { type: "ai", includeContent: "true" });
     assert.ok("content" in ai.rows[0]);
     const validEvent = ai.rows.find(row => row.id === "export-event-valid") as { content: string | null };
-    const rejectedEvent = ai.rows.find(row => row.id === "export-event-wrong-owner") as { content: string | null; contentResolution: string };
+    const rejectedEvent = ai.rows.find(row => row.id === "export-event-wrong-owner");
+    assert.ok(rejectedEvent && "content" in rejectedEvent && "contentResolution" in rejectedEvent);
     assert.equal(validEvent.content, "Synthetic private answer: export-01-valid");
     assert.equal(rejectedEvent.content, null);
     assert.equal(rejectedEvent.contentResolution, "message_reference_unresolved");
@@ -108,9 +110,31 @@ async function main() {
     await prisma.aiTask.create({ data: { id: "export-foreign-task", offeringId: other.id, conversationId: foreign.id, createdById: alice.id, taskType: "DOCUMENT_COLLABORATION", status: "PENDING" } });
     await prisma.activitySubmission.create({ data: { id: "export-submission", activityId: activity.id, enrollmentId: enrollment.id, researchKey: enrollment.researchKey, activityVersion: 1, activitySnapshot: { title: "Original" }, payload: { answer: "Synthetic submitted answer" } } });
     await prisma.activitySubmission.create({ data: { id: "export-cross-submission", activityId: otherActivity.id, enrollmentId: enrollment.id, researchKey: enrollment.researchKey, activityVersion: 1, activitySnapshot: {}, payload: { answer: "Excluded malformed submission" } } });
+    const survey = await prisma.activity.create({ data: { chapterId: chapter.id, title: "Anonymous", type: "FORM", position: 1 } });
+    for (const activityId of [survey.id, survey.id, otherActivity.id]) {
+      await prisma.anonymousSurveyResponse.create({ data: { activityId, progressData: {
+        answers: { note: activityId === survey.id ? "Same anonymous answer" : "Other offering" },
+        submittedAt: timestamp.toISOString(), receiptId: "must-not-be-exported",
+      } } });
+    }
+    await prisma.activitySubmission.create({ data: { id: "export-resubmission", activityId: activity.id, enrollmentId: enrollment.id,
+      researchKey: enrollment.researchKey, activityVersion: 2, activitySnapshot: { title: "Revised" }, payload: { answer: "Revised" } } });
+    for (const submissionId of ["export-submission", "export-resubmission", "export-cross-submission"]) {
+      await prisma.assignmentGrade.create({ data: { submissionId, teacherId: teacher.id, score: 85, comment: "Review" } });
+    }
+    for (const id of ["export-file", "export-draft-file"]) {
+      await prisma.fileAsset.create({ data: { id, storageKey: id, originalName: "fixture.pdf", mimeType: "application/pdf",
+        size: BigInt(10), uploadedById: alice.id, offeringId: offering.id } });
+      await prisma.assignmentFile.create({ data: { id, offeringId: offering.id, activityId: activity.id, enrollmentId: enrollment.id, status: "READY" } });
+    }
+    await prisma.assignmentAttachment.create({ data: { fileId: "export-file", submissionId: "export-resubmission", fieldId: "attachment" } });
+    const artifact = await prisma.artifact.create({ data: { participationId: participation.id, title: "Peer work", type: "HTML" } });
+    const artifactVersion = await prisma.artifactVersion.create({ data: { artifactId: artifact.id, sequence: 1, sourceHtml: "<p>Fixture</p>" } });
+    await prisma.peerReviewAssignment.create({ data: { id: "export-review", instanceId: instance.id, reviewerParticipationId: bobParticipation.id,
+      targetParticipationId: participation.id, artifactVersionId: artifactVersion.id } });
     const fixture = path.join(directory, "fixture.json");
     await writeFile(fixture, JSON.stringify({ offeringId: offering.id, otherOfferingId: other.id, userId: alice.id, otherUserId: outsider.id,
-      enrollmentId: enrollment.id, instanceId: instance.id, conversations: [valid.id, nullOffering.id, offeringOnly.id],
+      enrollmentId: enrollment.id, surveyId: survey.id, instanceId: instance.id, conversations: [valid.id, nullOffering.id, offeringOnly.id],
       messages: [...expected, "export-11-bad-message-owner"], pendingTaskId: "export-pending" }));
     const integration = spawnSync("python3", ["tests/deploy/test_classroom_research_backup_db.py"], { encoding: "utf8", timeout: 90_000,
       env: { ...process.env, OPENPBL_RESEARCH_DB_INTEGRATION: "1", OPENPBL_RESEARCH_DB_FIXTURE: fixture } });

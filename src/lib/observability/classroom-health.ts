@@ -9,6 +9,7 @@ import { documentConversionHealth } from '@/lib/project-practice/document-conver
 import { documentReviewWorkerSnapshot } from '@/lib/ai-collaboration/document-review-worker';
 import { register, getOrCreateRegisteredMetric } from './metrics';
 import { pendingSaveReportSnapshot } from './pending-save-reports';
+import { refreshStorageHealthMetrics } from './storage-health';
 
 const gauge = (name: string, help: string) => getOrCreateRegisteredMetric(register, name,
   () => new Gauge({ name, help }));
@@ -23,6 +24,11 @@ const waiting = gauge('openpbl_postgres_lock_waiters', 'PostgreSQL server proces
 const activeAi = gauge('openpbl_classroom_ai_active', 'Active classroom model calls.');
 const pendingAi = gauge('openpbl_classroom_ai_pending', 'Interactive model calls waiting for capacity.');
 const pendingAudit = gauge('openpbl_ai_audit_outbox_pending', 'Durable audit batches awaiting database replay.');
+const oldestAudit = gauge('openpbl_ai_audit_oldest_timestamp_seconds', 'Oldest pending audit batch mtime, NaN for none or over 256 files.');
+const auditFailures = gauge('openpbl_ai_audit_replay_consecutive_failures', 'Consecutive failed replay cycles.');
+const auditWritten = gauge('openpbl_ai_audit_direct_events_total', 'Events acknowledged by direct writes in this process.');
+const auditDeferred = gauge('openpbl_ai_audit_deferred_events_total', 'Events durably queued by this process.');
+const auditReplayed = gauge('openpbl_ai_audit_replayed_events_total', 'Event replay acknowledgements in this process, including idempotent retries.');
 const quarantinedAudit = gauge('openpbl_ai_audit_outbox_quarantined', 'Invalid audit batches preserved for investigation and repair.');
 const backupAt = gauge('openpbl_local_backup_checkpoint_timestamp_seconds', 'Latest recoverable local database/files checkpoint.');
 const available = getOrCreateRegisteredMetric(register, 'openpbl_health_sample_available', () => new Gauge({
@@ -78,8 +84,15 @@ export async function refreshClassroomHealthMetrics(): Promise<void> {
         current_setting('max_connections')::int AS max
       FROM pg_stat_activity`,
     readFile(process.env.LOCAL_BACKUP_STATUS_FILE || path.resolve(process.env.UPLOAD_DIR || '.openpbl-data/uploads', '../local-backup/status/last-success.json'), 'utf8'),
-    readAiAuditOutboxCounts(),
+    readAiAuditOutboxCounts(true),
+    refreshStorageHealthMetrics(),
   ]);
+  const audit = outbox.status === 'fulfilled' ? outbox.value.telemetry : undefined;
+  oldestAudit.set(audit ? audit.oldestMs / 1000 : Number.NaN);
+  auditFailures.set(audit?.consecutiveFailures ?? Number.NaN);
+  auditWritten.set(audit?.directlyWritten ?? Number.NaN);
+  auditDeferred.set(audit?.deferred ?? Number.NaN);
+  auditReplayed.set(audit?.replayed ?? Number.NaN);
   pendingAudit.set(outbox.status === 'fulfilled' ? outbox.value.pending : Number.NaN);
   quarantinedAudit.set(outbox.status === 'fulfilled' ? outbox.value.quarantined : Number.NaN);
   available.labels('audit').set(Number(outbox.status === 'fulfilled'));
