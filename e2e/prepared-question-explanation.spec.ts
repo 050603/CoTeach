@@ -10,6 +10,8 @@ const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://127.0.0.1:3
 if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(baseURL).hostname)) {
   throw new Error('Prepared explanation fixtures require a local acceptance service.');
 }
+// First navigation can compile the complete player on a cold CI worker.
+test.setTimeout(90_000);
 test.use({ baseURL, serviceWorkers: 'block', reducedMotion: 'reduce' });
 
 const courseId = 'prepared-explanation-fixture';
@@ -131,7 +133,9 @@ async function mountPreparedLecture(page: Page, audioMode: 'stored' | 'missing' 
     }));
   });
   page.on('pageerror', error => pageErrors.push(error.message));
-  await page.routeWebSocket('**/*', socket => socket.close());
+  // The CI dev server needs its own connection to hydrate the page.
+  // Keep application sockets offline, including any off-origin target.
+  await page.routeWebSocket(url => url.host !== new URL(baseURL).host || !url.pathname.startsWith('/_next/'), socket => socket.close());
   await page.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -211,7 +215,7 @@ async function mountPreparedLecture(page: Page, audioMode: 'stored' | 'missing' 
   await page.goto(`${baseURL}/student/classroom/${courseId}`);
   const explain = page.getByRole('button', { name: '助教讲解', exact: true }).first();
   const reminder = page.getByRole('button', { name: '关闭提醒，继续学习', exact: true });
-  await expect(explain.or(reminder).first()).toBeVisible();
+  await expect(explain.or(reminder).first()).toBeVisible({ timeout: 20_000 });
   if (await reminder.isVisible()) await reminder.click();
   await expect(explain).toBeVisible();
   return { pageErrors, unexpected, tutorPosts, synthesisPosts, settingsReads };
