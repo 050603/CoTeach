@@ -162,7 +162,21 @@ for (const exitCode of [0, 2]) {
     await cp(path.join(repository, 'scripts/lib/http-upstream-policy.mjs'), path.join(f.root, 'scripts/lib/http-upstream-policy.mjs'));
     await cp(path.join(repository, 'scripts/lib/monaco-browser-bundle.mjs'), path.join(f.root, 'scripts/lib/monaco-browser-bundle.mjs'));
     await cp(path.join(repository, 'scripts/run-production-task.mjs'), path.join(f.root, 'scripts/run-production-task.mjs'));
-    await writeFile(path.join(f.root, 'scripts/lib/production-assets.mjs'), 'export async function snapshotProductionAssets() {} export async function verifyBuildAssetSnapshot() {} export async function verifyProductionAssets() {} export async function retainPdfRuntimeVersions() {} export async function writeReleaseAssetManifest() {} export async function writeReleaseReady() {} export async function verifyReleaseReady() {}');
+    await writeFile(path.join(f.root, 'scripts/lib/production-assets.mjs'), `
+      import { writeFile } from 'node:fs/promises';
+      import path from 'node:path';
+      export async function snapshotReleaseMigrations(root, output) {
+        if (root !== process.cwd() || output !== path.resolve('build/standalone')) throw new Error('wrong migration snapshot target');
+        await writeFile('migrations-finalized', 'fixture-only');
+      }
+      export async function snapshotProductionAssets() {}
+      export async function verifyBuildAssetSnapshot() {}
+      export async function verifyProductionAssets() {}
+      export async function retainPdfRuntimeVersions() {}
+      export async function writeReleaseAssetManifest() {}
+      export async function writeReleaseReady() {}
+      export async function verifyReleaseReady() {}
+    `);
     // Worker artifacts and campus entry checks have separate integration coverage.
     // This fixture exercises publication ordering after the child exits.
     await writeFile(path.join(f.root, 'scripts/lib/deployment-campus-entry.mjs'), `
@@ -205,9 +219,11 @@ for (const exitCode of [0, 2]) {
     });
     assert.equal(result.status, exitCode, result.stderr);
     if (exitCode === 0) {
+      assert.equal(await readFile(path.join(f.root, 'migrations-finalized'), 'utf8'), 'fixture-only');
       assert.equal(await readFile(path.join(f.root, 'worker-finalized'), 'utf8'), 'fixture-only');
       assert.deepEqual(await verifyMonacoRuntimeArtifact(f.distDir), f.manifest);
     } else {
+      await assert.rejects(readFile(path.join(f.root, 'migrations-finalized')), { code: 'ENOENT' });
       await assert.rejects(readFile(path.join(f.root, 'worker-finalized')), { code: 'ENOENT' });
       await assert.rejects(readdir(f.distDir), { code: 'ENOENT' });
     }
