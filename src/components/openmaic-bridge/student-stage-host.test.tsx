@@ -1532,8 +1532,13 @@ describe("StudentStageHost reporting modes", () => {
       posts.push(body);
       return Response.json({ success: true, data: { progress: body } });
     });
+    const listen = vi.spyOn(window, "addEventListener");
     const view = render(<StudentStageHost backHref="/student" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
     await view.findByText("stage-ready");
+    // React can commit the stage before its passive effects subscribe to
+    // navigation, exit and pagehide. Start playback after those effects run.
+    await waitFor(() => expect(listen).toHaveBeenCalledWith("pagehide", expect.any(Function)));
+    listen.mockRestore();
     const stage = renderedStage.props!;
     const capture = vi.fn<(pause?: boolean) => void>(() => stage.onSpeechRange?.("a", 0, 0.7999, 0.8));
     stage.playbackCaptureRef!.current = capture;

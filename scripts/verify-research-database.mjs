@@ -61,9 +61,11 @@ try {
     "--publish", publication, ...storage,
     "--env", "POSTGRES_HOST_AUTH_METHOD=trust", "pgvector/pgvector:0.8.6-pg16"]);
   started = true;
+  // The image runs a socket-only bootstrap server and then stops it. Wait
+  // for the TCP listener used by Prisma before creating the test database.
   let ready = false;
   for (let attempt = 0; attempt < 60; attempt += 1) {
-    const probe = spawnSync("docker", ["exec", container, "pg_isready", "-U", "postgres"], { stdio: "ignore", timeout: 5000 });
+    const probe = spawnSync("docker", ["exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"], { stdio: "ignore", timeout: 5000 });
     if (probe.status === 0) { ready = true; break; }
     await delay(500);
   }
@@ -77,7 +79,7 @@ try {
   cpSync(path.join(root, "prisma"), migrationRoot, { recursive: true });
   if (process.env.OPENPBL_VERIFY_RESEARCH_EXPORT_ONLY === "1") {
     // Exercise a clean install independently of the historical upgrade below.
-    command("docker", ["exec", container, "createdb", "-U", "postgres", "fresh_install"]);
+    command("docker", ["exec", container, "createdb", "-h", "127.0.0.1", "-U", "postgres", "fresh_install"]);
     await snapshotReleaseMigrations(root, temporary);
     const cwd = path.join(temporary, "release-migrations");
     const env = { ...environment, DATABASE_URL: databaseUrl.replace("/postgres?", "/fresh_install?"),
