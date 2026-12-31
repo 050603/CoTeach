@@ -220,7 +220,7 @@ export async function runCourseResourceRepairJob(job: CourseGenerationJob) {
             void progressTail.catch(() => undefined);
           });
         await progressTail; await assertCurrent(); return completed;
-      })), { courseId: job.courseId, onCallUsage: usage.onCallUsage });
+      })), { courseId: job.courseId, teacherId: request.actorId, onCallUsage: usage.onCallUsage });
     const changed = await jobs.updateMany({ where: owner, data: { status: 'completed', progress: 100,
       result: json({ ...result, completed: result.total }), completedAt: new Date(),
       executionId: null, executionOwner: null, leaseExpiresAt: null, message: '资源修复完成，请核对资源检查结果' } });

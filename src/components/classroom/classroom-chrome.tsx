@@ -1,60 +1,14 @@
 "use client";
 
 import { useMemo, type ReactNode } from "react";
-import { AlertTriangle, ArrowRight, BarChart3, Check, ChevronRight, Circle, ClipboardCheck, Info, MonitorUp, Route, UserRoundCheck } from "lucide-react";
-import type { AiSupportRecord, Course, TeacherFeedback } from "@/lib/session/types";
-import { detectInterventionSignals, evaluateStageGate, type InterventionSignal } from "@/lib/classroom/stage-gates";
+import { AlertTriangle, ArrowRight, BarChart3, Check, Info, MonitorUp, Route } from "lucide-react";
+import type { Course } from "@/lib/session/types";
+import { evaluateStageGate } from "@/lib/classroom/stage-gates";
 import { defaultTeacherPresentationView } from "@/lib/classroom/presentation";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/overlays";
 import gateStyles from "./stage-gate-dialog.module.css";
-
-export function StageProgress({ course, onSelect, readonly = false }: { course: Course; onSelect?: (index: number) => void; readonly?: boolean }) {
-  const total = course.stages.length;
-
-  return (
-    <nav aria-label="课堂阶段" className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--pbl-border)] bg-white shadow-[0_8px_26px_rgba(15,23,42,0.05)]">
-      <div className="flex min-h-[76px] items-center px-2 py-2 md:px-3">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
-          {course.stages.map((stage, index) => {
-            const current = index === course.currentStageIndex;
-            const done = index < course.currentStageIndex;
-            return (
-              <div className="flex shrink-0 items-center" key={stage.key}>
-                <button
-                  aria-current={current ? "step" : undefined}
-                  className={cn(
-                    "pbl-choice group flex min-h-11 items-center gap-2 rounded-lg border border-transparent px-3 text-sm font-semibold text-[var(--pbl-text-muted)]",
-                    !readonly && "hover:bg-[var(--pbl-surface-soft)]",
-                  )}
-                  disabled={readonly}
-                  onClick={() => onSelect?.(index)}
-                  type="button"
-                >
-                  <span
-                    className={cn(
-                      "grid size-6 shrink-0 place-items-center rounded-full text-[11px] font-bold",
-                      done && "bg-[var(--pbl-success)] text-white",
-                      current && "bg-[var(--pbl-teacher)] text-white",
-                      !done && !current && "border border-[var(--pbl-border-strong)] text-[var(--pbl-text-muted)]",
-                    )}
-                  >
-                    {done ? <Check aria-hidden="true" size={12} /> : index + 1}
-                  </span>
-                  <span className="whitespace-nowrap">{current && <span className="sr-only">当前阶段 </span>}{stage.label}</span>
-                </button>
-                {index < total - 1 ? (
-                  <ChevronRight aria-hidden="true" className="mx-1 shrink-0 text-[var(--pbl-border-strong)]" size={14} />
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </nav>
-  );
-}
 
 export function StageGateDialog({ course, onOpenChange, onConfirm, open, targetIndex, presentation = false, pending = false, error }: { course: Course; onOpenChange: (open: boolean) => void; onConfirm: () => void; open: boolean; targetIndex: number; presentation?: boolean; pending?: boolean; error?: string }) {
   const movingForward = targetIndex > course.currentStageIndex;
@@ -108,50 +62,4 @@ function GateSection({ icon, items, title, tone }: { icon: ReactNode; items: str
       <div><h4>{title}</h4><ul>{items.map((item) => <li key={item}>{item}</li>)}</ul></div>
     </section>
   );
-}
-
-export function TeacherInterventionQueue({ course, onSelect }: { course: Course; onSelect?: (signal: InterventionSignal) => void }) {
-  const signals = detectInterventionSignals(course);
-  if (!signals.length) return <p className="border-y border-[var(--pbl-border)] py-6 text-sm text-[var(--pbl-text-muted)]">当前没有需要教师决策的介入提示。AI 将继续承担常规讲解、支架和过程记录。</p>;
-  return (
-    <div className="divide-y divide-[var(--pbl-border)] border-y border-[var(--pbl-border)]">
-      {signals.map((signal) => (
-        <button className="grid w-full gap-2 py-4 text-left hover:bg-[var(--pbl-surface-soft)] sm:grid-cols-[minmax(0,1fr)_auto]" key={signal.id} onClick={() => onSelect?.(signal)} type="button">
-          <span>
-            <span className="flex items-center gap-2 font-semibold text-[var(--pbl-text-strong)]"><AlertTriangle className="text-[var(--pbl-warning)]" size={16} />{signal.title}</span>
-            <span className="mt-1 block text-sm leading-6 text-[var(--pbl-text-muted)]">{signal.whatHappened}</span>
-            <span className="mt-2 block text-sm"><strong className="font-semibold">建议：</strong>{signal.suggestedAction}</span>
-          </span>
-          <span className="self-start text-xs text-[var(--pbl-text-muted)]">{signal.targetIds.length} 个对象 · {signal.confidence === "high" ? "高置信" : "需核查"}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-export function AiContribution({ record, actions }: { record: AiSupportRecord; actions?: ReactNode }) {
-  return (
-    <article className="border-l-2 border-[var(--pbl-ai)] pl-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold text-[var(--pbl-text-strong)]">AI 正在做：{record.trigger}</h3>
-        <span className="text-xs text-[var(--pbl-text-muted)]">依据 {record.evidence.length} 条学习证据</span>
-      </div>
-      <p className="mt-2 text-sm leading-6 text-[var(--pbl-text-muted)]">{record.editedContent ?? record.diagnosis}</p>
-      <EvidenceList evidence={record.evidence} />
-      {actions ? <div className="mt-3 flex flex-wrap gap-2">{actions}</div> : null}
-    </article>
-  );
-}
-
-export function EvidenceList({ evidence }: { evidence: string[] }) {
-  return evidence.length ? <details className="mt-3 text-sm"><summary className="cursor-pointer font-semibold text-[var(--pbl-teacher)]">查看判断依据</summary><ul className="mt-2 space-y-1 text-[var(--pbl-text-muted)]">{evidence.map((item) => <li key={item}>· {item}</li>)}</ul></details> : <p className="mt-2 text-sm text-[var(--pbl-warning)]">尚未关联过程证据</p>;
-}
-
-export function FeedbackLanes({ feedback }: { feedback: TeacherFeedback[] }) {
-  const lanes = [
-    { key: "ai" as const, title: "AI 反馈", icon: <ClipboardCheck size={16} /> },
-    { key: "teacher" as const, title: "教师反馈", icon: <UserRoundCheck size={16} /> },
-    { key: "peer" as const, title: "同伴反馈", icon: <Circle size={13} /> },
-  ];
-  return <div className="grid gap-6 lg:grid-cols-3">{lanes.map((lane) => { const items = feedback.filter((item) => (item.sourceRole ?? "teacher") === lane.key); return <section key={lane.key}><h3 className="flex items-center gap-2 border-b border-[var(--pbl-border)] pb-2 font-semibold">{lane.icon}{lane.title}</h3>{items.length ? <div className="divide-y divide-[var(--pbl-border-soft)]">{items.map((item) => <article className="py-3" key={item.id}><p className="text-sm leading-6">{item.content}</p><EvidenceList evidence={item.evidence ?? []} /></article>)}</div> : <p className="py-4 text-sm text-[var(--pbl-text-muted)]">暂无反馈</p>}</section>; })}</div>;
 }

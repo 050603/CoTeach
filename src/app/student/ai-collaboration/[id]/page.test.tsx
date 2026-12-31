@@ -43,7 +43,6 @@ const course = {
 
 describe("student AI collaboration stage synchronization", () => {
   beforeEach(() => {
-    vi.stubEnv("NEXT_PUBLIC_OPENPBL_SYSTEM_MODE", "new");
     navigation.replace.mockReset();
     course.status = "teaching";
     course.currentStageIndex = 0;

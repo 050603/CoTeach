@@ -12,6 +12,12 @@ import type { AuthClaims } from "../src/lib/auth/session";
 import type { ActionEnvelope, ActionAck } from "../src/lib/courses/contracts";
 import type { ClassroomSubmission, KnowledgeLectureAttempt, StudentAiProgress } from "../src/lib/session/types";
 
+function savedProgress(state: Prisma.JsonValue): StudentAiProgress {
+  const progress = (state as { aiLearningProgress?: StudentAiProgress } | null)?.aiLearningProgress;
+  assert.ok(progress && Array.isArray(progress.completedScenes), "Expected stored classroom progress");
+  return progress;
+}
+
 async function main() {
   const marker = process.env.OPENPBL_VERIFICATION_MARKER;
   assert.match(marker ?? "", /^openpbl-research-check-[0-9a-f-]{36}$/);
@@ -63,6 +69,16 @@ async function main() {
       const draft: ClassroomSubmission = { id: randomUUID(), courseId: instance.id, studentId: user.id, groupId: groupViewId, studentName: user.displayName, type: "document", stageKey: "make", title: user.username, content: `<p>${user.username}-initial</p>`, status: "draft", version: 1, createdAt: now, updatedAt: now };
       return { user, enrollment, participation, group, token, claims, draft };
     }));
+    const teacher = teachers[1];
+    const teacherAccess = (sv = teacher.sessionVersion) => resolveLegacyCourseAccess({
+      sub: teacher.id, role: "teacher", sv, displayName: teacher.displayName, username: teacher.username,
+    }, instance.id, "read", prisma);
+    assert.deepEqual((await teacherAccess()).instanceScope, { accessible: true, offeringId: offering.id, version: 1 });
+    assert.equal((await teacherAccess(teacher.sessionVersion + 1)).accessible, false);
+    await prisma.courseTeacher.deleteMany({ where: { offeringId: offering.id, userId: teacher.id } });
+    assert.equal((await teacherAccess()).accessible, false);
+    await prisma.courseTeacher.create({ data: { offeringId: offering.id, userId: teacher.id } });
+    assert.equal((await teacherAccess()).accessible, true);
     const readAccess = () => resolveLegacyCourseAccess(students[0].claims, instance.id, "read", prisma);
     const aiScope = (student = students[0], { courseId = instance.id, studentId = student.user.id, write = false } = {}) =>
       authenticateLegacyAiStudent(new Request("http://localhost/api/ai-collaboration/document", {
@@ -76,13 +92,13 @@ async function main() {
     assert.equal((await aiScope(students[0], { studentId: students[1].user.id }) as Response).status, 403);
     assert.equal((await aiScope(students[0], { courseId: randomUUID() }) as Response).status, 404);
     assert.deepEqual(await readAccess(), { accessible: true,
-      studentInstanceScope: { accessible: true, offeringId: offering.id, version: 1 } });
+      instanceScope: { accessible: true, offeringId: offering.id, version: 1 } });
     try {
       for (const [stored, expected] of [[17, 17], ["17", 1], [null, 1]] as const) {
         await prisma.classroomInstance.update({ where: { id: instance.id }, data: {
           runtimeConfig: { version: stored, currentStageIndex: 2 },
         } });
-        assert.equal((await readAccess()).studentInstanceScope?.version, expected,
+        assert.equal((await readAccess()).instanceScope?.version, expected,
           "Fresh SQL scope retains number-only event version semantics");
       }
     } finally {
@@ -239,7 +255,7 @@ async function main() {
     // normal make-stage save does not exercise this lecture-stage admission.
     const { enterProjectEarly, setEarlyProjectAccess } = await import("../src/lib/courses/early-project-access-service");
     const { getStudentEarlyProjectEntry } = await import("../src/lib/classroom/early-project-access");
-    const { loadInstanceCourse } = await import("../src/lib/db/v2-course-projection");
+    const { json, loadInstanceCourse } = await import("../src/lib/db/v2-course-projection");
     const { createClassroomTimingState } = await import("../src/lib/classroom/timing");
     const earlyTag = randomUUID();
     const earlyClassroomId = `early-entry-${earlyTag}`;
@@ -253,7 +269,7 @@ async function main() {
     earlyDesign.content.knowledgeLectureSections = [{ id: earlySectionId, title: "Concurrency fixture", order: 0,
       sceneOutlineIds: [earlyScenes[0].outlineId], quizOutlineId: earlyScenes[1].outlineId, knowledgePointIds: [], estimatedMinutes: 2 }];
     const earlyVersion = await prisma.classroomTemplateVersion.create({ data: { templateId: earlyTemplate.id, version: 1,
-      status: "PUBLISHED", snapshot: JSON.parse(JSON.stringify(encodePblTemplate(earlyDesign))) } });
+      status: "PUBLISHED", snapshot: json(encodePblTemplate(earlyDesign)) } });
     const earlyActivity = await prisma.activity.create({ data: { chapterId: chapter.id, title: "Early entry", type: "CLASSROOM", position: 1, isOpen: true } });
     const earlyLectureIndex = earlyDesign.stages.findIndex(stage => stage.key === "ai-learning");
     const earlyMakeIndex = earlyDesign.stages.findIndex(stage => stage.key === "make");
@@ -276,7 +292,7 @@ async function main() {
           submittedAt: new Date().toISOString(), gradingSource: "server", gradingStatus: "failed", score: 0, maxScore: 10,
           knowledgePointIds: [], questions: [] }] };
       const workspace = await prisma.studentProjectWorkspace.create({ data: { participationId: participation.id,
-        projectState: { aiLearningProgress: JSON.parse(JSON.stringify(progress)), document: "<p>Existing project draft</p>".repeat(100) } } });
+        projectState: { aiLearningProgress: json(progress), document: "<p>Existing project draft</p>".repeat(100) } } });
       return { student, participation, workspace };
     }));
     const earlyTeacher: AuthClaims = { sub: teachers[0].id, role: "teacher", username: teachers[0].username,
@@ -340,7 +356,7 @@ async function main() {
     const progressInput = { studentId: students[0].user.id, classroomId: "verification-classroom", currentSceneIndex: 1, totalScenes: 2, completedScenes: ["scene-a"], completionModelVersion: 2, masteryLevel: "in-progress" as const, lastActiveAt: new Date().toISOString() };
     const runtimeBeforeProgress = (await prisma.classroomInstance.findUniqueOrThrow({ where: { id: instance.id } })).runtimeConfig as Record<string, unknown>;
     const preservedRuntime = { ...runtimeBeforeProgress, version: "2147483648", progressRetentionProbe: { text: "完整课堂状态".repeat(2000), nested: [null, { enabled: true }] } };
-    await prisma.classroomInstance.update({ where: { id: instance.id }, data: { runtimeConfig: JSON.parse(JSON.stringify(preservedRuntime)) } });
+    await prisma.classroomInstance.update({ where: { id: instance.id }, data: { runtimeConfig: json(preservedRuntime) } });
     await verifyWriteRollback("first progress", () => persistStudentAiProgress(instance.id, students[0].user.id, progressInput), "StudentProjectWorkspace", true);
     await persistStudentAiProgress(instance.id, students[0].user.id, progressInput);
     assert.deepEqual((await prisma.classroomInstance.findUniqueOrThrow({ where: { id: instance.id } })).runtimeConfig,
@@ -400,7 +416,7 @@ async function main() {
     const timingClassroomId = `timing-classroom-${timingTag}`;
     const timingDesign = createPblTemplateCourse(timingTemplate.id, { name: "Timing", aiLearningClassroomId: timingClassroomId });
     const timingTemplateVersion = await prisma.classroomTemplateVersion.create({ data: { templateId: timingTemplate.id, version: 1,
-      status: "PUBLISHED", snapshot: JSON.parse(JSON.stringify(encodePblTemplate(timingDesign))) } });
+      status: "PUBLISHED", snapshot: json(encodePblTemplate(timingDesign)) } });
     const timingInstance = await prisma.classroomInstance.create({ data: { activityId: timingActivity.id,
       templateVersionId: timingTemplateVersion.id, status: "TEACHING", runtimeConfig: { version: 1, stageVersion: 4, currentStageIndex: 2 } } });
     const timingStudents = await settleConcurrent(Array.from({ length: 30 }, async (_, i) => {
@@ -425,7 +441,7 @@ async function main() {
     assert.ok(beforeTiming); assert.equal(beforeTiming.version, 31); assert.equal(beforeTiming.stageVersion, 4);
     assert.equal(Object.keys(beforeTiming.aiLearningProgress ?? {}).length, 30);
     const timingStage = beforeTiming.stages[beforeTiming.currentStageIndex]!.key;
-    const timingCommand = (requestId = randomUUID(), stageVersion = 4, stageKey = timingStage): ActionEnvelope => ({ requestId, expectedVersion: 1,
+    const timingCommand = (requestId: string = randomUUID(), stageVersion = 4, stageKey = timingStage): ActionEnvelope => ({ requestId, expectedVersion: 1,
       action: { type: "SET_UI_STATE", payload: { courseId: timingInstance.id, patch: {},
         intent: { type: "initialize-classroom-timing", baseStageVersion: stageVersion, stageKey } } } });
     const timingCommands = [timingCommand(), timingCommand()];
@@ -512,11 +528,11 @@ async function main() {
           readyTimingLock(backend.pid); await releaseTiming;
         }, { timeout: 10_000 });
         void heldTiming.catch(rejectTimingLock);
-        let pendingTiming: Promise<{ status: "fulfilled"; value: ActionAck } | { status: "rejected"; reason: unknown }> | undefined;
+        let pendingTiming: Promise<PromiseSettledResult<ActionAck>> | undefined;
         let revoked = false;
         try {
           const blocker = await readyTiming;
-          const command = replay ? timingCommands[0] : timingCommand(randomUUID(), pausedTiming!.stageVersion!);
+          const command: ActionEnvelope = replay ? timingCommands[0] : timingCommand(randomUUID(), pausedTiming!.stageVersion!);
           pendingTiming = executeCourseAction(timingInstance.id, command, timingClaims[0]).then(
             value => ({ status: "fulfilled" as const, value }), reason => ({ status: "rejected" as const, reason }));
           let waiters: Array<{ pid: number }> = [];
@@ -531,9 +547,8 @@ async function main() {
           assert.equal(waiters.length, 1, `${revocation.name}/${replay ? "replay" : "new"}: exact owned row blocker must block the one real command`);
           await revocation.apply(); revoked = true;
           releaseTimingLock(); await heldTiming;
-          const result = await pendingTiming;
+          const result: PromiseSettledResult<ActionAck> = await pendingTiming;
           assert.equal(result.status, "rejected");
-          if (result.status !== "rejected") throw new Error("Revoked timing command unexpectedly succeeded");
           assert.equal((result.reason as { status: number }).status, 403);
           assert.equal((result.reason as { code: string }).code, "FORBIDDEN");
           assert.deepEqual(await timingSnapshot(), before, `${revocation.name}: no timing, workspace, participation, event or receipt change`);
@@ -661,8 +676,7 @@ async function main() {
           assert.equal(after.events.length, before.events.length + 1);
           assert.equal(after.events.filter(event => event.idempotencyKey === receiptKey).length, 1);
           assert.equal(published.length, 1, "Exactly the committed write publishes; replay/rollback never does");
-          assert.deepEqual(JSON.parse(JSON.stringify(playbackProgress((after.workspace.projectState as { aiLearningProgress: StudentAiProgress }).aiLearningProgress))),
-            JSON.parse(JSON.stringify(acknowledged)));
+          assert.deepEqual(json(playbackProgress(savedProgress(after.workspace.projectState))), json(acknowledged));
         } finally {
           release(); await Promise.allSettled([blocker, ...(first ? [first] : []), ...(replay ? [replay] : [])]);
           unsubscribeCourseEvents(instance.id, listener);
@@ -686,7 +700,7 @@ async function main() {
     try {
       const corruptions: Prisma.DomainEventUncheckedUpdateInput[] = [{ actorId: students[1].user.id }, { offeringId: foreignOffering.id },
         { classroomInstanceId: otherInstance.id }, { participationId: students[1].participation.id }, { eventType: "UNRELATED_EVENT" },
-        { payload: { ...(progressReceipt.payload as Prisma.JsonObject), response: { ...progressReplies[0], classroomId: "foreign-classroom" } } as Prisma.InputJsonValue }];
+        { payload: json({ ...(progressReceipt.payload as Prisma.JsonObject), response: { ...progressReplies[0], classroomId: "foreign-classroom" } }) }];
       for (const data of corruptions) {
         await prisma.domainEvent.update({ where: { id: progressReceipt.id }, data });
         try {
@@ -821,8 +835,8 @@ async function main() {
       assert.deepEqual(await persistKnowledgeLectureAttempt(initialQuiz[index]), initialQuiz[index].attempt);
       await assert.rejects(persistKnowledgeLectureAttempt({ ...initialQuiz[index], attempt: { ...initialQuiz[index].attempt, questions: [{ ...initialQuiz[index].attempt.questions[0], rawAnswer: "Changed answer" }] } }), error => (error as Error).message === "QUIZ_ALREADY_SUBMITTED");
       const workspace = await prisma.studentProjectWorkspace.findUniqueOrThrow({ where: { participationId: student.participation.id } });
-      const progress = (workspace.projectState as { aiLearningProgress: { completedScenes: string[]; knowledgeLectureAttempts: KnowledgeLectureAttempt[]; knowledgeLectureTutorThreads: unknown[] } }).aiLearningProgress;
-      assert.equal(progress.completedScenes.length, 2); assert.equal(progress.knowledgeLectureAttempts.length, 1); assert.equal(progress.knowledgeLectureTutorThreads.length, index === 0 ? 2 : 1);
+      const progress = savedProgress(workspace.projectState);
+      assert.equal(progress.completedScenes.length, 2); assert.equal(progress.knowledgeLectureAttempts?.length, 1); assert.equal(progress.knowledgeLectureTutorThreads?.length, index === 0 ? 2 : 1);
       const context = await loadKnowledgeLectureContext(instance.id, student.user.id);
       assert.equal(context?.aiLearningClassroomId, "verification-classroom"); assert.deepEqual(context.students, [{ id: student.user.id }]);
       assert.deepEqual(Object.keys(context.aiLearningProgress), [student.user.id]); assert.equal(context.aiLearningProgress[student.user.id].knowledgeLectureAttempts?.length, 1);
@@ -849,7 +863,7 @@ async function main() {
       let waiting = false;
       for (let attempt = 0; attempt < 40; attempt++) {
         const rows = await observer.$queryRaw<Array<{ count: bigint }>>`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`;
-        if (rows[0].count > 0n) { waiting = true; break; }
+        if (rows[0].count > 0) { waiting = true; break; }
         await delay(25);
       }
       assert.ok(waiting, "Observe a student transaction waiting on closure before releasing the row lock");

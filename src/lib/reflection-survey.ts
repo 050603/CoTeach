@@ -119,15 +119,6 @@ export function reflectionSurveyScoreValues(
   return values;
 }
 
-export function reflectionSurveyAverage(
-  reflections: Iterable<ReflectionRecord>,
-  key: keyof Pick<ReflectionSurveyResponseV1, "aiHelpfulness" | "systemUsability" | "reuseIntention">,
-): number | null {
-  const values = reflectionSurveyScoreValues(reflections, key);
-  if (!values.length) return null;
-  return Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 10) / 10;
-}
-
 export function reflectionSurveyDistribution(
   reflections: Iterable<ReflectionRecord>,
   key: keyof Pick<ReflectionSurveyResponseV1, "aiHelpfulness" | "systemUsability" | "reuseIntention">,

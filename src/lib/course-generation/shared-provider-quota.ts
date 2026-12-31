@@ -50,7 +50,21 @@ const REDIS_CLOCK = `
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 `;
+// Only a fenced, unsent attempt may refund its rolling budgets. A provider
+// refusal or an unknown outcome still counts, even after its permit is freed.
+const REFUND_UNSENT = `
+local function refundUnsent(accountActive, modelActive, id)
+  local account = string.sub(accountActive, 1, -8)
+  local model = string.sub(modelActive, 1, -8)
+  redis.call('ZREM', account .. ':requests', id)
+  redis.call('HDEL', account .. ':tokens', id)
+  redis.call('ZREM', model .. ':requests', id)
+  redis.call('HDEL', model .. ':tokens', id)
+  redis.call('HDEL', model .. ':short-input', id)
+end
+`;
 const READ_LOCAL_WORK = `
+${REFUND_UNSENT}
 local function readLocalWork(activeKey, localKey)
   local prefix = string.sub(activeKey, 1, -8)
   local models = {}
@@ -63,6 +77,7 @@ local function readLocalWork(activeKey, localKey)
       if work.phase == 'pending' then
         -- A pending reservation cannot send without advancing this exact
         -- record first. A dead caller between Redis and the ledger is safe to release.
+        refundUnsent(activeKey, work.model, id)
         redis.call('ZREM', activeKey, id)
         redis.call('ZREM', work.model, id)
         redis.call('ZREM', prefix .. ':kind:' .. work.kind .. ':active', id)
@@ -299,24 +314,35 @@ if fair then
   redis.call('ZADD', KEYS[24], 'NX', now, id)
   redis.call('HSET', KEYS[23], id, cjson.encode(candidate))
   redis.call('PEXPIRE', KEYS[23], 120000); redis.call('PEXPIRE', KEYS[24], 120000)
-  local function waiting(delay)
-    return {0, delay, tonumber(redis.call('GET', KEYS[27]) or '0')}
+  local function waiting(delay, nextId)
+    local sequence = tonumber(redis.call('GET', KEYS[27]) or '0')
+    if ARGV[32] and nextId then return {0, delay, sequence, nextId} end
+    return {0, delay, sequence}
   end
   if cooldown > now then return waiting(cooldown - now) end
-  if not withinQuota(candidate) or not paced(candidate) then redis.call('HSET', KEYS[8], 'backloggedAt', now); return waiting(250) end
+  local eligible = withinQuota(candidate) and paced(candidate)
+  if not eligible then
+    redis.call('HSET', KEYS[8], 'backloggedAt', now)
+    -- A released account slot may have woken a waiter whose model is
+    -- still full. Find the runnable owner once, not on every blocked poll.
+    if ARGV[32] ~= 'handoff' or redis.call('ZCARD', KEYS[1]) >= target then return waiting(250) end
+  end
   local teacherActive = {}
   for _, entry in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
     local owner = redis.call('HGET', KEYS[25], entry)
     if owner then teacherActive[owner] = (teacherActive[owner] or 0) + 1 end
   end
   local function precedes(a, b)
-    if b and a.ticket and b.ticket then
+    -- A durable submission ticket orders equally served teachers and each
+    -- teacher's courses. It does not buy another share of this account.
+    if not b then return true end
+    if a.active ~= b.active then return a.active < b.active end
+    if a.turn ~= b.turn then return a.turn < b.turn end
+    if a.ticket and b.ticket then
       if a.ticket ~= b.ticket then return a.ticket < b.ticket end
       if (a.pagePriority or 2) ~= (b.pagePriority or 2) then return (a.pagePriority or 2) < (b.pagePriority or 2) end
-      return a.arrival < b.arrival or (a.arrival == b.arrival and a.id < b.id)
     end
-    return not b or a.active < b.active or (a.active == b.active and (a.turn < b.turn
-      or (a.turn == b.turn and (a.arrival < b.arrival or (a.arrival == b.arrival and a.id < b.id)))))
+    return a.arrival < b.arrival or (a.arrival == b.arrival and a.id < b.id)
   end
   local candidates = {}
   local draining = {}
@@ -346,7 +372,7 @@ if fair then
       winner = waiting
     end
   end
-  if not winner or winner.id ~= id then return waiting(250) end
+  if not eligible or not winner or winner.id ~= id then return waiting(250, winner and winner.id) end
   exclusive = oversized(candidate)
   redis.call('HSET', KEYS[25], id, teacher)
   redis.call('ZADD', KEYS[26], redis.call('INCR', KEYS[27]), teacher)
@@ -382,6 +408,11 @@ if KEYS[31] then
   redis.call('HSET', KEYS[31], id, cjson.encode({model=KEYS[2], streamPool=ARGV[28] or KEYS[2], kind=ARGV[16],
     phase='pending', oversized=exclusive, expiresAt=now + ${LOCAL_WORK_LEASE_MS}}))
 end
+-- Two simultaneous releases can both identify the same winner. Once that
+-- permit is claimed, pass any remaining spare capacity to another probe.
+if ARGV[32] == 'handoff' and redis.call('ZCARD', KEYS[1]) < target and redis.call('ZCARD', KEYS[14]) > 0 then
+  return {1, 0, 1}
+end
 return {1, 0}
 `;
 const TOUCH_LOCAL_WORK_SCRIPT = `
@@ -413,6 +444,10 @@ if #KEYS >= 4 and tonumber(ARGV[2] or '-1') >= 0 then
 end
 return 1
 `;
+const RELEASE_UNSENT_PROVIDER_QUOTA_SCRIPT = `
+${REFUND_UNSENT}
+refundUnsent(KEYS[1], KEYS[2], ARGV[1])
+${RELEASE_PROVIDER_QUOTA_SCRIPT}`;
 const RELEASE_PACED_PROVIDER_QUOTA_SCRIPT = `
 local id = ARGV[1]
 if redis.call('ZSCORE', KEYS[2], id) then
@@ -529,13 +564,35 @@ function drainCancelledProvider(signal: AbortSignal, stopHeartbeat: () => void) 
   });
   return { deadline, dispose() { clearTimeout(timer); signal.removeEventListener('abort', abort); } };
 }
-async function wait(ms: number, signal?: AbortSignal) {
-  if (signal?.aborted) throw abortReason(signal);
-  await new Promise<void>((resolve, reject) => {
-    const onAbort = () => { clearTimeout(timer); reject(abortReason(signal!)); };
-    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    if (signal?.aborted) { signal.removeEventListener('abort', onAbort); onAbort(); }
+// These are hints, never grants. Wake just one local probe per release. Redis
+// may redirect it to another eligible teacher / model. Timers cover remote
+// releases, missed wakeups and window expiry without a pub/sub dependency.
+const sleepingProbes = new Map<string, Map<string, () => void>>();
+function wakeQuotaProbe(account: string, nextId?: string) {
+  const waiters = sleepingProbes.get(account);
+  const wake = nextId ? waiters?.get(nextId) : waiters?.values().next().value;
+  wake?.();
+}
+function waitForRetry(ms: number, signal: AbortSignal, receipt?: ProviderQuotaLeaseReceipt) {
+  signal.throwIfAborted();
+  return new Promise<boolean>(resolve => {
+    const waiters = receipt && (sleepingProbes.get(receipt.account) ?? new Map<string, () => void>());
+    const done = (handoff: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      if (receipt && waiters) {
+        waiters.delete(receipt.leaseId);
+        if (!waiters.size) sleepingProbes.delete(receipt.account);
+      }
+      resolve(handoff);
+    };
+    const onAbort = () => done(false);
+    const timer = setTimeout(() => done(false), ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (receipt && waiters) {
+      waiters.set(receipt.leaseId, () => done(true));
+      sleepingProbes.set(receipt.account, waiters);
+    }
   });
 }
 function retryAfter(error: unknown): number | undefined {
@@ -613,6 +670,11 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
   });
   let receipt: ProviderQuotaLeaseReceipt = { schemaVersion: 1, account: quota.account, model, leaseId: randomUUID(), epoch, kind: request.kind };
   let unsentProbeRetries = 0;
+  let handoff = false;
+  // Subscribe before yielding the local slot. Never await this backoff while
+  // holding it. Infrastructure retries must keep their own full delay.
+  const defer = (delayMs: number, waiting?: ProviderQuotaLeaseReceipt) =>
+    ({ admitted: false as const, resume: waitForRetry(delayMs, admission.signal, waiting) });
   const waitingAccounts = new Set<string>();
   let watching: Set<() => void> | undefined;
   let watchingKey: string | undefined;
@@ -637,7 +699,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
       watching.add(admission.noteDispatch);
       localAdmissionWaiters.set(dispatchKey, watching);
     }
-    const result = await withGenerationResource(request.kind, async (): Promise<{ admitted: false; waitMs: number } | { admitted: true; value: T | Promise<T> }> => {
+    const result = await withGenerationResource(request.kind, async (): Promise<ReturnType<typeof defer> | { admitted: true; value: T | Promise<T> }> => {
       const client = await getClient();
       let values: unknown;
       try {
@@ -647,7 +709,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
           String(quota.accountQuota.requestsPerMinute ?? 0), String(quota.accountQuota.tokensPerMinute ?? 0),
           String(quota.modelQuota.requestsPerMinute ?? 0), String(quota.modelQuota.tokensPerMinute ?? 0), String(quota.tokens), providerCanIncrease(quota.group) ? '1' : '0', epoch, receipt.account, request.providerId, quota.group?.id ?? '', request.kind, dispatchBinding, request.kind, String(quota.kindConcurrency), String(dispatchRevision), requestClass, String(quota.coreReserved), teacher,
           String(window?.windowMs ?? 0), String(window?.requests ?? 0), String(window?.tokens ?? 0), String(pacingInput), String(pacingOutput), String(window?.maxInFlight ?? 0),
-          keys({ account: receipt.account, model: request.wireModelId ? digest(request.wireModelId) : model })[1], String(currentGenerationExecution()?.queueTicketId ?? ''), request.modelId ?? request.kind, String(currentGenerationExecution()?.pagePriority ?? 2)] });
+          keys({ account: receipt.account, model: request.wireModelId ? digest(request.wireModelId) : model })[1], String(currentGenerationExecution()?.queueTicketId ?? ''), request.modelId ?? request.kind, String(currentGenerationExecution()?.pagePriority ?? 2), handoff ? 'handoff' : 'poll'] });
         if (!Array.isArray(values) || values.length < 2) throw new Error('Invalid shared quota response');
       } catch (error) {
         // An acquire response can be lost after Redis reserved a permit. No
@@ -655,9 +717,10 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
         // this exact receipt instead of leaking capacity or buying a retry.
         let settled = true;
         try { await request.onSettled?.(receipt, 'not-sent'); } catch { settled = false; }
-        const released = await boundedQuotaEval(client, RELEASE_PROVIDER_QUOTA_SCRIPT, {
+        const released = await boundedQuotaEval(client, RELEASE_UNSENT_PROVIDER_QUOTA_SCRIPT, {
           keys: releaseKeys(receipt), arguments: [receipt.leaseId],
         }).catch(() => null);
+        if (Number(released) === 1) wakeQuotaProbe(receipt.account);
         admission.signal.throwIfAborted();
         if (settled && Number(released) === 1 && request.durableLedger === 'postgres' && unsentProbeRetries < 2
           && error && typeof error === 'object' && 'code' in error && error.code === 'REDIS_COMMAND_TIMEOUT') {
@@ -665,7 +728,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
           // Back off outside the local slot so sibling pages can keep advancing.
           receipt = { ...receipt, leaseId: randomUUID() };
           unsentProbeRetries++;
-          return { admitted: false, waitMs: 1_000 * unsentProbeRetries + Math.floor(Math.random() * 500) };
+          return defer(1_000 * unsentProbeRetries + Math.floor(Math.random() * 500));
         }
         throw error instanceof SharedProviderQuotaUnavailable ? error : new SharedProviderQuotaUnavailable('领取派发名额', error);
       }
@@ -675,22 +738,26 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
           throw Object.assign(new Error('供应商额度账号绑定身份尚未激活或与数据库不一致，已暂停新派发'), { code: 'PROVIDER_QUOTA_BINDING_CONFLICT', isRetryable: false });
         }
         quota = resolveQuota(request); receipt.account = quota.account; identity = `${quota.account}:${model}:${request.kind}`;
-        return { admitted: false, waitMs: 250 };
+        return defer(250);
       }
       if (Number(values[0]) === -4) {
         await refreshGenerationScheduling(true);
         if (currentGenerationSchedulingConfig().revision <= dispatchRevision) throw Object.assign(new Error('共享账号额度配置版本领先于本进程，已暂停旧配置派发'), { code: 'PROVIDER_QUOTA_CONFIG_STALE', isRetryable: true });
-        return { admitted: false, waitMs: 50 };
+        return defer(50);
       }
       if (Number(values[0]) === -1) {
         epoch = await ensureProviderQuotaEpoch(request.durableLedger === 'postgres', true);
         receipt.epoch = epoch;
-        return { admitted: false, waitMs: 50 };
+        return defer(50);
       }
       // An unavailable account only occupies a resource slot for this atomic
       // probe. Backoff happens outside the pool, so other accounts keep moving.
-      if (Number(values[0]) === 0) admission.observeDispatch(Number(values[2]));
-      if (Number(values[0]) !== 1) return { admitted: false, waitMs: Math.max(50, Math.min(1_000, Number(values[1]) || 250)) };
+      if (Number(values[0]) === 0) {
+        admission.observeDispatch(Number(values[2]));
+        if (typeof values[3] === 'string') wakeQuotaProbe(receipt.account, values[3]);
+      }
+      if (Number(values[0]) !== 1) return defer(Math.max(50, Math.min(1_000, Number(values[1]) || 250)), receipt);
+      if (Number(values[2]) === 1) wakeQuotaProbe(receipt.account);
       let started = false;
       observation?.acquired();
       let endObservation: ((success: boolean) => void) | undefined;
@@ -783,16 +850,21 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
           try {
             const completion = outcome === 'response' ? String(elapsed) : '-1';
             const argumentsForRelease = [receipt.leaseId, completion];
-            if (window?.tokens) {
+            if (outcome === 'not-sent') {
+              await boundedQuotaEval(client, RELEASE_UNSENT_PROVIDER_QUOTA_SCRIPT, {
+                keys: releaseKeys(receipt), arguments: argumentsForRelease,
+              });
+            } else if (window?.tokens) {
               const chargeOutput = outcome === 'response' ? pacingOutput : 0;
               await boundedQuotaEval(client, RELEASE_PACED_PROVIDER_QUOTA_SCRIPT, {
                 keys: [...releaseKeys(receipt), ...pacingKeys(receipt)],
-                arguments: [...argumentsForRelease, settledPacingTokens(outcome === 'not-sent' ? 0 : pacedUsage?.inputTokens),
+                arguments: [...argumentsForRelease, settledPacingTokens(pacedUsage?.inputTokens),
                   settledPacingTokens(pacedUsage?.outputTokens), String(window.windowMs), String(chargeOutput), String(elapsed)],
               });
             } else {
               await boundedQuotaEval(client, RELEASE_PROVIDER_QUOTA_SCRIPT, { keys: releaseKeys(receipt), arguments: argumentsForRelease });
             }
+            wakeQuotaProbe(receipt.account);
           }
           catch (error) {
             console.error('[generation-quota] release requires reconciliation', { receipt, message: error instanceof Error ? error.message : 'Redis unavailable' });
@@ -809,7 +881,7 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
       }
     }, { signal: admission.signal, key: request.key, llmClass: request.kind === 'llm' ? request.llmClass ?? 'core' : undefined, recordCompletion: false, recordQueue: false });
     if (result.admitted) return result.value;
-    await wait(result.waitMs, admission.signal);
+    handoff = await result.resume;
   }
   } finally {
     watching?.delete(admission.noteDispatch);
@@ -827,11 +899,6 @@ export async function withScheduledProviderCall<T>(request: ProviderQuotaRequest
     } catch { /* Waiting metadata expires; active permits never do. */ }
   }
   } finally { observation?.done(); admission.stop(); recordQueue(); }
-}
-
-/** Resolve the configured group for diagnostics without exposing account keys. */
-export function configuredProviderQuotaGroup(kind: ProviderResourceKind, providerId: string): ProviderQuotaGroup | undefined {
-  return currentGenerationSchedulingConfig().providerQuotas.find(group => group.providerIds.includes(providerId) && group.kinds.includes(kind));
 }
 
 /** List only exact current occupancy, pruning reservations that never crossed

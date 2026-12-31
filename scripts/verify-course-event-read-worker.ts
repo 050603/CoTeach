@@ -49,8 +49,8 @@ async function main() {
       if (!parsed.success) return Response.json({ code: 'INVALID_CURSOR', message: 'Event cursor is invalid.' }, { status: 400 });
       // The authorized student-instance query already read these relations and
       // runtime version. Reuse only this request's result; all polls authorize anew.
-      const scope = access.studentInstanceScope
-        ? { where: { classroomInstanceId: courseId }, version: access.studentInstanceScope.version }
+      const scope = auth.claims.role === 'student' && access.instanceScope
+        ? { where: { classroomInstanceId: courseId }, version: access.instanceScope.version }
         : await resolveCourseEventScope(courseId);
       if (!scope) return new Response(null, { status: 404 });
       const after = decodeEventCursor(parsed.data.after);

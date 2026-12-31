@@ -99,6 +99,15 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear(); });
 async function tick(ms = 0) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
+async function waitForUndoSave() {
+  // Revision metadata is prepared asynchronously outside the fake clock.
+  // Do not advance the 900ms autosave timer to satisfy an immediate undo.
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(state.persist.mock.calls.at(-1)?.[0]).toMatchObject({ content: beforeHtml });
+    }, { interval: 0 });
+  });
+}
 async function adopt() {
   render(<DocumentAiCollaboration courseId="course-1" />); await tick();
   fireEvent.click(screen.getByRole('button', { name: '打开组员' }));
@@ -126,7 +135,7 @@ it('undoes after the toast expires while retaining the committed approval and or
     payload: expect.objectContaining({ decisionId: undone!.id, adoptedDecisionId: adopted.id }) }));
   expect(state.process).toHaveBeenLastCalledWith(expect.objectContaining({ title: expect.stringContaining('撤销 AI 内容') }));
   expect(screen.getByTestId('document')).toHaveTextContent(beforeHtml);
-  expect(state.persist.mock.calls.at(-1)?.[0]).toMatchObject({ content: beforeHtml });
+  await waitForUndoSave();
 });
 
 it('removes the persistent undo control after a later independent document edit', async () => {
@@ -142,7 +151,7 @@ it('removes the persistent undo control after a later independent document edit'
 it('does not resurrect the applied document as an unsaved draft after Undo is acknowledged', async () => {
   await adopt();
   fireEvent.click(screen.getByRole('button', { name: '撤销 AI 修改“统一日期用词”' })); await tick();
-  expect(state.persist.mock.calls.at(-1)?.[0].content).toBe(beforeHtml);
+  await waitForUndoSave();
   expect(readDocumentDrafts('course-1:student-1:make:document')).toEqual([]);
   await tick(1000);
   expect(screen.getByTestId('document')).toHaveTextContent(beforeHtml);

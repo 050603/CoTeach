@@ -50,6 +50,7 @@ function retryAfter(response: Response): number {
 }
 type Resource = { url: string; version: string; bytes: number | null; classroom?: boolean };
 type PartialResource = { chunks: Blob[]; offset: number; total?: number; etag?: string };
+type CacheRead = { result: Promise<Blob | undefined>; timedOut: boolean };
 type ResourceCache = {
   match(url: string): Promise<Response | undefined>;
   put(url: string, response: Response): Promise<void>;
@@ -57,7 +58,8 @@ type ResourceCache = {
 };
 type State = {
   scope: ClassroomResourceCacheScope; manifest: ClassroomResourceManifest; name: string;
-  resources: Resource[]; queue: Resource[]; references: number; started: boolean; disabled: boolean; expiresAt: number;
+  resources: Map<string, Resource>; classroom?: Resource; reads: Map<string, CacheRead>;
+  queue: Resource[]; references: number; started: boolean; disabled: boolean; expiresAt: number;
   ready: Promise<ResourceCache | undefined>; used: number; byteLimit: number; index: number; partial?: PartialResource;
   controller?: AbortController; notBefore: number; failures: number;
   unavailable: Set<string>;
@@ -65,6 +67,7 @@ type State = {
 };
 const states = new Map<string, State>();
 let running: State | undefined;
+let bandwidthAvailableAt = 0;
 const foreground = new Set<symbol>();
 let pumpTimer: ReturnType<typeof setTimeout> | undefined;
 let listening = false;
@@ -220,6 +223,10 @@ async function evictInactive(name: string, expired = false): Promise<boolean> {
   if (!locks) return expired ? remove() : false;
   return locks.request(`${PREFIX}active:${name}`, { ifAvailable: true }, lock => lock ? remove() : false);
 }
+async function cacheExpiry(metadata: Response): Promise<number> {
+  const data = await metadata.json().catch(() => undefined) as { expiresAt?: unknown } | undefined;
+  return typeof data?.expiresAt === 'number' && Number.isFinite(data.expiresAt) ? data.expiresAt : 0;
+}
 async function initialize(state: State): Promise<ResourceCache | undefined> {
   // Different applications behind a path-based gateway can share one browser
   // origin. Keep authorized lessons in this page only, never its CacheStorage.
@@ -241,18 +248,23 @@ async function initialize(state: State): Promise<ResourceCache | undefined> {
   }
   await holdScopeLock(state);
   if (states.get(state.name) !== state) return undefined;
-  return withNamespaceLock(() => initializeUnlocked(state)).catch(() => { state.disabled = true; return undefined; });
+  // A caller timeout alone would leave the exclusive Web Lock held forever
+  // if CacheStorage stalled. Bound the work inside the lock as well.
+  return withNamespaceLock(() => storageWork(state, initializeUnlocked(state))).catch(() => { disableStorage(state); return undefined; });
 }
 async function initializeUnlocked(state: State): Promise<Cache | undefined> {
-  if (state.disabled || states.get(state.name) !== state) return undefined;
+  const retired = () => state.disabled || states.get(state.name) !== state;
+  if (retired()) return undefined;
   if (typeof caches === 'undefined') { state.disabled = true; return undefined; }
   try {
     for (const name of await caches.keys()) {
+      if (retired()) return;
       const scope = scopeFromName(name);
       if (!scope || name === state.name || states.has(name)) continue;
       const old = await caches.open(name);
       const metadata = await old.match(metadataUrl());
-      const expiresAt = metadata ? (await metadata.json() as { expiresAt?: number }).expiresAt : 0;
+      const expiresAt = metadata ? await cacheExpiry(metadata) : 0;
+      if (retired()) return;
       if (!expiresAt || expiresAt <= Date.now()
         || scope.studentId === state.scope.studentId && scope.courseId === state.scope.courseId) {
         await evictInactive(name, !expiresAt || expiresAt <= Date.now());
@@ -262,49 +274,61 @@ async function initializeUnlocked(state: State): Promise<Cache | undefined> {
     if (!names.includes(state.name) && names.length >= MAX_CACHE_COUNT) {
       const removable = names.filter(name => !states.has(name));
       while (names.length >= MAX_CACHE_COUNT && removable.length) {
+        if (retired()) return;
         const name = removable.shift()!;
         if (await evictInactive(name)) names.splice(names.indexOf(name), 1);
       }
       if (names.length >= MAX_CACHE_COUNT) { state.disabled = true; return undefined; }
     }
+    if (retired()) return;
     let cache = await caches.open(state.name);
     const previous = await cache.match(metadataUrl());
     if (previous) {
-      const metadata = await previous.json() as { expiresAt?: number };
-      if (!Number.isFinite(metadata.expiresAt) || metadata.expiresAt! <= Date.now()) {
+      const expiresAt = await cacheExpiry(previous);
+      if (retired()) return;
+      if (expiresAt <= Date.now()) {
         await caches.delete(state.name);
+        if (retired()) return;
         cache = await caches.open(state.name);
-      } else state.expiresAt = metadata.expiresAt!;
+      } else state.expiresAt = expiresAt;
     }
     const keys = await cache.keys();
-    for (const request of keys) {
-      if (request.url === metadataUrl()) continue;
-      const response = await cache.match(request);
-      state.used += Number(response?.headers.get('Content-Length')) || 0;
-    }
+    const metadata = metadataUrl();
+    let cursor = 0;
+    // Count only headers, with bounded parallelism for long narrated courses.
+    await Promise.all(Array.from({ length: Math.min(4, keys.length) }, async () => {
+      while (cursor < keys.length && !retired()) {
+        const request = keys[cursor++];
+        if (request.url === metadata) continue;
+        const response = await cache.match(request);
+        state.used += Number(response?.headers.get('Content-Length')) || 0;
+      }
+    }));
+    if (retired()) return;
     if (state.used > CLASSROOM_RESOURCE_CACHE_MAX_BYTES) {
-      await caches.delete(state.name); cache = await caches.open(state.name); state.used = 0;
+      await caches.delete(state.name);
+      if (retired()) return;
+      cache = await caches.open(state.name); state.used = 0;
     }
-    if (state.disabled || states.get(state.name) !== state) return undefined;
-    await cache.put(metadataUrl(), new Response(JSON.stringify({ scope: state.scope, expiresAt: state.expiresAt }), {
+    if (retired()) return;
+    await cache.put(metadata, new Response(JSON.stringify({ scope: state.scope, expiresAt: state.expiresAt }), {
       headers: { 'Content-Type': 'application/json' },
     }));
     return cache;
   } catch { state.disabled = true; return undefined; }
 }
 
-function resourceFor(state: State, url: string) { return state.resources.find(resource => resource.url === url); }
 function resourceWindow(state: State, sceneId?: string | null): Resource[] {
   const groups = state.manifest.sceneResources ?? [];
   const index = sceneId === undefined ? 0 : sceneId === null ? -1 : groups.findIndex(group => group.sceneId === sceneId);
-  const queue = state.resources.filter(resource => resource.classroom);
+  const queue = state.classroom ? [state.classroom] : [];
   const seen = new Set(queue.map(resource => resource.url));
   // Membership in sceneResources alone never authorizes a URL. All reads and
   // downloads continue using the validated, versioned resource allowlist.
   for (const group of index < 0 ? [] : groups.slice(index, index + 2)) {
     for (const value of group.urls) {
       const canonical = localUrl(value);
-      const resource = canonical && resourceFor(state, canonical);
+      const resource = canonical && state.resources.get(canonical);
       if (resource && !seen.has(resource.url)) { queue.push(resource); seen.add(resource.url); }
     }
   }
@@ -323,17 +347,17 @@ export function activateClassroomResourceCache(manifest: ClassroomResourceManife
   let state = states.get(name);
   if (!state) {
     const classroomUrl = classroomResourceUrl(manifest);
-    const resources: Resource[] = classroomUrl ? [{ url: classroomUrl, version: manifest.classroom.etag, bytes: manifest.classroom.bytes, classroom: true }] : [];
+    const resources = new Map<string, Resource>();
+    const classroom = classroomUrl ? { url: classroomUrl, version: manifest.classroom.etag, bytes: manifest.classroom.bytes, classroom: true } : undefined;
+    if (classroom) resources.set(classroom.url, classroom);
     // Only manifest.assets grants access. Normalize each entry once, even if
     // the gateway has already rewritten some URLs in a long narration.
-    const authorized = new Set<string>();
     for (const asset of manifest.assets) {
       const url = manifestAssetUrl(asset);
-      if (!url || authorized.has(url)) continue;
-      authorized.add(url);
-      resources.push({ url, version: asset.version, bytes: asset.bytes });
+      if (!url || resources.has(url)) continue;
+      resources.set(url, { url, version: asset.version, bytes: asset.bytes });
     }
-    state = { scope, manifest, name, resources, queue: [], references: 0, started: false, disabled: !classroomUrl,
+    state = { scope, manifest, name, resources, classroom, reads: new Map(), queue: [], references: 0, started: false, disabled: !classroomUrl,
       byteLimit: campusGatewayPrefix() ? GATEWAY_LESSON_BYTES : CLASSROOM_RESOURCE_CACHE_MAX_BYTES,
       expiresAt: Date.now() + CLASSROOM_RESOURCE_CACHE_TTL_MS, ready: Promise.resolve(undefined), used: 0,
       index: 0, notBefore: Date.now() + Math.floor(Math.random() * 5_000), failures: 0, unavailable: new Set() };
@@ -369,6 +393,17 @@ export function setClassroomResourceWindow(scope: ClassroomResourceCacheScope, s
   if (!state || !state.references || state.expiresAt <= Date.now()) return;
   const queue = resourceWindow(state, sceneId);
   if (queue.length === state.queue.length && queue.every((resource, index) => resource.url === state.queue[index].url)) return;
+  // When the prefetched next page becomes current, keep its in-flight Range
+  // and validated blocks, but never jump ahead of newly visible resources.
+  const nextIndex = queue.indexOf(state.queue[state.index]);
+  if (nextIndex >= 0 && queue.slice(0, nextIndex).every(resource => {
+    const priorIndex = state.queue.indexOf(resource);
+    return priorIndex >= 0 && priorIndex < state.index;
+  })) {
+    state.queue = queue; state.index = nextIndex;
+    schedule();
+    return;
+  }
   state.controller?.abort();
   state.queue = queue; state.index = 0; state.partial = undefined; state.failures = 0;
   schedule();
@@ -378,7 +413,7 @@ export function isClassroomResourceCacheActive(url: string, scope?: ClassroomRes
   if (!scope) return false;
   const state = states.get(cacheName(scope));
   const canonical = localUrl(url);
-  return Boolean(state && state.references > 0 && state.expiresAt > Date.now() && canonical && resourceFor(state, canonical));
+  return Boolean(state && state.references > 0 && state.expiresAt > Date.now() && canonical && state.resources.has(canonical));
 }
 
 export function isClassroomResourceCacheUsable(url: string, scope?: ClassroomResourceCacheScope) {
@@ -394,7 +429,7 @@ export function isClassroomResourcePreparationActive(url: string, scope?: Classr
   if (!isClassroomResourceCacheUsable(url, scope)) return false;
   const state = states.get(cacheName(scope!))!;
   const canonical = localUrl(url)!;
-  return state.started && !state.disabled && state.failures === 0 && !state.unavailable.has(canonical)
+  return state.started && state.failures === 0 && !state.reads.get(canonical)?.timedOut
     && state.queue.some(resource => resource.url === canonical);
 }
 
@@ -404,7 +439,7 @@ export function invalidateClassroomResource(url: string, scope?: ClassroomResour
   if (!scope) return;
   const state = states.get(cacheName(scope));
   const canonical = localUrl(url);
-  if (!state || !canonical || !resourceFor(state, canonical)) return;
+  if (!state || !canonical || !state.resources.has(canonical)) return;
   state.unavailable.add(canonical);
   if (state.queue[state.index]?.url === canonical) state.controller?.abort();
   void state.ready.then(async cache => {
@@ -416,8 +451,22 @@ export function matchesClassroomResourceVersion(scope: ClassroomResourceCacheSco
   if (!isClassroomResourceCacheActive(url, scope)) return false;
   const state = states.get(cacheName(scope))!;
   const canonical = localUrl(url);
-  const resource = canonical && resourceFor(state, canonical);
+  const resource = canonical && state.resources.get(canonical);
   return Boolean(resource && resource.classroom && resource.version === etag);
+}
+
+async function readStoredBlob(state: State, resource: Resource) {
+  const cache = await state.ready;
+  if (!cache || state.disabled || states.get(state.name) !== state || state.expiresAt <= Date.now()) return;
+  const response = await storageWork(state, cache.match(resource.url));
+  if (!response || !responseMatches(response, resource)) return;
+  const blob = await storageWork(state, response.blob());
+  if (states.get(state.name) !== state || state.disabled || state.unavailable.has(resource.url) || state.expiresAt <= Date.now()) return;
+  if (blob.size !== Number(response.headers.get('Content-Length')) || resource.classroom && blob.size !== resource.bytes) {
+    invalidateClassroomResource(resource.url, state.scope);
+    return;
+  }
+  return blob;
 }
 
 export async function readCachedClassroomResource(url: string, options: {
@@ -426,30 +475,27 @@ export async function readCachedClassroomResource(url: string, options: {
   if (options.signal?.aborted || !isClassroomResourceCacheActive(url, options.scope)) return undefined;
   const state = states.get(cacheName(options.scope))!;
   const canonical = localUrl(url)!;
-  const resource = resourceFor(state, canonical)!;
   if (state.disabled || state.unavailable.has(canonical)) return undefined;
+  // One immutable blob per live authorization and URL, never across a clear or
+  // remount. A caller's deadline affects only that caller, not storage health.
+  let read = state.reads.get(canonical);
+  if (!read) {
+    const result = readStoredBlob(state, state.resources.get(canonical)!)
+      .catch(() => undefined).finally(() => state.reads.delete(canonical));
+    read = { result, timedOut: false };
+    state.reads.set(canonical, read);
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
-  const read = (async () => {
-    const cache = await state.ready;
-    if (!cache || options.signal?.aborted || states.get(state.name) !== state || state.expiresAt <= Date.now()) return undefined;
-    const response = await storageWork(state, cache.match(canonical));
-    if (!response || !responseMatches(response, resource)) return undefined;
-    const blob = await storageWork(state, response.blob());
-    const storedSize = Number(response.headers.get('Content-Length'));
-    if (options.signal?.aborted || state.disabled || state.unavailable.has(canonical) || states.get(state.name) !== state) return undefined;
-    if (blob.size !== storedSize || resource.classroom && blob.size !== resource.bytes) {
-      invalidateClassroomResource(url, options.scope);
-      return undefined;
-    }
-    return blob;
-  })().catch(() => undefined);
   try {
-    return await Promise.race([read, new Promise<undefined>(resolve => {
-      timer = setTimeout(() => { disableStorage(state); resolve(undefined); }, Math.max(0, Math.min(options.timeoutMs ?? 200, 1_000)));
+    const result = await Promise.race([read.result, new Promise<undefined>(resolve => {
+      timer = setTimeout(() => { read.timedOut = true; resolve(undefined); }, Math.max(0, Math.min(options.timeoutMs ?? 200, STORAGE_TIMEOUT_MS)));
       abort = () => resolve(undefined);
       options.signal?.addEventListener('abort', abort, { once: true });
     })]);
+    if (options.signal?.aborted || state.disabled || states.get(state.name) !== state
+      || state.unavailable.has(canonical) || state.expiresAt <= Date.now()) return undefined;
+    return result;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     if (abort) options.signal?.removeEventListener('abort', abort);
@@ -481,7 +527,7 @@ export async function retainCachedClassroomResource(url: string, response: Respo
   if (!isClassroomResourceCacheActive(url, scope)) return;
   const state = states.get(cacheName(scope))!;
   const canonical = localUrl(url)!;
-  const resource = resourceFor(state, canonical);
+  const resource = state.resources.get(canonical);
   if (state.disabled || state.unavailable.has(canonical)) return;
   if (!resource?.classroom || response.status !== 200 || response.headers.get('ETag') !== resource.version
     || !/^application\/json\b/i.test(response.headers.get('Content-Type') ?? '')) return;
@@ -593,10 +639,13 @@ async function downloadBlock(state: State, resource: Resource, cache: ResourceCa
 
 async function pump() {
   if (running || paused()) return;
-  const candidates = [...states.values()].filter(state => state.started && state.references && !state.disabled && state.expiresAt > Date.now() && state.index < state.queue.length);
-  const state = candidates.find(candidate => candidate.notBefore <= Date.now());
-  if (!state) {
-    if (candidates.length) schedule(Math.max(1, Math.min(...candidates.map(candidate => candidate.notBefore)) - Date.now()));
+  const now = Date.now();
+  const candidates = [...states.values()].filter(state => state.started && state.references && !state.disabled && state.expiresAt > now && state.index < state.queue.length);
+  if (!candidates.length) return;
+  const state = candidates.find(candidate => candidate.notBefore <= now);
+  if (!state || bandwidthAvailableAt > now) {
+    const earliest = Math.min(...candidates.map(candidate => candidate.notBefore));
+    schedule(Math.max(earliest, bandwidthAvailableAt) - now);
     return;
   }
   running = state;
@@ -633,9 +682,12 @@ async function pump() {
   } finally {
     clearTimeout(timeout); state.controller = undefined; running = undefined;
     if (states.get(state.name) === state) { states.delete(state.name); states.set(state.name, state); }
-    state.notBefore = Date.now() + Math.max(retryDelay,
-      Math.max(500, transferred / BYTES_PER_SECOND * 1_000) + Math.floor(Math.random() * 500));
-    schedule(Math.max(0, state.notBefore - Date.now()));
+    // Retry-After belongs to this classroom. All classrooms still share a
+    // single bandwidth budget, including ones activated between two blocks.
+    const next = Date.now() + Math.max(500, transferred / BYTES_PER_SECOND * 1_000) + Math.floor(Math.random() * 500);
+    if (transferred) bandwidthAvailableAt = next;
+    state.notBefore = Math.max(next, Date.now() + retryDelay);
+    schedule();
   }
 }
 
@@ -649,14 +701,19 @@ async function clearMatching(match: (scope: ClassroomResourceCacheScope) => bool
   schedule();
   await Promise.allSettled(removed.map(state => state.ready));
   if (!persistent) return;
+  const names = new Set([...await priorNames, ...removed.map(state => state.name)]);
   try { await withNamespaceLock(async () => {
-    for (const name of new Set([...await priorNames, ...removed.map(state => state.name)])) {
+    const pending: Promise<boolean>[] = [];
+    for (const name of names) {
       const scope = scopeFromName(name);
-      if (scope && match(scope)) await caches.delete(name);
+      if (scope && match(scope)) pending.push(caches.delete(name));
     }
+    // A stuck deletion must not prevent other names from being cleared or
+    // leave the shared namespace locked for the next lesson.
+    await boundedClear(Promise.allSettled(pending));
   }); } catch { /* Local storage failure must never block leaving a lesson. */ }
 }
-async function boundedClear(work: Promise<void>) {
+async function boundedClear(work: Promise<unknown>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try { await Promise.race([work, new Promise<void>(resolve => { timer = setTimeout(resolve, 300); })]); }
   finally { if (timer !== undefined) clearTimeout(timer); }

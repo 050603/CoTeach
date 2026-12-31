@@ -7,7 +7,13 @@ import { loadPblTemplateCourse } from "@/lib/platform/pbl-template-read";
 import { initialSessionState, type SessionState } from "@/lib/session/actions";
 import type { Course } from "@/lib/session/types";
 
-export async function loadCourse(courseId: string, db: Prisma.TransactionClient = prisma, readScope?: CourseReadScope): Promise<Course | undefined> { return await loadInstanceCourse(courseId, db, readScope) ?? await loadPblTemplateCourse(courseId, db) ?? undefined; }
+export async function loadCourse(courseId: string, db: Prisma.TransactionClient = prisma, readScope?: CourseReadScope): Promise<Course | undefined> {
+  const course = await loadInstanceCourse(courseId, db, readScope);
+  // Student authorization covers a classroom only. It cannot be transferred
+  // to a template with a matching id if the classroom disappears mid-read.
+  if (course || readScope?.studentId) return course;
+  return await loadPblTemplateCourse(courseId, db) ?? undefined;
+}
 export function stateFor(courses: Course[]): SessionState { return { ...initialSessionState(), courses, hydrated: true, updatedAt: new Date().toISOString() }; }
 export async function loadSessionState(ownerId?: string): Promise<SessionState> {
   const [templates, instances] = await Promise.all([

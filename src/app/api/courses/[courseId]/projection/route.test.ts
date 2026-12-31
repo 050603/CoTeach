@@ -2,14 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   authenticateRequest: vi.fn(),
-  findFirst: vi.fn(),
+  queryRaw: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/request-guards", () => ({
   authenticateRequest: mocks.authenticateRequest,
 }));
 vi.mock("@/lib/db/client", () => ({
-  prisma: { classroomInstance: { findFirst: mocks.findFirst } },
+  prisma: { $queryRaw: mocks.queryRaw },
 }));
 vi.mock("@/lib/observability/http", () => ({
   withHttpMetrics: (_method: string, _route: string, handler: unknown) => handler,
@@ -27,19 +27,15 @@ describe("projection state endpoint", () => {
   });
 
   it("returns only the compact authorized projection snapshot", async () => {
-    mocks.findFirst.mockResolvedValue({
-      runtimeConfig: {
-        version: 12,
-        secretInternalField: "must-not-leak",
-        uiState: {
-          projectionVersion: 4,
-          projectionUpdatedAt: "2026-09-10T00:00:00.000Z",
-          resourceProjection: null,
-          teacherResourceProjection: null,
-          aiAnalysisPending: true,
-        },
-      },
-    });
+    mocks.queryRaw.mockResolvedValue([{
+      version: 12,
+      secretInternalField: "must-not-leak",
+      projectionVersion: 4,
+      projectionUpdatedAt: "2026-09-10T00:00:00.000Z",
+      resourceProjection: null,
+      teacherResourceProjection: null,
+      aiAnalysisPending: true,
+    }]);
     const response = await GET(
       new Request("http://localhost/api/courses/course-1/projection"),
       { params: Promise.resolve({ courseId: "course-1" }) },
@@ -56,20 +52,20 @@ describe("projection state endpoint", () => {
     });
     expect(body).not.toHaveProperty("secretInternalField");
     expect(body).not.toHaveProperty("aiAnalysisPending");
-    expect(mocks.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({
-        id: "course-1",
-        participations: expect.any(Object),
-      }),
-    }));
+    expect(mocks.queryRaw).toHaveBeenCalledOnce();
+    const [query] = mocks.queryRaw.mock.calls[0];
+    expect(query.values).toEqual(["course-1", "student-1"]);
+    expect(query.sql).toContain('p."instanceId" = ci.id');
+    expect(query.sql).toContain('e."offeringId" = c."offeringId"');
   });
 
   it("does not reveal whether an unauthorized classroom exists", async () => {
-    mocks.findFirst.mockResolvedValue(null);
+    mocks.queryRaw.mockResolvedValue([]);
     const response = await GET(
       new Request("http://localhost/api/courses/course-1/projection"),
       { params: Promise.resolve({ courseId: "course-1" }) },
     );
     expect(response.status).toBe(403);
+    expect(await response.text()).toBe("");
   });
 });

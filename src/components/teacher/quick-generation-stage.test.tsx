@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CourseDesignGenerationArtifact } from "@/lib/session/types";
 import { QuickGenerationStage } from "./quick-generation-stage";
@@ -36,13 +36,70 @@ describe("QuickGenerationStage", () => {
     const props = { artifacts: [], brief: '课程要求', message: '等待', backgroundEnabled: true, cancelling: false,
       completed: false, confirmCancel: false, onCancel: vi.fn(), onOpenCourse: vi.fn(), onReview: vi.fn(),
       paused: false, progress: 0, reviewAvailable: false, startedAt: null };
-    const queue = { reason: 'admission' as const, position: 3, ahead: 2, running: 8, updatedAt: new Date().toISOString() };
-    const view = render(<QuickGenerationStage {...props} queue={queue} />);
-    expect(screen.getByText('当前排第 3 位')).toBeInTheDocument();
+    const queue = { reason: 'admission' as const, position: 3, ahead: 2, running: 8,
+      submittedAt: '2026-09-24T08:30:00Z', updatedAt: '2026-09-24T08:31:06Z' };
+    const view = render(<QuickGenerationStage {...props} queue={queue} courseName="水的蒸发" />);
+    expect(screen.getByRole('heading', { name: '水的蒸发' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('当前排第 3 位');
+    expect(screen.getByRole('timer')).toHaveTextContent('1 分 06 秒');
+    expect(screen.getByRole('status')).not.toContainElement(screen.getByRole('timer'));
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('course-generation-token-usage')).not.toBeInTheDocument();
+    expect(screen.getByText('排队等候')).toHaveAttribute('aria-current', 'step');
+    expect(screen.queryByText('正在确认课程定位')).not.toBeInTheDocument();
     view.rerender(<QuickGenerationStage {...props} queue={{ ...queue, position: 1, ahead: 0 }} />);
-    expect(screen.getByText('前面有 0 门待开始，另有 8 门正在生成。')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('当前排第 1 位');
+    expect(screen.getByText('前方等候').nextElementSibling).toHaveTextContent('0 门');
+    expect(screen.getByText('正在生成').nextElementSibling).toHaveTextContent('8 门');
     view.rerender(<QuickGenerationStage {...props} />);
-    expect(screen.queryByText('等待生成课程')).not.toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: '生成流程' })).not.toBeInTheDocument();
+    expect(screen.getByText('正在确认课程定位')).toBeInTheDocument();
+  });
+  it('counts from the server sample, freezes a stale queue and leaves the durable job alone', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2032-01-01T00:00:00Z'));
+    const props = { artifacts: [], brief: '', message: '等待', backgroundEnabled: true, cancelling: false,
+      completed: false, confirmCancel: false, onCancel: vi.fn(), onOpenCourse: vi.fn(), onReview: vi.fn(),
+      onLeave: vi.fn(), paused: false, progress: 0, reviewAvailable: false, startedAt: null };
+    const queue = { reason: 'admission' as const, position: 3, ahead: 2, running: 4,
+      submittedAt: '2026-09-24T08:30:00Z', updatedAt: '2026-09-24T08:30:58.500Z' };
+    const view = render(<QuickGenerationStage {...props} queue={queue} />);
+    expect(screen.getByText(/离开后保留排位/)).toBeVisible();
+    act(() => vi.advanceTimersByTime(1_500));
+    expect(screen.getByRole('timer')).toHaveTextContent('1 分 00 秒');
+    view.rerender(<QuickGenerationStage {...props} queue={queue} syncError="离线" />);
+    expect(screen.getByText(/上次同步时/)).toBeVisible();
+    expect(screen.queryByText(/离开后保留排位/)).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(screen.getByRole('timer')).toHaveTextContent('58 秒');
+    view.rerender(<QuickGenerationStage {...props} queue={{ ...queue, updatedAt: '2026-09-24T08:31:25Z' }} />);
+    expect(screen.getByRole('timer')).toHaveTextContent('1 分 25 秒');
+    fireEvent.click(screen.getByRole('button', { name: '返回课程库' }));
+    expect(props.onLeave).toHaveBeenCalledOnce();
+    expect(props.onCancel).not.toHaveBeenCalled();
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('shows a retry window, keeps saved work browsable and stops announcing a queue on cancellation', () => {
+    const props = { artifacts: [outlineArtifact], brief: '课程要求', message: '等待', backgroundEnabled: false, cancelling: false,
+      completed: false, confirmCancel: false, onCancel: vi.fn(), onOpenCourse: vi.fn(), onReview: vi.fn(),
+      onLeave: vi.fn(), paused: false, progress: 60, reviewAvailable: false, startedAt: null };
+    const updatedAt = new Date().toISOString();
+    const queue = { reason: 'retry' as const, retryAt: new Date(Date.now() + 15_000).toISOString(), resource: '配音' as const, updatedAt };
+    const view = render(<QuickGenerationStage {...props} queue={queue} />);
+    expect(screen.getByText('正在等待配音名额')).toBeVisible();
+    expect(screen.getByText(/原排号已保留.*后重试/)).toBeVisible();
+    expect(screen.getByRole('navigation', { name: '生成记录' })).toBeVisible();
+    expect(screen.queryByText(/离开后保留排位/)).not.toBeInTheDocument();
+    view.rerender(<QuickGenerationStage {...props} queue={{ reason: 'resource', resource: '模型生成、配音', updatedAt }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('部分步骤正在等待模型生成、配音');
+    view.rerender(<QuickGenerationStage {...props} queued artifacts={[]} />);
+    expect(screen.getByText('等待生成课程')).toBeVisible();
+    expect(screen.queryByText(/离开后保留排位/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument();
+    expect(screen.queryByText('前方等候')).not.toBeInTheDocument();
+    view.rerender(<QuickGenerationStage {...props} queue={queue} cancelling />);
+    expect(screen.queryByText(/等待配音/)).not.toBeInTheDocument();
   });
   it.each([
     { planning: "first-section-v1" as const, label: "查看首小节大纲", inspectOnly: true },
@@ -402,7 +459,7 @@ describe("QuickGenerationStage", () => {
     expect(screen.getByRole("heading", { name: "制作课堂页面" })).toBeTruthy();
   });
 
-  it("updates real stage counters without decorative live effects across recovery and reduced motion", () => {
+  it("updates stage counters across recovery and reduced motion", () => {
     const snapshot: QuickClassroomGenerationSnapshot = {
       status: "running", step: "generating_scenes", progress: 40,
       message: "正在制作课堂页面", scenesGenerated: 0, totalScenes: 4, events: [],
@@ -416,7 +473,7 @@ describe("QuickGenerationStage", () => {
       activeArtifactId: "ai-learning-page-production", backgroundEnabled: true,
       brief: "生成知识讲授课", cancelling: false, completed: false, confirmCancel: false,
       message: snapshot.message, onCancel: vi.fn(), onOpenCourse: vi.fn(), onReview: vi.fn(),
-      paused: false, progress: 70, remainingLabel: "正在制作", reviewAvailable: false, startedAt: null,
+      paused: false, progress: 70, reviewAvailable: false, startedAt: null,
     };
     const artifacts = (completed: number) => buildQuickClassroomArtifacts({
       ...snapshot,
@@ -429,7 +486,7 @@ describe("QuickGenerationStage", () => {
       ],
     }, { aiLearningOnly: true });
     const { rerender } = render(<QuickGenerationStage {...props} artifacts={artifacts(0)} />);
-    expect(screen.queryByTestId("ai-plan-shimmer")).toBeNull();
+    expect(screen.getByRole("progressbar", { name: "课堂页面阶段任务进度" }).getAttribute("aria-valuenow")).toBe("0");
     rerender(<QuickGenerationStage {...props} artifacts={artifacts(2)} />);
     expect(screen.getByRole("progressbar", { name: "课堂页面阶段任务进度" }).getAttribute("aria-valuenow")).toBe("2");
     const contentProgress = screen.getByRole("progressbar", { name: "页面正文与版式进度" });
@@ -437,12 +494,10 @@ describe("QuickGenerationStage", () => {
     expect(contentProgress.getAttribute("aria-valuetext")).toBe("已完成 2 / 4 页");
 
     rerender(<QuickGenerationStage {...props} artifacts={artifacts(2)} recovering />);
-    expect(screen.queryByTestId("ai-plan-shimmer")).toBeNull();
     expect(screen.getAllByText("正在恢复").length).toBeGreaterThan(0);
 
     motionPreference.reduced = true;
     rerender(<QuickGenerationStage {...props} artifacts={artifacts(2)} />);
-    expect(screen.queryByTestId("ai-plan-shimmer")).toBeNull();
     expect(screen.getByRole("progressbar", { name: "课堂页面阶段任务进度" }).getAttribute("aria-valuenow")).toBe("2");
   });
 

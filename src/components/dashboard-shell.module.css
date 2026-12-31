@@ -63,16 +63,6 @@
   overflow-wrap: anywhere;
 }
 
-.toolbar {
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-}
-
-.toolbar > * {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
 .classroomContent {
   /* Keep the classroom workspace wide; each reader fits its own content. */
   max-width: none;
@@ -92,17 +82,5 @@
     inset: 4.5rem 0.75rem auto;
     width: auto;
     padding-bottom: max(1rem, env(safe-area-inset-bottom));
-  }
-}
-
-@media (pointer: coarse) {
-  .toolbar :is(button, select) {
-    min-height: 44px;
-    min-width: 44px;
-  }
-
-  .toolbar {
-    height: auto;
-    min-height: 48px;
   }
 }

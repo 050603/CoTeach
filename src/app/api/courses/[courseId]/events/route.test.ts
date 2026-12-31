@@ -132,7 +132,7 @@ it('returns identical visible events, cursor and pagination through the fresh st
   const previousPath = await (await GET(request(), context)).json();
   mocks.scope.mockClear();
   mocks.access.mockResolvedValue({ accessible: true,
-    studentInstanceScope: { accessible: true, offeringId: 'offering', version: 2 } });
+    instanceScope: { accessible: true, offeringId: 'offering', version: 2 } });
   const reusedPath = await (await GET(request(), context)).json();
   expect(reusedPath).toEqual(previousPath);
   expect(reusedPath).toMatchObject({ hasMore: true, courseVersion: 2, requiresReconciliation: true });
@@ -143,9 +143,9 @@ it('returns identical visible events, cursor and pagination through the fresh st
 it('checks every poll freshly, observes newer versions, and denies revoked access before event reads', async () => {
   mocks.query.mockResolvedValue([]);
   mocks.access
-    .mockResolvedValueOnce({ accessible: true, studentInstanceScope: { accessible: true, offeringId: 'offering', version: 7 } })
-    .mockResolvedValueOnce({ accessible: true, studentInstanceScope: { accessible: true, offeringId: 'offering', version: 9 } })
-    .mockResolvedValueOnce({ accessible: false, studentInstanceScope: { accessible: false, offeringId: 'offering', version: 9 } });
+    .mockResolvedValueOnce({ accessible: true, instanceScope: { accessible: true, offeringId: 'offering', version: 7 } })
+    .mockResolvedValueOnce({ accessible: true, instanceScope: { accessible: true, offeringId: 'offering', version: 9 } })
+    .mockResolvedValueOnce({ accessible: false, instanceScope: { accessible: false, offeringId: 'offering', version: 9 } });
   const request = () => new Request('http://localhost/api/courses/instance/events');
   expect(await (await GET(request(), context)).json()).toMatchObject({ courseVersion: 7 });
   expect(await (await GET(request(), context)).json()).toMatchObject({ courseVersion: 9 });
@@ -158,7 +158,7 @@ it('checks every poll freshly, observes newer versions, and denies revoked acces
 
 it('advances past a full page of hidden peer events without returning their contents', async () => {
   mocks.access.mockResolvedValue({ accessible: true,
-    studentInstanceScope: { accessible: true, offeringId: 'offering', version: 9 } });
+    instanceScope: { accessible: true, offeringId: 'offering', version: 9 } });
   mocks.query.mockResolvedValue([{ id, createdAt: new Date(timestamp), eventType: 'UPDATE_STUDENT_PROGRESS',
     actorId: 'student-1', participation: { enrollment: { userId: 'student-1' } }, payload: { answer: 'private' } }]);
   const body = await (await GET(new Request('http://localhost/api/courses/instance/events?limit=1'), context)).json();

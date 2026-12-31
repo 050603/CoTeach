@@ -68,10 +68,24 @@ describe('fresh student classroom access', () => {
   });
 
   it('retains the teacher ownership path without a student-scope query', async () => {
+    mocks.raw.mockResolvedValue([]);
     mocks.user.mockResolvedValue({ id: 'teacher', role: 'TEACHER', status: 'ACTIVE' });
     mocks.template.mockResolvedValue({ ownerId: 'teacher', status: 'ACTIVE' });
     expect(await canAccessLegacyCourse({ role: 'teacher', sub: 'teacher' } as AuthClaims, 'template', 'write', db)).toBe(true);
-    expect(mocks.raw).not.toHaveBeenCalled();
+    expect(mocks.template).toHaveBeenCalledOnce();
+    expect(mocks.raw.mock.calls[0][0].join('')).not.toContain('ClassroomParticipation');
+  });
+  it('checks live teaching membership and session in one statement on every instance request', async () => {
+    const teacher = { role: 'teacher', sub: 'teacher', sv: 7 } as AuthClaims;
+    expect(await resolveLegacyCourseAccess(teacher, 'course', 'read', db)).toEqual({
+      accessible: true, instanceScope: { accessible: true, offeringId: 'offering', version: 7 },
+    });
+    mocks.raw.mockResolvedValue([{ accessible: false, offeringId: 'offering', runtimeVersion: '8' }]);
+    expect(await canAccessLegacyCourse(teacher, 'course', 'write', db)).toBe(false);
+    expect(mocks.raw).toHaveBeenCalledTimes(2);
+    expect(mocks.raw.mock.calls[0].slice(1)).toEqual(['teacher', 'teacher', 7, 'course']);
+    expect(mocks.user).not.toHaveBeenCalled();
+    expect(mocks.offering).not.toHaveBeenCalled();
   });
 });
 
@@ -157,18 +171,28 @@ describe('fresh course access result reuse', () => {
       .mockResolvedValueOnce([{ accessible: true, offeringId: 'offering', runtimeVersion: 8 }])
       .mockResolvedValueOnce([{ accessible: false, offeringId: 'offering', runtimeVersion: 8 }]);
     expect(await resolveLegacyCourseAccess(claims, 'classroom', 'read', db)).toEqual({
-      accessible: true, studentInstanceScope: { accessible: true, offeringId: 'offering', version: 7 },
+      accessible: true, instanceScope: { accessible: true, offeringId: 'offering', version: 7 },
     });
     expect(await resolveLegacyCourseAccess(claims, 'classroom', 'read', db)).toEqual({
-      accessible: true, studentInstanceScope: { accessible: true, offeringId: 'offering', version: 8 },
+      accessible: true, instanceScope: { accessible: true, offeringId: 'offering', version: 8 },
     });
     expect(await resolveLegacyCourseAccess(claims, 'classroom', 'read', db)).toEqual({
-      accessible: false, studentInstanceScope: { accessible: false, offeringId: 'offering', version: 8 },
+      accessible: false, instanceScope: { accessible: false, offeringId: 'offering', version: 8 },
     });
     expect(mocks.raw).toHaveBeenCalledTimes(3);
     for (const call of mocks.raw.mock.calls)
       expect(call.slice(1)).toEqual(['student', false, 7, true, 'classroom', 'classroom', 'classroom']);
     expect(mocks.user).not.toHaveBeenCalled();
+    expect(mocks.enrollment).not.toHaveBeenCalled();
+  });
+
+  it('denies an unknown course after one live instance check and the template and offering lookups', async () => {
+    mocks.raw.mockResolvedValue([]);
+    mocks.offering.mockResolvedValue(null);
+    expect(await resolveLegacyCourseAccess(claims, 'missing', 'read', db)).toEqual({ accessible: false });
+    expect(mocks.raw).toHaveBeenCalledOnce();
+    expect(mocks.template).toHaveBeenCalledOnce();
+    expect(mocks.offering).toHaveBeenCalledOnce();
     expect(mocks.enrollment).not.toHaveBeenCalled();
   });
 
@@ -187,6 +211,7 @@ describe('administrator resource access', () => {
   const admin = { role: 'admin', sub: 'admin', sv: 7, username: 'admin', displayName: '管理员' } as AuthClaims;
 
   beforeEach(() => {
+    mocks.raw.mockResolvedValue([]);
     mocks.user.mockResolvedValue({ id: 'admin', username: 'admin', displayName: '管理员', role: 'ADMIN', status: 'ACTIVE', sessionVersion: 7 });
     mocks.teacher.mockResolvedValue(null);
   });

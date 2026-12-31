@@ -219,36 +219,42 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
   }])).values()];
   const completedStages = [...new Set(events.filter(event => event.type === "stage-goal-complete").map(event => event.stageKey))];
   const historySelection = historyScopes.map(item => ({ ...item, wholeStage: completedStages.includes(item.stageKey) }));
+  // Compute each occurrence independently so same-key, different-body batches
+  // still conflict. These immutable hashes survive a rolled-back admission.
+  const requests = committedRetry ? [] : events.map(event => ({
+    event, eventKey: key(courseId, event), requestFingerprint: fingerprint(event),
+  }));
   const result = committedRetry ?? await timeProgress("learning-transaction", () => runMutationTransaction(async tx => {
     // Keep the established personal -> course order for all deployed writers.
     await timeProgress("learning-admission", () => tryPersonalCourseRowMutationAdmission(tx, `learning-events:${courseId}:${studentId}`, courseId));
     // A separate statement after all locks obtains fresh state, including
     // changes from row-only close/archive writers. Scope all large reads to
     // this participant; none of this preparation performs external I/O.
-    // Historical analysis does not read business metadata or retry fingerprints.
-    // Original evidence and the immutable-retry lookup retain both unchanged.
+    // Return the ordered JSON aggregate as text: avoid rebuilding two JSONB
+    // wrappers per fact and decoding hundreds of objects in the Prisma engine.
+    // Retry comparisons retain full evidence. Parse history only for new facts.
     const [context] = await timeProgress("learning-context", () => tx.$queryRaw<Array<{
       id: string | null; status: string; runtimeVersion: unknown; templateVersionId: string;
       activityId: string; chapterId: string; offeringId: string; offeringStatus: string; archivedAt: Date | null;
       participationId: string | null; enrollmentId: string | null; enrollmentStatus: string | null; researchKey: string;
       actorRole: string; actorStatus: string; actorSessionVersion: number;
       existing: Array<{ idempotencyKey: string; metadata: unknown }>;
-      history: Array<{ metadata: unknown }>; ownSignalRows: Array<{ id: string; payload: unknown }>;
+      historyJson: string; ownSignalRows: Array<{ id: string; payload: unknown }>;
       content: Partial<CourseContent> | null;
     }>>`SELECT ci.id, ci.status, ci."runtimeConfig" -> 'version' AS "runtimeVersion", ci."templateVersionId", ci."activityId", a."chapterId",
         c."offeringId", o.status AS "offeringStatus", a."archivedAt", p.id AS "participationId",
         e.id AS "enrollmentId", e.status AS "enrollmentStatus", e."researchKey",
         u.role AS "actorRole", u.status AS "actorStatus", u."sessionVersion" AS "actorSessionVersion",
         COALESCE((SELECT jsonb_agg(jsonb_build_object('idempotencyKey', le."idempotencyKey", 'metadata', le.metadata))
-          FROM "LearningEvent" le WHERE le."userId" = u.id AND le."idempotencyKey" = ANY(${events.map(event => key(courseId, event))}::text[])), '[]'::jsonb) AS existing,
-        COALESCE((SELECT jsonb_agg(jsonb_build_object('metadata', jsonb_build_object('legacy', (le.metadata -> 'legacy') - 'metadata')) ORDER BY le."receivedAt")
+          FROM "LearningEvent" le WHERE le."userId" = u.id AND le."idempotencyKey" = ANY(${requests.map(request => request.eventKey)}::text[])), '[]'::jsonb) AS existing,
+        COALESCE((SELECT json_agg((le.metadata -> 'legacy') - 'metadata' ORDER BY le."receivedAt")
           FROM "LearningEvent" le WHERE le."userId" = u.id AND le."classroomInstanceId" = ci.id AND le."participationId" = p.id
           AND le."eventType" NOT IN ('ui-action', 'playback-action', 'interaction-action', 'stage-exit', 'quiz-evidence')
           AND EXISTS (SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(historySelection)}::jsonb)
             AS affected("stageKey" text, "sceneId" text, "wholeStage" boolean)
             WHERE le.metadata #>> '{legacy,stageKey}' = affected."stageKey"
               AND (affected."wholeStage" OR COALESCE(le.metadata #>> '{legacy,sceneId}', '') = affected."sceneId"
-                OR le.metadata #>> '{legacy,type}' = 'stage-goal-complete'))), '[]'::jsonb) AS history,
+                OR le.metadata #>> '{legacy,type}' = 'stage-goal-complete'))), '[]'::json)::text AS "historyJson",
         COALESCE((SELECT jsonb_agg(jsonb_build_object('id', ls.id, 'payload', ls.payload))
           FROM "LearningSignal" ls WHERE ls."participationId" = p.id), '[]'::jsonb) AS "ownSignalRows",
         CASE WHEN ${events.some(event => event.content)} THEN
@@ -264,14 +270,12 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
     if (!context.id) throw new PlatformError("COURSE_NOT_FOUND", "课堂不存在", 404);
     if (!context.participationId || !context.enrollmentId || !["ACTIVE", "COMPLETED"].includes(context.enrollmentStatus?.toUpperCase() ?? "")) throw new PlatformError("STUDENT_SCOPE_MISMATCH", "未加入该课堂", 403);
     const participation = { id: context.participationId, enrollmentId: context.enrollmentId, enrollment: { status: context.enrollmentStatus!, researchKey: context.researchKey } };
-    const { existing, history, ownSignalRows } = context;
+    const { existing, ownSignalRows } = context;
     const design = { content: context.content };
     const seen = new Map(existing.map(event => [event.idempotencyKey, object(event.metadata)]));
     const acceptedFingerprints = new Map<string, string>();
     const accepted: LearningEvent[] = [];
-    for (const event of events) {
-      const eventKey = key(courseId, event);
-      const requestFingerprint = fingerprint(event);
+    for (const { event, eventKey, requestFingerprint } of requests) {
       const previous = seen.get(eventKey);
       if (previous) {
         // Historical rows predate the explicit fingerprint; compare their full
@@ -292,7 +296,8 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
     // Durable retries can still be acknowledged after closure; no new fact can.
     if (accepted.length) {
       const analysisIncoming = incoming.filter(isLearningAnalysisEvent);
-      const learningEvents = [...history.map(row => object(row.metadata).legacy as LearningEvent).filter(Boolean), ...analysisIncoming].filter(isLearningAnalysisEvent);
+      const history = JSON.parse(context.historyJson) as LearningEvent[];
+      const learningEvents = [...history.filter(Boolean), ...analysisIncoming].filter(isLearningAnalysisEvent);
       const previousComponents = ownSignalRows.flatMap(row => signalComponents(row.payload));
       const affected = new Set(analysisIncoming.map(scope));
       for (const event of incoming) if (event.type === "stage-goal-complete") {
@@ -371,11 +376,15 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
   }
   // Class-wide grouping is a response view, not an atomic learning fact. Read
   // after commit to release the course lock first; it may include later commits.
-  const [allSignals, studentCount] = await timeProgress("learning-readback", () => Promise.all([
-    prisma.$queryRaw<Array<{ view: LearningSignal }>>`
-      SELECT (s.payload -> 'view') - 'evidenceEventIds' AS view FROM "LearningSignal" s
-      JOIN "ClassroomParticipation" p ON p.id = s."participationId" WHERE p."instanceId" = ${courseId}`,
-    prisma.classroomParticipation.count({ where: { instanceId: courseId } }),
-  ]));
-  return { ...result.response, commonIssues: aggregateCommonIssues(allSignals.map(row => row.view).filter(Boolean), studentCount) };
+  // Use one connection and one snapshot for the class denominator and views.
+  // Keep status filtering in aggregateCommonIssues so PostgreSQL only needs
+  // to unpack payloads of this class, once, after the participation join.
+  const signals = await timeProgress("learning-readback", () => prisma.$queryRaw<Array<{ view: LearningSignal; studentCount: number }>>`
+    WITH participants AS MATERIALIZED (
+      SELECT id FROM "ClassroomParticipation" WHERE "instanceId" = ${courseId}
+    ) SELECT (SELECT count(*)::int FROM participants) AS "studentCount",
+      (s.payload -> 'view') - 'evidenceEventIds' AS view
+      FROM "LearningSignal" s JOIN participants p ON p.id = s."participationId"`);
+  return { ...result.response, commonIssues: signals.length
+    ? aggregateCommonIssues(signals.map(row => row.view).filter(Boolean), signals[0].studentCount) : [] };
 }

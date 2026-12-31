@@ -48,17 +48,10 @@ export async function getPlatformUser(claims: AuthClaims, db?: PlatformDb): Prom
   const database = db ?? (await import("@/lib/db/client")).prisma;
   const id = claimsUserId(claims);
   if (!id) return null;
-  const user = await database.user.findUnique({ where: { id } });
+  const user = await database.user.findUnique({ where: { id },
+    select: { id: true, username: true, displayName: true, role: true, status: true, sessionVersion: true } });
   if (!user || user.status.toLowerCase() !== "active" || user.role.toLowerCase() !== claims.role) return null;
   return toPlatformUser(user);
-}
-
-export async function ensureTeacherPlatformUser(teacherId: string, db?: PlatformDb): Promise<PlatformUser> {
-  const database = db ?? (await import("@/lib/db/client")).prisma;
-  const user = await database.user.findUnique({ where: { id: teacherId } });
-  const platformUser = user && toPlatformUser(user);
-  if (!platformUser || !isTeacherRole(platformUser.role) || platformUser.status !== "active") throw new Error("TEACHER_NOT_FOUND");
-  return platformUser;
 }
 
 export async function requireTeacherUser(claims: AuthClaims, db?: PlatformDb): Promise<PlatformUser> {
@@ -75,27 +68,50 @@ export async function requireStudentUser(claims: AuthClaims, db?: PlatformDb): P
   return user;
 }
 
-export async function findLegacyParticipation(db: PlatformDb, instanceId: string, studentId: string): Promise<{ id: string } | null> {
-  return db.classroomParticipation.findFirst({ where: { instanceId, enrollment: { userId: studentId, status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } }, select: { id: true } });
-}
-
 type LegacyCourseAccess = {
   accessible: boolean;
-  studentInstanceScope?: NonNullable<Awaited<ReturnType<typeof resolveStudentStateScope>>>;
+  instanceScope?: NonNullable<Awaited<ReturnType<typeof resolveStudentStateScope>>>;
 };
+
+/** Real-time reads and socket renewals need a live teaching assignment, not
+ * the whole classroom. A matching instance returns a row even on denial.
+ * Template/offering IDs keep their existing precedence in the fallback. */
+async function resolveTeacherInstance(db: PlatformDb, courseId: string, claims: AuthClaims) {
+  const [row] = await db.$queryRaw<Array<{ accessible: boolean; offeringId: string; runtimeVersion: Prisma.JsonValue }>>`
+    SELECT c."offeringId", ci."runtimeConfig"->'version' AS "runtimeVersion",
+      EXISTS (
+        SELECT 1 FROM "User" u
+        WHERE u.id = ${claims.sub} AND lower(u.status) = 'active'
+          AND lower(u.role) = ${claims.role} AND u."sessionVersion" = ${claims.sv}
+          AND (lower(u.role) = 'admin' OR EXISTS (
+            SELECT 1 FROM "CourseTeacher" t WHERE t."offeringId" = c."offeringId" AND t."userId" = u.id
+          ))
+      ) AS accessible
+    FROM "ClassroomInstance" ci JOIN "Activity" a ON a.id = ci."activityId"
+    JOIN "Chapter" c ON c.id = a."chapterId"
+    WHERE ci.id = ${courseId}
+      AND NOT EXISTS (SELECT 1 FROM "ClassroomTemplate" t WHERE t.id = ci.id)
+      AND NOT EXISTS (SELECT 1 FROM "CourseOffering" o WHERE o.id = ci.id)
+  `;
+  return row && { accessible: row.accessible, offeringId: row.offeringId,
+    version: typeof row.runtimeVersion === 'number' ? row.runtimeVersion : 1 };
+}
 
 /** Keep the fresh authorization result and its instance metadata together.
  * Callers cannot supply a previously resolved scope or bypass the live query.
  */
 export async function resolveLegacyCourseAccess(claims: AuthClaims, courseId: string, mode: "read" | "write" = "read", db?: PlatformDb): Promise<LegacyCourseAccess> {
   const database = db ?? (await import("@/lib/db/client")).prisma;
-  if (claims.role === "student" && claims.sub) {
+  if (isTeacherRole(claims.role) && claims.sub) {
+    const scope = await resolveTeacherInstance(database, courseId, claims);
+    if (scope) return { accessible: scope.accessible, instanceScope: scope };
+  } else if (claims.role === "student" && claims.sub) {
     const scope = await resolveStudentStateScope(database, courseId, claims.sub, { mode, sessionVersion: claims.sv });
     // A known instance with denied membership must not fall through to a more
     // permissive legacy branch. This is a live query, never an access cache.
-    if (scope) return { accessible: scope.accessible, studentInstanceScope: scope };
+    if (scope) return { accessible: scope.accessible, instanceScope: scope };
   }
-  return { accessible: await canAccessLegacyCourseFallback(claims, courseId, mode, database) };
+  return { accessible: await canAccessTemplateOrOffering(claims, courseId, mode, database) };
 }
 
 /** Resolve the teaching view to its existing V2 template or classroom run. */
@@ -103,7 +119,7 @@ export async function canAccessLegacyCourse(claims: AuthClaims, courseId: string
   return (await resolveLegacyCourseAccess(claims, courseId, mode, db)).accessible;
 }
 
-async function canAccessLegacyCourseFallback(claims: AuthClaims, courseId: string, mode: "read" | "write", database: PlatformDb): Promise<boolean> {
+async function canAccessTemplateOrOffering(claims: AuthClaims, courseId: string, mode: "read" | "write", database: PlatformDb): Promise<boolean> {
   const user = await getPlatformUser(claims, database); if (!user) return false;
   const template = await database.classroomTemplate.findUnique({ where: { id: courseId }, select: { ownerId: true, status: true } });
   if (template) return isTeacherRole(user.role) && (isAdminRole(user.role) || template.ownerId === user.id) && template.status.toUpperCase() === "ACTIVE";
@@ -114,14 +130,8 @@ async function canAccessLegacyCourseFallback(claims: AuthClaims, courseId: strin
     if (mode === "write") return false;
     return Boolean(await database.enrollment.findFirst({ where: { offeringId: offering.id, userId: user.id, status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } }));
   }
-  const instance = await database.classroomInstance.findUnique({ where: { id: courseId }, include: { activity: { include: { chapter: { include: { offering: true } } } } } });
-  if (!instance) return false;
-  const offeringId = instance.activity.chapter.offeringId;
-  if (isAdminRole(user.role)) return true;
-  if (isTeacherRole(user.role)) return Boolean(await database.courseTeacher.findFirst({ where: { offeringId, userId: user.id } }));
-  const participation = await database.classroomParticipation.findFirst({ where: { instanceId: courseId, enrollment: { userId: user.id, offeringId, status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } }, include: { enrollment: true } });
-  if (!participation) return false;
-  return mode === "read" || (instance.status.toUpperCase() === "TEACHING" && participation.enrollment.status.toUpperCase() === "ACTIVE" && instance.activity.chapter.offering.status.toUpperCase() === "OPEN");
+  // The live instance query already checked classroom membership and session.
+  return false;
 }
 
 export async function canReadOfferingCover(

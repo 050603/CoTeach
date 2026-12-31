@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mock = vi.hoisted(() => ({ transaction: vi.fn(), query: vi.fn(), execute: vi.fn(), active: 0, commits: 0 }));
 vi.mock('@/lib/db/client', () => ({ prisma: { $transaction: mock.transaction } }));
-import { CourseAdmissionTimeoutError, hasCourseMutationAdmission, runMutationTransaction, tryCourseMutationAdmission, tryPersonalMutationAdmission, tryPersonalCourseMutationAdmission, tryPersonalCourseRowMutationAdmission } from './transaction-retry';
+import { CourseAdmissionTimeoutError, hasCourseMutationAdmission, runMutationTransaction, tryCourseMutationAdmission, tryPersonalCourseRowMutationAdmission } from './transaction-retry';
 import { lockProjectedCourse } from './session-repository';
 import { courseAdmissionAttempts, courseAdmissionBusy, courseAdmissionWaiting, courseAdmissionQueued, courseAdmissionLocalActive, courseAdmissionQueueRejected } from '../observability/course-admission';
 import { collectProgressTimings, progressServerTimings, type ProgressTimingSpan } from '../observability/progress-request-timing';
@@ -162,19 +162,6 @@ it('maps server-side statement cancellation to retryable 503 without repeating a
   expect(mock.commits).toBe(0);
 });
 
-it('rolls back a busy personal try before attempting course admission or configuring SQL timeouts', async () => {
-  mock.query.mockResolvedValueOnce([{ acquired: false }]).mockResolvedValue([{ acquired: true }]);
-  const task = runMutationTransaction(async tx => {
-    await tryPersonalMutationAdmission(tx, 'learning-events:course:student');
-    await tryCourseMutationAdmission(tx, 'course');
-  }, { lowPriorityCourseId: 'course', deferCourseAdmission: true });
-  await vi.runAllTimersAsync(); await task;
-  expect(mock.query.mock.calls.map(call => call[1])).toEqual(['learning-events:course:student', 'learning-events:course:student', 'v2-course:course']);
-  expect(mock.execute).not.toHaveBeenCalled();
-  expect(mock.query.mock.calls.filter(call => call[0].join('').includes('set_config'))).toHaveLength(1);
-  expect(mock.commits).toBe(1);
-});
-
 it('reuses only the same transaction and course advisory lock, while retaining the row lock', async () => {
   mock.query.mockResolvedValue([{ acquired: true }]);
   await runMutationTransaction(async tx => {
@@ -308,36 +295,50 @@ it('releases a local permit after a nonretryable business failure so the next wr
 });
 
 
-it('combines heartbeat personal→course admission in one query before the separate row lock and fresh read', async () => {
-  mock.query.mockResolvedValue([{ personal_acquired: true, acquired: true }]);
+it('locks the exact course advisory key and instance row in one statement before a fresh progress read', async () => {
+  mock.query.mockResolvedValue([{ acquired: true, row_locked: true }]);
   await runMutationTransaction(async tx => {
-    await tryPersonalCourseMutationAdmission(tx, 'learning-events:course:student', 'course');
     expect(hasCourseMutationAdmission(tx, 'course')).toBe(true);
-    await lockProjectedCourse(tx, 'course');
-    await tx.$queryRaw`SELECT 'fresh context'`;
-  }, { lowPriorityCourseId: 'course', deferCourseAdmission: true });
-  const calls = mock.query.mock.calls;
-  expect(calls).toHaveLength(3);
-  expect(calls[0].slice(1)).toEqual(['learning-events:course:student', 'v2-course:course', '1000']);
-  expect(calls[0][0].join('')).toContain('WITH personal AS MATERIALIZED');
-  expect(calls[0][0].join('')).toContain('CASE WHEN personal.acquired THEN pg_try_advisory_xact_lock');
-  expect(calls[1][0].join('')).toContain('FOR UPDATE');
-  expect(calls[2][0].join('')).toContain('fresh context');
-  expect((await courseAdmissionAttempts.get()).values[0].value).toBe(2);
+    expect(hasCourseMutationAdmission(tx, 'other')).toBe(false);
+    await tx.$queryRaw`SELECT 'fresh workspace'`;
+  }, { lowPriorityCourseId: 'course', lockCourseRow: true });
+  expect(mock.query).toHaveBeenCalledTimes(2);
+  const [admission, context] = mock.query.mock.calls;
+  expect(admission.slice(1)).toEqual(['v2-course:course', '1000', 'course']);
+  const sql = admission[0].join('');
+  expect(sql).toContain('WITH course AS MATERIALIZED');
+  expect(sql).toContain('pg_try_advisory_xact_lock');
+  expect(sql).toContain("set_config('statement_timeout'");
+  expect(sql).toContain('WHERE course.acquired AND ci.id =');
+  expect(sql).toContain('FOR UPDATE OF ci NOWAIT');
+  expect(sql).toContain('EXISTS (SELECT 1 FROM locked)');
+  expect(context[0].join('')).toContain('fresh workspace');
 });
 
-it.each([false, true])('rolls back combined busy admission (personal acquired=%s) before retrying', async personal_acquired => {
-  mock.query.mockResolvedValueOnce([{ personal_acquired, acquired: false }]).mockResolvedValue([{ personal_acquired: true, acquired: true }]);
-  const write = vi.fn();
-  const task = runMutationTransaction(async tx => {
-    expect(hasCourseMutationAdmission(tx, 'course')).toBe(false);
-    await tryPersonalCourseMutationAdmission(tx, 'learning-events:course:student', 'course');
-    write();
-  }, { lowPriorityCourseId: 'course', deferCourseAdmission: true });
-  await vi.runAllTimersAsync(); await task;
-  expect(mock.transaction).toHaveBeenCalledTimes(2); expect(mock.query).toHaveBeenCalledTimes(2);
-  expect(write).toHaveBeenCalledTimes(1); expect(mock.commits).toBe(1); expect(mock.active).toBe(0);
-  expect((await courseAdmissionAttempts.get()).values[0].value).toBe(personal_acquired ? 4 : 3);
+it('releases both busy advisory and busy row attempts before entering the progress callback once', async () => {
+  const rowBusy = new Prisma.PrismaClientKnownRequestError('row is busy', { code: 'P2010', clientVersion: 'test', meta: { code: '55P03' } });
+  mock.query.mockResolvedValueOnce([{ acquired: false, row_locked: false }]).mockRejectedValueOnce(rowBusy)
+    .mockResolvedValue([{ acquired: true, row_locked: true }]);
+  const writer = vi.fn().mockResolvedValue('saved');
+  const task = runMutationTransaction(writer, { lowPriorityCourseId: 'course', lockCourseRow: true });
+  await vi.runAllTimersAsync();
+  expect(await task).toBe('saved');
+  expect(mock.transaction).toHaveBeenCalledTimes(3);
+  expect(writer).toHaveBeenCalledOnce();
+  expect(mock.commits).toBe(1);
+  expect((await courseAdmissionBusy.get()).values[0].value).toBe(2);
+  expect((await courseAdmissionAttempts.get()).values[0].value).toBe(3);
+  const failed = vi.fn().mockRejectedValue(rowBusy);
+  await expect(runMutationTransaction(failed, { lowPriorityCourseId: 'course', lockCourseRow: true })).rejects.toBe(rowBusy);
+  expect(failed).toHaveBeenCalledOnce();
+});
+
+it('rejects a row-lock request without immediate course admission', async () => {
+  const writer = vi.fn();
+  await expect(runMutationTransaction(writer, { lockCourseRow: true })).rejects.toThrow('Immediate course row');
+  await expect(runMutationTransaction(writer, { lowPriorityCourseId: 'course', lockCourseRow: true, deferCourseAdmission: true })).rejects.toThrow('Immediate course row');
+  expect(mock.transaction).not.toHaveBeenCalled();
+  expect(writer).not.toHaveBeenCalled();
 });
 
 it('combines learning personal, course and row locks in one ordered statement before a separate fresh read', async () => {
@@ -375,6 +376,7 @@ it.each([false, true])('rolls back busy learning admission before reading contex
   expect(read).toHaveBeenCalledTimes(1);
   expect(mock.commits).toBe(1);
   expect(mock.active).toBe(0);
+  expect((await courseAdmissionAttempts.get()).values[0].value).toBe(personal_acquired ? 4 : 3);
 });
 
 it('rolls back a learning row NOWAIT conflict and retries with a new transaction before business reads', async () => {
@@ -435,7 +437,7 @@ it.each([0, 0.5, 0.9999])('bounds combined heartbeat contention within the origi
   mock.query.mockResolvedValue([{ personal_acquired: true, acquired: false }]);
   const write = vi.fn();
   const task = runMutationTransaction(async tx => {
-    await tryPersonalCourseMutationAdmission(tx, 'learning-events:course:student', 'course'); write();
+    await tryPersonalCourseRowMutationAdmission(tx, 'learning-events:course:student', 'course'); write();
   }, { lowPriorityCourseId: 'course', deferCourseAdmission: true }).catch(error => error);
   await vi.runAllTimersAsync();
   expect(await task).toBeInstanceOf(CourseAdmissionTimeoutError);
@@ -444,7 +446,7 @@ it.each([0, 0.5, 0.9999])('bounds combined heartbeat contention within the origi
   // assert the strict upper bound, not an exact wake-up at 10000ms.
   expect(performance.now()).toBeGreaterThanOrEqual(9998);
   expect(performance.now()).toBeLessThanOrEqual(10000); expect(write).not.toHaveBeenCalled(); expect(mock.commits).toBe(0);
-  expect(Number(mock.query.mock.calls.at(-1)?.[3])).toBeLessThan(1000);
+  expect(Number(mock.query.mock.calls.at(-1)?.[1])).toBeLessThan(1000);
 });
 
 it('shares exact transaction admission across independently evaluated modules without skipping another transaction or course lock', async () => {
@@ -469,10 +471,10 @@ it('a foreign helper respects the original transaction remaining statement budge
   mock.query.mockResolvedValue([{ personal_acquired: true, acquired: true }]);
   await other.runMutationTransaction(async tx => {
     await vi.advanceTimersByTimeAsync(9500);
-    await tryPersonalCourseMutationAdmission(tx, 'personal', 'course');
+    await tryPersonalCourseRowMutationAdmission(tx, 'personal', 'course');
     expect(other.hasCourseMutationAdmission(tx, 'course')).toBe(true);
   }, { lowPriorityCourseId: 'course', deferCourseAdmission: true });
-  expect(mock.query.mock.calls[0].slice(1)).toEqual(['personal', 'v2-course:course', '500']);
+  expect(mock.query.mock.calls[0].slice(1)).toEqual(['500', 'personal', 'v2-course:course', 'course']);
   expect(mock.commits).toBe(1);
 });
 
@@ -486,7 +488,7 @@ it('retries contention thrown by a foreign module while preserving fresh transac
   const task = other.runMutationTransaction(async tx => {
     transactions.add(tx);
     expect(hasCourseMutationAdmission(tx, 'course')).toBe(false);
-    await tryPersonalCourseMutationAdmission(tx, 'personal', 'course');
+    await tryPersonalCourseRowMutationAdmission(tx, 'personal', 'course');
     write();
   }, { lowPriorityCourseId: 'course', deferCourseAdmission: true });
   await vi.runAllTimersAsync(); await task;
@@ -531,7 +533,7 @@ it('separates failed course admission query awaits, retry sleeps and successful 
   expect(progressServerTimings(spans).join()).not.toContain('private-course-id');
 });
 
-it('keeps separate and combined personal admission attempts distinct without changing their lock order', async () => {
+it('times each learning admission attempt and backoff without exposing the student key', async () => {
   vi.spyOn(Math, 'random').mockReturnValue(0);
   let attempt = 0;
   mock.query.mockImplementation(async () => {
@@ -541,33 +543,19 @@ it('keeps separate and combined personal admission attempts distinct without cha
   const combined: ProgressTimingSpan[] = [];
   const task = collectProgressTimings(performance.now(), combined,
     () => runMutationTransaction(async tx => {
-      await tryPersonalCourseMutationAdmission(tx, 'private-personal-key', 'course');
+      await tryPersonalCourseRowMutationAdmission(tx, 'private-personal-key', 'course');
       return 'saved';
     }, { lowPriorityCourseId: 'course', deferCourseAdmission: true }));
   await vi.runAllTimersAsync();
   expect(await task).toBe('saved');
   expect(combined.map(({ phase, startMs, endMs, outcome }) => ({ phase, startMs, endMs, outcome }))).toEqual([
     { phase: 'course-queue', startMs: 0, endMs: 0, outcome: 'ok' },
-    { phase: 'personal-course-admission', startMs: 0, endMs: 7, outcome: 'error' },
+    { phase: 'personal-course-row-admission', startMs: 0, endMs: 7, outcome: 'error' },
     { phase: 'course-admission-backoff', startMs: 7, endMs: 17, outcome: 'ok' },
-    { phase: 'personal-course-admission', startMs: 17, endMs: 24, outcome: 'ok' },
-  ]);
-  const separate: ProgressTimingSpan[] = [];
-  const next = collectProgressTimings(performance.now(), separate,
-    () => runMutationTransaction(async tx => {
-      await tryPersonalMutationAdmission(tx, 'private-personal-key');
-      await tryCourseMutationAdmission(tx, 'course');
-      return 'another receipt';
-    }, { lowPriorityCourseId: 'course', deferCourseAdmission: true }));
-  await vi.runAllTimersAsync();
-  expect(await next).toBe('another receipt');
-  expect(separate.map(({ phase, startMs, endMs, outcome }) => ({ phase, startMs, endMs, outcome }))).toEqual([
-    { phase: 'course-queue', startMs: 0, endMs: 0, outcome: 'ok' },
-    { phase: 'personal-admission', startMs: 0, endMs: 7, outcome: 'ok' },
-    { phase: 'course-admission', startMs: 7, endMs: 14, outcome: 'ok' },
+    { phase: 'personal-course-row-admission', startMs: 17, endMs: 24, outcome: 'ok' },
   ]);
   expect(combined).toHaveLength(4);
-  expect(progressServerTimings([...combined, ...separate]).join()).not.toContain('private-personal-key');
+  expect(progressServerTimings(combined).join()).not.toContain('private-personal-key');
 });
 
 it('reports database retry backoff separately while preserving the five-attempt limit and original failure', async () => {

@@ -52,7 +52,7 @@ const env = { ...process.env, DATABASE_URL: '', PROVIDER_CONFIG_DATABASE_URL: ''
   PROVIDER_ENCRYPTION_KEY: '', INTERNAL_MONITOR_TOKEN: randomBytes(32).toString('base64url'),
   ENABLE_WEBSOCKET: 'false', ENABLE_TLDRAW_SYNC: 'false', TRUST_PROXY_HEADERS: 'true',
   KNOWLEDGE_EXPLANATION_WARMUP_ENABLED: 'false', COURSE_GENERATION_BACKGROUND_ENABLED: 'false',
-  NEXT_PUBLIC_OPENPBL_SYSTEM_MODE: 'new', NEXT_TELEMETRY_DISABLED: '1',
+  NEXT_TELEMETRY_DISABLED: '1',
   UPLOAD_DIR: path.join(output, 'uploads'), CLASSROOM_DATA_DIR: path.join(output, 'classrooms'),
   WHITEBOARD_DATA_DIR: path.join(output, 'whiteboards'), TTS_CACHE_DIR: path.join(output, 'tts-cache'),
   AI_AUDIT_OUTBOX_DIR: path.join(output, 'audit-outbox'), PUBLIC_BASE_URL: origin,

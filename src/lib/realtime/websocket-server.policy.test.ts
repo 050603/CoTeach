@@ -4,6 +4,8 @@ import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkDistributedRateLimit } from "@/lib/auth/distributed-rate-limit";
+import { hasCurrentSessionVersion } from "@/lib/auth/session-version";
+import { canAccessLegacyCourse } from "@/lib/platform/access";
 import { subscribeCourseEvents, unsubscribeCourseEvents, type RealtimeEvent, type RealtimeEventHandler } from "./event-bus";
 import { closeWebSocketServer, startWebSocketServer } from "./websocket-server";
 
@@ -86,12 +88,81 @@ describe("WebSocket connection protection", () => {
     expect(await authorize(req)).toBe(true);
     return attach(req);
   }
-  async function subscribe(socket: MockSocket): Promise<RealtimeEventHandler> {
-    socket.emit("message", Buffer.from(JSON.stringify({ type: "subscribe", courseId: "classroom" })));
+  function requestSubscription(socket: MockSocket, courseId: string) {
+    socket.emit("message", Buffer.from(JSON.stringify({ type: "subscribe", courseId })));
+  }
+  async function subscribe(socket: MockSocket, courseId = "classroom"): Promise<RealtimeEventHandler> {
+    requestSubscription(socket, courseId);
     await vi.advanceTimersByTimeAsync(0);
-    expect(subscribeCourseEvents).toHaveBeenLastCalledWith("classroom", expect.any(Function));
+    expect(subscribeCourseEvents).toHaveBeenLastCalledWith(courseId, expect.any(Function));
     return vi.mocked(subscribeCourseEvents).mock.calls.at(-1)![1];
   }
+
+  it.each(["allowed", "denied", "failed"])("ignores a superseded %s authorization even after switching back", async outcome => {
+    const socket = await connect("student-1");
+    const first = await subscribe(socket, "A");
+    const old = Promise.withResolvers<boolean>();
+    vi.mocked(canAccessLegacyCourse).mockReturnValueOnce(old.promise);
+    requestSubscription(socket, "B");
+    expect(unsubscribeCourseEvents).toHaveBeenCalledWith("A", first);
+    socket.send.mockClear();
+    const event: RealtimeEvent = { type: "projection-changed", courseId: "A", at: new Date().toISOString() };
+    first(event);
+    expect(socket.send).not.toHaveBeenCalled();
+    const latest = await subscribe(socket, "A");
+    if (outcome === "failed") old.reject(new Error("stale read"));
+    else old.resolve(outcome === "allowed");
+    await vi.advanceTimersByTimeAsync(0);
+    first(event);
+    latest({ ...event, courseId: "B" });
+    latest({ ...event, payload: { scope: "student", studentId: "other-student" } });
+    latest(event);
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(subscribeCourseEvents).toHaveBeenCalledTimes(2);
+    expect(socket.send.mock.calls.map(([value]) => JSON.parse(value))).toEqual([
+      { type: "subscribed", courseId: "A" }, { type: "course-event", courseId: "A", event },
+    ]);
+  });
+
+  it.each(["denied", "failed"])("ignores a %s check for a former course and enforces revocation in the current one", async outcome => {
+    const socket = await connect("student-1");
+    await subscribe(socket, "A");
+    const old = Promise.withResolvers<boolean>();
+    vi.mocked(canAccessLegacyCourse).mockReturnValueOnce(old.promise);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await subscribe(socket, "B");
+    if (outcome === "failed") old.reject(new Error("stale read"));
+    else old.resolve(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.close).not.toHaveBeenCalled();
+    vi.mocked(canAccessLegacyCourse).mockResolvedValueOnce(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(socket.close).toHaveBeenCalledWith(4003, "COURSE_FORBIDDEN");
+  });
+
+  it("applies pending session revocation to the entire socket after a switch", async () => {
+    const socket = await connect("student-1");
+    await subscribe(socket, "A");
+    const session = Promise.withResolvers<boolean>();
+    vi.mocked(hasCurrentSessionVersion).mockReturnValueOnce(session.promise);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await subscribe(socket, "B");
+    session.resolve(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.close).toHaveBeenCalledWith(4001, "SESSION_REVOKED");
+  });
+
+  it("keeps the session-revoked close reason when both checks deny access", async () => {
+    const socket = await connect("student-1");
+    await subscribe(socket);
+    const session = Promise.withResolvers<boolean>();
+    vi.mocked(hasCurrentSessionVersion).mockReturnValueOnce(session.promise);
+    vi.mocked(canAccessLegacyCourse).mockResolvedValueOnce(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    session.resolve(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.close).toHaveBeenCalledExactlyOnceWith(4001, "SESSION_REVOKED");
+  });
 
   it("enforces the configured IP ceiling independently of identity and releases closed slots", async () => {
     vi.stubEnv("OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP", "2");

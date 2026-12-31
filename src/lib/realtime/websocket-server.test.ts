@@ -21,10 +21,11 @@ vi.mock("@/lib/auth/session-version", () => ({
 }));
 
 vi.mock("@/lib/platform/access", () => ({
-  canAccessLegacyCourse: vi.fn(async (_claims: unknown, courseId: string) => ["course-allowed", "course-large-class"].includes(courseId)),
+  canAccessLegacyCourse: vi.fn(async (_claims: unknown, courseId: string) => courseId === "course-allowed" || largeClasses.includes(courseId)),
 }));
 
 const JWT_SECRET = "test-secret-that-is-longer-than-thirty-two-characters";
+const largeClasses = ["course-large-class", "course-large-class-b", "course-large-class-c"];
 
 describe("realtime WebSocket authorization", () => {
   beforeEach(() => {
@@ -186,14 +187,15 @@ describe("realtime WebSocket authorization", () => {
     expect(await closed).toBe(1011);
   });
 
-  it("fans one projection control event out to more than 30 students within two seconds", async () => {
+  it("isolates simultaneous projection controls for three classes of 40 students within two seconds", async () => {
     const server = await startWebSocketServer(0);
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Missing WebSocket port");
 
-    const sockets = await Promise.all(Array.from({ length: 36 }, async (_, index) => {
+    const sockets = await Promise.all(Array.from({ length: largeClasses.length * 40 }, async (_, index) => {
+      const courseId = largeClasses[index % largeClasses.length];
       const { token, cookieName } = await signStudentToken({
-        courseId: "course-large-class",
+        courseId,
         studentId: `student-${index + 1}`,
         studentName: `Student ${index + 1}`,
         sessionVersion: 1,
@@ -207,37 +209,48 @@ describe("realtime WebSocket authorization", () => {
         socket.once("error", reject);
       });
       const subscribed = waitForMessage(socket, "subscribed");
-      socket.send(JSON.stringify({ type: "subscribe", courseId: "course-large-class" }));
-      await subscribed;
-      return socket;
+      socket.send(JSON.stringify({ type: "subscribe", courseId }));
+      expect(await subscribed).toMatchObject({ courseId });
+      const messages: unknown[] = [];
+      socket.on("message", raw => messages.push(JSON.parse(raw.toString())));
+      return { socket, courseId, messages };
     }));
 
-    const deliveries = sockets.map((socket) => waitForMessage(socket, "course-event"));
+    const deliveries = sockets.map(({ socket }) => waitForMessage(socket, "course-event"));
     const startedAt = performance.now();
-    await publishCourseEvent("course-large-class", {
+    await Promise.all(largeClasses.map(courseId => publishCourseEvent(courseId, {
       type: "projection-changed",
-      courseId: "course-large-class",
+      courseId,
       at: "2026-09-07T08:00:00.000Z",
       payload: {
         actionType: "SET_UI_STATE",
         resourceProjection: {
-          resourceId: "video-1",
+          resourceId: `video-${courseId}`,
           stageKey: "launch",
           title: "Video",
           startedAt: "2026-09-07T08:00:00.000Z",
           viewState: { mediaTime: 12, mediaPlaying: true, revision: 2 },
         },
       },
-    });
-    const received = await Promise.all(deliveries);
+    })));
+    await Promise.all(deliveries);
     const elapsedMs = performance.now() - startedAt;
 
-    expect(received).toHaveLength(36);
-    expect(received.every((message) => (
-      message.event as { type?: string } | undefined
-    )?.type === "projection-changed")).toBe(true);
+    // Wait for the close handshake so a second, misrouted frame cannot be
+    // hidden by checking only the first event delivered to each student.
+    await Promise.all(sockets.map(({ socket }) => new Promise<void>(resolve => {
+      socket.once("close", () => resolve());
+      socket.close();
+    })));
+    expect(sockets).toHaveLength(120);
+    for (const { courseId, messages } of sockets) {
+      expect(messages).toMatchObject([{
+        type: "course-event", courseId,
+        event: { type: "projection-changed", courseId,
+          payload: { resourceProjection: { resourceId: `video-${courseId}` } } },
+      }]);
+    }
     expect(elapsedMs).toBeLessThan(2_000);
-    for (const socket of sockets) socket.close();
   }, 10_000);
 });
 

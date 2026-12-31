@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Course } from '@/lib/session/types';
 import type { CourseGenerationJob, JobWhere } from './job-storage';
+import { courseGenerationSchedulingKey } from './llm-concurrency';
 const mocks = vi.hoisted(() => ({ course: vi.fn(), classroom: vi.fn(), execute: vi.fn(), guard: undefined as undefined | {
   before: (id: string, current: unknown) => Promise<void>; after: (id: string, saved: unknown) => Promise<void> },
   rows: new Map<string, Record<string, unknown>>(), registers: new Map<string, unknown>(),
@@ -61,6 +62,17 @@ beforeEach(async () => {
 });
 afterEach(async () => { await stopCourseResourceRepairWorker(); });
 describe('durable resource repair queues', () => {
+  it.each(['missing-resources', 'speech-sync'] as const)('shares the requesting teacher’s scheduling key for %s', async mode => {
+    const observed: Array<string | undefined> = [];
+    mocks.execute.mockImplementationOnce(async () => {
+      observed.push(courseGenerationSchedulingKey());
+      return { total: 0, failed: 0 };
+    });
+    await queueCourseResourceRepair(course(), { ...command, mode });
+    const job = await claimCourseResourceRepair(mode);
+    await runCourseResourceRepairJob(job as CourseGenerationJob);
+    expect(observed).toEqual([command.actorId]);
+  });
   it('persists duplicate clicks once, including unknown-media authorization, without Web execution', async () => {
     const authorized = { ...command, retryUnknownMediaRequestId: command.requestId };
     await queueCourseResourceRepair(course(), authorized); await queueCourseResourceRepair(course(), authorized);

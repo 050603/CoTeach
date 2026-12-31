@@ -23,3 +23,10 @@ test('keeps small negative residuals visible rather than hiding clock rounding',
   const result = pairCapacityRequestTiming({ elapsedMs: 9.5, serverTiming: 'proxy;dur=1, dispatch;dur=2, handler;dur=7' });
   assert.equal(result.outsideMeasuredMs, -0.5);
 });
+
+test('keeps queue and worker spans with offsets, including failed and repeated attempts', () => {
+  const timing = pairCapacityRequestTiming({ elapsedMs: 100, serverTiming:
+    'course-queue;dur=23.500;desc="start=4;end=27.5;outcome=ok", worker-courses-read;dur=4.000;desc="worker-start=0;worker-end=4;outcome=ok", '
+    + 'progress-read;dur=15.2;desc="start=30;end=45.2;outcome=error", progress-read;dur=8.7;desc="start=78;end=86.7;outcome=ok", handler;dur=94' });
+  assert.deepEqual(timing.phases, { 'course-queue': 23.5, 'worker-courses-read': 4, 'progress-read': 15.2, 'progress-read#2': 8.7, handler: 94 });
+});

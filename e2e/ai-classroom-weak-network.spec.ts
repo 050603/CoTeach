@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { createServer, request as proxyRequest, type ServerResponse } from 'node:http';
 import { SignJWT } from 'jose';
+import { authCookieName, authTokenAudience } from '../src/lib/auth/deployment';
 import { browserLearningEventReceipt } from '../scripts/lib/classroom-acceptance-action-receipts.mjs';
 
 const timestamp = '2026-10-25T00:00:00.000Z';
@@ -268,15 +269,16 @@ async function startFixture(upstreamUrl: string, initialMode: 'slow' | 'stalled'
 }
 
 async function openClassroom(page: Page, baseURL: string, saveData = false) {
-  // Audio recovery scenarios resume an already onboarded student.
-  await page.addInitScript(id => localStorage.setItem(`openpbl.learning-introduction.v1:${id}`, 'seen'), studentId);
   const secret = (await readFile(process.env.OPENPBL_E2E_JWT_SECRET_FILE || process.env.LAYOUT_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8')).trim();
   const token = await new SignJWT({ role: 'student', sv: 1, userId: studentId, studentName: '弱网验收', displayName: '弱网验收', username: studentId })
-    .setProtectedHeader({ alg: 'HS256' }).setSubject(studentId).setIssuer('openpbl').setAudience('openpbl-app')
+    .setProtectedHeader({ alg: 'HS256' }).setSubject(studentId).setIssuer('openpbl').setAudience(authTokenAudience())
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
-  await page.context().addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
+  await page.context().addCookies([{ name: authCookieName('student'), value: token, url: baseURL }]);
   await page.routeWebSocket('**/*', socket => socket.close());
-  await page.addInitScript(({ saveData }) => {
+  await page.addInitScript(({ saveData, studentId }) => {
+    // The cleanup navigation to about:blank has no storage origin.
+    if (location.protocol === 'about:') return;
+    localStorage.setItem(`openpbl.learning-introduction.v1:${studentId}`, 'seen');
     localStorage.setItem('locale', 'zh-CN');
     if (saveData) Object.defineProperty(navigator, 'connection', { value: { saveData: true, effectiveType: '4g' } });
     const probe = { elements: [] as HTMLAudioElement[], observations: [] as AudioObservation[] };
@@ -298,16 +300,18 @@ async function openClassroom(page: Page, baseURL: string, saveData = false) {
         return audio;
       },
     });
-  }, { saveData });
+  }, { saveData, studentId });
   await page.goto(`${baseURL}/student/classroom/${courseId}`);
   await expect(page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true })).toBeVisible();
+  await page.evaluate(() => { performance.mark('classroom-interactive'); });
   await page.getByRole('button', { name: '继续讲解', exact: true }).click();
 }
 
 async function saveEvidence(page: Page, fixture: Awaited<ReturnType<typeof startFixture>>, testInfo: TestInfo) {
+  const interactiveMs = await page.evaluate(() => performance.getEntriesByName('classroom-interactive')[0]?.startTime ?? null).catch(() => null);
   const observations = await page.evaluate(() => window.__weakAudio?.observations ?? []).catch(() => []);
   const evidencePath = testInfo.outputPath('real-http-audio-observations.json');
-  await writeFile(evidencePath, JSON.stringify({ media: fixture.state.media, errors: fixture.state.errors,
+  await writeFile(evidencePath, JSON.stringify({ interactiveMs, media: fixture.state.media, errors: fixture.state.errors,
     preparationRequests: fixture.state.preparationRequests, classroomRequests: fixture.state.classroomRequests,
     progress: [...fixture.state.progress.values()], events: [...fixture.state.events.values()], observations }, null, 2));
   await testInfo.attach('real-http-audio-observations', {
@@ -345,6 +349,7 @@ test.describe('AI classroom on a shared slow connection', () => {
         // Fault only the optional browser cache. Native audio, HTTP, IndexedDB,
         // localStorage and the server's receipt handling all remain real.
         await page.addInitScript(mode => {
+          if (location.protocol === 'about:') return;
           window.__weakCacheFaultCalls = 0;
           Object.defineProperty(CacheStorage.prototype, 'open', { configurable: true, value() {
             window.__weakCacheFaultCalls++;
@@ -389,6 +394,7 @@ test.describe('AI classroom on a shared slow connection', () => {
         }));
       }, fixture.manifest);
       await page.addInitScript(() => {
+        if (location.protocol === 'about:') return;
         window.__weakCacheFaultCalls = 0;
         const match = Cache.prototype.match;
         Cache.prototype.match = async function (...args) {
@@ -430,6 +436,7 @@ test.describe('AI classroom on a shared slow connection', () => {
         }));
       }, fixture.manifest);
       await page.addInitScript(() => {
+        if (location.protocol === 'about:') return;
         window.__weakCacheFaultCalls = 0;
         const match = Cache.prototype.match;
         Cache.prototype.match = async function (...args) {

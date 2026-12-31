@@ -104,7 +104,6 @@ describe("teacher course resource upload", () => {
     mocks.courseCount.mockResolvedValue(1);
     mocks.studentUploadScope.mockResolvedValue(null);
     mocks.uploadScope.mockResolvedValue({ offeringId: "course-1", templateOwnerId: null });
-    process.env.NEXT_PUBLIC_OPENPBL_SYSTEM_MODE = "new";
     process.env.OPENPBL_PPTX_CLASSROOM_CONVERSION_ENABLED = "true";
     mocks.fileTypeFromBuffer.mockResolvedValue({ ext: "png", mime: "image/png" });
     mocks.uploadFileCreate.mockImplementation(async ({ data }: { data: { storageKey: string } }) => {

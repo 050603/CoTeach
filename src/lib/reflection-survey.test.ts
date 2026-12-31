@@ -5,7 +5,6 @@ import {
   normalizeReflectionContent,
   normalizeReflectionSurvey,
   reflectionCsvCell,
-  reflectionSurveyAverage,
   reflectionSurveyDistribution,
 } from "./reflection-survey";
 
@@ -124,8 +123,6 @@ describe("reflection survey data helpers", () => {
     });
     const map = latestReflectionByStudent([old, latest, second]);
     expect(map.get("s1")?.id).toBe(latest.id);
-    expect(reflectionSurveyAverage(map.values(), "aiHelpfulness")).toBe(4);
-    expect(reflectionSurveyAverage(map.values(), "systemUsability")).toBe(4);
     expect(reflectionSurveyDistribution(map.values(), "reuseIntention")).toEqual({
       1: 0,
       2: 0,

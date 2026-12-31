@@ -20,6 +20,8 @@ const configure = env => projectionContentionConfiguration({ env, root, runId: '
 test('incremental configuration takes explicit harness inputs without loading deployed secrets', async () => {
   const config = await configure(isolated());
   assert.equal(config.origin, 'http://127.0.0.1:3198');
+  assert.equal(config.studentCount, 40);
+  assert.deepEqual(config.modes, ['draft', 'mixed']);
   assert.equal(config.databaseUrl, isolated().CAPACITY_DATABASE_URL);
   assert.equal(config.jwtSecret, isolated().JWT_SECRET);
   assert.equal(config.output, path.join(root, 'test-results/incremental/projection'));
@@ -106,4 +108,25 @@ test('full mode refuses missing or mismatched origins before reading local secre
     await assert.rejects(projectionContentionConfiguration({ env, root, runId: 'capacity-example',
       read: () => assert.fail('Refused probe must not read credentials') }), /BASE_URL|origin/);
   }
+});
+
+test('custom cohorts and learning bursts require disposable mode before credentials are read', async () => {
+  const settings = { PROJECTION_CONTENTION_MODES: 'learning', PROJECTION_CONTENTION_STUDENTS: '30' };
+  const config = await configure(isolated(settings));
+  assert.deepEqual(config.workload, { students: 30, teachers: 2, websocketReceivers: 32, modes: ['learning'] });
+  for (const [key, value] of Object.entries(settings)) {
+    await assert.rejects(configure({ [key]: value }), /disposable database/);
+  }
+  for (const value of ['0', '-1', '1.5', '81', 'many']) {
+    await assert.rejects(configure(isolated({ PROJECTION_CONTENTION_STUDENTS: value })), /studentCount/);
+  }
+  await assert.rejects(configure(isolated({ PROJECTION_CONTENTION_MODES: 'learning,learning' })), /modes/);
+});
+
+test('full workload remains compatible with the exact cleanup manifest', async () => {
+  const target = 'https://campus.coteach.cn';
+  const full = await projectionContentionConfiguration({ root, runId: 'capacity-example',
+    env: { CAPACITY_BASE_URL: target, PUBLIC_BASE_URL: target, PROJECTION_CONTENTION_HEARTBEATS: '0' },
+    read: async () => 'test' });
+  assert.equal(full.workload, 'real HTTP/42 WebSocket receivers; no mocked API; practice=40 draft+40 state; extra cross-stage stress=those plus40 quiz+40 progress');
 });

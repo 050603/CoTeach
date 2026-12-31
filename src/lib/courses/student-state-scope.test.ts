@@ -1,8 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
-import { resolveStudentStateScope } from './student-state-scope';
+import { listStudentClassrooms, resolveStudentStateScope } from './student-state-scope';
 
 describe('student classroom scope query', () => {
+  it.each([null, 'target'])('checks the offering of each enrollment in the student list for %j', async requested => {
+    const raw = vi.fn().mockResolvedValue([]);
+    await listStudentClassrooms({ $queryRaw: raw } as unknown as Prisma.TransactionClient, 'student-id', requested);
+    expect(raw).toHaveBeenCalledOnce();
+    const query = raw.mock.calls[0][0] as Prisma.Sql;
+    expect(query.text).toContain('p."enrollmentId" = e.id');
+    expect(query.text).toContain('ci.id = p."instanceId"');
+    expect(query.text).toContain('e."offeringId" = c."offeringId"');
+    expect(query.text).toContain("e.status IN ('ACTIVE', 'active', 'COMPLETED', 'completed')");
+    expect(query.text.includes('AND p."instanceId" =')).toBe(Boolean(requested));
+    expect(query.values).toEqual(requested ? ['student-id', requested] : ['student-id']);
+  });
   it('distinguishes a missing or ambiguous legacy id from a denied classroom', async () => {
     const raw = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ accessible: false, offeringId: 'offering', runtimeVersion: 7 }]);
     const db = { $queryRaw: raw } as unknown as Prisma.TransactionClient;

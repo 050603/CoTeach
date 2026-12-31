@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from "vitest";
+import { runWithGenerationExecution } from './execution-context';
 import {
   createFifoConcurrencyLimiter,
   estimateCourseGenerationTokens,
@@ -170,6 +172,49 @@ it('gives queued courses a fair share while allowing an idle course to borrow ev
   gates[3]!.resolve(); gates[4]!.resolve(); await vi.waitFor(() => expect(order).toContain('a-2'));
   gates[2]!.resolve(); await Promise.all(tasks);
   expect(limiter.snapshot()).toEqual({ active: 0, queued: 0, limit: 2 });
+});
+
+it.each([1, 2])('rotates ticketed teachers across multiple courses with %i available slots', async limit => {
+  const limiter = createFifoConcurrencyLimiter(0, true);
+  const started: string[] = [];
+  const enqueue = (teacher: string, ticket: number, index: number, pagePriority = 2) => runWithGenerationExecution({
+    jobId: `job-${ticket}`, executionId: `execution-${ticket}`, courseId: `course-${ticket}`, queueTicketId: ticket, pagePriority,
+  }, () => limiter.run(async () => {
+    expect(limiter.activeForTicket(ticket)).toBeGreaterThan(0);
+    started.push(`${teacher}-${ticket}-${index}`);
+  }, { key: teacher }));
+  const tasks = [
+    ...Array.from({ length: 5 }, (_, index) => enqueue('a', 2, index)),
+    ...Array.from({ length: 5 }, (_, index) => enqueue('a', 1, index, index === 4 ? 0 : 2)),
+    enqueue('c', 4, 0), enqueue('b', 3, 0),
+  ];
+  limiter.setLimit(limit);
+  await Promise.all(tasks);
+  expect(started.slice(0, 3)).toEqual(['a-1-4', 'b-3-0', 'c-4-0']);
+  expect(started.slice(3)).toEqual(['a-1-0', 'a-1-1', 'a-1-2', 'a-1-3', 'a-2-0', 'a-2-1', 'a-2-2', 'a-2-3', 'a-2-4']);
+  expect(limiter.snapshot()).toMatchObject({ active: 0, queued: 0 });
+  expect([1, 2, 3, 4].map(limiter.activeForTicket)).toEqual([0, 0, 0, 0]);
+});
+
+it('remembers a teacher’s previous turn while they prepare the next page and another teacher is waiting', async () => {
+  const limiter = createFifoConcurrencyLimiter(1, true);
+  const started: string[] = [];
+  const generate = async (teacher: string, ticket: number, pages: number) => {
+    for (let page = 1; page <= pages; page++) {
+      await runWithGenerationExecution({ jobId: teacher, executionId: teacher, courseId: teacher, queueTicketId: ticket },
+        () => limiter.run(async () => { started.push(teacher + page); await setImmediate(); }, { key: teacher }));
+      // The next page only becomes runnable after the previous slot was returned.
+      await Promise.resolve();
+    }
+  };
+  await Promise.all([generate('a', 1, 6), generate('b', 2, 6), generate('c', 3, 1)]);
+  expect(started.slice(0, 5)).toEqual(['a1', 'b1', 'c1', 'a2', 'b2']);
+  expect(started).toHaveLength(13);
+  limiter.setLimit(0);
+  const next = [generate('c', 5, 1), generate('b', 4, 1)];
+  limiter.setLimit(1);
+  await Promise.all(next);
+  expect(started.slice(-2)).toEqual(['b1', 'c1']);
 });
 
 it('removes an aborted queued request without spending a provider slot', async () => {

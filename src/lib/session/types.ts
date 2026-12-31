@@ -2471,11 +2471,6 @@ export type ActivityRecord = {
   createdAt: string;
 };
 
-export type SessionSnapshot = {
-  courses: Course[];
-  updatedAt: string;
-};
-
 // ============================================================================
 // CourseSession — archived historical teaching session (Stage 2: RESTART_TEACHING)
 // ============================================================================

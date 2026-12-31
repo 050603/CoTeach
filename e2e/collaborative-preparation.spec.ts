@@ -53,7 +53,7 @@ function longDiscussion(): PreparationSessionSnapshot {
 }
 
 for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 }, { width: 844, height: 390 }]) {
-  test(`long course plans stay compact and open read-only details at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+  test(`long course plans stay compact and open read-only details at ${viewport.width}x${viewport.height}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const session = longDiscussion();
     session.missingFields = ['teachingApproach', 'teacherRequirements', 'stagePlan'];
@@ -74,7 +74,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     await expect(summary).not.toContainText(finalLearningObjective);
     await expect.poll(() => summary.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThanOrEqual(560);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-    await page.screenshot({ path: info.outputPath('compact-course-summary.png'), animations: 'disabled' });
 
     const missingFields = summary.locator('details').filter({ has: page.locator('summary').filter({ hasText: '还需明确 3 项' }) });
     await expect(missingFields).toHaveJSProperty('open', false);
@@ -107,7 +106,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
         await body.evaluate((element) => { element.scrollTop = element.scrollHeight; });
         await expect.poll(() => body.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
         await expect(dialog.getByRole('button', { name: '返回备课', exact: true })).toBeInViewport({ ratio: 1 });
-        await page.screenshot({ path: info.outputPath('course-plan-details.png'), animations: 'disabled' });
         await group('教师要求').locator('summary').click();
         await expect(group('教师要求')).toHaveJSProperty('open', true);
         await expect(group('阶段与成果')).toHaveJSProperty('open', false);
@@ -188,6 +186,7 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
   let job: Record<string, unknown> | null = null;
   let classroomJob: Record<string, unknown> | null = null;
   const generationRequests: Record<string, unknown>[] = [];
+  const generationWrites: string[] = [];
   const discussionRequests: PreparationMutationInput[] = [];
   const errors: string[] = [];
   const unexpected: string[] = [];
@@ -196,10 +195,17 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
+    if (request.method() !== 'GET' && /\/(?:design-)?generation$/.test(pathname)) {
+      generationWrites.push(`${request.method()} ${pathname}`);
+    }
     const json = (value: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(value) });
     if (request.method() === 'GET' && pathname === workspaceReminderFixture.path) return json(workspaceReminderFixture.empty);
     if (pathname === '/api/auth/me') return json({ user: { id: 'e2e-teacher', role: 'teacher', name: '备课验收教师' } });
     if (pathname === '/api/courses') return json({ courses: [course], user: { role: 'teacher', name: '备课验收教师' }, hydrated: true, updatedAt: date });
+    if (request.method() === 'GET' && pathname === '/api/platform/templates') return json({ templates: [{
+      id: courseId, title: course.name, status: 'ACTIVE', versions: [], generationStatus: job?.status,
+      createdAt: date, updatedAt: date, card: { pbl: true, stageCount: 2 },
+    }] });
     if (pathname === `/api/courses/${courseId}/state`) return json({ course, eventCursor: '0' });
     if (pathname.endsWith('/events')) return json({ events: [], nextCursor: '0', hasMore: false, courseVersion: 1 });
     if (pathname.endsWith('/presence')) return json({ members: [], degraded: false });
@@ -245,10 +251,16 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Unexpected endpoint"}' });
   });
   return {
-    generationRequests, discussionRequests, errors, unexpected,
+    generationRequests, generationWrites, discussionRequests, errors, unexpected,
+    queueAt(position: number) {
+      course.name = '水的蒸发';
+      job = { id: 'design-1', status: 'queued', step: 'queued', stepIndex: 0, progress: 0, message: '等待生成',
+        reviewStatus: 'unavailable', trace: [], queue: { reason: 'admission', position, ahead: position - 1, running: 4,
+          submittedAt: date, updatedAt: '2026-10-23T10:00:43.000Z' } };
+    },
     completeProcessing: () => { if (completedSession) session = completedSession; },
     showSavedStages: () => {
-      job = { ...job, status: 'running', step: 'lessonOutline', progress: 66, message: '正在编排完整教学大纲', trace: [{
+      job = { ...job, status: 'running', queue: null, step: 'lessonOutline', progress: 66, message: '正在编排完整教学大纲', trace: [{
         artifacts: [
           { id: 'course-positioning', kind: 'facts', accent: 'orange', eyebrow: '课前分析', title: '课程定位', summary: '对象、课时与情境已经明确。',
             items: [{ label: '课程主题', value: '水的蒸发' }, { label: '授课时间', value: '45 分钟' }, { label: '教学情境', value: '比较湿手帕在不同条件下的变化' }] },
@@ -313,7 +325,7 @@ async function expectUnifiedNavigation(page: Page) {
 }
 
 for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 }, { width: 320, height: 568 }, { width: 1024, height: 576 }]) {
-  test(`reference textbook scopes follow the chapter tree at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+  test(`reference textbook scopes follow the chapter tree at ${viewport.width}x${viewport.height}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const result = await mockPreparation(page);
     const mainRevision = '7b6c70bc-05a3-4b29-8787-539b203964a1';
@@ -363,7 +375,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     const recommendation = page.getByRole('region', { name: '相关教材' }).getByRole('button', { name: '小学科学 · 预览并引用' });
     await expect(recommendation).toContainText('第一节 汽化');
     expect(recommendationQueries.at(-1)).toBe('我想用湿手帕讲汽化和蒸发。');
-    await page.screenshot({ path: info.outputPath('related-textbooks.png'), fullPage: true, animations: 'disabled' });
     await recommendation.click();
     const picker = page.getByRole('dialog', { name: '引用教材', exact: true });
     const selector = picker.getByRole('region', { name: '教材引用范围' });
@@ -392,7 +403,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     await expect(book).toBeVisible();
     await expect(quoteSupplement).toHaveCount(0);
     await search.clear();
-    await picker.screenshot({ path: info.outputPath('textbook-shelf.png'), animations: 'disabled' });
     await quoteBook.click();
     await expect(quoteBook).toHaveText('已引用整本');
     await expect(chapter).toHaveCount(0);
@@ -406,7 +416,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     await expect(preview.getByRole('link', { name: '阅读原文' })).toHaveAttribute('href', `/teacher/textbooks/science?view=read&section=${topicId}`);
     expect(previewRequests.at(-1)).toEqual({ chapter: topicId, revision: mainRevision });
     expect(result.discussionRequests).toHaveLength(0);
-    await picker.screenshot({ path: info.outputPath('textbook-chapter-preview.png'), animations: 'disabled' });
     await experiment.click();
     await expect(chapter).toHaveJSProperty('indeterminate', true);
     await expect(topic).not.toBeChecked();
@@ -452,7 +461,7 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
 }
 
 for (const viewport of [{ width: 1280, height: 850 }, { width: 768, height: 1024 }, { width: 390, height: 844 }, { width: 320, height: 568 }, { width: 844, height: 390 }, { width: 1024, height: 576 }]) {
-  test(`the centered preparation composer keeps settings optional before discussion at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+  test(`the centered preparation composer keeps settings optional before discussion at ${viewport.width}x${viewport.height}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const result = await mockPreparation(page);
     await page.goto(`/teacher/prepare/${courseId}/verify`);
@@ -485,7 +494,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 768, height: 1024
     }
     expect((await textbookEntry.boundingBox())!.y)
       .toBeGreaterThanOrEqual((await start.boundingBox())!.y + (await start.boundingBox())!.height);
-    await page.screenshot({ path: info.outputPath('preparation-composer.png'), animations: 'disabled' });
 
     await expect(start).toBeDisabled();
     await idea.fill('   ');
@@ -518,7 +526,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 768, height: 1024
     await expect(scopeMenu).toBeInViewport({ ratio: 1 });
     const testLesson = scopeMenu.getByRole('option', { name: '测试首小节', exact: true });
     await expect(testLesson).toContainText('先生成首小节，可继续补齐全课');
-    await page.screenshot({ path: info.outputPath('preparation-generation-menu.png'), animations: 'disabled' });
     await page.keyboard.press('ArrowDown');
     await expect(testLesson).toBeFocused();
     await page.keyboard.press('Enter');
@@ -535,7 +542,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 768, height: 1024
     await expect(assessment).toHaveText('综合简答');
     await expect(settings.getByRole('combobox', { name: '学生机动时间' })).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-    await page.screenshot({ path: info.outputPath('preparation-generation-settings.png'), animations: 'disabled' });
     expect(result.discussionRequests).toHaveLength(0);
     await page.keyboard.press('Escape');
     await expect(settings).toHaveCount(0);
@@ -560,7 +566,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 768, height: 1024
     await expect(page.getByLabel('备课想法')).toHaveValue(followup);
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     await expectCompactPreparationHeader(page);
-    await page.screenshot({ path: info.outputPath('compact-preparation-mode.png'), animations: 'disabled' });
     await expect(page.getByText('这节课面向什么年级？', { exact: true })).toBeVisible();
     expect(result.discussionRequests).toHaveLength(1);
     expect(result.generationRequests).toHaveLength(0);
@@ -579,7 +584,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 768, height: 1024
     await expect(review).toContainText('45 分钟');
     await expect(review.getByRole('region', { name: '成果与评价', exact: true })).toContainText('实验记录');
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
-    await page.screenshot({ path: info.outputPath('complete-course-plan-overview.png'), animations: 'disabled' });
     const stages = review.getByRole('tablist', { name: '教学阶段', exact: true });
     await expect(stages.getByRole('tab')).toHaveCount(5);
     for (const name of ['知识讲授', '项目实践', '成果展示', '反思评价', '项目启动']) {
@@ -668,7 +672,69 @@ test('continuing discussion cancels the pending generation', async ({ page }) =>
   expect(result.unexpected).toEqual([]);
 });
 
-test('automatically starts, browses saved cards, and opens the finished course overview', async ({ page }, info) => {
+test('the generation queue shows live rank, respects reduced motion and releases the canvas when admitted', async ({ page }) => {
+  const result = await mockPreparation(page);
+  result.queueAt(3);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto(`/teacher/prepare/${courseId}/verify`);
+  const queue = page.getByRole('region', { name: '课程排队' });
+  await expect(queue.getByText('排队等候')).toHaveAttribute('aria-current', 'step');
+  await expect(queue.getByRole('heading')).toHaveText('当前排第 3 位');
+  await expect(queue.getByRole('timer')).toHaveText(/4[34] 秒/);
+  const motions = () => queue.evaluate(node => node.getAnimations({ subtree: true })
+    .filter(animation => animation.playState === 'running' && animation.effect?.getTiming().iterations === Infinity).length);
+  await expect.poll(motions).toBeGreaterThan(3);
+  for (const [width, height] of [[1440, 900], [1024, 560], [1180, 820], [768, 1024], [844, 390], [390, 844], [320, 568]]) {
+    await page.setViewportSize({ width, height });
+    await expect(queue.getByRole('heading')).toBeInViewport();
+    await expect(queue.getByText(/离开后保留排位/)).toBeInViewport();
+    await expect(page.getByRole('button', { name: '返回课程库' })).toBeInViewport();
+    await expect(page.getByRole('button', { name: '中断生成' })).toBeInViewport();
+    await expect(page.getByRole('progressbar', { name: '课程生成总进度' })).toHaveCount(0);
+    expect(await queue.evaluate(node => Math.max(node.scrollWidth - node.clientWidth,
+      node.getBoundingClientRect().bottom - innerHeight))).toBeLessThanOrEqual(1);
+  }
+  await page.context().setOffline(true);
+  await expect(queue.getByRole('heading')).toHaveText('上次同步时，当前排第 3 位');
+  await expect.poll(motions).toBe(0);
+  result.queueAt(2);
+  await page.context().setOffline(false);
+  await expect(queue.getByRole('heading')).toHaveText('当前排第 2 位');
+  await expect.poll(motions).toBeGreaterThan(3);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(motions).toBe(0);
+  result.queueAt(1);
+  await expect(queue.getByRole('heading')).toHaveText('当前排第 1 位');
+  result.showSavedStages();
+  await expect(page.getByRole('navigation', { name: '生成记录' })).toBeVisible();
+  await expect(queue).toHaveCount(0);
+  expect(result.generationRequests).toHaveLength(0);
+  expect(result.generationWrites).toEqual([]);
+  expect(result.errors).toEqual([]);
+  expect(result.unexpected).toEqual([]);
+});
+
+test('leaving a queued course for the library and reopening only reads its current position', async ({ page }) => {
+  const result = await mockPreparation(page);
+  result.queueAt(3);
+  await page.goto(`/teacher/prepare/${courseId}/verify`);
+  await expect(page.getByRole('heading', { name: '当前排第 3 位' })).toBeVisible();
+  await page.getByRole('button', { name: '返回课程库' }).click();
+  await expect(page).toHaveURL(/\/teacher\/templates$/);
+  result.queueAt(2);
+  await page.getByRole('link', { name: '查看生成进度' }).click();
+  await expect(page.getByRole('heading', { name: '当前排第 2 位' })).toBeVisible();
+  result.queueAt(1);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '当前排第 1 位' })).toBeVisible();
+  result.showSavedStages();
+  await expect(page.getByRole('navigation', { name: '生成记录' })).toBeVisible();
+  expect(result.generationWrites).toEqual([]);
+  expect(result.errors).toEqual([]);
+  expect(result.unexpected).toEqual([]);
+});
+
+test('automatically starts, browses saved cards, and opens the finished course overview', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 850 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.clock.install();
@@ -678,15 +744,15 @@ test('automatically starts, browses saved cards, and opens the finished course o
   await page.getByRole('button', { name: '提交回答' }).click();
   await expect(page.getByRole('timer')).toContainText('秒后自动开始生成');
   expect(result.generationRequests).toHaveLength(0);
-  await page.screenshot({ path: info.outputPath('generation-countdown.png'), animations: 'disabled' });
   await page.clock.runFor(16_000);
-  await expect(page.getByTestId('quick-generation-command-bar').getByRole('progressbar', { name: '课程生成总进度' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '等待生成课程' })).toBeVisible();
   expect(result.discussionRequests.at(-1)).toMatchObject({ action: 'confirm', revision: 16 });
   expect(result.generationRequests).toHaveLength(1);
   expect(result.generationRequests[0]).toMatchObject({ preparationSessionId: 'preparation-1', preparationRevision: 17 });
 
   result.showSavedStages();
   await page.clock.runFor(2_100);
+  await expect(page.getByTestId('quick-generation-command-bar').getByRole('progressbar', { name: '课程生成总进度' })).toBeVisible();
   const card = page.getByTestId('quick-generation-main-card-stage');
   await expect(card.getByRole('heading', { name: '正在编排页面大纲' })).toBeVisible();
   await card.evaluate(element => {
@@ -707,7 +773,6 @@ test('automatically starts, browses saved cards, and opens the finished course o
   ))).toEqual([true, true]);
   await page.clock.runFor(2_400);
   await expect(card.getByRole('heading', { name: '知识范围' })).toBeVisible();
-  await page.screenshot({ path: info.outputPath('generation-carousel-desktop.png'), animations: 'disabled' });
 
   await page.setViewportSize({ width: 390, height: 844 });
   await card.evaluate((target) => {
@@ -721,7 +786,6 @@ test('automatically starts, browses saved cards, and opens the finished course o
   await expect(card.getByRole('button', { name: '查看上一张：知识范围' })).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.clock.runFor(400);
-  await page.screenshot({ path: info.outputPath('generation-carousel-mobile.png'), animations: 'disabled' });
 
   result.finishGeneration();
   await page.clock.runFor(4_200);
@@ -747,7 +811,7 @@ test('an existing server discussion restores an unsent idea without adding anoth
 });
 
 for (const viewport of [{ width: 1280, height: 850 }, { width: 1024, height: 576 }, { width: 390, height: 844 }, { width: 844, height: 390 }, { width: 768, height: 1024 }]) {
-  test(`long preparation history keeps the current question and answer accessible at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+  test(`long preparation history keeps the current question and answer accessible at ${viewport.width}x${viewport.height}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const result = await mockPreparation(page, { initialSession: longDiscussion(), continueDiscussion: true });
     await openDiscussion(page);
@@ -768,7 +832,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 1024, height: 576
     expect(result.discussionRequests).toHaveLength(1);
     expect(result.discussionRequests[0].message).toBe(draft);
     expect(result.generationRequests).toHaveLength(0);
-    await page.screenshot({ path: info.outputPath('current-question.png'), animations: 'disabled' });
 
     await page.getByRole('button', { name: /沟通记录/ }).click();
     const history = page.getByRole('dialog', { name: '沟通记录', exact: true });
@@ -777,7 +840,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 1024, height: 576
     await expect(list.getByText(nextPrompt, { exact: true })).toBeInViewport();
     await expect(list.getByText(draft, { exact: true })).toBeVisible();
     await expect(history.getByRole('button', { name: '返回当前问题' })).toBeInViewport({ ratio: 1 });
-    await page.screenshot({ path: info.outputPath('discussion-history.png'), animations: 'disabled' });
     await history.getByRole('button', { name: '返回当前问题' }).click();
     await expect(history).toHaveCount(0);
     await expectCurrentWorkArea(page, nextPrompt);

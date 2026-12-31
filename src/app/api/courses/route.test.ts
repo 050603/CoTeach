@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/realtime/course-event-scope", () => ({ resolveCourseEventScope: mocks.eventScope }));
 
-vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.access }));
+vi.mock("@/lib/platform/access", () => ({ resolveLegacyCourseAccess: mocks.access }));
 
 vi.mock("@/lib/auth/request-guards", () => ({
   authenticateRequest: mocks.authenticateRequest,
@@ -26,7 +26,7 @@ vi.mock("@/lib/db/session-read-repository", () => ({
   loadSessionState: mocks.readSessionState,
   stateFor: (courses: unknown[]) => ({ courses, hydrated: true }),
 }));
-vi.mock("@/lib/db/client", () => ({ prisma: { classroomParticipation: { findMany: mocks.participations }, domainEvent: { findFirst: mocks.latestEvent } } }));
+vi.mock("@/lib/db/client", () => ({ prisma: { $queryRaw: mocks.participations, domainEvent: { findFirst: mocks.latestEvent } } }));
 
 import { GET } from "./route";
 
@@ -57,7 +57,7 @@ describe("GET /api/courses", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(mocks.getCourse).toHaveBeenCalledWith("course-1", expect.anything(), { studentId: "student-1" });
-    expect(mocks.participations).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ enrollment: expect.objectContaining({ userId: "student-1" }) }) }));
+    expect(mocks.participations).toHaveBeenCalledWith(expect.objectContaining({ values: ["student-1"] }));
     expect(mocks.readSessionState).not.toHaveBeenCalled();
     expect(mocks.scopeCourseForClaims).toHaveBeenCalledWith(course, claims);
     await expect(response.json()).resolves.toMatchObject({
@@ -70,13 +70,13 @@ describe("GET /api/courses", () => {
 
   it("loads only the authorized teacher classroom requested by a teaching page", async () => {
     mocks.authenticateRequest.mockResolvedValue({ claims: { sub: "teacher-1", role: "teacher", displayName: "教师" } });
-    mocks.access.mockResolvedValue(true);
+    mocks.access.mockResolvedValue({ accessible: true });
     mocks.getCourse.mockResolvedValue({ id: "course-1" });
     const response = await GET(new Request("http://localhost/api/courses?courseId=course-1"));
     expect(response.status).toBe(200);
     expect(mocks.readSessionState).not.toHaveBeenCalled();
     expect(mocks.getCourse).toHaveBeenCalledWith("course-1");
-    mocks.access.mockResolvedValue(false); mocks.getCourse.mockClear();
+    mocks.access.mockResolvedValue({ accessible: false }); mocks.getCourse.mockClear();
     expect((await GET(new Request("http://localhost/api/courses?courseId=other"))).status).toBe(403);
     expect(mocks.getCourse).not.toHaveBeenCalled();
   });
@@ -118,13 +118,13 @@ describe("GET /api/courses", () => {
     expect(mocks.participations.mock.invocationCallOrder[0]).toBeLessThan(mocks.latestEvent.mock.invocationCallOrder[0]);
     expect(mocks.latestEvent.mock.invocationCallOrder[0]).toBeLessThan(mocks.getCourse.mock.invocationCallOrder[0]);
     expect(mocks.latestEvent).toHaveBeenCalledWith(expect.objectContaining({ where: { classroomInstanceId: 'course-1' } }));
-    expect(mocks.getCourse).toHaveBeenCalledWith('course-1', expect.anything(), { studentId: 'student-1' });
+    expect(mocks.getCourse).toHaveBeenCalledWith('course-1', expect.anything(), { studentId: 'student-1', eventCursor: `${event.createdAt.toISOString()}~${event.id}` });
     expect(mocks.eventScope).not.toHaveBeenCalled();
   });
 
   it('uses the authorized teacher template event scope and captures it before loading', async () => {
     mocks.authenticateRequest.mockResolvedValue({ claims: { sub: 'teacher-1', role: 'teacher', displayName: '教师' } });
-    mocks.access.mockResolvedValue(true);
+    mocks.access.mockResolvedValue({ accessible: true });
     const where = { classroomInstanceId: null, payload: { path: ['templateId'], equals: 'template' } };
     mocks.eventScope.mockResolvedValue({ where });
     mocks.getCourse.mockResolvedValue({ id: 'template' });

@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
 import { DEFAULT_STAGES } from "@/lib/session/types";
-import { StageGateDialog, StageProgress } from "./classroom-chrome";
+import { StageGateDialog } from "./classroom-chrome";
 
 const course: Course = {
   id: "course-1",
@@ -20,19 +20,6 @@ const course: Course = {
   createdAt: "",
   updatedAt: "",
 };
-
-describe("StageProgress", () => {
-  it("marks the current step without changing stage control sizes", () => {
-    render(<StageProgress course={course} />);
-
-    const current = screen.getByRole("button", { current: "step" });
-    expect(current.className).toContain("pbl-choice");
-    expect(current.className).toContain("min-h-11");
-    expect(current.textContent).toContain("当前阶段");
-    expect(current.textContent).toContain(course.stages[2].label);
-    expect(screen.getByRole("button", { name: /项目启动/ }).className).toContain("min-h-11");
-  });
-});
 
 describe("StageGateDialog", () => {
   it("shows the transition direction and lets the teacher continue after a resource warning", () => {

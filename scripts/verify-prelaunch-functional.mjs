@@ -94,7 +94,6 @@ const env = {
   JWT_SECRET: randomBytes(48).toString('base64url'),
   NEXT_DIST_DIR: distDir,
   KEEP_ALIVE_TIMEOUT: process.env.KEEP_ALIVE_TIMEOUT || String(HTTP_UPSTREAM_POLICY.serverKeepAliveMs),
-  NEXT_PUBLIC_OPENPBL_SYSTEM_MODE: 'new',
   ENABLE_WEBSOCKET: String(websocketEnabled),
   WEBSOCKET_HOST: '127.0.0.1',
   WEBSOCKET_PORT: '3199',

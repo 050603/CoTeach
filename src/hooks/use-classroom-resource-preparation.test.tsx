@@ -125,6 +125,31 @@ describe('student classroom preparation lifecycle', () => {
     expect(view.result.current.scope?.studentId).toBe('next-student');
   });
 
+  it('does not reuse a previous authorization after switching away and back during loading', async () => {
+    const view = renderHook(({ courseId }) => useClassroomResourcePreparation({ ...options, courseId }), { initialProps: { courseId: 'course' } });
+    await waitFor(() => expect(view.result.current.scope).toMatchObject({ courseId: 'course' }));
+    vi.mocked(fetch).mockImplementation(() => new Promise<Response>(() => {}));
+    view.rerender({ courseId: 'other' });
+    view.rerender({ courseId: 'course' });
+    expect(view.result.current.scope).toBeNull();
+    expect(view.result.current.confirmation).toBe(0);
+    await expect(view.result.current.getScope(0)).resolves.toBeNull();
+  });
+
+  it('withdraws access before a slow cache clear finishes and only clears the authorized learner', async () => {
+    const view = renderHook(() => useClassroomResourcePreparation({ courseId: 'course', status: 'scheduled' }));
+    await waitFor(() => expect(view.result.current.scope?.studentId).toBe('student'));
+    let finish!: () => void;
+    cache.handles[0].dispose.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 403 }));
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(cache.handles[0].dispose).toHaveBeenCalled());
+    expect(view.result.current.scope).toBeNull();
+    await expect(view.result.current.getScope(0)).resolves.toBeNull();
+    await act(async () => { finish(); });
+    expect(cache.clearCourse).toHaveBeenCalledWith('course', 'student');
+  });
+
   it('keeps the new pending request when StrictMode aborts the previous request for the same scope', async () => {
     const requests: Array<{ signal: AbortSignal | null | undefined; finish: (value: Response) => void }> = [];
     vi.mocked(fetch).mockImplementation((_url, init) => new Promise(resolve => {

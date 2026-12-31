@@ -167,6 +167,25 @@ describe('generation adaptive capacity', () => {
     const b=controller.run('video',async()=>{order.push('b');},{key:'b'});
     await flush(); held.release(); await Promise.all([a,waiting,b]); expect(order).toEqual(['a','b','a-queued']);
   });
+  it('signals a returned slot after success or error and a raised limit, but not an aborted waiter', async () => {
+    const initial = defaultGenerationSchedulingConfig();
+    initial.pools.llm.initial = 1;
+    const available = vi.fn((kind: string): {kind: string; active: number} => ({ kind, active: controller.snapshot().pools.llm.active }));
+    const controller = createGenerationSchedulingController(initial, Date.now, available);
+    const held = gate();
+    const active = controller.run('llm', () => held.promise);
+    const abort = new AbortController();
+    const queued = controller.run('llm', async () => {}, { signal: abort.signal });
+    abort.abort(new Error('cancelled'));
+    await expect(queued).rejects.toThrow('cancelled');
+    expect(available).not.toHaveBeenCalled();
+    held.release();
+    await active;
+    await expect(controller.run('llm', async () => { throw new Error('failed'); })).rejects.toThrow('failed');
+    controller.configure({ ...initial, revision: initial.revision + 1,
+      pools: { ...initial.pools, llm: { ...initial.pools.llm, initial: 2 } } });
+    expect(available.mock.results.map(result => result.value)).toEqual(Array(3).fill({ kind: 'llm', active: 0 }));
+  });
   it('increases browser capacity only with healthy backlog and actual completed samples', async () => {
     let now=0; const controller=createGenerationSchedulingController(undefined,()=>now);
     for(let i=0;i<3;i++) await controller.run('browser',async()=>{});

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { boundedFetch } from '@/lib/browser/bounded-fetch';
 import { browserAppUrl, campusGatewayPrefix } from '@/lib/browser/campus-path';
 import { GatewaySessionError } from '@/lib/browser/campus-gateway';
@@ -28,11 +28,14 @@ type Handle = ReturnType<typeof activateClassroomResourceCache>;
 export function useClassroomResourcePreparation({
   courseId, classroomId, studentId, status, enabled = true, accessLost = false,
 }: PreparationOptions) {
-  const key = JSON.stringify([courseId, classroomId, studentId, status, enabled, accessLost]);
-  const [prepared, setPrepared] = useState<{ key: string; scope: ClassroomResourceCacheScope; confirmation: number }>();
-  const handle = useRef<{ key: string; value: Handle } | null>(null);
-  const pending = useRef<{ key: string; request: AbortController; value: Promise<ClassroomResourceCacheScope | null> } | null>(null);
-  const refreshRef = useRef<{ key: string; refresh: (revalidate?: boolean) => void } | null>(null);
+  // A → B → A is a new visit, even if the B request never resolved. A previous
+  // visit's authorization must not become visible during revalidation.
+  const key = useMemo(() => ({ courseId, classroomId, studentId, status, enabled, accessLost }),
+    [courseId, classroomId, studentId, status, enabled, accessLost]);
+  const [prepared, setPrepared] = useState<{ key: PreparationOptions; scope: ClassroomResourceCacheScope; confirmation: number }>();
+  const handle = useRef<{ key: PreparationOptions; value: Handle } | null>(null);
+  const pending = useRef<{ key: PreparationOptions; request: AbortController; value: Promise<ClassroomResourceCacheScope | null> } | null>(null);
+  const refreshRef = useRef<{ key: PreparationOptions; refresh: (revalidate?: boolean) => void } | null>(null);
 
   useEffect(() => {
     if (!courseId) return;
@@ -59,12 +62,13 @@ export function useClassroomResourcePreparation({
 
     const revoke = async () => {
       denied = true;
-      if (currentHandle) await currentHandle.dispose({ clear: true });
+      const prior = currentHandle;
       currentHandle = undefined;
-      if (disposed) return;
       if (handle.current?.key === key) handle.current = null;
       setPrepared(undefined);
-      await clearClassroomResourcesForCourse(courseId, studentId).catch(() => undefined);
+      await prior?.dispose({ clear: true });
+      if (disposed) return;
+      await clearClassroomResourcesForCourse(courseId, studentId ?? prior?.scope.studentId).catch(() => undefined);
     };
     const refresh = (revalidate = false) => {
       if (disposed || denied && !revalidate || controller || navigator.onLine === false || document.hidden) return;

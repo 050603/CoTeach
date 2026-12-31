@@ -6,6 +6,14 @@ import { readStudentCourseCommon } from "./student-read-coalescing";
 const deferred = <T>() => { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 
 describe("in-flight public course reads", () => {
+  it("hands a sole caller its fresh result without cloning the full student projection", async () => {
+    const value = { data: { events: [{ id: 1 }] } };
+    const scope = { studentId: "a", eventCursor: "0" };
+    const result = await readStudentCourseCommon(database, "a", "course", "student-projection", scope, async () => value);
+    expect(result).toBe(value);
+    const next = await readStudentCourseCommon(database, "a", "course", "student-projection", scope, async () => ({ data: { events: [] } }));
+    expect(next.data.events).toHaveLength(0);
+  });
   it("shares identical ongoing queries across students, clones each result and reloads after settlement", async () => {
     const value = { date: new Date(), payload: { title: "one" }, size: BigInt(3) };
     const gate = deferred<typeof value>(); const query = vi.fn(() => gate.promise);

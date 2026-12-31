@@ -35,6 +35,22 @@ it('begins the candidate while predecessor commit delivery is pending, without r
   expect(sql).toContain("set_config('lock_timeout', admitted.lock_timeout, true)");
   commitDelivery.resolve(); expect(await first).toBe('first');
 });
+it('keeps the blocking candidate row lock after advisory admission and before progress reads', async () => {
+  const hold = deferred(); const started = deferred();
+  const first = runMutationTransaction(async () => { started.resolve(); await hold.promise; }, { lowPriorityCourseId: 'course' });
+  await started.promise;
+  try {
+    await runMutationTransaction(async tx => {
+      await tx.$queryRaw`SELECT 'fresh progress'`;
+    }, { lowPriorityCourseId: 'course', lockCourseRow: true });
+    const [, advisory, row, read] = mock.query.mock.calls;
+    expect(advisory[0].join('')).toContain('pg_advisory_xact_lock');
+    expect(row[0].join('')).toContain('FROM "ClassroomInstance" WHERE id =  FOR UPDATE');
+    expect(row.slice(1)).toEqual(['course']);
+    expect(read[0].join('')).toContain('fresh progress');
+  } finally { hold.resolve(); await first; }
+});
+
 it('retries 55P03 only from candidate admission, with real transaction ending before backoff', async () => {
   const hold = deferred(); const started = deferred(); let blocked = 0; let writes = 0;
   mock.query.mockImplementation(async (sql: TemplateStringsArray) => {

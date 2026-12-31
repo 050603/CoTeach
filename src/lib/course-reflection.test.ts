@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { Course, CourseReflectionResponse, ReflectionRecord } from "@/lib/session/types";
 import { latestCourseReflection, mergeReflectionForCourse, validateReflectionForCourse } from "./course-reflection";
 import { latestReflectionSurveyEntries, reflectionSummaryCoverage } from "./reflection-summary";
-import { buildReflectionPresentation } from "./classroom/reflection-presentation";
 import { deriveReflectionDashboardMetrics } from "./classroom/teacher-dashboard-metrics";
 
 const set = { id: "set-1", version: 2, questions: [{ id: "why", prompt: "哪次修改体现了你的判断？", required: true }, { id: "how", prompt: "理论如何指导设计？", required: true }] };
@@ -28,15 +27,13 @@ describe("resource package course reflection", () => {
     expect(reflectionSummaryCoverage(course).responseCount).toBe(1);
     expect(latestReflectionSurveyEntries(course)[0].survey.learningReflection).toContain("理论如何指导设计？");
     expect(latestReflectionSurveyEntries(course)[0].survey.aiHelpfulness).toBeUndefined();
-    const projection = buildReflectionPresentation(course);
-    expect(projection.map((question) => question.title)).toEqual(set.questions.map((question) => question.prompt));
-    expect(projection[1].answers[0].value).toBe(response.answers.how);
+    expect(latestCourseReflection(course, "student")?.courseReflection?.answers).toEqual(response.answers);
+    expect(deriveReflectionDashboardMetrics(course).submittedCount).toBe(1);
   });
   it("does not mark a standalone experience survey as a completed course reflection", () => {
     const course = fixture();
     course.reflections = [record({ courseReflection: undefined, experienceSurvey: { schemaVersion: 1, systemReflection: "操作清楚", aiHelpfulness: 4, systemUsability: 5, reuseIntention: 4, submittedAt: response.submittedAt } })];
     expect(reflectionSummaryCoverage(course).responseCount).toBe(0);
-    expect(buildReflectionPresentation(course)[0].responseCount).toBe(0);
     const metrics = deriveReflectionDashboardMetrics(course);
     expect(metrics.submittedCount).toBe(0);
     expect(metrics.pendingStudents.map((student) => student.id)).toEqual(["student"]);

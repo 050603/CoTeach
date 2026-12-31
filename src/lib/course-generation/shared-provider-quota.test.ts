@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { createClient } from 'redis';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { defaultGenerationSchedulingConfig } from './scheduling-config';
+import { runWithGenerationExecution } from './execution-context';
+import { runWithCourseGenerationLlmContext } from './llm-concurrency';
 import { runWithGenerationPerformance, type GenerationPerformanceSnapshot } from './performance';
 const mocks=vi.hoisted(()=>({client:undefined as unknown,config:undefined as ReturnType<typeof defaultGenerationSchedulingConfig>|undefined}));
 vi.mock('@/lib/redis/client',()=>({getRedisClient:async()=>mocks.client}));
@@ -60,7 +62,7 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
       'mixed:{account}:waiter-metadata','mixed:{account}:waiter-arrival','mixed:{account}:active-teachers',
       'mixed:{account}:teacher-turn','mixed:{account}:dispatch-sequence'];
   };
-  type PriorityOptions={ticket?:number;account?:number;model?:number;revision?:number;kind?:'llm'|'image'|'tts';kindLimit?:number;reserve?:number;
+  type PriorityOptions={ticket?:number;pagePriority?:number;account?:number;model?:number;revision?:number;kind?:'llm'|'image'|'tts';kindLimit?:number;reserve?:number;
     class?:'core'|'animation'|'other';modelId?:string;teacher?:string;rpm?:number;tpm?:number;modelRpm?:number;modelTpm?:number;tokens?:number};
   const priorityAcquire=async(id:string,options:PriorityOptions={},caller=client)=>{
     const kind=options.kind??'llm';const model=options.modelId??kind;
@@ -69,7 +71,7 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
       String(options.rpm??0),String(options.tpm??0),String(options.modelRpm??0),String(options.modelTpm??0),String(options.tokens??0),
       '0','epoch','account',`${kind}-alias`,'',kind,'binding',kind,String(options.kindLimit??6),String(options.revision??1),
       options.class??(kind==='llm'?'core':'other'),String(options.reserve??1),teacherHash(options.teacher??id),
-      ...(options.ticket ? ['0','0','0','0','0','0',priorityKeys(model)[1]!,String(options.ticket)] : [])]});
+      ...(options.ticket ? ['0','0','0','0','0','0',priorityKeys(model)[1]!,String(options.ticket),model,String(options.pagePriority ?? 2)] : [])]});
   };
   const priorityRelease=(id:string,model='llm')=>{
     const all=priorityKeys(model);
@@ -83,6 +85,38 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     await priorityRelease('executing');
     expect((await priorityAcquire('next-course', { ...opts, ticket: 3 }) as number[])[0]).toBe(0);
     expect(await priorityAcquire('returning-course', { ...opts, ticket: 1 })).toEqual([1, 0]);
+  });
+  it.each([1, 2])('rotates teachers with durable tickets while preserving per-teacher order at capacity %i', async limit => {
+    const peer = client.duplicate();
+    await peer.connect();
+    const submit = (id: string, teacher: string, ticket: number, pagePriority = 2) =>
+      priorityAcquire(id, { teacher, ticket, pagePriority, account: limit, model: limit, reserve: 0 }, teacher === 'a' ? client : peer);
+    const waiting = [0, 250, expect.any(Number)];
+    try {
+      for (let i = 0; i < limit; i++) expect(await submit(`active-${i}`, 'a', 1)).toEqual([1, 0]);
+      expect(await submit('later-a', 'a', 2)).toEqual(waiting);
+      expect(await submit('ordinary-a', 'a', 1)).toEqual(waiting);
+      expect(await submit('critical-a', 'a', 1, 0)).toEqual(waiting);
+      expect(await submit('c', 'c', 4)).toEqual(waiting);
+      expect(await submit('b', 'b', 3)).toEqual(waiting);
+      await priorityRelease('active-0');
+      expect(await submit('critical-a', 'a', 1, 0)).toEqual(waiting);
+      expect(await submit('b', 'b', 3)).toEqual([1, 0]);
+      await priorityRelease('b');
+      expect(await submit('c', 'c', 4)).toEqual([1, 0]);
+      await priorityRelease('c');
+      expect(await submit('later-a', 'a', 2)).toEqual(waiting);
+      expect(await submit('ordinary-a', 'a', 1)).toEqual(waiting);
+      expect(await submit('critical-a', 'a', 1, 0)).toEqual([1, 0]);
+      await priorityRelease('critical-a');
+      expect(await submit('ordinary-a', 'a', 1)).toEqual([1, 0]);
+      await priorityRelease('ordinary-a');
+      expect(await submit('later-a', 'a', 2)).toEqual([1, 0]);
+      await priorityRelease('later-a');
+      if (limit === 2) await priorityRelease('active-1');
+      expect(await client.zCard('mixed:{account}:active')).toBe(0);
+      expect(await client.zCard('mixed:{account}:waiters')).toBe(0);
+    } finally { await peer.quit(); }
   });
   it('admits twenty animation owners plus four core requests under a 24-slot account across independent callers', async () => {
     const peer = client.duplicate(); await peer.connect();
@@ -411,6 +445,83 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     })));
     expect(finished).toHaveLength(20);expect(peak).toBe(4);
   });
+  it.each([1, 2])('hands %i released permits past a full model to runnable teachers without polling', async count => {
+    vi.stubEnv('COURSE_GENERATION_PROVIDER_SHORT_WINDOWS', JSON.stringify([
+      { kind: 'llm', modelId: 'busy', windowMs: 1_000, maxInFlight: 1 },
+    ]));
+    const holdBusy = gate(), holdOther = gate(), holdReady = gate();
+    const signal = new AbortController();
+    const request = { kind: 'llm', providerId: 'handoff', maxConcurrency: count + 1, signal: signal.signal } as const;
+    let account!: string;
+    const held = withScheduledProviderCall({ ...request, modelId: 'busy', key: 'a',
+      onLease: receipt => { account = receipt.account; } }, () => holdBusy.promise);
+    const jobs = [held, ...Array.from({ length: count }, (_, i) =>
+      withScheduledProviderCall({ ...request, modelId: 'other', key: `b${i}` }, () => holdOther.promise))];
+    const blocked = vi.fn(async () => {}), ready = vi.fn(() => holdReady.promise);
+    try {
+      await vi.waitFor(async () => expect(await client.zCard(`openpbl:provider-quota:v1:{${account}}:active`)).toBe(count + 1));
+      // Pause all fallback timers. Each awaited ping advances the real Redis
+      // socket, so only a targeted release / handoff can start the next job.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const waiters = `openpbl:provider-quota:v1:{${account}}:waiters`;
+      const until = async (condition: () => Promise<boolean>) => {
+        for (let i = 0; i < 100; i++) {
+          await client.ping();
+          if (await condition()) return;
+        }
+        throw new Error('Expected a provider handoff without polling');
+      };
+      for (let i = 0; i < count; i++) jobs.push(withScheduledProviderCall({ ...request, modelId: 'busy', key: `c${i}` }, blocked));
+      await until(async () => await client.zCard(waiters) === count);
+      for (let i = 0; i < count; i++) jobs.push(withScheduledProviderCall({ ...request, modelId: 'ready', key: `d${i}` }, ready));
+      await until(async () => await client.zCard(waiters) === count * 2);
+      holdOther.release();
+      await until(async () => ready.mock.calls.length === count);
+      expect(ready).toHaveBeenCalledTimes(count);
+      expect(blocked).not.toHaveBeenCalled();
+      holdReady.release();
+      holdBusy.release();
+      await until(async () => blocked.mock.calls.length === count);
+      await Promise.all(jobs);
+      expect(blocked).toHaveBeenCalledTimes(count);
+      expect(await client.zCard(waiters)).toBe(0);
+    } finally {
+      signal.abort();
+      holdBusy.release(); holdOther.release(); holdReady.release();
+      await Promise.allSettled(jobs);
+      vi.useRealTimers();
+    }
+  });
+  it('carries teacher ownership through the local queue and Redis for ticketed courses and cancellation', async () => {
+    const { generationCapacitySnapshot } = await import('./scheduling-controller');
+    const gates = Array.from({ length: generationCapacitySnapshot().pools.llm.limit }, gate);
+    const started: string[] = [], owners: Array<string | null> = [];
+    const submit = (teacherId: string, ticket: number, hold?: Promise<void>, signal?: AbortSignal) => {
+      const courseId = `course-${ticket}`;
+      return runWithCourseGenerationLlmContext(() => runWithGenerationExecution({
+        jobId: courseId, executionId: courseId, courseId, queueTicketId: ticket,
+      }, () => withScheduledProviderCall({
+        kind: 'llm', providerId: 'isolated-ticketed', modelId: 'model', signal,
+        onLease: async receipt => {
+          owners.push(await client.hGet(`openpbl:provider-quota:v1:{${receipt.account}}:active-teachers`, receipt.leaseId));
+        },
+      }, async () => { started.push(teacherId); await hold; })), { teacherId, courseId });
+    };
+    const tasks = gates.map(slot => submit('a', 1, slot.promise));
+    try {
+      await vi.waitFor(() => expect(started).toHaveLength(gates.length));
+      const cancel = new AbortController();
+      const cancelled = submit('cancelled', 2, undefined, cancel.signal);
+      tasks.push(submit('a', 3), submit('c', 5), submit('b', 4));
+      await vi.waitFor(() => expect(generationCapacitySnapshot().pools.llm.queued).toBe(4));
+      cancel.abort(new Error('cancelled while waiting'));
+      await expect(cancelled).rejects.toThrow('cancelled while waiting');
+      gates[0]!.release();
+      await vi.waitFor(() => expect(started.slice(gates.length)).toEqual(['b', 'c', 'a']));
+      expect(owners).toEqual(started.map(teacherHash));
+    } finally { gates.forEach(slot => slot.release()); await Promise.all(tasks); }
+    expect(generationCapacitySnapshot().pools.llm).toMatchObject({ active: 0, queued: 0 });
+  });
   it('spaces speech starts across aliases sharing the same model and account', async () => {
     vi.stubEnv('COURSE_GENERATION_PROVIDER_SHORT_WINDOWS', JSON.stringify([
       { kind: 'tts', modelId: 'paced-voice', windowMs: 400, requests: 2 },
@@ -532,6 +643,8 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
       expect(await client.zCard(`${account}:active`)).toBe(0);
       expect(await client.zCard(`${account}:${receipt.model}:active`)).toBe(0);
       expect(await client.zCard(`${account}:kind:llm:active`)).toBe(0);
+      expect(await client.zCard(`${account}:requests`)).toBe(0);
+      expect(await client.hLen(`${account}:${receipt.model}:tokens`)).toBe(0);
       resolvingLease.release();
       await expect(waiting).rejects.toMatchObject({
         code: 'PROVIDER_QUOTA_UNAVAILABLE', message: expect.stringContaining('发送前许可已失效'),
@@ -594,7 +707,7 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
         expect(released).toContain(acquireIds[0]);
         return [1, 0];
       }
-      if (script === RELEASE_PROVIDER_QUOTA_SCRIPT) released.push(options.arguments[0]);
+      if (script.endsWith(RELEASE_PROVIDER_QUOTA_SCRIPT)) released.push(options.arguments[0]);
       return 1;
     } };
     const operation = vi.fn(async () => 42);
@@ -747,11 +860,28 @@ describe.skipIf(!hasRedis)('isolated real Redis shared account quotas',()=>{
     } finally {diagnostics.mockRestore();}
   });
   it('records an authoring persistence failure as not-sent when no provider transport was invoked',async()=>{
+    vi.stubEnv('COURSE_GENERATION_PROVIDER_SHORT_WINDOWS', JSON.stringify([
+      { kind: 'llm', modelId: 'reserved', windowMs: 30_000, requests: 1, tokens: 10_000, outputTokensPerSecond: 5 },
+    ]));
     let saved!:ProviderQuotaLeaseReceipt;const settled=vi.fn();
-    await expect(withScheduledProviderCall({kind:'llm',providerId:'not-sent',modelId:'model',durableLedger:'postgres',
+    const request = { kind: 'llm', providerId: 'not-sent', modelId: 'reserved', durableLedger: 'postgres',
+      estimatedTokens: 1_000, pacingInputTokens: 500 } as const;
+    await expect(withScheduledProviderCall({...request,
       wasProviderInvoked:()=>false,onLease:value=>{saved=value;},onSettled:settled},async()=>{throw new Error('request checkpoint unavailable');})).rejects.toThrow('checkpoint unavailable');
     expect(settled).toHaveBeenCalledWith(saved,'not-sent');
     expect(await client.zCard(`openpbl:provider-quota:v1:{${saved.account}}:active`)).toBe(0);
+    const prefix = `openpbl:provider-quota:v1:{${saved.account}}`;
+    for (const pool of [prefix, `${prefix}:${saved.model}`]) {
+      expect(await client.zCard(`${pool}:requests`)).toBe(0);
+      expect(await client.hLen(`${pool}:tokens`)).toBe(0);
+    }
+    expect(await client.hLen(`${prefix}:${saved.model}:short-input`)).toBe(0);
+    // A dispatched rejection still spends the minute and short-window budgets.
+    await expect(withScheduledProviderCall(request, async () => { throw Object.assign(new Error('rejected'), { status: 400 }); }))
+      .rejects.toThrow('rejected');
+    expect(await client.zCard(`${prefix}:requests`)).toBe(1);
+    expect(await client.hVals(`${prefix}:${saved.model}:tokens`)).toEqual(['1000']);
+    expect(await client.hVals(`${prefix}:${saved.model}:short-input`)).toEqual(['500']);
   });
   it('does not settle a published provider response twice when its later download fails',async()=>{
     const settled=vi.fn();

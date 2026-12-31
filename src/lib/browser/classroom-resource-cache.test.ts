@@ -296,6 +296,121 @@ describe('authorized classroom resource cache', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('does not let corrupt metadata from an inactive classroom disable this one', async () => {
+    const other = 'openpbl-classroom-resources-v1:' + JSON.stringify(['student', 'elsewhere', 'other', 'old']);
+    const corrupt = new MemoryCache();
+    await corrupt.put('https://classroom.example/__openpbl_local_classroom_metadata__', new Response('{'));
+    storage.set(other, corrupt);
+    const current = manager.activateClassroomResourceCache(manifest);
+    current.start();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect((await manager.readCachedClassroomResource(manifest.assets[0].url, { scope: current.scope }))?.size).toBe(body.length);
+  });
+
+  it('bounds parallel header scans and reopens a long cached lesson within the foreground budget', async () => {
+    const first = manager.activateClassroomResourceCache(manifest);
+    first.start();
+    await vi.advanceTimersByTimeAsync(12_000);
+    await first.dispose();
+    const cache = [...storage.values()][0];
+    for (let i = 0; i < 24; i++) {
+      await cache.put(new URL('/prior-' + i, location.href), new Response('x', { headers: { 'Content-Length': '1' } }));
+    }
+    let active = 0;
+    let peak = 0;
+    const match = cache.match.bind(cache);
+    vi.spyOn(cache, 'match').mockImplementation(async input => {
+      active++;
+      peak = Math.max(active, peak);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      active--;
+      return match(input);
+    });
+    const next = manager.activateClassroomResourceCache(manifest);
+    const reading = manager.readCachedClassroomResource(manifest.classroom.url, { scope: next.scope });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await (await reading)?.text()).toBe(json);
+    expect(peak).toBe(4);
+  });
+
+  it.each(['initialization', 'clear'])('releases the shared namespace if a different classroom hangs during cache %s', async operation => {
+    let tail = Promise.resolve<unknown>(undefined);
+    vi.stubGlobal('navigator', { connection, locks: {
+      request: (_name: string, work: unknown, callback?: () => Promise<void>) => {
+        if (callback) return callback();
+        tail = tail.then(work as () => Promise<void>, work as () => Promise<void>);
+        return tail;
+      },
+    } });
+    if (operation === 'initialization') vi.spyOn(caches, 'open').mockImplementationOnce(() => new Promise(() => {}));
+    const stalled = manager.activateClassroomResourceCache(manifest);
+    stalled.start();
+    if (operation === 'clear') {
+      await vi.advanceTimersByTimeAsync(12_000);
+      vi.spyOn(caches, 'delete').mockImplementationOnce(() => new Promise(() => {}));
+      const clearing = manager.clearClassroomResourceCache(stalled.scope);
+      await vi.advanceTimersByTimeAsync(301);
+      await clearing;
+    }
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(manager.isClassroomResourceCacheUsable(manifest.classroom.url, stalled.scope)).toBe(false);
+    const current = manager.activateClassroomResourceCache({ ...manifest, studentId: 'another' });
+    current.start();
+    await vi.advanceTimersByTimeAsync(12_000);
+    const result = await manager.readCachedClassroomResource(manifest.assets[0].url, { scope: current.scope });
+    await stalled.dispose(); await current.dispose();
+    expect(result?.size).toBe(body.length);
+  });
+
+  it('joins identical reads within one learner only, with independent caller cancellation and deadlines', async () => {
+    const first = manager.activateClassroomResourceCache(manifest); first.start();
+    await vi.advanceTimersByTimeAsync(12_000);
+    const second = manager.activateClassroomResourceCache({ ...manifest, studentId: 'second-student' });
+    await vi.advanceTimersByTimeAsync(1);
+    const url = manifest.assets[0].url;
+    const cache = [...storage.values()][0];
+    const match = cache.match.bind(cache);
+    const lookup = vi.spyOn(cache, 'match').mockImplementation(async input => {
+      await new Promise(resolve => setTimeout(resolve, 80));
+      return match(input);
+    });
+    const cancel = new AbortController();
+    const aborted = manager.readCachedClassroomResource(url, { scope: first.scope, signal: cancel.signal });
+    const short = manager.readCachedClassroomResource(url, { scope: first.scope, timeoutMs: 20 });
+    const waiting = manager.readCachedClassroomResource(url + '#clip', { scope: first.scope });
+    const other = manager.readCachedClassroomResource(url, { scope: second.scope });
+    await vi.advanceTimersByTimeAsync(5);
+    cancel.abort();
+    expect(await aborted).toBeUndefined();
+    expect(await other).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(await short).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(70);
+    expect((await waiting)?.size).toBe(body.length);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(manager.isClassroomResourceCacheUsable(url, first.scope)).toBe(true);
+  });
+
+  it('discards shared reads if the classroom is cleared and reopened under the same name', async () => {
+    const old = manager.activateClassroomResourceCache(manifest); old.start();
+    await vi.advanceTimersByTimeAsync(12_000);
+    const cache = [...storage.values()][0];
+    const match = cache.match.bind(cache);
+    vi.spyOn(cache, 'match').mockImplementation(async input => {
+      const response = await match(input);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return response;
+    });
+    const url = manifest.assets[0].url;
+    const readers = Array.from({ length: 3 }, () => manager.readCachedClassroomResource(url, { scope: old.scope }));
+    await vi.advanceTimersByTimeAsync(1);
+    await manager.clearClassroomResourceCache(old.scope);
+    const next = manager.activateClassroomResourceCache(manifest);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(await Promise.all(readers)).toEqual([undefined, undefined, undefined]);
+    expect(await manager.readCachedClassroomResource(url, { scope: next.scope })).toBeUndefined();
+  });
+
   it('bounds a stuck cache read and leaves another learner cache usable', async () => {
     const first = manager.activateClassroomResourceCache(manifest); first.start();
     await vi.advanceTimersByTimeAsync(12_000);
@@ -609,7 +724,7 @@ describe('authorized classroom resource cache', () => {
     expect((await manager.readCachedClassroomResource(manifest.assets[4].url, { scope: handle.scope }))?.size).toBe(body.length);
   });
 
-  it('keeps an in-flight next-page Range when the player confirms the unchanged initial window', async () => {
+  it.each(['page-1', 'page-2'])('keeps an overlapping next-page Range when the player moves to %s', async scene => {
     rollingManifest();
     const normalFetch = fetchResource.getMockImplementation()!;
     let pending!: AbortSignal;
@@ -629,7 +744,7 @@ describe('authorized classroom resource cache', () => {
     await vi.advanceTimersByTimeAsync(11_000);
     expect(pending.aborted).toBe(false);
     const count = requests.length;
-    manager.setClassroomResourceWindow(handle.scope, 'page-1');
+    manager.setClassroomResourceWindow(handle.scope, scene);
     expect(pending.aborted).toBe(false);
     expect(requests).toHaveLength(count);
     finish(); await vi.advanceTimersByTimeAsync(15_000);
@@ -711,6 +826,28 @@ describe('authorized classroom resource cache', () => {
     expect(requests.filter(item => item.range === 'bytes=131072-196607')).toHaveLength(4);
     const blob = await manager.readCachedClassroomResource(manifest.assets[0].url, { scope: handle.scope });
     expect(new Uint8Array(await blob!.arrayBuffer())).toEqual(body);
+  });
+
+  it('lets another classroom prepare during a throttled classroom’s cooldown and keeps one shared bandwidth budget', async () => {
+    fetchResource.mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '12' } }));
+    const blocked = manager.activateClassroomResourceCache(manifest);
+    const second = manager.activateClassroomResourceCache({ ...manifest, courseId: 'second',
+      classroom: { ...manifest.classroom, url: '/api/openmaic/classroom?id=classroom&courseId=second' } });
+    blocked.start(); second.start();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(fetchResource).toHaveBeenCalledTimes(2);
+    expect(requests[0].url).toContain('courseId=second');
+    await vi.advanceTimersByTimeAsync(600);
+    expect(requests[1].range).toBe('bytes=0-65535');
+    const third = manager.activateClassroomResourceCache({ ...manifest, courseId: 'third',
+      classroom: { ...manifest.classroom, url: '/api/openmaic/classroom?id=classroom&courseId=third' } });
+    third.start();
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(fetchResource).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(7_800);
+    expect(requests.some(item => item.url.endsWith('courseId=course'))).toBe(false);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(requests.some(item => item.url.endsWith('courseId=course'))).toBe(true);
   });
 
   it.each(['2', 'date', '120'])('honors bounded Retry-After %s instead of retrying immediately', async retryHeader => {

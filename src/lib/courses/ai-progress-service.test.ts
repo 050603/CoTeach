@@ -5,7 +5,6 @@ import type { StudentAiProgress } from "@/lib/session/types";
 const mocks = vi.hoisted(() => ({
   readReceipt: vi.fn(),
   transaction: vi.fn(),
-  lock: vi.fn(),
   publish: vi.fn(),
   tx: {
     $queryRaw: vi.fn(),
@@ -13,7 +12,6 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/db/client", () => ({ prisma: { $queryRaw: mocks.readReceipt } }));
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: mocks.transaction }));
-vi.mock("@/lib/db/session-repository", () => ({ lockProjectedCourse: mocks.lock }));
 vi.mock("@/lib/realtime/event-bus", () => ({ publishCourseEvent: mocks.publish }));
 
 import { persistStudentAiProgress } from "./ai-progress-service";
@@ -27,9 +25,9 @@ function progress(overrides: Partial<StudentAiProgress> = {}): StudentAiProgress
   };
 }
 
-function setParticipation(row: { id: string; enrollment?: { offeringId?: string; researchKey?: string }; workspace?: { projectState: unknown }; stageProgress?: unknown }) {
+function setParticipation(row: { id: string; enrollment?: { offeringId?: string; researchKey?: string }; workspace?: { projectState: { aiLearningProgress: StudentAiProgress } }; stageProgress?: unknown }) {
   mocks.tx.$queryRaw.mockResolvedValueOnce([{ ...row, offeringId: row.enrollment?.offeringId, researchKey: row.enrollment?.researchKey,
-    projectState: row.workspace?.projectState, runtimeVersion: 2, userStatus: "ACTIVE", userRole: "STUDENT", sessionVersion: 1, enrollmentStatus: "ACTIVE", classroomStatus: "TEACHING", offeringStatus: "OPEN", archivedAt: null }]);
+    previousProgress: row.workspace?.projectState.aiLearningProgress, runtimeVersion: 2, userStatus: "ACTIVE", userRole: "STUDENT", sessionVersion: 1, enrollmentStatus: "ACTIVE", classroomStatus: "TEACHING", offeringStatus: "OPEN", archivedAt: null }]);
 }
 
 function committedJson() {
@@ -47,6 +45,18 @@ describe("persistStudentAiProgress", () => {
     mocks.tx.$queryRaw.mockResolvedValue([{ id: "event-1", createdAt: new Date("2026-09-26T00:00:01.000Z") }]);
   });
 
+  it("matches the exact durable receipt shape when optional playback data is absent", async () => {
+    setParticipation({ id: "participation-1" });
+    const first = await persistStudentAiProgress("course", "student-1", progress(), undefined, replayRequest);
+    const event = committedJson().find(row => row.requestId === "request");
+    expect(first).toStrictEqual(event.response);
+    expect(first).not.toHaveProperty("playbackCoverage");
+    mocks.readReceipt.mockResolvedValueOnce([committedReceipt({ receipt: event })]);
+    const retried = await persistStudentAiProgress("course", "student-1", progress(), undefined, replayRequest);
+    expect(retried).toStrictEqual(first);
+    expect(mocks.transaction).toHaveBeenCalledOnce();
+  });
+
   function committedReceipt(overrides: Record<string, unknown> = {}) {
     return { participationId: "participation-1", userStatus: "ACTIVE", userRole: "STUDENT", sessionVersion: 1,
       enrollmentStatus: "COMPLETED", classroomId: "classroom-1", matchesScope: true,
@@ -62,7 +72,7 @@ describe("persistStudentAiProgress", () => {
     mocks.transaction.mockImplementation(() => { throw new Error("write queue must not be entered"); });
     expect(await persistStudentAiProgress("course", "student-1", progress(), undefined, replayRequest)).toBe(row.receipt.response);
     expect(mocks.readReceipt).toHaveBeenCalledOnce();
-    expect(mocks.transaction).not.toHaveBeenCalled(); expect(mocks.lock).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
     expect(mocks.tx.$queryRaw).not.toHaveBeenCalled(); expect(mocks.publish).not.toHaveBeenCalled();
   });
 
@@ -99,14 +109,16 @@ describe("persistStudentAiProgress", () => {
       hasReceipt: true, matchesScope: true, classroomId: "classroom-1" }]);
     expect(await persistStudentAiProgress("course", "student-1", progress(), undefined, replayRequest)).toBe(row.receipt.response);
     expect(mocks.readReceipt).toHaveBeenCalledOnce(); expect(mocks.transaction).toHaveBeenCalledOnce();
-    expect(mocks.lock).toHaveBeenCalledOnce(); expect(mocks.tx.$queryRaw).toHaveBeenCalledOnce(); expect(mocks.publish).not.toHaveBeenCalled();
+    expect(mocks.transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ lowPriorityCourseId: "course", lockCourseRow: true }));
+    expect(mocks.tx.$queryRaw).toHaveBeenCalledOnce(); expect(mocks.publish).not.toHaveBeenCalled();
   });
 
   it("rejects a foreign receipt that appeared only after the unlocked read missed", async () => {
     const row = committedReceipt({ matchesScope: false });
     mocks.tx.$queryRaw.mockResolvedValue([{ ...row, hasReceipt: true }]);
     await expect(persistStudentAiProgress("course", "student-1", progress(), undefined, replayRequest)).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT", status: 409 });
-    expect(mocks.transaction).toHaveBeenCalledOnce(); expect(mocks.lock).toHaveBeenCalledOnce();
+    expect(mocks.transaction).toHaveBeenCalledOnce();
+    expect(mocks.transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ lowPriorityCourseId: "course", lockCourseRow: true }));
     expect(mocks.tx.$queryRaw).toHaveBeenCalledOnce(); expect(mocks.publish).not.toHaveBeenCalled();
   });
 
@@ -162,7 +174,9 @@ describe("persistStudentAiProgress", () => {
     expect(saved.knowledgeLectureAttempts).toBeUndefined();
     expect(saved.knowledgeLectureTutorThreads).toBeUndefined();
     expect(saved.adaptiveLearning).toBeUndefined();
-    expect(mocks.lock).toHaveBeenCalledWith(mocks.tx, "classroom-1");
+    expect(mocks.transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ lowPriorityCourseId: "classroom-1", lockCourseRow: true }));
+    expect(mocks.tx.$queryRaw.mock.calls[0][0].join("")).toContain(`w."projectState" -> 'aiLearningProgress' AS "previousProgress"`);
+    expect(mocks.tx.$queryRaw.mock.calls[1][0].join("")).toContain('"StudentProjectWorkspace"."projectState" || EXCLUDED."projectState"');
     const writes = committedJson();
     expect(writes).toContainEqual(expect.objectContaining({ progress: 100, scope: "student", courseVersion: 3 }));
     expect(writes).toContainEqual(expect.objectContaining({ aiLearningProgress: expect.objectContaining({ knowledgeLectureAttempts: attempts }) }));

@@ -11,11 +11,25 @@ vi.mock("@/lib/showcase/state", () => ({ loadShowcaseState: vi.fn(async () => ({
 vi.mock("@/lib/project-practice/versions", () => ({ listProjectDocumentVersions: vi.fn(async () => []) }));
 
 import { loadInstanceCourse } from "./v2-course-projection";
+import { prisma } from "./client";
 import { createPblTemplateCourse, encodePblTemplate } from "@/lib/platform/pbl-template";
 import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
 import { getStagesForCourseStagePlan } from "@/lib/system-mode";
 
 describe("V2 classroom AI evidence readback", () => {
+  it("shares only matching classroom queries and fences both student and roster reads by the captured cursor", async () => {
+    let finish!: (result: null) => void;
+    const gate = new Promise<null>(resolve => { finish = resolve; });
+    const query = vi.spyOn(prisma.classroomInstance, "findUnique").mockReturnValue(gate as ReturnType<typeof prisma.classroomInstance.findUnique>);
+    const read = (studentId: string, eventCursor: string, classroom = "one") =>
+      loadInstanceCourse(classroom, prisma, { studentId, eventCursor });
+    try {
+      const reads = [read("a", "0"), read("a", "0"), read("b", "0"), read("a", "new"), read("a", "0", "two")];
+      finish(null);
+      await Promise.all(reads);
+      expect(query.mock.calls.map(([args]) => args.where.id)).toEqual(["one", "one", "two"]);
+    } finally { query.mockRestore(); }
+  });
   it("restores the server entry in full and personal read projections without changing the teacher stage", async () => {
     const at = new Date("2026-11-09T01:00:00Z");
     const access = { enabled: true, windowId: "window", lockedAt: at.toISOString() };
@@ -26,7 +40,10 @@ describe("V2 classroom AI evidence readback", () => {
       activityId: "activity", activity: { title: "Project", config: {}, chapter: { offeringId: "offering", offering: { invitations: [] } } },
       participations: [{ id: "participation", enrollmentId: "enrollment", firstEnteredAt: at, lastEnteredAt: at,
         stageProgress: { progress: { "ai-learning": 100 }, earlyProjectEntry: entry },
-        enrollment: { userId: "student", joinedAt: at, user: { id: "student", displayName: "学生" } } }] };
+        enrollment: { userId: "student", offeringId: "offering", joinedAt: at, user: { id: "student", displayName: "学生" } } },
+        { id: "wrong-participation", enrollmentId: "other-enrollment", firstEnteredAt: at, lastEnteredAt: at,
+          stageProgress: { progress: { "ai-learning": 3 } },
+          enrollment: { userId: "foreign-student", offeringId: "other-offering", joinedAt: at, user: { id: "foreign-student", displayName: "另一班" } } }] };
     mocks.loadAiEvents.mockResolvedValue([]);
     const empty = { findMany: vi.fn(async () => []), count: vi.fn(async () => 1) };
     const db = new Proxy({}, { get: (_, name) => typeof name === "symbol" || name === "then" ? undefined
@@ -34,6 +51,8 @@ describe("V2 classroom AI evidence readback", () => {
         : name === "classroomInstance" ? { findUnique: vi.fn(async () => instance) } : empty }) as Prisma.TransactionClient;
     for (const scope of [undefined, { studentId: "student" }]) {
       const course = await loadInstanceCourse("instance", db, scope);
+      expect(course?.students.map(student => student.id)).toEqual(["student"]);
+      expect(course?.classroomPopulation?.enteredCount).toBe(1);
       expect(course?.earlyProjectAccess).toEqual(access);
       expect(course?.students[0]?.earlyProjectEntry).toEqual(entry);
       expect(course?.students[0]?.stageProgress["ai-learning"]).toBe(100);

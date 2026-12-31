@@ -6,11 +6,6 @@ import {
   isLearningEvidenceStructurallyComplete,
   isSnapshotInspectable,
 } from "./readiness";
-import {
-  canApplyAiDecision,
-  canRequestCompanionSupport,
-  isReadyMadeDeliverableRequest,
-} from "./ai-policy";
 import { getStageMissionDefinition, inferLearningPreset } from "./missions";
 import type {
   LearningEvidence,
@@ -273,7 +268,7 @@ describe("stage readiness derives only from valid evidence", () => {
   });
 });
 
-describe("artifact and AI safeguards", () => {
+describe("artifact inspection", () => {
   it("never treats a metadata-only file as AI-readable", () => {
     expect(isSnapshotInspectable({
       id: "snapshot",
@@ -286,41 +281,6 @@ describe("artifact and AI safeguards", () => {
       inspectionStatus: "metadata-only",
       createdAt: now,
     })).toBe(false);
-  });
-
-  it("requires a student seed for high-impact roles but keeps knowledge help available", () => {
-    const course = makeCourse();
-    expect(canRequestCompanionSupport(course, "student-1", "proposal", "planner").allowed)
-      .toBe(false);
-    expect(canRequestCompanionSupport(course, "student-1", "proposal", "knowledge").allowed)
-      .toBe(true);
-
-    const seeded = makeCourse({
-      learningEvidence: [{
-        ...projectIntent,
-        stageKey: "proposal",
-        status: "draft",
-      }],
-    });
-    expect(canRequestCompanionSupport(seeded, "student-1", "proposal", "planner").allowed)
-      .toBe(true);
-  });
-
-  it("does not apply an AI decision without a reason and concrete version change", () => {
-    expect(canApplyAiDecision({ decision: "adopted", reason: "" }).allowed).toBe(false);
-    expect(canApplyAiDecision({
-      decision: "modified",
-      reason: "保留我的测试范围",
-      appliedChangeSummary: "只调整第二步",
-    }).allowed).toBe(true);
-    expect(canApplyAiDecision({ decision: "rejected", reason: "与测试结果冲突" }).allowed)
-      .toBe(true);
-  });
-
-  it("detects requests for a submission-ready deliverable", () => {
-    expect(isReadyMadeDeliverableRequest("请直接帮我生成一份完整方案")).toBe(true);
-    expect(isReadyMadeDeliverableRequest("帮我写出可直接提交的报告")).toBe(true);
-    expect(isReadyMadeDeliverableRequest("请解释这个概念为什么适用于我的草稿")).toBe(false);
   });
 });
 

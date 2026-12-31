@@ -22,6 +22,21 @@ export async function projectionContentionConfiguration({ env = process.env, roo
   read = readFile } = {}) {
   const mode = env.PROJECTION_CONTENTION_MODE || 'full';
   assert.ok(['full', 'incremental'].includes(mode), 'PROJECTION_CONTENTION_MODE must be full or incremental');
+  const studentCount = Number(env.PROJECTION_CONTENTION_STUDENTS || 40);
+  assert.ok(Number.isInteger(studentCount) && studentCount >= 1 && studentCount <= 80);
+  const rounds = Number(env.PROJECTION_CONTENTION_ROUNDS || 50);
+  const heartbeats = env.PROJECTION_CONTENTION_HEARTBEATS !== '0';
+  const includeState = env.PROJECTION_CONTENTION_INCLUDE_STATE !== '0';
+  const modes = (env.PROJECTION_CONTENTION_MODES || 'draft,mixed').split(',');
+  assert.ok(modes.length > 0 && new Set(modes).size === modes.length && modes.every(mode => ['draft', 'mixed', 'learning'].includes(mode)));
+  assert.ok(mode === 'incremental' || (studentCount === 40 && !modes.includes('learning')),
+    'Custom sizes and learning-only traffic require a disposable database');
+  assert.ok(Number.isInteger(rounds) && rounds >= 2 && rounds <= 60);
+  // Full reports must retain the exact manifest required by the cleanup tool.
+  const workload = mode === 'full'
+    ? `real HTTP/42 WebSocket receivers; no mocked API; practice=40 draft${includeState ? '+40 state' : ''}${heartbeats ? '+40 heartbeat' : ''}; extra cross-stage stress=those plus40 quiz+40 progress`
+    : { students: studentCount, teachers: 2, websocketReceivers: studentCount + 2, modes };
+  const parameters = { studentCount, rounds, heartbeats, includeState, modes, workload };
   if (mode === 'full') {
     const target = new URL(required(env, 'CAPACITY_BASE_URL'));
     const canonical = new URL(env.OPENPBL_PUBLIC_BASE_URL?.trim() || required(env, 'PUBLIC_BASE_URL'));
@@ -29,7 +44,7 @@ export async function projectionContentionConfiguration({ env = process.env, roo
       && target.pathname === '/' && !target.search && !target.hash,
     'CAPACITY_BASE_URL must be an HTTP origin without credentials, path, query or fragment');
     assert.equal(target.origin, canonical.origin, 'Full probe origin must match this deployment PUBLIC_BASE_URL');
-    return { mode, origin: target.origin,
+    return { mode, ...parameters, origin: target.origin,
       databaseUrl: (await read(path.join(root, 'deploy/secrets/database_url.txt'), 'utf8')).trim(),
       jwtSecret: (await read(path.join(root, 'deploy/secrets/jwt_secret.txt'), 'utf8')).trim(),
       output: path.resolve(root, 'test-results/capacity', runId),
@@ -62,7 +77,7 @@ export async function projectionContentionConfiguration({ env = process.env, roo
   }
   const verificationMarker = required(env, 'OPENPBL_VERIFICATION_MARKER');
   assert.match(verificationMarker, /^openpbl-[A-Za-z0-9_-]+$/, 'Invalid disposable database verification marker');
-  return { mode, origin: target.origin, connectHost, databaseUrl, jwtSecret, output, classroomDataDir, verificationMarker };
+  return { mode, ...parameters, origin: target.origin, connectHost, databaseUrl, jwtSecret, output, classroomDataDir, verificationMarker };
 }
 
 export async function verifyProjectionDatabase(db, config) {

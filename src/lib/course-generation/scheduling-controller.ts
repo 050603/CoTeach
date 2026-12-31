@@ -30,7 +30,8 @@ const p95 = (values: number[]) => values.length ? [...values].sort((a,b) => a-b)
 
 /** Deterministic controller: pressure only changes new dispatch, never existing
  * promises. Completion samples are required before increasing concurrency. */
-export function createGenerationSchedulingController(initial = defaultGenerationSchedulingConfig(), now = Date.now) {
+export function createGenerationSchedulingController(initial = defaultGenerationSchedulingConfig(), now = Date.now,
+  onAvailable?: (kind: GenerationResourceKind) => void) {
   let config = initial;
   let lastPressure: PressureSample | undefined;
   const deploymentCaps = schedulingDeploymentCaps();
@@ -47,6 +48,7 @@ export function createGenerationSchedulingController(initial = defaultGeneration
     if (previous !== next) console.info('[generation-capacity]', { at, resource: kind, previous, next, reason, revision: config.revision, pressure: lastPressure, externalReadyAt: state.readyAt, ...state.limiter.snapshot() });
     state.limiter.setLimit(next, kind === 'llm' ? config.llmCoreReserved : 0);
     state.reason = reason; state.changedAt = at; state.healthySince = undefined;
+    if (next > previous) onAvailable?.(kind);
   };
   const stats = (state: State, at: number) => {
     state.completions = state.completions.filter(sample => sample.at >= at - 60_000);
@@ -159,7 +161,9 @@ export function createGenerationSchedulingController(initial = defaultGeneration
     async run<T>(kind: GenerationResourceKind, work: () => Promise<T>, options: { signal?: AbortSignal; key?: string; llmClass?: 'core' | 'animation'; recordCompletion?: boolean; recordQueue?: boolean } = {}): Promise<T> {
       const queuedAt = now();
       const endWait = options.recordQueue !== false ? trackResourceWait(kind) : undefined;
+      let acquired = false;
       return states[kind].limiter.run(async () => {
+        acquired = true;
         endWait?.();
         const started = now();
         if (options.recordQueue !== false) {
@@ -176,7 +180,9 @@ export function createGenerationSchedulingController(initial = defaultGeneration
             if (kind !== 'download') recordGenerationTiming(kind === 'llm' ? 'model' : kind, durationMs);
           }
         }
-      }, options).finally(endWait);
+      }, options).finally(endWait).finally(() => {
+        if (acquired) onAvailable?.(kind);
+      });
     },
     recordCompletion(kind: GenerationResourceKind, durationMs: number) {
       if (!Number.isFinite(durationMs) || durationMs < 0) return;
@@ -196,7 +202,8 @@ export function createGenerationSchedulingController(initial = defaultGeneration
 }
 
 let settings = defaultGenerationSchedulingConfig();
-const controller = createGenerationSchedulingController(settings);
+const controller = createGenerationSchedulingController(settings, Date.now,
+  kind => globalThis.__openPblCourseWorkerScheduler?.resourceAvailable(kind));
 let refreshedAt = 0;
 let configurationLoaded = false;
 let refreshing: Promise<void> | undefined;

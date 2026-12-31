@@ -17,6 +17,30 @@ describe("bounded published classroom designs", () => {
     expect((await cache.read("v", query))!.content.knowledgePoints[0].name).toBe("original");
     expect(query).toHaveBeenCalledOnce();
   });
+  it("retains one canonical design and cuts private authoring before copying each classroom view", async () => {
+    const cache = createClassroomDesignCache();
+    const input = snapshot("shared");
+    Object.assign(input.design.content, {
+      preparationSource: { text: "private" },
+      classroomGenerationRun: { id: "source-only" },
+      knowledgePoints: [{ id: "k", name: "shared", authoring: { source: "private" } }],
+    });
+    const query = vi.fn(async () => input);
+    const clone = vi.spyOn(globalThis, "structuredClone");
+    try {
+      const [student, reused] = await Promise.all([cache.read("v", query, "student"), cache.read("v", query, "reused")]);
+      expect(JSON.stringify(clone.mock.calls)).not.toContain("private");
+      expect(student?.content.classroomGenerationRun).toEqual({ id: "source-only" });
+      expect(reused?.content.classroomGenerationRun).toBeUndefined();
+      student!.content.knowledgePoints[0].name = "class change";
+      expect(reused?.content.knowledgePoints[0].name).toBe("shared");
+      const author = await cache.read("v", query);
+      expect(author?.content).toEqual(input.design.content);
+      expect((await cache.read("v", query, "reused"))?.content).toEqual(reused?.content);
+      expect(query).toHaveBeenCalledOnce();
+      expect(cache.snapshot().entries).toBe(1);
+    } finally { clone.mockRestore(); }
+  });
   it("evicts by LRU and byte capacity and never caches failures", async () => {
     const cache = createClassroomDesignCache(2, 2048);
     await cache.read("one", async () => snapshot("one"));
@@ -52,8 +76,9 @@ describe("bounded published classroom designs", () => {
       await vi.advanceTimersByTimeAsync(2001);
       await cache.read("version", async () => snapshot("immutable"));
       const before = cache.snapshot();
-      finish(snapshot("immutable"));
-      await original;
+      finish(snapshot("old"));
+      expect((await original)?.name).toBe("old");
+      expect((await cache.read("version", async () => snapshot("miss")))?.name).toBe("immutable");
       expect(cache.snapshot()).toEqual(before);
       expect(before.entries).toBe(1);
       expect(before.bytes).toBeGreaterThan(0);

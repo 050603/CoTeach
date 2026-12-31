@@ -4,7 +4,7 @@ import { browserAppPathname } from "@/lib/browser/campus-path";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
 import { startPhasedPolling } from "@/lib/browser/scoped-read-lane";
-import type { FinalArtifactSummary, ShowcasePresentationSnapshot } from "@/lib/session/types";
+import type { ShowcasePresentationSnapshot } from "@/lib/session/types";
 import { subscribeShowcasePresentation } from "@/lib/showcase/realtime-client";
 import type { ShowcaseAction, ShowcaseData, ShowcaseEventPayload } from "@/lib/showcase/types";
 import { projectionClientId } from "@/lib/realtime/projection-controller";
@@ -131,13 +131,6 @@ function mergeLoadedData(current: ShowcaseData | undefined, incoming: ShowcaseDa
     presentations,
     activePresentation,
   };
-}
-
-export function latestArtifact(
-  artifacts: FinalArtifactSummary[],
-  kind: FinalArtifactSummary["kind"],
-): FinalArtifactSummary | undefined {
-  return artifacts.find((artifact) => artifact.kind === kind);
 }
 
 type ReadScope = {

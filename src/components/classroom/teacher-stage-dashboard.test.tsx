@@ -63,7 +63,7 @@ describe("TeacherStageDashboard", () => {
     render(<TeacherStageDashboard course={makeCourse()} degraded={false} onCollapse={vi.fn()} onFocus={onFocus} onSelectStage={onSelectStage} stageKey="launch" />);
     expect(screen.getByText("课堂实时监控")).toBeTruthy();
     expect(screen.getByText("项目启动")).toBeTruthy();
-    expect(screen.getByText("启动")).toBeTruthy();
+    expect(screen.getByRole("button", { current: "step", name: "第 1 阶段：项目启动" })).toHaveTextContent("1启动");
     expect(screen.queryByText("轮询")).toBeNull();
     const knowledgeStage = screen.getByRole("button", { name: "第 2 阶段：知识讲授" });
     expect(knowledgeStage.textContent).toBe("2讲授");

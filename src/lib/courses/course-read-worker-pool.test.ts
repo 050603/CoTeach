@@ -100,6 +100,32 @@ describe("bounded read thread execution", () => {
     expect(responses).toHaveLength(36); expect(responses[0].headers.getSetCookie()).toHaveLength(2);
     expect(context.pool.health()).toMatchObject({ active: 0, queued: 0 }); await context.pool.stop();
   });
+  it("interleaves classrooms and projection reads without starving the oldest snapshot", async () => {
+    const context = setup(); await ready(context);
+    const execute = (classroom: string, op: "state" | "projection" = "state") =>
+      context.pool.execute(op, new Request(`http://localhost/api/courses/${classroom}/${op}`), classroom);
+    const results = [
+      ...Array.from({ length: 32 }, () => context.pool.execute("courses", request())),
+      ...Array.from({ length: 60 }, () => execute("class")),
+      execute("second"), execute("second", "projection"), execute("third"), execute("fourth"), execute("fifth"),
+    ];
+    await vi.waitFor(() => expect(context.pool.health()).toMatchObject({ active: 32, queued: 65 }));
+    const first = context.threads[0]!;
+    for (const job of first.jobs().slice(0, 5)) first.finish(job.id);
+    expect(first.jobs().slice(16).map(job => [job.courseId, job.operation])).toEqual([
+      ["second", "projection"], ["third", "state"], ["fourth", "state"], ["class", "state"], ["fifth", "state"],
+    ]);
+    expect(first.jobs()[19]?.id).toBe(33);
+    expect(context.pool.health()).toMatchObject({ active: 32, queued: 60 });
+    const completed = new Set(first.jobs().slice(0, 5).map(job => job.id));
+    while (context.pool.health().active) {
+      for (const thread of context.threads) for (const job of thread.jobs()) {
+        if (!completed.has(job.id)) { completed.add(job.id); thread.finish(job.id); }
+      }
+    }
+    expect((await Promise.all(results))).toHaveLength(97);
+    await context.pool.stop();
+  });
   it("retains an aborted active read until its actual result, and removes only its queued successor", async () => {
     const context = setup(); await ready(context);
     const active = new AbortController(), queued = new AbortController();
@@ -173,10 +199,17 @@ describe("bounded read thread execution", () => {
   });
   it("bounds waiting requests and expires them without starting database work", async () => {
     const context = setup(); await ready(context); vi.useFakeTimers();
-    const reads = Array.from({ length: 288 }, () => context.pool.execute("courses", request()).catch(error => error));
+    const reads = Array.from({ length: 272 }, () => context.pool.execute("courses", request()).catch(error => error));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(context.pool.health()).toMatchObject({ active: 32, queued: 240 });
+    await expect(context.pool.execute("state", new Request("http://localhost/api/courses/class/state"), "class"))
+      .rejects.toMatchObject({ code: "COURSE_READ_BUSY" });
+    reads.push(...Array.from({ length: 16 }, () => context.pool.execute("projection",
+      new Request("http://localhost/api/courses/other/projection"), "other").catch(error => error)));
     await vi.advanceTimersByTimeAsync(0);
     expect(context.pool.health()).toMatchObject({ active: 32, queued: 256 });
-    await expect(context.pool.execute("courses", request())).rejects.toMatchObject({ code: "COURSE_READ_BUSY" });
+    await expect(context.pool.execute("courses", new Request("http://localhost/api/courses?courseId=third")))
+      .rejects.toMatchObject({ code: "COURSE_READ_BUSY" });
     await vi.advanceTimersByTimeAsync(10_001);
     expect(context.pool.health()).toMatchObject({ active: 32, queued: 0 });
     expect(context.threads.reduce((sum, thread) => sum + thread.jobs().length, 0)).toBe(32);

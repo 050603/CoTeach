@@ -1570,6 +1570,7 @@ model LearningSignal {
   enrollment    Enrollment?             @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
   participation ClassroomParticipation? @relation(fields: [participationId], references: [id], onDelete: Cascade)
 
+  @@index([participationId])
   @@index([enrollmentId, status, updatedAt])
   @@index([offeringId, type, updatedAt])
 }

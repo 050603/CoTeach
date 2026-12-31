@@ -876,3 +876,61 @@ it('preserves a healthy projection read across a closed socket reconnect and ret
   mounted.unmount();
   expect(pending.signal.aborted).toBe(true);
 });
+
+it('backs off repeated opens without a room acknowledgement, then resets after a real subscription', async () => {
+  const { Socket } = projectionTransport();
+  const mounted = render(<SessionProvider><Probe /></SessionProvider>);
+  await flush();
+  const first = Socket.current;
+  for (const wait of [1_250, 2_250, 4_250, 1_250]) {
+    const socket = Socket.current;
+    await act(async () => {
+      socket.readyState = Socket.OPEN;
+      socket.onopen?.();
+      if (wait === 4_250) socket.emit({ type: 'subscribed', courseId: 'other-room' });
+      if (wait === 1_250 && socket !== first) socket.emit({ type: 'subscribed', courseId: course.id });
+      socket.close();
+      socket.onclose?.();
+      await vi.advanceTimersByTimeAsync(wait - 1);
+    });
+    expect(Socket.current).toBe(socket);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(Socket.current).not.toBe(socket);
+  }
+  mounted.unmount();
+});
+
+it.each([429, 503])('honors %i projection backpressure across reconnects and keeps only one retry', async status => {
+  const { reads, Socket } = projectionTransport();
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const mounted = render(<SessionProvider><Probe /></SessionProvider>);
+  await flush();
+  reads[0].resolve(new Response(null, { status, headers: { 'Retry-After': '3' } }));
+  await flush();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+  await subscribeBootstrap(Socket);
+  expect(reads).toHaveLength(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(reads).toHaveLength(2);
+  reads[1].resolve(projectionResponse(7));
+  await flush();
+  expect(screen.getByTestId('projection').textContent).toBe('7');
+  mounted.unmount();
+});
+
+it('drops a queued projection retry on room switch without delaying the new room', async () => {
+  const { reads } = projectionTransport();
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const mounted = render(<SessionProvider><SwitchingCourseProbe courseId="course-1" /></SessionProvider>);
+  await flush();
+  reads[0].resolve(new Response(null, { status: 503, headers: { 'Retry-After': new Date(Date.now() + 10_000).toUTCString() } }));
+  await flush();
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(reads).toHaveLength(1);
+  mounted.rerender(<SessionProvider><SwitchingCourseProbe courseId="course-2" /></SessionProvider>);
+  await flush();
+  expect(reads[1].url).toBe('/api/courses/course-2/projection');
+  mounted.unmount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+  expect(reads).toHaveLength(2);
+});

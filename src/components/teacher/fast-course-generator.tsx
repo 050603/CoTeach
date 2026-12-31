@@ -273,7 +273,7 @@ function liveDesignArtifact(
   job: DesignJob | null,
   course: Course,
 ): CourseDesignGenerationArtifact | null {
-  if (!job || job.status === "completed") return null;
+  if (!job || job.status === "completed" || job.status === "queued") return null;
   const message = job.message || "正在读取本次课程的已确认信息。";
   const common = {
     summary: job.currentCall ? `${message}（${designCallLabel(job.currentCall)}）` : message,
@@ -1055,6 +1055,7 @@ export function FastCourseGenerator({
       <LayoutGroup id={`quick-generation-${course.id}`}>
       <QuickGenerationStage
         activeArtifactId={activeArtifactId}
+        courseName={course.name && !/^(未命名课程|新建课程)$/.test(course.name) ? course.name : undefined}
         artifacts={combinedArtifacts}
         backgroundEnabled={backgroundEnabled}
         brief={job?.requestPreview?.teacherBrief || brief}
@@ -1065,7 +1066,8 @@ export function FastCourseGenerator({
         failureMessage={failureMessage}
         operationError={error}
         onReturnToPreparation={classroomFailed ? () => setSourceReviewOpen(true) : undefined}
-        queue={(job?.status === 'completed' ? classroomJob : job)?.queue}
+        queued={(job?.status === "completed" ? classroomJob : job)?.status === "queued"}
+        queue={(job?.status === "completed" ? classroomJob : job)?.queue}
         message={generationMessage}
         onCancel={() => void cancelGeneration()}
         onLeave={() => {

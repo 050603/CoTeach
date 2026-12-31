@@ -22,10 +22,12 @@ import {
 import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CourseDesignGenerationArtifact } from "@/lib/session/types";
+import type { CourseQueueStatus } from "@/lib/course-generation/course-queue";
 import type { GenerationRecoveryCapability } from "@/lib/course-generation/recovery-policy";
 import { GENERATION_SUPPORT_MESSAGE, teacherGenerationFailureMessage } from "@/lib/course-generation/teacher-generation-feedback";
 import { cn } from "@/lib/utils";
 import { userFacingStageLabel } from "@/lib/user-facing-labels";
+import { GenerationQueue, type QueueDisplay } from "./generation-queue";
 import styles from "./quick-generation-stage.module.css";
 
 const ICONS: Record<CourseDesignGenerationArtifact["kind"], typeof Sparkles> = {
@@ -50,6 +52,31 @@ const STAGE_LABELS: Record<string, string> = {
 
 const MIN_CARD_DISPLAY_MS = 8_000;
 
+// Interpolate only between server samples. A client clock in a different
+// time zone or with a wrong date must not change the reported wait.
+function QueueElapsed({ sampleMs, stale }: { sampleMs: number; stale: boolean }) {
+  const [extra, setExtra] = useState(0);
+  useEffect(() => {
+    if (stale) return;
+    const start = performance.now();
+    let timer: ReturnType<typeof setTimeout>;
+    const update = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      const elapsed = performance.now() - start;
+      setExtra(elapsed);
+      timer = setTimeout(update, 1_000 - ((sampleMs + elapsed) % 1_000));
+    };
+    timer = setTimeout(update, 1_000 - (sampleMs % 1_000));
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [sampleMs, stale]);
+  return <span role="timer">{formatElapsed(Math.floor((sampleMs + (stale ? 0 : extra)) / 1_000))}</span>;
+}
+
 export function GenerationRecoveryAction({ action, configurationHref, onConfirmSource, onInspect }: {
   action?: GenerationRecoveryCapability["action"];
   configurationHref: string;
@@ -65,9 +92,11 @@ export function GenerationRecoveryAction({ action, configurationHref, onConfirmS
 
 export function QuickGenerationStage({
   activeArtifactId,
+  courseName,
   artifacts,
   brief,
   message,
+  queued,
   queue,
   progress,
   startedAt,
@@ -108,10 +137,12 @@ export function QuickGenerationStage({
   syncing = false,
 }: {
   activeArtifactId?: string;
+  courseName?: string;
   artifacts: CourseDesignGenerationArtifact[];
   brief: string;
   message: string;
-  queue?: import('@/lib/course-generation/course-queue').CourseQueueStatus;
+  queued?: boolean;
+  queue?: CourseQueueStatus;
   progress: number;
   startedAt: string | null;
   tokenUsage?: number;
@@ -263,6 +294,15 @@ export function QuickGenerationStage({
 
   const safeProgress = Number.isFinite(progress) ? Math.min(100, Math.max(0, progress)) : 0;
   const statusLabel = completed ? "课程已保存" : failed ? "课程生成未完成" : recovering ? "正在自动恢复" : cancelling ? "正在中断" : paused ? "等待教师确认" : null;
+  const waiting: QueueDisplay | null = statusLabel || reviewAvailable ? null : queue ?? (queued ? { reason: "pending" } : null);
+  const queueOnly = waiting && (waiting.reason === "admission" || !artifacts.length);
+  const waitMs = waiting?.reason === "admission" ? Date.parse(waiting.updatedAt) - Date.parse(waiting.submittedAt) : NaN;
+  const beforeStart = queueOnly && !artifacts.length && safeProgress === 0 && !tokenUsage
+    && (waiting.reason === "admission" || waiting.reason === "pending");
+  const queueNotice = waiting && <GenerationQueue queue={waiting} stale={Boolean(syncError)}
+    elapsed={waiting.reason === "admission" && Number.isFinite(waitMs)
+      ? <QueueElapsed key={waiting.updatedAt} sampleMs={Math.max(0, waitMs)} stale={Boolean(syncError)} /> : null}
+    compact={!queueOnly} canLeave={Boolean(backgroundEnabled && onLeave)} />;
   const controlClass = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-[var(--pbl-border)] bg-white px-2.5 text-xs font-medium text-[var(--pbl-text)] transition-colors hover:bg-[var(--pbl-surface-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)] disabled:cursor-default disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-sm";
   const primaryClass = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-4 text-sm font-medium text-white transition-colors hover:bg-[var(--pbl-teacher-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-teacher)] disabled:cursor-default disabled:opacity-50";
 
@@ -272,7 +312,9 @@ export function QuickGenerationStage({
         <header className="flex flex-col gap-2 border-b border-[var(--pbl-border)] pb-2" data-testid="quick-generation-command-bar">
           <div className={styles.commandRow}>
             {onLeave ? <button className={controlClass} onClick={onLeave} type="button"><ArrowLeft className="size-4" />返回课程库</button> : null}
-            <div className={styles.commandMetrics}>
+            {beforeStart ? (
+              <h1 className={styles.queueTitle} title={courseName}>{courseName || "课程生成"}</h1>
+            ) : <div className={styles.commandMetrics}>
               <span className="whitespace-nowrap text-xs text-[var(--pbl-text-muted)] sm:text-sm"
                 aria-label={tokenUsage > 0 ? `本次课程生成约使用 ${Math.round(tokenUsage)} tokens` : completed ? "本次课程生成未产生新的 token 用量" : "正在统计本次课程生成 token 用量"}
                 data-testid="course-generation-token-usage" title="基于模型回传数据与文本长度估算，仅供参考">
@@ -288,12 +330,14 @@ export function QuickGenerationStage({
                   </div>
                   <span className="font-medium tabular-nums">{safeProgress}%</span>
                 </div>
-                <span className="whitespace-nowrap tabular-nums text-[var(--pbl-text-muted)]">已用时 {elapsedLabel}</span>
+                <span className="whitespace-nowrap tabular-nums text-[var(--pbl-text-muted)]">
+                  已用时 {elapsedLabel}
+                </span>
               </section>
-            </div>
+            </div>}
             <div className={cn(styles.commandActions, "flex flex-wrap items-center gap-1.5 sm:gap-2")}>
-              {onViewOutline ? <button className={controlClass} disabled={!outlineDetailsAvailable} onClick={onViewOutline} type="button"><BookOpenCheck className="size-4" />查看大纲与蓝图</button> : null}
-              {(previewScenesCount > 0 || !completed && !failed) ? <button className={controlClass} disabled={previewScenesCount <= 0 || !onPreviewGenerated} onClick={onPreviewGenerated} type="button"><Eye className="size-4" />{previewScenesCount > 0 ? `预览已生成 ${previewScenesCount} 页` : "预览生成"}</button> : null}
+              {onViewOutline && (!beforeStart || outlineDetailsAvailable) ? <button className={controlClass} disabled={!outlineDetailsAvailable} onClick={onViewOutline} type="button"><BookOpenCheck className="size-4" />查看大纲与蓝图</button> : null}
+              {(previewScenesCount > 0 || !beforeStart && !completed && !failed) ? <button className={controlClass} disabled={previewScenesCount <= 0 || !onPreviewGenerated} onClick={onPreviewGenerated} type="button"><Eye className="size-4" />{previewScenesCount > 0 ? `预览已生成 ${previewScenesCount} 页` : "预览生成"}</button> : null}
               {failed ? <>
                 {onReturnToPreparation ? <button className={controlClass} onClick={onReturnToPreparation} type="button">返回备课</button> : null}
                 <GenerationRecoveryAction action={recoveryAction} configurationHref={configurationHref} onConfirmSource={onConfirmSource ?? (() => undefined)} onInspect={onInspectRecovery ?? (() => undefined)} />
@@ -316,18 +360,11 @@ export function QuickGenerationStage({
           {recovering && !failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm leading-6 text-amber-950" role="status">任务心跳暂时中断，系统正在重新连接后台生成任务。已完成内容已经保存。</p> : null}
           {failed ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm leading-6 text-amber-950" role="alert">{failureMessage || teacherGenerationFailureMessage()}</p> : null}
           {operationError ? <p className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm leading-6 text-red-950" role="alert">{operationError}</p> : null}
+          {!queueOnly && queueNotice}
         </header>
 
-        <main className="min-h-0 flex-1">
-          {queue?.reason === 'admission' ? (
-            <section role="status" aria-live="polite" aria-atomic="true" className="mx-auto mt-8 max-w-xl rounded-xl border border-[var(--pbl-border)] bg-white p-6 sm:mt-16">
-              <h2 className="text-lg font-semibold">等待生成课程</h2>
-              <p className="mt-4 text-2xl font-semibold tabular-nums">当前排第 {queue.position} 位</p>
-              <p className="mt-2">前面有 {queue.ahead} 门待开始，另有 {queue.running} 门正在生成。</p>
-              <p className="mt-4 text-sm text-[var(--pbl-text-muted)]">排位会自动更新。你可以先返回课程库，稍后查看进度。</p>
-            </section>
-          ) : <>
-          {queue && <p role="status" className="mb-3 text-sm">{message}</p>}
+        <main className="min-h-0 flex-1 flex flex-col">
+          {queueOnly ? queueNotice : (
           <div className={styles.artifacts} data-has-directory={artifacts.length > 0 || undefined}>
             {artifacts.length > 0 ? (
               <nav aria-label="生成记录" className={styles.directory}>
@@ -391,9 +428,9 @@ export function QuickGenerationStage({
               <div key={displayed.id} className={styles.cardViewport} data-accent={displayed.accent}
                 data-direction={direction === 0 ? undefined : direction > 0 ? "next" : "previous"}>
                 <article className={styles.slide}>
-                  <ArtifactCard artifact={displayed} active={!paused && !completed && !failed && !recovering && !cancelling}
+                  <ArtifactCard artifact={displayed} active={!statusLabel && !waiting}
                     scopeLabel={testMode ? (firstSectionTest ? "首小节测试" : "测试模式") : undefined}
-                    suspendedLabel={failed ? "等待重试" : recovering ? "正在恢复" : cancelling ? "正在中断" : paused ? "已暂停" : undefined} />
+                    suspendedLabel={failed ? "等待重试" : recovering ? "正在恢复" : cancelling ? "正在中断" : paused ? "已暂停" : waiting ? "等待资源" : undefined} />
                 </article>
               </div>
               {artifacts.length > 1 ? (
@@ -403,7 +440,7 @@ export function QuickGenerationStage({
               ) : null}
             </section>
           </div>
-          </>}
+          )}
         </main>
       </div>
     </div>

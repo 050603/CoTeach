@@ -9,15 +9,10 @@ import type { ComponentProps, ReactNode } from "react";
 import {
   Bell,
   ArrowLeft,
-  CalendarDays,
   ChevronDown,
-  ClipboardList,
-  Database,
-  FileText,
   GraduationCap,
   LogOut,
   Settings,
-  Star,
   UserRound,
   X,
 } from "lucide-react";
@@ -550,70 +545,6 @@ export function Avatar({ name, size = 34 }: { name: string; size?: number }) {
       title={name}
     >
       {initials}
-    </div>
-  );
-}
-
-export function AvatarStack({ names }: { names: string[] }) {
-  return (
-    <div className="flex items-center">
-      {names.slice(0, 4).map((name, index) => (
-        <div className="-ml-2 first:ml-0" key={name}>
-          <Avatar name={name} size={34 - index} />
-        </div>
-      ))}
-      {names.length > 4 ? (
-        <div className="-ml-1 grid h-8 w-8 place-items-center rounded-full bg-[var(--pbl-surface-soft)] text-xs font-bold text-[var(--pbl-text-muted)]">
-          +{names.length - 4}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-export function Toolbar() {
-  const icons = [ClipboardList, FileText, CalendarDays, Database, Star];
-  const formatButtons: Array<{ label: string; name: string }> = [
-    { label: "B", name: "加粗" },
-    { label: "I", name: "斜体" },
-    { label: "U", name: "下划线" },
-    { label: "S", name: "删除线" },
-  ];
-  return (
-    <div className={cn("flex h-11 items-center gap-1 border-b border-[var(--pbl-border)] bg-[var(--pbl-surface-soft)] px-3", styles.toolbar)}>
-      <select className="h-8 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 text-sm text-[var(--pbl-text-muted)]">
-        <option>正文</option>
-      </select>
-      <select className="h-8 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 text-sm text-[var(--pbl-text-muted)]">
-        <option>系统字体</option>
-      </select>
-      <select className="h-8 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 text-sm text-[var(--pbl-text-muted)]">
-        <option>14</option>
-      </select>
-      <span className="mx-2 h-6 w-px bg-[var(--pbl-border)]" />
-      {formatButtons.map((item) => (
-        <button
-          aria-label={item.name}
-          className="grid h-8 w-8 place-items-center rounded-[var(--radius-xs)] text-base font-bold text-[var(--pbl-text)] transition hover:bg-[var(--pbl-surface)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--pbl-teacher)]"
-          key={item.label}
-          type="button"
-        >
-          {item.label}
-        </button>
-      ))}
-      <span className="mx-2 h-6 w-px bg-[var(--pbl-border)]" />
-      {icons.map((Icon, index) => (
-        <button
-          aria-label="格式按钮"
-          className="grid h-8 w-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text)] transition hover:bg-[var(--pbl-surface)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--pbl-teacher)]"
-          key={index}
-          type="button"
-        >
-          <Icon size={17} />
-        </button>
-      ))}
-      <span className="ml-auto text-[var(--pbl-text-subtle)]">撤销</span>
-      <span className="text-[var(--pbl-text-subtle)]">重做</span>
     </div>
   );
 }

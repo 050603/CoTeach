@@ -477,6 +477,14 @@ function projectionPollDelay(intervalMs: number): number {
   return intervalMs * (0.85 + Math.random() * 0.3);
 }
 
+function projectionRetryDelay(response: Response, failures: number): number {
+  const hint = response.headers.get("Retry-After")?.trim() ?? "";
+  const requested = /^\d+$/.test(hint) ? Number(hint) * 1000 : Date.parse(hint) - Date.now();
+  const backoff = 1000 * 2 ** Math.min(failures - 1, 3);
+  // Honor server cooldowns, spread the next burst and bound stale hints.
+  return Math.min(30_000, Math.max(backoff, Number.isNaN(requested) ? 0 : requested) + Math.random() * 500);
+}
+
 export function SessionProvider({ children, search }: { children: ReactNode; search?: string }) {
   const pathname = browserAppPathname(usePathname());
   const studentCourseId = studentClassroomForPath(pathname, search);
@@ -1275,6 +1283,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
   // a lower-frequency durable cursor check for cross-instance correctness.
   function teardownWebSocket(retireReadScope = true) {
     if (retireReadScope) {
+      wsFailureCountRef.current = 0;
       courseRequestEpochRef.current += 1;
       teacherPracticeVersionRef.current = {};
       teacherFullSnapshotVersionRef.current = {};
@@ -1431,8 +1440,10 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
       // Authenticated identity changes retire this epoch through teardown.
       // Transport-mode/timer changes keep the same lane and its current read.
       const role = getClientRole() ?? "student";
+      let retryTimer: number | undefined;
+      let busyResponses = 0;
       const lane = createScopedReadLane(async (signal) => {
-        if (signal.aborted || !isCurrentCourseRead(courseId, epoch)
+        if (retryTimer !== undefined || signal.aborted || !isCurrentCourseRead(courseId, epoch)
           || !isRealtimePollingActive(document.visibilityState)) return;
         const requestStartedAt = Date.now();
         try {
@@ -1446,6 +1457,20 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
             PROJECTION_REQUEST_TIMEOUT_MS,
           );
           const responseReceivedAt = Date.now();
+          if (signal.aborted || !isCurrentCourseRead(courseId, epoch)) return;
+          if (response.status === 429 || response.status === 503) {
+            // Polling and reconnects share a single retry for this classroom.
+            // The lane's signal outlives each fetch and retires with the room.
+            const cancel = () => window.clearTimeout(retryTimer);
+            retryTimer = window.setTimeout(() => {
+              signal.removeEventListener("abort", cancel);
+              retryTimer = undefined;
+              if (!signal.aborted && isCurrentCourseRead(courseId, epoch)) void refreshProjectionState(courseId);
+            }, projectionRetryDelay(response, ++busyResponses));
+            signal.addEventListener("abort", cancel, { once: true });
+          } else {
+            busyResponses = 0;
+          }
           if (!response.ok) throw new Error(`PROJECTION_STATE_FAILED_${response.status}`);
           const snapshot = await response.json() as ProjectionStateSnapshot;
           if (signal.aborted || !isCurrentCourseRead(courseId, epoch)) return;
@@ -1914,7 +1939,6 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
         window.clearTimeout(wsConnectionTimerRef.current);
         wsConnectionTimerRef.current = null;
       }
-      wsFailureCountRef.current = 0;
       // Opening alone does not confirm room membership. Keep the existing
       // fast fallback and its deadlines; subscribed performs fresh catch-up.
       try {
@@ -1932,6 +1956,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
     };
 
     ws.onmessage = (event) => {
+      if (wsRef.current !== ws) return;
       // Course events advance a durable cursor. Catch up only the affected
       // course instead of downloading the full cross-course session.
       try {
@@ -1946,6 +1971,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
             };
           };
           if (parsed.type === "subscribed" && parsed.courseId === courseId) {
+            wsFailureCountRef.current = 0;
             if (wsSubscriptionTimerRef.current !== null) {
               window.clearTimeout(wsSubscriptionTimerRef.current);
               wsSubscriptionTimerRef.current = null;
@@ -3172,11 +3198,6 @@ export function useCourse(id: string | undefined): Course | undefined {
   const { courses } = useSession();
   if (!id) return undefined;
   return courses.find((c) => c.id === id);
-}
-
-export function useSessionSnapshot() {
-  const { courses, user, hydrated, joinedCourseId, studentName } = useSession();
-  return { courses, user, hydrated, joinedCourseId, studentName };
 }
 
 export function useHydrated(): boolean {

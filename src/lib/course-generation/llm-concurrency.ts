@@ -135,7 +135,7 @@ type QueuedTask<T> = {
   resolve: (value: T | PromiseLike<T>) => void;
   reject: (reason?: unknown) => void;
   signal?: AbortSignal;
-  key?: string;
+  key: string;
   llmClass?: 'core' | 'animation';
   ticket?: number | null;
   pagePriority: number;
@@ -164,30 +164,41 @@ export function createFifoConcurrencyLimiter(rawLimit: number, fair = false, ini
   let active = 0;
   let activeAnimation = 0;
   const queue: Array<QueuedTask<unknown>> = [];
-  const activeByCourse = new Map<string, number>();
+  const activeByTeacher = new Map<string, number>();
+  const activeByTicket = new Map<number, number>();
   const lastScheduled = new Map<string, number>();
   let scheduleSequence = 0;
   const effectiveCoreReserved = () => Math.min(coreReserved, Math.max(0, limit - 1));
+  // A teacher preparing the next page may briefly own no requests. Keep
+  // their turn across that gap, bounded like the shared Redis history.
+  const trimTeacherTurns = () => {
+    if (!active && !queue.length) { lastScheduled.clear(); scheduleSequence = 0; return; }
+    if (lastScheduled.size <= 1024) return;
+    const waiting = new Set(queue.map(task => task.key));
+    for (const key of lastScheduled.keys()) {
+      if (!activeByTeacher.has(key) && !waiting.has(key)) lastScheduled.delete(key);
+      if (lastScheduled.size <= 1024) break;
+    }
+  };
+  const precedes = (candidate: QueuedTask<unknown>, selected: QueuedTask<unknown>) => {
+    // Admission is FIFO. Once participating, multiple courses owned by one
+    // teacher share a turn. Tickets still order that teacher's runnable work.
+    if (fair && candidate.key !== selected.key) {
+      const key = candidate.key, other = selected.key;
+      const difference = (activeByTeacher.get(key) ?? 0) - (activeByTeacher.get(other) ?? 0)
+        || (lastScheduled.get(key) ?? -1) - (lastScheduled.get(other) ?? -1);
+      if (difference) return difference < 0;
+    }
+    return candidate.ticket != null && selected.ticket != null && (candidate.ticket < selected.ticket
+      || candidate.ticket === selected.ticket && candidate.pagePriority < selected.pagePriority);
+  };
 
   const pump = () => {
     while (active < limit && queue.length > 0) {
       let next = -1;
       for (let index = 0; index < queue.length; index += 1) {
         if (queue[index]!.llmClass === 'animation' && activeAnimation >= limit - effectiveCoreReserved()) continue;
-        if (next < 0) { next = index; continue; }
-        const ticket = queue[index]!.ticket;
-        const selectedTicket = queue[next]!.ticket;
-        if (ticket != null && selectedTicket != null) {
-          if (ticket < selectedTicket || ticket === selectedTicket && queue[index]!.pagePriority < queue[next]!.pagePriority) next = index;
-          continue;
-        }
-        if (fair) {
-          // Fewer calls in flight goes first; round-robin history breaks ties.
-          // A single teacher may borrow all capacity allowed by core protection.
-          const key = queue[index]!.key ?? ''; const selected = queue[next]!.key ?? '';
-          const difference = (activeByCourse.get(key) ?? 0) - (activeByCourse.get(selected) ?? 0);
-          if (difference < 0 || (difference === 0 && (lastScheduled.get(key) ?? -1) < (lastScheduled.get(selected) ?? -1))) next = index;
-        }
+        if (next < 0 || precedes(queue[index]!, queue[next]!)) next = index;
       }
       if (next < 0) break;
       const task = queue.splice(next, 1)[0]!;
@@ -198,9 +209,12 @@ export function createFifoConcurrencyLimiter(rawLimit: number, fair = false, ini
       }
       active += 1;
       if (task.llmClass === 'animation') activeAnimation += 1;
-      const key = task.key ?? '';
+      const key = task.key;
+      lastScheduled.delete(key);
       lastScheduled.set(key, scheduleSequence++);
-      activeByCourse.set(key, (activeByCourse.get(key) ?? 0) + 1);
+      activeByTeacher.set(key, (activeByTeacher.get(key) ?? 0) + 1);
+      const ticket = task.ticket;
+      if (ticket != null) activeByTicket.set(ticket, (activeByTicket.get(ticket) ?? 0) + 1);
       // Promise.resolve also catches a synchronous provider callback failure.
       void Promise.resolve().then(() => {
         if (task.signal?.aborted) throw abortReason(task.signal);
@@ -210,10 +224,14 @@ export function createFifoConcurrencyLimiter(rawLimit: number, fair = false, ini
         .finally(() => {
           active -= 1;
           if (task.llmClass === 'animation') activeAnimation -= 1;
-          const remaining = (activeByCourse.get(key) ?? 1) - 1;
-          if (remaining) activeByCourse.set(key, remaining); else activeByCourse.delete(key);
+          const remaining = (activeByTeacher.get(key) ?? 1) - 1;
+          if (remaining) activeByTeacher.set(key, remaining); else activeByTeacher.delete(key);
+          if (ticket != null) {
+            const count = (activeByTicket.get(ticket) ?? 1) - 1;
+            if (count) activeByTicket.set(ticket, count); else activeByTicket.delete(ticket);
+          }
           pump();
-          if (!activeByCourse.has(key) && !queue.some(task => (task.key ?? '') === key)) lastScheduled.delete(key);
+          trimTeacherTurns();
         });
     }
   };
@@ -227,13 +245,15 @@ export function createFifoConcurrencyLimiter(rawLimit: number, fair = false, ini
         // stores now, including execution/recovery identity and usage callbacks.
         const execution = currentGenerationExecution();
         const ticket = execution?.queueTicketId;
-        const task: QueuedTask<T> = { fn: AsyncResource.bind(fn), resolve, reject, signal, ticket,
-          pagePriority: execution?.pagePriority ?? 2, key: ticket ? `ticket:${ticket}` : options?.key, llmClass: options?.llmClass };
+        const key = options?.key ?? courseGenerationSchedulingKey() ?? (ticket != null ? `ticket:${ticket}` : '');
+        const task: QueuedTask<T> = { fn: AsyncResource.bind(fn), resolve, reject, signal, ticket, key,
+          pagePriority: execution?.pagePriority ?? 2, llmClass: options?.llmClass };
         if (signal) {
           const onAbort = () => {
             const index = queue.indexOf(task as QueuedTask<unknown>);
             if (index < 0) return;
             queue.splice(index, 1);
+            trimTeacherTurns();
             reject(abortReason(signal));
           };
           signal.addEventListener("abort", onAbort, { once: true });
@@ -243,7 +263,7 @@ export function createFifoConcurrencyLimiter(rawLimit: number, fair = false, ini
         pump();
       });
     },
-    activeForTicket: ticket => activeByCourse.get(`ticket:${ticket}`) ?? 0,
+    activeForTicket: ticket => activeByTicket.get(ticket) ?? 0,
     snapshot: () => ({ active, queued: queue.length, limit }),
     prioritySnapshot: () => ({ coreReserved, effectiveCoreReserved: effectiveCoreReserved(), activeCore: active - activeAnimation,
       activeAnimation, queuedCore: queue.filter(task => task.llmClass !== 'animation').length,

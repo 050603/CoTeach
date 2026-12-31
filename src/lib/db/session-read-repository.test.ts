@@ -19,6 +19,11 @@ describe('read projection repository', () => {
     expect(await loadCourse('template')).toBe(template); expect(mocks.template).toHaveBeenCalledWith('template', prisma);
     expect(await loadCourse('missing')).toBeUndefined();
   });
+  it('does not transfer a student classroom grant to a matching template when the classroom disappears', async () => {
+    mocks.template.mockResolvedValue({ id: 'reused-id', privateDraft: true });
+    expect(await loadCourse('reused-id', prisma, { studentId: 'student', eventCursor: '0' })).toBeUndefined();
+    expect(mocks.template).not.toHaveBeenCalled();
+  });
   it('preserves teacher owner predicates, template-before-instance ordering and fresh updatedAt', async () => {
     mocks.templates.mockResolvedValue([{ id: 'template' }]); mocks.instances.mockResolvedValue([{ id: 'instance' }]);
     mocks.instance.mockImplementation(async (id: string) => id === 'instance' ? { id } : undefined);

@@ -1,4 +1,21 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+
+/** Membership for the initial student list has the same offering boundary as
+ * /state. Participation and enrollment have independent foreign keys, so a
+ * stale link to a different class must not grant access to its snapshot. */
+export function listStudentClassrooms(db: Prisma.TransactionClient, studentId: string, requested: string | null) {
+  return db.$queryRaw<Array<{ instanceId: string }>>(Prisma.sql`
+    SELECT p."instanceId"
+    FROM "Enrollment" e
+    JOIN "ClassroomParticipation" p ON p."enrollmentId" = e.id
+    JOIN "ClassroomInstance" ci ON ci.id = p."instanceId"
+    JOIN "Activity" a ON a.id = ci."activityId"
+    JOIN "Chapter" c ON c.id = a."chapterId" AND e."offeringId" = c."offeringId"
+    WHERE e."userId" = ${studentId} AND e.status IN ('ACTIVE', 'active', 'COMPLETED', 'completed')
+      ${requested ? Prisma.sql`AND p."instanceId" = ${requested}` : Prisma.empty}
+    ORDER BY p."lastEnteredAt" DESC, p."instanceId"
+  `);
+}
 
 /** One fresh joined read for a student's classroom-instance permission.
  * null retains the established template/offering precedence and fallback.

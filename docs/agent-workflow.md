@@ -17,12 +17,20 @@
 | 幻灯片渲染器 | `pnpm --dir packages/@openmaic/renderer exec vitest run` 和 `pnpm --filter @openmaic/renderer typecheck`。 |
 | UI / 交互 | 运行受影响的组件测试，并在[实际页面和相关屏幕尺寸](responsive-layout-checks.md#按改动选择检查)验证操作。端到端用例按 [Playwright 配置](../playwright.config.ts)设置环境，运行 `pnpm exec playwright test <测试路径>`。 |
 | 数据库契约 | `pnpm exec prisma validate` 及相关持久化测试。迁移验证使用隔离数据库。 |
+| 多班并发与生成调度 | 按[多班验收](../tests/load/README.md#多班验收)分别核对两班各 40 人同时授课、两位教师并行备课的常态和突发结果。第三班作为压力测试，单独记录边界。 |
 | 构建 / 依赖 / 跨包边界 | 构建变化包，执行 `pnpm typecheck`、相关测试和 `pnpm build`。依赖变更另跑 `pnpm audit:prod`。 |
 | GitHub Actions | 用 actionlint（如已安装）检查工作流，核对触发条件、权限、共享 action、脚本路径与受影响命令。服务端结果以 GitHub 的实际运行为准。 |
 
 生产构建与根类型检查在同一仓库的各工作树间共享任务锁，按顺序运行。资源边界和本机发布见[部署更新流程](../deploy/README.md#更新流程)。
 
 幻灯片布局集成测试需要 Chromium 和当前源码的 `/internal/slide-layout-audit` 页面。`OPENPBL_LAYOUT_AUDIT_URL` 可指定完整 loopback URL，默认使用本机 `PORT`（缺省 3000）。CI 在独立端口预热实际审计页面并运行一次布局检查，日志在 `test-results/ci-layout-renderer.log`。
+
+### 如何判定验收结果
+
+- **改动回归**按上表选择。验证原问题能复现、修复后能完成目标操作，并覆盖权限、错误和恢复路径。页面以实际浏览器交互为准。测试工具报错或样本不足单列为未完成，保留首次失败和复测结果。
+- **课堂容量**按同一构建逐班、逐阶段判断。两班常态和集中提交都达标才能声称满足约定负载。第三班仅用于探测余量，时延超限单列。任何规模发现串班、越权、丢失已确认数据、重复执行或超额调用，都须先修复再验收。
+- **教学与成本**分别记录模拟调度、真实模型生成、教师终审和实际消耗。比较质量、一次成功率与费用时固定教材、范围和模型，保留失败分母、重试、复用与未结算用量。
+- **站点可用性**在切换后核对构建、进程、就绪状态和受影响入口。明确记录构建编号、测试环境、通过范围和未验证项。短时本机结果不能外推到校园网络、整课或更高并发。
 
 ### 课程生成与恢复回归
 

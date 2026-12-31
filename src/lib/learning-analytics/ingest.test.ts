@@ -65,7 +65,8 @@ beforeEach(() => {
         const previous = row.metadata.legacy;
         return previous.stageKey === item.stageKey && (item.wholeStage || (previous.sceneId ?? "") === item.sceneId || previous.type === "stage-goal-complete");
       }));
-      return [{ ...current, runtimeVersion: current.runtimeConfig?.version, actorStatus: "ACTIVE", actorRole: "student", actorSessionVersion: 1, chapterId: current.activity.chapterId, offeringId: current.activity.chapter.offeringId, offeringStatus: current.activity.chapter.offering.status, archivedAt: current.activity.archivedAt, participationId: participant?.id, enrollmentId: participant?.enrollmentId, enrollmentStatus: participant?.enrollment.status, researchKey: participant?.enrollment.researchKey, existing, history, ownSignalRows: await mocks.signals(), content: {} }];
+      const historyJson = JSON.stringify(history.map((row: { metadata: { legacy: LearningEvent } }) => ({ ...row.metadata.legacy, metadata: undefined })));
+      return [{ ...current, runtimeVersion: current.runtimeConfig?.version, actorStatus: "ACTIVE", actorRole: "student", actorSessionVersion: 1, chapterId: current.activity.chapterId, offeringId: current.activity.chapter.offeringId, offeringStatus: current.activity.chapter.offering.status, archivedAt: current.activity.archivedAt, participationId: participant?.id, enrollmentId: participant?.enrollmentId, enrollmentStatus: participant?.enrollment.status, researchKey: participant?.enrollment.researchKey, existing, historyJson, ownSignalRows: await mocks.signals(), content: {} }];
     }
     return [{ content: {} }];
   });
@@ -175,7 +176,18 @@ describe("narrow classroom telemetry transaction", () => {
     expect(mocks.admission.mock.invocationCallOrder[0]).toBeLessThan(mocks.query.mock.invocationCallOrder[0]);
     expect(mocks.query.mock.calls[0][0].join("")).toContain('le."userId" = u.id AND le."classroomInstanceId" = ci.id AND le."participationId" = p.id');
     expect(mocks.admission.mock.invocationCallOrder[0]).toBeLessThan(mocks.insert.mock.invocationCallOrder[0]);
-    expect(mocks.query.mock.calls[0][0].join("")).toContain("jsonb_build_object('legacy', (le.metadata -> 'legacy') - 'metadata')");
+    expect(mocks.query.mock.calls[0][0].join("")).toContain(`json_agg((le.metadata -> 'legacy') - 'metadata' ORDER BY le."receivedAt")`);
+    expect(mocks.query.mock.calls[0][0].join("")).toContain('::text AS "historyJson"');
+  });
+  it("reads the entire class denominator and signal views in one post-commit statement", async () => {
+    await ingestClassroomLearningEvents(claims, input());
+    expect(mocks.count).not.toHaveBeenCalled();
+    expect(mocks.query).toHaveBeenCalledTimes(3);
+    expect(mocks.publish.mock.invocationCallOrder[0]).toBeLessThan(mocks.query.mock.invocationCallOrder[2]);
+    const readback = mocks.query.mock.calls[2];
+    expect(readback.slice(1)).toEqual(["course"]);
+    expect(readback[0].join("")).toContain("SELECT count(*)::int FROM participants");
+    expect(readback[0].join("")).toContain("(s.payload -> 'view') - 'evidenceEventIds' AS view");
   });
   it("persists owned evidence, version and durable notification and reads only personal history", async () => {
     expect(await ingestClassroomLearningEvents(claims, input())).toMatchObject({ acceptedIds: ["event"], duplicateCount: 0, signals: [], commonIssues: [] });

@@ -60,7 +60,7 @@ describe("request-local progress timing", () => {
     expect(spans).toHaveLength(1);
   });
 
-  it("preserves document abort identity and a bounded, private 504 header including repeated repair spans", async () => {
+  it("preserves document abort identity and a bounded, private 504 header including repeated context spans", async () => {
     const controller = new AbortController();
     const failure = new DOMException("secret provider/token detail", "TimeoutError");
     const original = Response.json({ error: "AI_COLLABORATION_TIMEOUT" }, { status: 504 });
@@ -71,15 +71,14 @@ describe("request-local progress timing", () => {
           controller.signal.throwIfAborted();
         });
       } catch (error) { expect(error).toBe(failure); }
-      // Exercise the existing header bound independently of actual repair budgets.
-      for (let index = 0; index < 100; index += 1) await timeProgress("document-model-repair", async () => undefined);
+      for (let index = 0; index < 100; index += 1) await timeProgress("document-support-context", async () => undefined);
       return original;
     })(new Request("http://localhost/api/ai-collaboration/document", { method: "POST" }));
     expect(response).toBe(original);
     expect(response.status).toBe(504);
     const header = response.headers.get("Server-Timing")!;
     expect(header).toMatch(/document-model-initial;dur=[\d.]+;desc="start=[\d.]+;end=[\d.]+;outcome=error"/);
-    expect(header).toContain("document-model-repair;");
+    expect(header).toContain("document-support-context;");
     expect(header).toContain("progress-timing-omitted;");
     expect(header).not.toContain(failure.message);
     // The wrapper also appends its fixed handler/native boundary fields.

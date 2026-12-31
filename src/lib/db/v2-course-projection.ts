@@ -85,35 +85,47 @@ export function projectStoredCourseResource(resource: StoredCourseResource): Non
 const selectInstance = { templateVersion: true, activity: { include: { chapter: { include: { offering: { include: { teachers: true, invitations: { where: { status: "ACTIVE" }, take: 1 } } } } } } }, participations: { include: { enrollment: { include: { user: true } } } } } satisfies Prisma.ClassroomInstanceInclude;
 const selectReadInstance = {
   templateVersion: { select: { snapshot: true, templateId: true } },
-  activity: { include: { chapter: { include: { offering: { select: { invitations: { where: { status: "ACTIVE" }, take: 1 } } } } } } },
-  participations: { include: { enrollment: { select: { userId: true, joinedAt: true, user: { select: { id: true, displayName: true } } } } } },
+  activity: { select: { title: true, config: true, chapter: { select: { offeringId: true,
+    offering: { select: { invitations: { where: { status: "ACTIVE" }, take: 1, select: { code: true } } } } } } } },
+  participations: { select: { id: true, enrollmentId: true, firstEnteredAt: true, lastEnteredAt: true, stageProgress: true,
+    enrollment: { select: { offeringId: true, userId: true, joinedAt: true, user: { select: { id: true, displayName: true } } } } } },
 } satisfies Prisma.ClassroomInstanceInclude;
 const selectLiveReadInstance = {
   ...selectReadInstance,
   templateVersion: { select: { id: true, status: true, templateId: true } },
 } satisfies Prisma.ClassroomInstanceInclude;
 
-/** Only opt in on authenticated read paths; mutation snapshots must remain complete. */
-export type CourseReadScope = { studentId: string };
+/** Only opt in on authenticated read paths; mutation snapshots must remain complete.
+ * A newer event cursor must never join a projection or any of its mutable
+ * classroom queries started before that cursor, or a stage change could be lost. */
+export type CourseReadScope = { studentId: string; eventCursor?: string };
 
 /** Old UI Course is a read projection, never a stored aggregate or a legacy table. */
 export async function loadInstanceCourse(id: string, db: Prisma.TransactionClient = prisma, readScope?: CourseReadScope): Promise<Course | undefined> {
   if (db === prisma && readScope?.studentId) return readStudentCourseCommon(db, readScope.studentId, id,
-    "student-projection", { studentId: readScope.studentId }, () => projectInstanceCourse(id, db, readScope));
+    "student-projection", readScope, () => projectInstanceCourse(id, db, readScope));
   return projectInstanceCourse(id, db, readScope);
 }
 
 async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, readScope?: CourseReadScope): Promise<Course | undefined> {
   const studentId = readScope?.studentId;
   const common = <A, T>(operation: string, parameters: A, query: (parameters: A) => PromiseLike<T>) =>
-    readStudentCourseCommon(db, studentId, id, operation, parameters, () => query(parameters));
-  const instance = await common("instance", { where: { id }, include: db === prisma ? selectLiveReadInstance : selectReadInstance }, args => db.classroomInstance.findUnique(args));
-  if (!instance) return undefined;
-  const offeringId = instance.activity.chapter.offeringId;
+    readStudentCourseCommon(db, studentId, id, operation, [readScope?.eventCursor, parameters], () => query(parameters));
+  const row = await common("instance", { where: { id }, include: db === prisma ? selectLiveReadInstance : selectReadInstance }, args => db.classroomInstance.findUnique(args));
+  if (!row) return undefined;
+  const offeringId = row.activity.chapter.offeringId;
+  const instance = { ...row, participations: row.participations.filter(p => p.enrollment.offeringId === offeringId) };
   const participationIds = instance.participations.map(p => p.id);
   const groupViewId = (groupId: string) => projectGroupViewId(offeringId, groupId);
   const ownParticipationIds = studentId ? instance.participations.filter(p => p.enrollment.userId === studentId).map(p => p.id) : participationIds;
-  const groups = await common("groups", { where: { offeringId }, include: { members: { where: { leftAt: null }, include: { user: { select: { displayName: true } } } }, board: true, workPlanItems: { where: { activityId: instance.activityId } } } }, args => db.projectGroup.findMany(args));
+  if (db === prisma && studentId && !ownParticipationIds.length) return undefined;
+  const [groups, design] = await Promise.all([
+    common("groups", { where: { offeringId }, include: { members: { where: { leftAt: null }, include: { user: { select: { displayName: true } } } }, board: true, workPlanItems: { where: { activityId: instance.activityId } } } }, args => db.projectGroup.findMany(args)),
+    readClassroomDesign(db, { id: instance.templateVersionId,
+      status: "status" in instance.templateVersion ? String(instance.templateVersion.status) : "DRAFT",
+      ...("snapshot" in instance.templateVersion ? { snapshot: instance.templateVersion.snapshot } : {}) },
+      studentId && db === prisma ? (instance.libraryReuse ? "reused" : "student") : "full"),
+  ]);
   const studentGroupIds = groups.filter(group => group.members.some(member => member.userId === studentId)).map(group => groupViewId(group.id));
   // Some submission-backed collections are classroom-visible under the existing
   // claims scope. Keep those, as well as the student's own and group records.
@@ -125,9 +137,6 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
     { payload: { path: ["collection"], equals: "artifactSnapshots" } },
   ] } : {};
   const runtime = object(instance.runtimeConfig);
-  const design = await readClassroomDesign(db, { id: instance.templateVersionId,
-    status: "status" in instance.templateVersion ? String(instance.templateVersion.status) : "DRAFT",
-    ...("snapshot" in instance.templateVersion ? { snapshot: instance.templateVersion.snapshot } : {}) });
   const base = createPblTemplateCourse(id, design ?? { name: instance.activity.title }, { createdAt: instance.createdAt.toISOString(), updatedAt: instance.updatedAt.toISOString() });
   const privateRows = studentId && db === prisma ? loadStudentPrivateRows(db, {
     courseId: id, offeringId, studentId, participationIds, ownParticipationIds, studentGroupIds,
@@ -138,12 +147,13 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
     common("evaluations", { where: { participationId: { in: participationIds } }, select: { metadata: true, result: true } }, args => db.evaluation.findMany(args)),
     privateRows ? privateRows.then(rows => rows.supports) : db.aiSupportRecord.findMany({ where: { offeringId, OR: [{ participationId: { in: participationIds } }, { structuredPayload: { path: ["instanceId"], equals: id } }],
       ...(studentId ? { AND: [{ OR: ["aiAssessmentSuggestions", "aiSupports", "aiContributions", "studentAiDecisions"].map(collection => ({ structuredPayload: { path: ["collection"], equals: collection } })) }] } : {}) } }),
-    common("interventions", { where: { offeringId, metadata: { path: ["instanceId"], equals: id } } }, args => db.intervention.findMany(args)),
+    common("interventions", { where: { offeringId, metadata: { path: ["instanceId"], equals: id } }, select: { metadata: true } }, args => db.intervention.findMany(args)),
     common("announcements", { where: { classroomInstanceId: id, archivedAt: null }, include: { replies: true, createdBy: { select: { displayName: true } } } }, args => db.announcement.findMany(args)),
     common("todos", { where: { offeringId, activityId: instance.activityId, status: "ACTIVE" }, include: { completions: true } }, args => db.todo.findMany(args)),
-    common("resources", { where: { offeringId, OR: [{ activityId: instance.activityId }, { activityId: null }] }, include: { fileAsset: true } }, args => db.resource.findMany(args)),
+    common("resources", { where: { offeringId, OR: [{ activityId: instance.activityId }, { activityId: null }] },
+      select: { id: true, title: true, type: true, description: true, metadata: true, fileAsset: { select: { id: true, size: true, deletedAt: true } } } }, args => db.resource.findMany(args)),
     privateRows ? privateRows.then(rows => rows.signals) : db.learningSignal.findMany({ where: { participationId: { in: ownParticipationIds } } }),
-    common("directives", { where: { offeringId, OR: [{ participationId: { in: participationIds } }, { payload: { path: ["instanceId"], equals: id } }] } }, args => db.teacherAgentDirective.findMany(args)),
+    common("directives", { where: { offeringId, OR: [{ participationId: { in: participationIds } }, { payload: { path: ["instanceId"], equals: id } }] }, select: { payload: true } }, args => db.teacherAgentDirective.findMany(args)),
     privateRows ? privateRows.then(rows => rows.events) : db.learningEvent.findMany({ where: { classroomInstanceId: id, ...(studentId ? { userId: studentId } : {}) }, orderBy: { receivedAt: "desc" }, take: 10000 }),
     privateRows ? privateRows.then(rows => rows.workspaces) : db.studentProjectWorkspace.findMany({ where: { participationId: { in: ownParticipationIds } } }),
     loadCompanionState(id, db, studentId),
@@ -162,13 +172,16 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
     studentId: item.enrollment.userId,
     status: submittedEnrollments.has(item.enrollmentId) ? "submitted" as const : draftEnrollments.has(item.enrollmentId) ? "in-progress" as const : "not-started" as const,
   }));
-  const findUser = (participationId: string) => instance.participations.find(p => p.id === participationId)?.enrollment.user;
+  const participants = new Map(instance.participations.map(p => [p.id, p.enrollment.user]));
+  const findUser = (participationId: string) => participants.get(participationId);
   const collection = <K extends keyof Course>(rows: Array<{ metadata: unknown; result?: unknown }>, name: K): Course[K] => Array.from(new Map(rows.filter(r => object(r.metadata).collection === name).map(r => { const item = (view(r.metadata) ?? r.result) as { id: string }; return [item.id, item]; })).values()) as Course[K];
   const uploadViews = collection(submissions.filter(submission => submission.status !== "ARCHIVED").map(submission => ({ metadata: submission.payload })), "uploads") ?? [];
-  const uploadAssets = uploadViews.length ? await db.fileAsset.findMany({ where: { id: { in: uploadViews.map(upload => upload.id) }, deletedAt: null }, select: { id: true, offeringId: true, uploadedById: true, originalName: true, mimeType: true, size: true } }) : [];
+  const uploadAssets = uploadViews.length ? await db.fileAsset.findMany({ where: { id: { in: uploadViews.map(upload => upload.id) }, offeringId, deletedAt: null }, select: { id: true, offeringId: true, uploadedById: true, originalName: true, mimeType: true, size: true } }) : [];
+  const assetsById = new Map(uploadAssets.map(asset => [asset.id, asset]));
   const uploads = uploadViews.flatMap(upload => {
-    const asset = uploadAssets.find(item => item.id === upload.id && item.offeringId === offeringId && item.uploadedById === upload.studentId);
-    return asset ? [{ ...upload, fileName: asset.originalName, fileType: asset.mimeType, size: String(asset.size), url: `/api/uploads/${asset.id}` }] : [];
+    const asset = assetsById.get(upload.id);
+    return asset && asset.offeringId === offeringId && asset.uploadedById === upload.studentId
+      ? [{ ...upload, fileName: asset.originalName, fileType: asset.mimeType, size: String(asset.size), url: `/api/uploads/${asset.id}` }] : [];
   });
   return {
     ...base, ...companions, ...showcase,

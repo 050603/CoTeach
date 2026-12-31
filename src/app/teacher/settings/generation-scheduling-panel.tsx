@@ -162,7 +162,7 @@ export function GenerationSchedulingPanel() {
           <dd className="mt-1 break-all text-[var(--pbl-text-muted)]">COURSE_GENERATION_{kind.toUpperCase()}_VERIFIED_MAX_CONCURRENCY</dd>
         </div>)}</dl></details>
       </> : <p className="mt-3 text-sm text-[var(--pbl-text-muted)]">部署限制尚未读取，不能将当前调度值当作部署上限。</p>}
-      <p className="mt-3 text-xs leading-5 text-[var(--pbl-text-muted)]">各门课程按提交顺序领取空闲资源。同一位教师可以同时生成多门课。已发送且结果未知的请求会保留原许可。调度不会自动降低模型、思考配置、输出预算或教学内容要求。</p>
+      <p className="mt-3 text-xs leading-5 text-[var(--pbl-text-muted)]">课程按提交顺序进入队列。多位教师同时备课时，优先安排正在执行的请求较少的教师。同一教师的多门课共享调度机会。已发送且结果未知的请求仍保留许可，模型、思考配置、输出预算和教学要求保持不变。</p>
       <Link href="/teacher/settings?section=ai&tab=llm" className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-[var(--pbl-teacher)]">查看模型与思考配置</Link>
     </section>
     <section aria-labelledby="generation-runtime-title" className="mt-5 border-t border-[var(--pbl-border)] pt-5">

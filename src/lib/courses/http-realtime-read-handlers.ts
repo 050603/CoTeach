@@ -1,5 +1,6 @@
 import { isTeacherRole } from "@/lib/auth/roles";
 // Pure GET cores. Each invocation authenticates and reads live scope; no route wrappers or writer imports.
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { authenticateRequest } from '@/lib/auth/request-guards';
 import { prisma } from '@/lib/db/client';
@@ -21,36 +22,40 @@ export async function getProjectionState(
   const auth = await timeProgress("courses-auth", () => authenticateRequest(request));
   if ("response" in auth) return auth.response;
   const { courseId } = await context.params;
-  const instance = await timeProgress("courses-scope", () => prisma.classroomInstance.findFirst({
-    where: {
-      id: courseId,
-      ...(isTeacherRole(auth.claims.role)
-        ? {
-            activity: {
-              chapter: {
-                offering: { teachers: { some: { userId: auth.claims.sub } } },
-              },
-            },
-          }
-        : {
-            participations: {
-              some: {
-                enrollment: {
-                  userId: auth.claims.sub,
-                  status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] },
-                },
-              },
-            },
-          }),
-    },
-    select: { runtimeConfig: true },
-  }));
+  const member = isTeacherRole(auth.claims.role)
+    ? Prisma.sql`EXISTS (
+        SELECT 1 FROM "CourseTeacher" t
+        WHERE t."offeringId" = c."offeringId" AND t."userId" = ${auth.claims.sub}
+      )`
+    : Prisma.sql`EXISTS (
+        SELECT 1 FROM "ClassroomParticipation" p
+        JOIN "Enrollment" e ON e.id = p."enrollmentId"
+        WHERE p."instanceId" = ci.id AND e."offeringId" = c."offeringId"
+          AND e."userId" = ${auth.claims.sub} AND e.status IN ('ACTIVE', 'active', 'COMPLETED', 'completed')
+      )`;
+  // Authorize every poll. Extract uiState once in Postgres and return only the
+  // snapshot fields, retaining complete nested playback and interaction data.
+  // SQL NULL (missing version) defaults to 1, unlike an explicit JSON null.
+  const [instance] = await timeProgress("courses-scope", () => prisma.$queryRaw<Array<CourseUiState & { version: unknown }>>(Prisma.sql`
+    WITH scoped AS MATERIALIZED (
+      SELECT COALESCE(ci."runtimeConfig"->'version', '1'::jsonb) AS version,
+        ci."runtimeConfig"->'uiState' AS ui
+      FROM "ClassroomInstance" ci
+      JOIN "Activity" a ON a.id = ci."activityId"
+      JOIN "Chapter" c ON c.id = a."chapterId"
+      WHERE ci.id = ${courseId} AND ${member}
+    )
+    SELECT version, ui->'projectionVersion' AS "projectionVersion",
+      ui->'projectionUpdatedAt' AS "projectionUpdatedAt",
+      ui->'projectionController' AS "projectionController",
+      ui->'resourceProjection' AS "resourceProjection",
+      ui->'teacherResourceProjection' AS "teacherResourceProjection"
+    FROM scoped
+  `));
   if (!instance) return new Response(null, { status: 403 });
-  const runtime = asRecord(instance.runtimeConfig);
-  const uiState = asRecord(runtime.uiState) as CourseUiState;
-  const courseVersion = finiteVersion(runtime.version, 1);
+  const courseVersion = finiteVersion(instance.version, 1);
   return Response.json(
-    projectionSnapshotFromUiState({ courseId, courseVersion, uiState }),
+    projectionSnapshotFromUiState({ courseId, courseVersion, uiState: instance }),
     { headers: { "Cache-Control": "private, no-store, max-age=0" } },
   );
 }
@@ -81,10 +86,10 @@ export async function getCourseEvents(request: Request, context: { params: Promi
   const url = new URL(request.url);
   const parsed = QuerySchema.safeParse({ after: url.searchParams.get('after') ?? undefined, limit: url.searchParams.get('limit') ?? undefined });
   if (!parsed.success) return Response.json({ code: 'INVALID_CURSOR', message: 'Event cursor is invalid.' }, { status: 400 });
-  // The authorized student-instance query already read these relations and
+  // The authorized classroom query already read these relations and
   // runtime version. Reuse only this request's result; all polls authorize anew.
-  const scope = access.studentInstanceScope
-    ? { where: { classroomInstanceId: courseId }, version: access.studentInstanceScope.version }
+  const scope = access.instanceScope
+    ? { where: { classroomInstanceId: courseId }, version: access.instanceScope.version }
     : await timeProgress("courses-read", () => resolveCourseEventScope(courseId));
   if (!scope) return new Response(null, { status: 404 });
   const after = decodeEventCursor(parsed.data.after);

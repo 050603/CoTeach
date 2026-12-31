@@ -12,7 +12,6 @@ import {
   normalizeReflectionSurvey,
 } from "@/lib/reflection-survey";
 import {
-  REFLECTION_SUMMARY_CATEGORY_DEFINITIONS,
   normalizeReflectionClassSummary,
   reflectionClassSummaryIsStale,
 } from "@/lib/reflection-summary";
@@ -479,8 +478,4 @@ export function deriveReflectionDashboardMetrics(course: Course): ReflectionDash
     summary,
     summaryStale: reflectionClassSummaryIsStale(summary, course),
   };
-}
-
-export function reflectionSummaryCategoryTitles(): string[] {
-  return REFLECTION_SUMMARY_CATEGORY_DEFINITIONS.map((definition) => definition.title);
 }

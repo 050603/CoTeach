@@ -10,7 +10,7 @@ import { beginProgressTiming, captureWorkerProgressTimings, timeProgress } from 
 const MAX_WAITING = 256, MAX_ACTIVE = 16, START_MS = 20_000, WAIT_MS = 10_000, EXECUTION_MS = 20_000;
 type Thread = Pick<Worker, "on" | "postMessage" | "terminate" | "ref" | "unref">;
 export type CourseReadWorkerSample = CourseReadWorkerStats & { generation: number };
-type Job = { message: CourseReadExecuteMessage; queuedAt: number; settled: boolean;
+type Job = { message: CourseReadExecuteMessage; classroom?: string; queuedAt: number; settled: boolean;
   timer: ReturnType<typeof setTimeout>; resolve: (response: Response) => void; reject: (error: Error) => void;
   recordTimings: ReturnType<typeof captureWorkerProgressTimings>;
   finishQueue: ReturnType<typeof beginProgressTiming>;
@@ -51,6 +51,7 @@ export class CourseReadWorkerPool {
   private slots: Slot[] = [];
   private waiting: Job[] = [];
   private nextId = 0;
+  private bypasses = 0;
   private starting?: Promise<void>;
   private initialized = false;
   private stopping = false;
@@ -186,13 +187,37 @@ export class CourseReadWorkerPool {
     for (const job of this.waiting.splice(0)) { clearTimeout(job.timer); this.settle(job, unavailable()); }
   }
 
+  /** A full class opening snapshots must not bury another class's live
+   * controls. Prefer the least represented class, then its projection stream.
+   * The request's class is a scheduling hint only. Every fourth dispatch at
+   * the latest goes to the oldest waiter, even under continuous arrivals. */
+  private nextWaiting(): Job {
+    let selected = 0;
+    if (this.waiting.length > 1 && this.bypasses < 3) {
+      // At most 32 active and 256 waiting. Derive counts from actual work
+      // so cancellations and worker failures cannot leak per-course counters.
+      const counts = new Map<string | undefined, number>();
+      for (const slot of this.slots) for (const { classroom } of slot.jobs.values()) {
+        counts.set(classroom, (counts.get(classroom) ?? 0) + 1);
+      }
+      let best = Infinity;
+      for (const [index, job] of this.waiting.entries()) {
+        const rank = (counts.get(job.classroom) ?? 0) * 2 + (job.message.operation === "projection" ? 0 : 1);
+        if (rank < best) { selected = index; best = rank; }
+        if (best === 0) break;
+      }
+    }
+    this.bypasses = selected === 0 ? 0 : this.bypasses + 1;
+    return this.waiting.splice(selected, 1)[0]!;
+  }
+
   private dispatch(): void {
     if (this.stopping || this.failed) return;
     while (this.waiting.length) {
       const slot = this.slots.filter(value => value.ready && !value.failed && value.jobs.size < MAX_ACTIVE)
         .sort((a, b) => a.jobs.size - b.jobs.size || a.index - b.index)[0];
       if (!slot) return;
-      const job = this.waiting.shift()!;
+      const job = this.nextWaiting();
       clearTimeout(job.timer);
       if (job.settled || job.signal?.aborted) { this.settle(job, cancelled()); continue; }
       job.finishQueue("ok");
@@ -211,12 +236,19 @@ export class CourseReadWorkerPool {
     if (invalidStatus !== null) return Response.json({ code: "COURSE_READ_REQUEST_INVALID", message: "课堂读取请求不合法或超出大小限制。" }, {
       status: invalidStatus, headers: { "Cache-Control": "private, no-store" },
     });
+    const classroom = courseId ?? new URL(request.url).searchParams.get("courseId") ?? undefined;
     await this.initialize();
     if (!this.config.enabled || this.failed || this.stopping) throw unavailable();
     if (request.signal.aborted) throw cancelled();
-    if (this.waiting.length >= MAX_WAITING) throw unavailable("COURSE_READ_BUSY");
+    // Keep one thread's worth of queue space for other classrooms during a
+    // single-class reconnect storm. Do not evict work already accepted.
+    const oneClassLimit = MAX_WAITING - MAX_ACTIVE;
+    if (this.waiting.length >= MAX_WAITING || (this.waiting.length >= oneClassLimit
+      && this.waiting.filter(job => job.classroom === classroom).length >= oneClassLimit)) {
+      throw unavailable("COURSE_READ_BUSY");
+    }
     return new Promise<Response>((resolve, reject) => {
-      const job: Job = { message: { ...message, id: ++this.nextId }, queuedAt: performance.now(), settled: false,
+      const job: Job = { classroom, message: { ...message, id: ++this.nextId }, queuedAt: performance.now(), settled: false,
         resolve, reject, recordTimings: captureWorkerProgressTimings(), finishQueue: beginProgressTiming("course-read-queue"), signal: request.signal, timer: setTimeout(() => {
           const index = this.waiting.indexOf(job);
           if (index !== -1) { this.waiting.splice(index, 1); this.settle(job, unavailable("COURSE_READ_BUSY")); }

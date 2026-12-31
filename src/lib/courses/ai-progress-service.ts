@@ -5,15 +5,17 @@ import { PlatformError } from "@/lib/platform/repository";
 import { createHash, randomUUID } from "node:crypto";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
 import type { StudentAiProgress } from "@/lib/session/types";
-import { lockProjectedCourse } from "@/lib/db/session-repository";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
 
 export function playbackProgress(progress: StudentAiProgress): StudentAiProgress {
   return { classroomId: progress.classroomId, studentId: progress.studentId,
     currentSceneIndex: progress.currentSceneIndex, totalScenes: progress.totalScenes,
-    playbackCoverage: progress.playbackCoverage,
-    completedScenes: progress.completedScenes, completedOutlineIds: progress.completedOutlineIds,
-    completionModelVersion: progress.completionModelVersion, masteryLevel: progress.masteryLevel,
+    // Omit absent keys just as the durable JSON receipt does on replay.
+    ...(progress.playbackCoverage === undefined ? {} : { playbackCoverage: progress.playbackCoverage }),
+    completedScenes: progress.completedScenes,
+    ...(progress.completedOutlineIds === undefined ? {} : { completedOutlineIds: progress.completedOutlineIds }),
+    ...(progress.completionModelVersion === undefined ? {} : { completionModelVersion: progress.completionModelVersion }),
+    masteryLevel: progress.masteryLevel,
     lastActiveAt: progress.lastActiveAt };
 }
 
@@ -83,14 +85,13 @@ export async function persistStudentAiProgress(
   const validIds = allowedScenes && new Set(allowedScenes.map(scene => scene.id));
   const validOutlines = allowedScenes && new Set(allowedScenes.map(scene => scene.outlineId?.trim() || scene.id));
   const result = await timeProgress("progress-transaction", () => runMutationTransaction(async (tx) => timeProgress("progress-callback", async () => {
-    await timeProgress("progress-rowlock", () => lockProjectedCourse(tx, courseId));
-    // Read the current learner and classroom in one round trip while holding
-    // the same course lock used by grading, autosave and classroom closure.
+    // Admission holds both the advisory and instance row locks. Keep the
+    // fresh read separate and let PostgreSQL retain unrelated workspace data.
     const [participation] = await timeProgress("progress-read", () => tx.$queryRaw<Array<StoredProgressReceipt & {
-      id: string; offeringId: string; researchKey: string; projectState: unknown; hasReceipt: boolean;
+      id: string; offeringId: string; researchKey: string; previousProgress: StudentAiProgress | null; hasReceipt: boolean;
       userStatus: string; userRole: string; sessionVersion: number; enrollmentStatus: string;
       stageProgress: unknown; runtimeVersion: unknown; classroomStatus: string; offeringStatus: string; archivedAt: Date | null;
-    }>>`SELECT p.id, e."offeringId", e."researchKey", w."projectState", p."stageProgress",
+    }>>`SELECT p.id, e."offeringId", e."researchKey", w."projectState" -> 'aiLearningProgress' AS "previousProgress", p."stageProgress",
       u.status AS "userStatus", u.role AS "userRole", u."sessionVersion", e.status AS "enrollmentStatus",
       d.payload AS receipt, d.id IS NOT NULL AS "hasReceipt",
       (d."actorId" = ${studentId} AND d."classroomInstanceId" = ci.id AND d."participationId" = p.id
@@ -116,9 +117,8 @@ export async function persistStudentAiProgress(
       return { progress: replayProgressReceipt(participation, studentId, progress, requestId, fingerprint) };
     }
     if (participation.enrollmentStatus.toUpperCase() !== "ACTIVE" || participation.classroomStatus !== "TEACHING" || participation.offeringStatus !== "OPEN" || participation.archivedAt) throw new PlatformError("CLASSROOM_READ_ONLY", "课堂已结束，无法更新进度", 409);
-    const { projectState, mergedProgress, response, stageProgress, stageState, values, version, now } = timeProgressSync("progress-merge", () => {
-      const projectState = (participation.projectState ?? {}) as Record<string, unknown>;
-      const previous = projectState.aiLearningProgress as StudentAiProgress | undefined;
+    const { mergedProgress, response, stageProgress, stageState, values, version, now } = timeProgressSync("progress-merge", () => {
+      const previous = participation.previousProgress;
       const matchingPrevious = previous?.classroomId === progress.classroomId ? previous : undefined;
       // The route sends only changed slides. Union them under the workspace
       // lock so retries and concurrent devices can only add played intervals.
@@ -157,13 +157,13 @@ export async function persistStudentAiProgress(
       };
       // Return only the affected ranges in receipts. GET restores the full set.
       const response = playbackProgress({ ...mergedProgress, playbackCoverage: progress.playbackCoverage
-        && Object.fromEntries(Object.keys(progress.playbackCoverage).map(id => [id, playbackCoverage[id]])) });
+        && Object.fromEntries(Object.keys(progress.playbackCoverage).filter(id => Object.hasOwn(playbackCoverage, id)).map(id => [id, playbackCoverage[id]])) });
       const stageProgress = Math.min(100, Math.round(completedScenes.length / Math.max(1, progress.totalScenes) * 100));
       const stageState = (participation.stageProgress ?? {}) as Record<string, unknown>;
       const values = (stageState.progress ?? {}) as Record<string, number>;
       const version = Number(participation.runtimeVersion ?? 1) + 1;
       const now = new Date();
-      return { projectState, mergedProgress, response, stageProgress, stageState, values, version, now };
+      return { mergedProgress, response, stageProgress, stageState, values, version, now };
     });
     // Keep lock acquisition and its fresh read in separate statements above.
     // Only the already validated writes share a statement: every receipt is
@@ -175,8 +175,11 @@ export async function persistStudentAiProgress(
       WHERE id = ${courseId} RETURNING id
     ), workspace AS (
       INSERT INTO "StudentProjectWorkspace" (id, "participationId", "projectState", "updatedAt")
-      SELECT ${randomUUID()}, ${participation.id}, ${JSON.stringify({ ...projectState, aiLearningProgress: mergedProgress })}::jsonb, ${now} FROM course
-      ON CONFLICT ("participationId") DO UPDATE SET "projectState" = EXCLUDED."projectState",
+      SELECT ${randomUUID()}, ${participation.id}, ${JSON.stringify({ aiLearningProgress: mergedProgress })}::jsonb, ${now} FROM course
+      ON CONFLICT ("participationId") DO UPDATE SET "projectState" =
+        CASE WHEN jsonb_typeof("StudentProjectWorkspace"."projectState") = 'object'
+          THEN "StudentProjectWorkspace"."projectState" || EXCLUDED."projectState"
+          ELSE EXCLUDED."projectState" END,
         version = "StudentProjectWorkspace".version + 1, "updatedAt" = EXCLUDED."updatedAt"
       RETURNING "participationId"
     ), stage AS (
@@ -191,6 +194,7 @@ export async function persistStudentAiProgress(
     return { event: { courseVersion: version, cursor: `${row.createdAt.toISOString()}~${row.id}` }, progress: response };
   }), {
     lowPriorityCourseId: courseId,
+    lockCourseRow: true,
     admissionTimeoutError: () => new PlatformError("COURSE_BUSY", "课堂保存繁忙，请稍后重试", 503),
   }));
 

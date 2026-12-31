@@ -92,3 +92,66 @@ it('supports twenty participating courses and changing ownership target without 
   scheduler.setLimit(1);expect(scheduler.snapshot()).toMatchObject({active:20,limit:1});
   held.resolve();await flush();await scheduler.unregister('content');expect(scheduler.snapshot().active).toBe(0);
 });
+
+it('skips lost claims for one pass and lets the next ready ticket start immediately', async () => {
+  const held = gate();
+  const started: string[] = [];
+  const claims: string[] = [];
+  const scheduler = createCourseWorkerScheduler({
+    limit: 1,
+    nextCandidate: async (_sources, _busy, skipped) => {
+      const candidate = [job(1), job(2), job(3)].find(value => !skipped.includes(value.id));
+      return candidate ? { source: 'design', id: candidate.id } : null;
+    },
+  });
+  scheduler.register('design', {
+    claim: async filters => {
+      const candidate = [job(1), job(2), job(3)].find(value => eligible(value, filters))!;
+      claims.push(candidate.id);
+      return candidate.id === 'job-3' ? candidate : null;
+    },
+    run: async value => { started.push(value.id); await held.promise; },
+  });
+  await scheduler.pump();
+  expect(claims).toEqual(['job-1', 'job-2', 'job-3']);
+  expect(started).toEqual(['job-3']);
+  await scheduler.unregister('design');
+  held.resolve();
+  await scheduler.drain('design');
+});
+
+it('coalesces matching pool releases without polling every quota probe or waiting for the next periodic scan', async () => {
+  vi.useFakeTimers();
+  const held = gate();
+  let available = false;
+  let scans = 0;
+  const scheduler = createCourseWorkerScheduler({
+    limit: 1, pollMs: 1_500,
+    nextCandidate: async (_names, _busy, _skipped, onBlocked) => {
+      scans++;
+      if (available) return { source: 'design', id: 'job-1', resource: 'llm' };
+      onBlocked('llm');
+      return null;
+    },
+  });
+  try {
+    scheduler.register('design', { claim: async () => job(1), run: () => held.promise });
+    await scheduler.pump();
+    scheduler.resourceAvailable('tts');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(scans).toBe(1);
+    available = true;
+    for (let i = 0; i < 50; i++) scheduler.resourceAvailable('llm');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(scans).toBe(2);
+    expect(scheduler.snapshot().courses).toEqual(['course-1']);
+    scheduler.resourceAvailable('llm');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(scans).toBe(2);
+  } finally {
+    await scheduler.unregister('design');
+    held.resolve();
+    await scheduler.drain('design');
+    vi.useRealTimers();
+  }
+});

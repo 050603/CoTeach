@@ -51,47 +51,15 @@ type MutationOptions = {
    * Keep the callback's existing course/row locks and fresh-state reads intact.
    */
   lowPriorityCourseId?: string;
-  /** For writers that already take a narrower lock before course: explicitly
-   * use tryPersonalMutationAdmission and then tryCourseMutationAdmission at
-   * that original position, before any business SQL. A busy result
-   * rolls back all preparation before the retry sleeps outside the transaction.
-   */
+  /** Take the instance row immediately after the course advisory lock. The
+   * callback must still read permissions/state in a new READ COMMITTED query. */
+  lockCourseRow?: true;
+  /** Learning events lock the student before the course and instance row.
+   * Call tryPersonalCourseRowMutationAdmission before the first business read.
+   * Contention rolls back the whole transaction before the next attempt. */
   deferCourseAdmission?: boolean;
   admissionTimeoutError?: () => Error;
 };
-
-/** Deferred callers may acquire only NONBLOCKING narrower locks before course
- * admission. A busy result rolls the entire transaction back immediately. */
-export async function tryPersonalMutationAdmission(tx: Prisma.TransactionClient, key: string) {
-  return timeProgress("personal-admission", async () => {
-    courseAdmissionAttempts.inc();
-    const [lock] = await tx.$queryRaw<Array<{ acquired: boolean }>>`
-      SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS acquired`;
-    if (!lock.acquired) { courseAdmissionBusy.inc(); throw new CourseAdmissionContended(); }
-  });
-}
-
-/** Heartbeat-only combination: MATERIALIZED evaluates the personal lock once;
- * CASE prevents acquiring course when personal is busy. Any busy result throws
- * out of the callback, rolling back BOTH xact locks and the LOCAL setting. */
-export async function tryPersonalCourseMutationAdmission(tx: Prisma.TransactionClient, key: string, courseId: string) {
-  return timeProgress("personal-course-admission", async () => {
-    const milliseconds = admittedStatementBudgets.get(tx)?.() ?? 1_000;
-    courseAdmissionAttempts.inc();
-    const [lock] = await tx.$queryRaw<Array<{ personal_acquired: boolean; acquired: boolean }>>`
-      WITH personal AS MATERIALIZED (
-        SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS acquired
-      ) SELECT personal.acquired AS personal_acquired,
-        CASE WHEN personal.acquired THEN pg_try_advisory_xact_lock(hashtextextended(${`v2-course:${courseId}`}, 0)) ELSE false END AS acquired,
-        set_config('statement_timeout', ${String(milliseconds)}, true) AS statement_budget
-      FROM personal`;
-    if (lock.personal_acquired) courseAdmissionAttempts.inc();
-    if (!lock.personal_acquired || !lock.acquired) { courseAdmissionBusy.inc(); throw new CourseAdmissionContended(); }
-    const locks = admittedCourseLocks.get(tx) ?? new Set<string>();
-    locks.add(courseId);
-    admittedCourseLocks.set(tx, locks);
-  });
-}
 
 /** Learning-event admission only: acquire personal -> course -> instance row
  * in one pure-lock statement. NOWAIT keeps the row lock nonblocking because a
@@ -133,14 +101,41 @@ export async function tryPersonalCourseRowMutationAdmission(tx: Prisma.Transacti
   });
 }
 
-export async function tryCourseMutationAdmission(tx: Prisma.TransactionClient, courseId: string) {
+/** Keep this statement lock-only. A new snapshot is required after both locks,
+ * including when a row-only writer commits while admission is being attempted.
+ * The LOCAL statement timeout applies to later queries, hence NOWAIT here. */
+async function tryCourseAndRowLock(tx: Prisma.TransactionClient, courseId: string, milliseconds: number) {
+  try {
+    return await tx.$queryRaw<Array<{ acquired: boolean }>>`
+      WITH course AS MATERIALIZED (
+        SELECT pg_try_advisory_xact_lock(hashtextextended(${`v2-course:${courseId}`}, 0)) AS acquired,
+          set_config('statement_timeout', ${String(milliseconds)}, true) AS statement_budget
+      ), locked AS MATERIALIZED (
+        SELECT ci.id FROM "ClassroomInstance" ci CROSS JOIN course
+        WHERE course.acquired AND ci.id = ${courseId} FOR UPDATE OF ci NOWAIT
+      ) SELECT course.acquired, EXISTS (SELECT 1 FROM locked) AS row_locked FROM course`;
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2010" && String(error.meta?.code) === "55P03") {
+      courseAdmissionBusy.inc(); throw new CourseAdmissionContended();
+    }
+    throw error;
+  }
+}
+
+export async function tryCourseMutationAdmission(tx: Prisma.TransactionClient, courseId: string, lockCourseRow = false) {
   return timeProgress("course-admission", async () => {
-    if (blockingCourseAdmissions.get(tx) === courseId) return waitCourseMutationAdmission(tx, courseId);
+    if (blockingCourseAdmissions.get(tx) === courseId) {
+      // Preserve the pipeline candidate's bounded blocking admission. Its
+      // row lock uses the already installed statement budget, as before.
+      await waitCourseMutationAdmission(tx, courseId);
+      if (lockCourseRow) await tx.$queryRaw`SELECT id FROM "ClassroomInstance" WHERE id = ${courseId} FOR UPDATE`;
+      return;
+    }
     // Acquire the nonblocking lock and set its local query budget in one trip.
     // A busy result immediately rolls back; LOCAL cannot leak into the pool.
     const milliseconds = admittedStatementBudgets.get(tx)?.() ?? 1_000;
     courseAdmissionAttempts.inc();
-    const [lock] = await tx.$queryRaw<Array<{ acquired: boolean }>>`
+    const [lock] = lockCourseRow ? await tryCourseAndRowLock(tx, courseId, milliseconds) : await tx.$queryRaw<Array<{ acquired: boolean }>>`
       SELECT pg_try_advisory_xact_lock(hashtextextended(${`v2-course:${courseId}`}, 0)) AS acquired,
         set_config('statement_timeout', ${String(milliseconds)}, true) AS statement_budget`;
     if (!lock.acquired) { courseAdmissionBusy.inc(); throw new CourseAdmissionContended(); }
@@ -196,6 +191,9 @@ export async function runMutationTransaction<T>(
   operation: (tx: Prisma.TransactionClient) => Promise<T>,
   options: MutationOptions = {},
 ): Promise<T> {
+  if (options.lockCourseRow && (!options.lowPriorityCourseId || options.deferCourseAdmission)) {
+    throw new Error("Immediate course row admission requires a course and cannot be deferred");
+  }
   const deadline = options.lowPriorityCourseId ? performance.now() + ADMISSION_BUDGET_MS : undefined;
   const timeoutError = () => { courseAdmissionTimeouts.inc(); return options.admissionTimeoutError?.() ?? new CourseAdmissionTimeoutError(); };
   const remaining = () => deadline === undefined ? ADMISSION_BUDGET_MS : Math.max(0, Math.ceil(deadline - performance.now()));
@@ -238,7 +236,7 @@ export async function runMutationTransaction<T>(
               // A failed admission does no domain reads/writes and releases its
               // connection before sleeping. Teachers continue to queue on the
               // exact same PostgreSQL lock, across processes and connection pools.
-              if (!options.deferCourseAdmission) await tryCourseMutationAdmission(tx, options.lowPriorityCourseId);
+              if (!options.deferCourseAdmission) await tryCourseMutationAdmission(tx, options.lowPriorityCourseId, options.lockCourseRow);
               if (!remaining()) throw timeoutError();
             }
             const result = await operation(tx);

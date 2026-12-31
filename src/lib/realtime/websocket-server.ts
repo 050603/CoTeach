@@ -126,6 +126,9 @@ function unsubscribe(state: ClientState): void {
 
 function attachClient(ws: WebSocket, claims: AuthClaims, ip: string): void {
   const state: ClientState = { claims, lastPongAt: Date.now() };
+  let subscriptionRevision = 0;
+  const isCurrentSubscription = (revision: number) =>
+    revision === subscriptionRevision && ws.readyState === WebSocket.OPEN;
   let slowConnectionCloseTimer: ReturnType<typeof setTimeout> | undefined;
   const disconnectSlowClient = (): boolean => {
     if (ws.bufferedAmount <= MAX_BUFFERED_BYTES) return false;
@@ -150,28 +153,34 @@ function attachClient(ws: WebSocket, claims: AuthClaims, ip: string): void {
   );
 
   ws.on("message", async (raw) => {
+    if (ws.readyState !== WebSocket.OPEN) return;
     const courseId = parseCourseId(raw);
     if (!courseId) {
       sendJson({ type: "error", code: "INVALID_MESSAGE" });
       return;
     }
+    // The next subscription supersedes the old one immediately. An older
+    // authorization may finish after a switch, even after an A → B → A switch.
+    const revision = ++subscriptionRevision;
+    unsubscribe(state);
     let allowed: boolean;
     try { allowed = await canSubscribe(state.claims, courseId); }
     catch {
+      if (!isCurrentSubscription(revision)) return;
       sendJson({ type: "error", code: "SERVICE_UNAVAILABLE" });
       ws.close(1011, "SERVICE_UNAVAILABLE");
       return;
     }
-    if (ws.readyState !== WebSocket.OPEN) return;
+    if (!isCurrentSubscription(revision)) return;
     if (!allowed) {
       sendJson({ type: "error", code: "COURSE_FORBIDDEN" });
       ws.close(4003, "COURSE_FORBIDDEN");
       return;
     }
 
-    unsubscribe(state);
     state.courseId = courseId;
     state.handler = (event: RealtimeEvent) => {
+      if (event.courseId !== courseId || !isCurrentSubscription(revision)) return;
       if (
         state.claims.role === "student"
         && !shouldDeliverMutationToStudent({
@@ -216,18 +225,24 @@ function attachClient(ws: WebSocket, claims: AuthClaims, ip: string): void {
   const pingTimer = setInterval(() => {
     if (ws.readyState !== WebSocket.OPEN) return;
     if (disconnectSlowClient()) return;
-    void Promise.all([
-      hasCurrentSessionVersion(state.claims),
-      state.courseId ? canSubscribe(state.claims, state.courseId) : Promise.resolve(true),
-    ]).then(([validSession, allowedCourse]) => {
+    // Session revocation applies to the socket even if it switched courses
+    // while the check was in flight. Membership applies only to this revision.
+    const sessionCheck = hasCurrentSessionVersion(state.claims).then(validSession => {
       if (!validSession && ws.readyState === WebSocket.OPEN) {
         ws.close(4001, "SESSION_REVOKED");
-      } else if (!allowedCourse && ws.readyState === WebSocket.OPEN) {
-        ws.close(4003, "COURSE_FORBIDDEN");
       }
     }).catch(() => {
       if (ws.readyState === WebSocket.OPEN) ws.close(1011, "SERVICE_UNAVAILABLE");
     });
+    if (state.courseId) {
+      const revision = subscriptionRevision;
+      // Preserve SESSION_REVOKED when both checks deny access.
+      void Promise.all([sessionCheck, canSubscribe(state.claims, state.courseId)]).then(([, allowed]) => {
+        if (!allowed && isCurrentSubscription(revision)) ws.close(4003, "COURSE_FORBIDDEN");
+      }).catch(() => {
+        if (isCurrentSubscription(revision)) ws.close(1011, "SERVICE_UNAVAILABLE");
+      });
+    }
     if (Date.now() - state.lastPongAt > CONNECTION_TIMEOUT_MS) {
       ws.terminate();
       return;

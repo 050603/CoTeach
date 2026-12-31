@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks';
 import type { Prisma } from '@prisma/client';
 import { parkOneWaitingCourse } from './parked-admission';
 import type { GenerationResourceKind } from './scheduling-config';
@@ -27,7 +28,8 @@ export function resolveCourseGenerationActiveCourses(env: NodeJS.ProcessEnv = pr
  * can participate; preparation/model/media/browser pools bound actual work.
  * Claims stay serialized under the dedicated worker DB leader lock. */
 export function createCourseWorkerScheduler(options: { limit?: number; pollMs?: number;
-  nextCandidate?: (sources: string[], activeCourses: string[]) => Promise<{ source: string; id: string; resource?: GenerationResourceKind } | null>;
+  nextCandidate?: (sources: string[], activeCourses: string[], skipped: string[],
+    onBlocked: (resource: GenerationResourceKind) => void) => Promise<{ source: string; id: string; resource?: GenerationResourceKind } | null>;
   onError?: (error: unknown) => void } = {}) {
   let limit = options.limit ?? resolveCourseGenerationActiveCourses();
   const sources = new Map<string, Source>();
@@ -38,6 +40,8 @@ export function createCourseWorkerScheduler(options: { limit?: number; pollMs?: 
   let pumping = false;
   let requested = false;
   const idleWaiters: Array<() => void> = [];
+  const blocked = new Set<GenerationResourceKind>();
+  let releaseTimer: ReturnType<typeof setTimeout> | undefined;
 
   const wake = () => {
     if (!sources.size) return;
@@ -46,29 +50,50 @@ export function createCourseWorkerScheduler(options: { limit?: number; pollMs?: 
     timer = setTimeout(() => { timer = undefined; void pump(); }, 0);
     timer.unref?.();
   };
+  // Quota probes can release a pool many times in one turn. Only recheck
+  // observed backlog, outside the releasing course's async execution context.
+  const resourceAvailable = AsyncResource.bind((kind: GenerationResourceKind) => {
+    if (!blocked.has(kind) || !sources.size || active.size >= limit || releaseTimer) return;
+    releaseTimer = setTimeout(() => {
+      releaseTimer = undefined;
+      if (blocked.size && active.size < limit) wake();
+    }, 50);
+    releaseTimer.unref?.();
+  });
   const pump = async () => {
     if (pumping) { requested = true; return; }
+    if (timer) { clearTimeout(timer); timer = undefined; }
+    if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = undefined; }
     pumping = true;
     requested = false;
+    blocked.clear();
+    const skipped: string[] = [];
+    const onBlocked = (kind: GenerationResourceKind) => { blocked.add(kind); };
     try {
       if (active.size >= limit && options.nextCandidate) {
         const busy = [...active.values()].map(job => job.courseId);
-        const next = await options.nextCandidate([...sources.keys()], busy);
-        if (next?.resource) parkOneWaitingCourse(next.resource, busy);
+        const next = await options.nextCandidate([...sources.keys()], busy, skipped, onBlocked);
+        if (next?.resource && sources.has(next.source) && active.size >= limit) parkOneWaitingCourse(next.resource, busy);
       }
       let misses = 0;
-      while (sources.size && active.size < limit && misses < sources.size) {
+      while (sources.size && active.size < limit && misses < sources.size && skipped.length < GENERATION_PARTICIPATING_COURSES_MAXIMUM) {
         const names = [...sources.keys()];
         const busy = [...active.values()].map(job => job.courseId);
-        const candidate = options.nextCandidate ? await options.nextCandidate(names, busy) : undefined;
+        const candidate = options.nextCandidate ? await options.nextCandidate(names, busy, skipped, onBlocked) : undefined;
         if (options.nextCandidate && !candidate) break;
         const name = candidate?.source ?? names[cursor++ % names.length]!;
         const source = sources.get(name);
-        if (!source) break;
+        if (!source || active.size >= limit || (candidate && skipped.includes(candidate.id))) break;
         const exclusions: JobWhere[] = busy.map(courseId => ({ courseId: { not: courseId } }));
         if (candidate) exclusions.push({ id: candidate.id });
         const job = await source.claim(exclusions);
-        if (!job) { misses += 1; continue; }
+        if (!job) {
+          // A cancellation or a renewed lease can win between selection and
+          // claim. Skip only this job for this pass, preserving its ticket.
+          if (candidate) skipped.push(candidate.id);
+          else misses += 1;
+          continue;
+        }
         // Stop may arrive during a durable claim. Execute the claimed job even
         // then, so the caller's abort/drain lifecycle can release its lease.
         misses = 0;
@@ -96,10 +121,12 @@ export function createCourseWorkerScheduler(options: { limit?: number; pollMs?: 
     }
   };
   return {
+    resourceAvailable,
     register(name: string, source: Source) { sources.set(name, source); wake(); },
     async unregister(name: string) {
       sources.delete(name);
       if (!sources.size && timer) { clearTimeout(timer); timer = undefined; }
+      if (!sources.size && releaseTimer) { clearTimeout(releaseTimer); releaseTimer = undefined; }
       if (pumping) await new Promise<void>(resolve => idleWaiters.push(resolve));
     },
     async drain(name: string) {
@@ -118,6 +145,6 @@ export function createCourseWorkerScheduler(options: { limit?: number; pollMs?: 
 
 declare global { var __openPblCourseWorkerScheduler: ReturnType<typeof createCourseWorkerScheduler> | undefined; }
 export const courseWorkerScheduler = globalThis.__openPblCourseWorkerScheduler ??= createCourseWorkerScheduler({
-  nextCandidate: async (sources, busy) => (await import('./course-queue')).nextCourseQueueCandidate(sources, busy),
+  nextCandidate: async (...args) => (await import('./course-queue')).nextCourseQueueCandidate(...args),
   onError: error => console.error('Course generation scheduler failed; durable tasks remain recoverable', error),
 });

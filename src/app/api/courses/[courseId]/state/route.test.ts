@@ -1,9 +1,8 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), access: vi.fn(), load: vi.fn(), latest: vi.fn(), studentScope: vi.fn(), scope: vi.fn() }));
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), access: vi.fn(), load: vi.fn(), latest: vi.fn(), scope: vi.fn() }));
 vi.mock("@/lib/auth/request-guards", () => ({ authenticateRequest: mocks.auth }));
-vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.access }));
-vi.mock("@/lib/courses/student-state-scope", () => ({ resolveStudentStateScope: mocks.studentScope }));
+vi.mock("@/lib/platform/access", () => ({ resolveLegacyCourseAccess: mocks.access }));
 vi.mock("@/lib/realtime/course-event-scope", () => ({ resolveCourseEventScope: mocks.scope }));
 vi.mock("@/lib/db/session-read-repository", () => ({ loadCourse: mocks.load }));
 vi.mock("@/lib/db/client", () => ({ prisma: { domainEvent: { findFirst: mocks.latest } } }));
@@ -14,8 +13,8 @@ const read = (etag?: string) => GET(new Request("http://localhost/api/courses/co
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.auth.mockResolvedValue({ claims: { role: "teacher", sub: "teacher" } });
-  mocks.access.mockResolvedValue(true); mocks.latest.mockResolvedValue(null);
-  mocks.studentScope.mockResolvedValue(null); mocks.scope.mockResolvedValue({ where: { classroomInstanceId: "course" } });
+  mocks.access.mockResolvedValue({ accessible: true }); mocks.latest.mockResolvedValue(null);
+  mocks.scope.mockResolvedValue({ where: { classroomInstanceId: "course" } });
   mocks.load.mockResolvedValue({ id: "course", version: 1, stages: [], students: [], content: {}, companionTasks: [] });
 });
 describe("authorized classroom validators", () => {
@@ -26,7 +25,7 @@ describe("authorized classroom validators", () => {
     const response = await read();
     expect((await response.json()).eventCursor).toBe(`2026-09-08T00:00:00.000Z~${id}`);
     expect(mocks.latest.mock.invocationCallOrder[0]).toBeLessThan(mocks.load.mock.invocationCallOrder[0]);
-    expect(mocks.load).toHaveBeenLastCalledWith("course", expect.anything(), { studentId: "student" });
+    expect(mocks.load).toHaveBeenLastCalledWith("course", expect.anything(), { studentId: "student", eventCursor: `2026-09-08T00:00:00.000Z~${id}` });
   });
   it("retains a complete teacher snapshot without applying a student read scope", async () => {
     expect((await read()).status).toBe(200);
@@ -34,12 +33,12 @@ describe("authorized classroom validators", () => {
   });
   it("reuses this request's authorized student scope and rejects denied membership without loading data", async () => {
     mocks.auth.mockResolvedValue({ claims: { role: "student", sub: "student" } });
-    mocks.studentScope.mockResolvedValue({ accessible: true });
+    mocks.access.mockResolvedValue({ accessible: true, instanceScope: { version: 1 } });
     expect((await read()).status).toBe(200);
-    expect(mocks.access).not.toHaveBeenCalled(); expect(mocks.scope).not.toHaveBeenCalled();
+    expect(mocks.access).toHaveBeenCalledOnce(); expect(mocks.scope).not.toHaveBeenCalled();
     expect(mocks.latest).toHaveBeenCalledWith(expect.objectContaining({ where: { classroomInstanceId: "course" } }));
     mocks.load.mockClear(); mocks.latest.mockClear();
-    mocks.studentScope.mockResolvedValue({ accessible: false });
+    mocks.access.mockResolvedValue({ accessible: false });
     expect((await read()).status).toBe(403);
     expect(mocks.load).not.toHaveBeenCalled(); expect(mocks.latest).not.toHaveBeenCalled();
   });
@@ -59,7 +58,7 @@ describe("authorized classroom validators", () => {
     expect(changed.headers.get("ETag")).not.toBe(first.headers.get("ETag"));
   });
   it("rechecks current access before considering a validator", async () => {
-    const first = await read(); mocks.access.mockResolvedValue(false);
+    const first = await read(); mocks.access.mockResolvedValue({ accessible: false });
     expect((await read(first.headers.get("ETag")!)).status).toBe(403);
     expect(mocks.load).toHaveBeenCalledOnce();
   });
